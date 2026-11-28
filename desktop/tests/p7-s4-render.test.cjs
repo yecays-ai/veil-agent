@@ -119,6 +119,12 @@ test('Brain Recall renders the real P7 slot diagnostics', async () => {
       available: true, count: 1, items: [{
         request_id: 'req-p7', time: '2026-11-29T03:00:00+08:00', status: 'injected',
         selected: 1, used_tokens: 80, budget_tokens: 600, provider_selected: 2,
+        candidate_pool: 2, item_limit: 2,
+        candidates: [
+          { id: 'exp-abc', decision: 'selected', score: 0.83,
+            channels: { semantic: 0.7, signal: 0.9, lexical: 0.5 }, reasons: [] },
+          { id: 'exp-drop', decision: 'filtered', score: 0.2, channels: {}, reasons: ['threshold'] },
+        ],
         filter_reasons: ['filtered_cooldown'], injected_items: [{
           id: 'exp-abc', status: 'confirmed', tier: 'L2_objective_action', match_score: 0.83,
           trigger_condition: 'when export fails', guidance: 'read the file first',
@@ -136,6 +142,8 @@ test('Brain Recall renders the real P7 slot diagnostics', async () => {
   assert.match(out, /req-p7/);
   assert.match(out, /read the file first/);
   assert.match(out, /delivery_sent/);
+  assert.match(out, /候选召回/);
+  assert.match(out, /exp-drop/);
 });
 
 test('Brain Health renders the H-8 P7 probes with evidence and action entry', async () => {

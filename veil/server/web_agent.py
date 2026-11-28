@@ -2766,10 +2766,15 @@ def make_handler(hub, token):
                 from veil.brain.brain_p4_api import consolidation_status
                 try:
                     runs_limit = max(1, min(50, int((query.get('limit') or ['12'])[0] or 12)))
+                    experience_page = max(1, int((query.get('experience_page') or ['1'])[0] or 1))
+                    experience_limit = max(1, min(500, int((query.get('experience_limit') or ['100'])[0] or 100)))
                 except ValueError:
-                    self._send(400, {'error': 'limit 必须为整数。'})
+                    self._send(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
                     return
-                self._send(200, consolidation_status(hub, runs_limit=runs_limit))
+                self._send(200, consolidation_status(
+                    hub, runs_limit=runs_limit,
+                    experience_page=experience_page, experience_limit=experience_limit,
+                ))
             elif url.path == '/api/brain/experience-injection':
                 if not self._guard(self.headers.get('X-Token')):
                     return

@@ -1414,14 +1414,48 @@ class ExperienceHintProvider:
                 continue
             row['evidence_state'] = evidence_state
             selected.append(row)
+        def candidate_debug(selected_rows):
+            reasons = {}
+            for cid, reason in dropped:
+                reasons.setdefault(str(cid), []).append(str(reason))
+            score_map = {str(row.get('id')): row for _score, row in scored}
+            chosen = {str(row.get('id')) for row in selected_rows}
+            rows = []
+            for row in pool:
+                cid = str(row.get('id') or '')
+                scored_row = score_map.get(cid) or row
+                if cid in chosen:
+                    decision = 'selected'
+                elif cid in reasons:
+                    decision = 'filtered'
+                else:
+                    decision = 'budget_or_conflict'
+                rows.append({
+                    'id': cid,
+                    'score': scored_row.get('match_score'),
+                    'channels': scored_row.get('match_channels') or {},
+                    'decision': decision,
+                    'reasons': reasons.get(cid, []),
+                    'evidence_state': scored_row.get('evidence_state', ''),
+                })
+                if len(rows) >= 40:
+                    break
+            return rows, len(pool) > len(rows)
+
         if not selected:
-            self._set_debug('no_match', selected=0, dropped=dropped)
+            debug_rows, truncated = candidate_debug(selected)
+            self._set_debug('no_match', selected=0, dropped=dropped,
+                            candidate_pool=len(pool), candidates=debug_rows,
+                            candidates_truncated=truncated, item_limit=item_limit)
             return []
         allowed = set(self.confirm([row.get('id') for row in selected]))
         with self.mutex:
             selected = [row for row in selected if row.get('id') in allowed
                         and self._cooldown_allows(row, envelope, values)]
             self._record_cooldown(selected, envelope)
+        debug_rows, truncated = candidate_debug(selected)
         self._set_debug('matched' if selected else 'no_match', selected=len(selected), dropped=dropped,
-                        ids=[row.get('id') for row in selected])
+                        ids=[row.get('id') for row in selected],
+                        candidate_pool=len(pool), candidates=debug_rows,
+                        candidates_truncated=truncated, item_limit=item_limit)
         return selected

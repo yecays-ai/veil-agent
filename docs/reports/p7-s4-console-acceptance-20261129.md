@@ -10,9 +10,9 @@
 | 能力 | 实现 | 验证 |
 | --- | --- | --- |
 | P7 开关组与实时生效态 | `veil/brain/p7_console.py:experience_injection_status`、`/api/brain/experience-injection` GET/POST、`workspace-brain.js` 记忆监控 P7 卡片 | 设置 revision、409、持久化、生效态（关闭 / 无已确认 / N 条可触发） |
-| 经验卡片完整溯源 | `p7_console.experience_detail/_history`、关系与成长卡片新增分类/证据/原因/例外/统计/实践/修订 diff/锁定/确认/否决/过时/恢复 | `tests/test_p7_s4_console.py` |
-| 反馈查看、逐条撤销与删除 | `ExperienceFeedbackLedger.read_active_rows/remove_events`（append-only 墓碑）、`/api/brain/experience-feedback`、删除后重算统计并降级失去客观依据的晋升项 | 删除→恢复、备份恢复不复活、统计下降 |
-| 召回与注入真实诊断 | `/api/brain/p7-recall`、`p7_console.recall_diagnostics`、召回页 P7 面板 | Lab 真实 `Chat._send` 注入一条经验并回读请求/送达/反馈 |
+| 经验卡片完整溯源 | `p7_console.experience_detail/_history`、关系与成长卡片新增分类/证据/原因/例外/统计/实践/修订 diff/锁定/确认/否决/过时/恢复；候选全量分页（不再截 200 条） | `tests/test_p7_s4_console.py` |
+| 反馈查看、逐条撤销与永久删除 | `read_active_rows/remove_events/purge_events`：逻辑撤销可恢复；永久删除原子重写内容并保留无正文墓碑，备份恢复过滤；派生状态失败返回 503 + 待恢复标记 | 删除/恢复/永久删除、备份不复活、同步失败可恢复 |
+| 召回与注入真实诊断 | `/api/brain/p7-recall`、`p7_console.recall_diagnostics`、召回页 P7 面板；保留发送时正文/状态并并列当前状态，候选级匹配/过滤/预算/送达/反馈 | Lab 真实 `Chat._send` + 单测历史快照/候选诊断 |
 | H-8 九项自动体检 | `p7_console.health_checks`、`brain_health.py` H-8 `p7_checks`、健康页渲染 | 合成 9 类故障逐项报出；干净夹具 9/9 good |
 | 路由与配置/费用 | `desktop/main.cjs` 白名单、`/api/config/overview` 已有 P7 配置项、费用分类 `p7_experience_gate` | 桌面 79/79（含新增路由/UI 9 项） |
 
@@ -32,7 +32,7 @@ set PYTHONPATH=tests
   tests.test_autonomy tests.test_brain_backup
 ```
 
-结果：**306/306 通过**（S4 单模块 5 项）。
+结果：**310/310 通过**（S4 单模块 9 项）。
 
 ### 2.2 桌面
 
@@ -46,7 +46,7 @@ node --test desktop\tests\*.test.cjs
 
 - run：`veil-lab/runs/p7-s4-console-20261129T033623`
 - 快照：`peter-20261127T170245 / r5`；mock；¥0；正式目录 0 改动。
-- 代码覆盖：S4 分支 `veil/` 213 文件，manifest `fdcf5307d14e7b758a2475b14feee6b9d2125aae67c88a2bd0434d591d822c97`。
+- 代码覆盖：S4 分支 `veil/` 213 文件，manifest `a1ff169bf73c4b02d6a7b71bf9ac518395fb5960a7417d92211a67b9973aa3c3`。
 - `run verify`：**通过**；44/44 工具；`relationship_base` 模块加载（与 S3 相同：在隔离副本内使用 1 条明确标注的合成关系底色夹具，不改正式快照/配置，不放宽断言）。
 - 生产链路探针（`run/reports/s4-probe.json`）：
   1. 用 run 副本内真实记忆计算证据指纹，确认 1 条已确认经验可注入；

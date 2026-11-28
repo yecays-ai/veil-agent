@@ -14,7 +14,8 @@
   - 召回与注入真实诊断（候选/匹配分/过滤/预算/实际注入/实践/送达/反馈/修订链路）；
   - H-8 九项 P7 自动体检（否决复活、失效注入、跨角色、账本完整性、pending 超时、连续负面、费用、误触率、备份 generation），每项带原因、证据与处理入口；
   - `desktop/main.cjs` 新路由白名单与 P7 配置/费用入口。
-- **验证**：Python 13 模块 **306/306**；桌面 **79/79**（新增 S4 9 项）；VEIL Lab run `p7-s4-console-20261129T033623`：`run verify` 通过（44/44、正式目录 0 改动），真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复，9 项体检全 good。报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
+- **S5 登记**：S3 直写账本模拟闭环的缺口已登记 Issue #477 / 工单 477，S5 不在本单施工。
+- **验证**：Python 13 模块 **310/310**；桌面 **79/79**（新增 S4 9 项）；VEIL Lab run `p7-s4-console-20261129T033623`：`run verify` 通过（44/44、正式目录 0 改动），真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复，9 项体检全 good。报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
 
 ## 独占文件
 

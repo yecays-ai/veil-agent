@@ -483,7 +483,10 @@ function allowedChatRequest(pathname, method) {
     }
     if (url.pathname === '/api/memory/panel' || url.pathname === '/api/config/overview' || url.pathname === '/api/config/inventory' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/brain/memory-weights' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
     if (url.pathname === '/api/brain/consolidation') {
-      return keys.every(key => key === 'limit') && (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit') || ''));
+      return keys.every(key => ['limit', 'experience_page', 'experience_limit'].includes(key))
+        && (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit') || ''))
+        && (url.searchParams.get('experience_page') === null || /^\d{1,4}$/.test(url.searchParams.get('experience_page') || ''))
+        && (url.searchParams.get('experience_limit') === null || /^\d{1,3}$/.test(url.searchParams.get('experience_limit') || ''));
     }
     if (url.pathname === '/api/brain/memory-proposals') {
       return keys.every(key => ['memory_id', 'status', 'limit'].includes(key));

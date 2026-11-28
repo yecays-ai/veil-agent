@@ -2200,7 +2200,7 @@
           const rank = s => (s === 'uncertain' ? 0 : s === 'confirmed' ? 1 : 2);
           return rank(a.status) - rank(b.status);
         });
-        for (const item of sortedP7) {
+        const p7Row = (item) => {
           const row = el('div', 'layer-item');
           const stLbl = { confirmed: '已确认', uncertain: '待确认', outdated: '已过时', vetoed: '已否决' }[item.status] || item.status;
           const typeLbl = {
@@ -2283,7 +2283,22 @@
                   }
                   renderCognitionWorkspace(host, req);
                 });
-                fbAct.append(actionBtn);
+                const purgeBtn = btn('永久删除', 'sm');
+                purgeBtn.addEventListener('click', async () => {
+                  if (!window.confirm('永久删除会从账本移除原始内容，不能通过恢复按钮撤销。确定继续？')) return;
+                  purgeBtn.disabled = true;
+                  const out = await reqJson(req, '/api/brain/experience-feedback', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event_ids: [fb.event_id], action: 'purge' }),
+                  });
+                  purgeBtn.disabled = false;
+                  if (!out.ok || !out.data?.ok) {
+                    alert(out.data?.error || '永久删除失败。');
+                    return;
+                  }
+                  renderCognitionWorkspace(host, req);
+                });
+                fbAct.append(actionBtn, purgeBtn);
                 fbRow.append(fbAct);
                 detailBox.append(fbRow);
               }
@@ -2349,8 +2364,28 @@
           });
           act.append(lockBtn);
           row.append(act, detailBox);
-          p7Card.append(row);
+          return row;
+        };
+        for (const item of sortedP7) p7Card.append(p7Row(item));
+        const paging = consData.experience_paging || {};
+        let loadedPage = paging.page || 1;
+        if (paging.pages && loadedPage < paging.pages) {
+          const more = btn('加载更早经验', 'sm');
+          more.addEventListener('click', async () => {
+            more.disabled = true;
+            const next = loadedPage + 1;
+            const res = await reqJson(req, `/api/brain/consolidation?experience_page=${next}&experience_limit=${paging.limit || 100}`);
+            if (res.ok && res.data?.available) {
+              const pageInfo = res.data.experience_paging || {};
+              for (const row of (res.data.experience_candidates || [])) p7Card.append(p7Row(row));
+              loadedPage = next;
+              if (pageInfo.pages && loadedPage >= pageInfo.pages) more.remove();
+            }
+            more.disabled = false;
+          });
+          p7Card.append(more);
         }
+
       }
       consNodes.push(consCard, p7Card);
     }
@@ -2434,10 +2469,27 @@
             + (turn.filter_reasons?.length ? ` · 过滤：${turn.filter_reasons.join('、')}` : '')),
         );
         for (const exp of (turn.injected_items || [])) {
+          const cur = exp.current || {};
           box.append(el('div', 'reader-prose',
-            `[${exp.id}] ${exp.status || ''} · ${exp.tier || '—'} · 匹配 ${typeof exp.match_score === 'number' ? exp.match_score.toFixed(3) : '—'}`
-            + `\n触发：${exp.trigger_condition || ''}\n指导：${exp.guidance || ''}`
-            + (exp.superseded_by ? `\n已被 ${exp.superseded_by} 替代` : '')));
+            `[${exp.id}] 历史注入：${exp.status || 'unknown'} · ${exp.tier || '—'} · 匹配 ${typeof exp.match_score === 'number' ? exp.match_score.toFixed(3) : '—'}`
+            + (exp.content_source === 'current_fallback' ? ' · 旧记录未存正文，以下为当前回退' : '')
+            + `\n历史触发：${exp.trigger_condition || ''}\n历史指导：${exp.guidance || ''}`
+            + `\n当前状态：${cur.status || '—'} · ${cur.tier || '—'}`
+            + (cur.guidance ? `\n当前指导：${cur.guidance}` : '')
+            + (cur.superseded_by ? `\n已被 ${cur.superseded_by} 替代` : '')));
+        }
+        if (Array.isArray(turn.candidates) && turn.candidates.length) {
+          box.append(el('small', 'muted',
+            `候选召回 ${turn.candidate_pool || turn.candidates.length} 条（匹配上限 ${turn.item_limit || '—'}，列表上限 ${turn.candidates.length}${turn.candidates_truncated ? '，已截断' : ''}）`));
+          for (const cand of turn.candidates) {
+            const channels = cand.channels || {};
+            box.append(el('small', 'muted',
+              `· ${cand.id} · ${cand.decision} · 分 ${typeof cand.score === 'number' ? cand.score.toFixed(3) : '—'}`
+              + ` · 语义 ${typeof channels.semantic === 'number' ? channels.semantic.toFixed(2) : '—'}`
+              + ` · 情境 ${typeof channels.signal === 'number' ? channels.signal.toFixed(2) : '—'}`
+              + ` · 词法 ${typeof channels.lexical === 'number' ? channels.lexical.toFixed(2) : '—'}`
+              + (cand.reasons?.length ? ` · ${cand.reasons.join('、')}` : '')));
+          }
         }
         if (turn.trial) {
           box.append(el('small', 'muted',

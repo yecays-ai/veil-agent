@@ -53,7 +53,7 @@ def _ledger(hub):
 def _candidates(cons):
     if cons is None:
         return []
-    return list(cons.list_experience_candidates(limit=200))
+    return list(cons.all_experience_candidates())
 
 
 def _state(cons):
@@ -265,10 +265,53 @@ def experience_detail(hub, exp_id):
     }
 
 
+
+
+def _sync_pending_file(hub):
+    cfg = getattr(getattr(hub, 'chat', None), 'cfg', None)
+    role_dir = _role_dir(hub, cfg)
+    return (role_dir / 'experience-feedback-sync-pending.json') if role_dir is not None else None
+
+
+def recover_feedback_state(hub):
+    """Retry a derived-state update that failed after a tombstone was written."""
+    path = _sync_pending_file(hub)
+    if path is None or not path.is_file():
+        return {'ok': True, 'recovered': False}
+    payload = _read_json(path)
+    cons = _consolidator(hub)
+    if cons is None:
+        return {'ok': False, 'recovered': False, 'error': 'consolidator_unavailable',
+                'pending': payload}
+    try:
+        result = cons.sync_feedback_stats(reconcile=False, force_save=True)
+    except Exception as exc:
+        return {'ok': False, 'recovered': False, 'error': type(exc).__name__, 'pending': payload}
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {'ok': True, 'recovered': True, 'pending': payload,
+            'demoted': list(result.get('demoted') or [])}
+
+
+def _mark_sync_pending(hub, *, action, event_ids, exc):
+    path = _sync_pending_file(hub)
+    if path is None:
+        return
+    try:
+        path.write_text(json.dumps({
+            'at': _now(), 'action': str(action or ''), 'event_ids': list(event_ids or ()),
+            'error': type(exc).__name__,
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        pass
+
 def feedback_view(hub, *, exp_id='', limit=300):
     ledger = _ledger(hub)
     if ledger is None:
         return {'available': False, 'items': [], 'error': '反馈账本尚未接入'}
+    recover = recover_feedback_state(hub)
     rows = _feedback_rows(hub)
     active_ids = {str(row.get('event_id') or '') for row in _active_feedback(hub)}
     tombstones = {}
@@ -305,6 +348,8 @@ def feedback_view(hub, *, exp_id='', limit=300):
     items = items[:max(1, min(1000, int(limit or 300)))]
     return {
         'available': True,
+        'sync_pending': bool(recover.get('pending')),
+        'sync_recovery': recover,
         'items': items,
         'counts': {
             'total': len(items),
@@ -314,23 +359,97 @@ def feedback_view(hub, *, exp_id='', limit=300):
     }
 
 
+def _purge_state_references(cons, event_ids):
+    """Remove purged feedback IDs from projections and any pending analysis batch."""
+    ids = {str(item) for item in (event_ids or ()) if item}
+    if not ids:
+        return
+    with cons.mutex:
+        state = cons._load_state()
+        for key in ('processed_feedback_ids', 'analyzed_feedback_ids'):
+            mapping = state.get(key)
+            if isinstance(mapping, dict):
+                for event_id in ids:
+                    mapping.pop(event_id, None)
+        pending = state.get('pending_commit')
+        if isinstance(pending, dict):
+            sent_batch = pending.get('sent_batch')
+            if isinstance(sent_batch, dict):
+                sent_batch['feedback_items'] = [
+                    item for item in (sent_batch.get('feedback_items') or ())
+                    if not (isinstance(item, dict) and str(item.get('event_id') or '') in ids)
+                ]
+        cons._save_state(state)
+
+
+def purge_feedback(hub, event_ids, *, note=''):
+    """Permanently remove feedback content, then refresh projections and purge manifest refs."""
+    ledger = _ledger(hub)
+    if ledger is None:
+        return {'ok': False, 'status_code': 503, 'error': '反馈账本尚未接入'}
+    markers = ledger.purge_events(event_ids, note=note)
+    if not markers:
+        return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录',
+                'changed': 0}
+    cons = _consolidator(hub)
+    state_ok = True
+    state_error = ''
+    demoted = []
+    if cons is not None:
+        try:
+            _purge_state_references(cons, event_ids)
+            sync_res = cons.sync_feedback_stats(reconcile=False, force_save=True)
+            demoted = list(sync_res.get('demoted') or [])
+        except Exception as exc:
+            state_ok = False
+            state_error = type(exc).__name__
+            _mark_sync_pending(hub, action='purge', event_ids=event_ids, exc=exc)
+    return {
+        'ok': state_ok,
+        'permanent': True,
+        'purged': len(markers),
+        'changed': len(markers),
+        'tombstone_written': True,
+        'state_ok': state_ok,
+        'retryable': not state_ok,
+        'status_code': 200 if state_ok else 503,
+        'error': ('' if state_ok else '内容已删除，但派生状态更新失败；请重试恢复。'),
+        'state_error': state_error,
+        'demoted': demoted,
+        'feedback': feedback_view(hub, limit=1000),
+        'experience_injection': experience_injection_status(hub),
+    }
+
+
 def remove_feedback(hub, event_ids, *, action='remove', note=''):
     ledger = _ledger(hub)
     if ledger is None:
         return {'ok': False, 'status_code': 503, 'error': '反馈账本尚未接入'}
+    if action == 'purge':
+        return purge_feedback(hub, event_ids, note=note)
     if action not in ('remove', 'restore'):
-        return {'ok': False, 'status_code': 400, 'error': 'action 只能是 remove 或 restore'}
+        return {'ok': False, 'status_code': 400, 'error': 'action 只能是 remove / restore / purge'}
     written = ledger.remove_events(event_ids, action=action, note=note)
     cons = _consolidator(hub)
     demoted = []
+    state_ok = True
+    state_error = ''
     if cons is not None:
         try:
             sync_res = cons.sync_feedback_stats(reconcile=False, force_save=True)
             demoted = list(sync_res.get('demoted') or [])
-        except Exception:
-            demoted = []
+        except Exception as exc:
+            state_ok = False
+            state_error = type(exc).__name__
+            _mark_sync_pending(hub, action=action, event_ids=event_ids, exc=exc)
     return {
-        'ok': True,
+        'ok': state_ok,
+        'tombstone_written': bool(written),
+        'state_ok': state_ok,
+        'retryable': not state_ok,
+        'status_code': 200 if state_ok else 503,
+        'error': ('' if state_ok else '墓碑已写入，但派生状态更新失败；请重试或调用恢复。'),
+        'state_error': state_error,
         'changed': len(written),
         'demoted': demoted,
         'feedback': feedback_view(hub, limit=1000),
@@ -361,14 +480,23 @@ def recall_diagnostics(hub, *, limit=30):
         for item in debug.get('injected_items') or ():
             exp_id = str(item.get('id') or '')
             cand = candidates.get(exp_id) or {}
+            historical_text = str(item.get('guidance') or '')
+            historical_trigger = str(item.get('trigger_condition') or '')
             items.append({
                 'id': exp_id,
-                'trigger_condition': cand.get('trigger_condition', ''),
-                'guidance': cand.get('guidance', ''),
-                'status': cand.get('status', ''),
-                'tier': cand.get('origin_evidence_tier', ''),
+                'trigger_condition': historical_trigger or str(cand.get('trigger_condition') or ''),
+                'guidance': historical_text or str(cand.get('guidance') or ''),
+                'status': str(item.get('status') or 'unknown'),
+                'tier': str(item.get('tier') or ''),
                 'match_score': item.get('match_score'),
-                'superseded_by': cand.get('superseded_by', ''),
+                'content_source': str(item.get('content_source') or ('current_fallback' if not historical_text else 'injected')),
+                'current': {
+                    'guidance': str(cand.get('guidance') or ''),
+                    'trigger_condition': str(cand.get('trigger_condition') or ''),
+                    'status': str(cand.get('status') or ''),
+                    'tier': str(cand.get('origin_evidence_tier') or ''),
+                    'superseded_by': str(cand.get('superseded_by') or ''),
+                },
             })
         ledger_rows = [item for item in feedback if str(item.get('request_id') or '') == request_id]
         out.append({
@@ -381,6 +509,10 @@ def recall_diagnostics(hub, *, limit=30):
             'budget_tokens': int(debug.get('budget_tokens') or 0),
             'provider_selected': int(debug.get('provider_selected') or 0),
             'filter_reasons': list(debug.get('filter_reasons') or ()),
+            'candidate_pool': int(debug.get('candidate_pool') or 0),
+            'candidates': list(debug.get('candidates') or ())[:60],
+            'candidates_truncated': bool(debug.get('candidates_truncated')),
+            'item_limit': int(debug.get('item_limit') or 0),
             'injected_items': items,
             'trial': debug.get('trial') if isinstance(debug.get('trial'), dict) else None,
             'delivery': [{

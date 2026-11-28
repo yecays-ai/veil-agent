@@ -126,6 +126,18 @@ def _merge_companion_lines(existing_text, bundle_text):
     return '\n'.join(merged) + ('\n' if merged else '')
 
 
+def _filter_purged_feedback_lines(text):
+    """Drop rows whose event_id was permanently purged, even when an older bundle still has them."""
+    rows = _parse_jsonl_lines(text)
+    purged = {str(item.get('removed_event_id') or '') for _line, item in rows
+              if isinstance(item, dict) and item.get('event_type') == 'feedback_purged'}
+    if not purged:
+        return text
+    kept = [line for line, item in rows
+            if not (isinstance(item, dict) and str(item.get('event_id') or '') in purged)]
+    return '\n'.join(kept) + ('\n' if kept else '')
+
+
 def _actual_digest(connection):
     from veil.brain.storage.veil_brain import canonical_digest
     return canonical_digest(connection)
@@ -1058,6 +1070,8 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                 if dst.exists() and name.endswith('.jsonl'):
                     merged_text = _merge_companion_lines(
                         dst.read_text(encoding='utf-8'), src.read_text(encoding='utf-8'))
+                    if name == 'experience-feedback.jsonl':
+                        merged_text = _filter_purged_feedback_lines(merged_text)
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)

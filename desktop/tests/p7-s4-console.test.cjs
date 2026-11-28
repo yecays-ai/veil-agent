@@ -46,7 +46,7 @@ test('Brain memory tab renders the P7 toggle group with revision 409 handling', 
 test('Brain relationship tab renders provenance, diff, trial and feedback management', () => {
   for (const marker of [
     '来源、演化与反馈', '实践资格', 'diff_from_previous', '反馈账本',
-    '删除并停止参与统计', '恢复参与统计', '已被', '锁定', '解锁',
+    '删除并停止参与统计', '恢复参与统计', '永久删除', '加载更早经验', '已被', '锁定', '解锁',
   ]) {
     assert.ok(brainSource.includes(marker), marker);
   }
@@ -54,7 +54,7 @@ test('Brain relationship tab renders provenance, diff, trial and feedback manage
 
 test('Brain recall and health tabs render real P7 diagnostics and nine probes', () => {
   for (const marker of [
-    '/api/brain/p7-recall', 'P7 召回与注入诊断', '反馈链路',
+    '/api/brain/p7-recall', 'P7 召回与注入诊断', '反馈链路', '候选召回', '历史注入', '当前状态',
     'p7_checks', 'P7 自动体检', '处理入口',
   ]) {
     assert.ok(brainSource.includes(marker), marker);

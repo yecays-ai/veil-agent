@@ -2952,6 +2952,11 @@ class Chat:
                 'domain': str(row.get('domain') or ''),
                 'experience_type': str(row.get('experience_type') or ''),
                 'match_score': row.get('match_score'),
+                'trigger_condition': trigger,
+                'guidance': guidance,
+                'tier': str(row.get('origin_evidence_tier') or ''),
+                'status': str(row.get('status') or 'confirmed'),
+                'content_source': 'injected',
             })
             debug['used_tokens'] = used
         # Independent single low-risk trial slot for unverified_improvement (never counted as confirmed).

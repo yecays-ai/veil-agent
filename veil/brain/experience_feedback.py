@@ -403,7 +403,7 @@ class ExperienceFeedbackLedger:
             target = str(row.get('removed_event_id') or '')
             if not target:
                 continue
-            if kind == 'feedback_removed':
+            if kind in ('feedback_removed', 'feedback_purged'):
                 state[target] = 'removed'
             elif kind == 'feedback_restored':
                 state[target] = 'restored'
@@ -414,7 +414,7 @@ class ExperienceFeedbackLedger:
         rows = self.read_all()
         state = self._removal_state(rows)
         return [row for row in rows
-                if row.get('event_type') not in ('feedback_removed', 'feedback_restored')
+                if row.get('event_type') not in ('feedback_removed', 'feedback_purged', 'feedback_restored')
                 and state.get(str(row.get('event_id') or ''), 'active') != 'removed']
 
     def remove_events(self, event_ids, *, action='remove', note=''):
@@ -450,6 +450,57 @@ class ExperienceFeedbackLedger:
                 'at': stamp,
             })
         return self._append_records(records)
+
+
+    def purge_events(self, event_ids, *, note=''):
+        """Permanently remove feedback rows and rewrite the ledger atomically.
+
+        A `feedback_purged` marker (no original content) remains so backup restore and later
+        syncs cannot resurrect the deleted rows.
+        """
+        wanted = {str(item) for item in (event_ids or ()) if item}
+        if not wanted:
+            return []
+        self.role_dir.mkdir(parents=True, exist_ok=True)
+        markers = []
+        with write_lock(self.store, self.role), self._mutex:
+            rows = _read_jsonl_safe(self.path)
+            targets = [row for row in rows if str(row.get('event_id') or '') in wanted]
+            if not targets:
+                return []
+            target_ids = {str(row.get('event_id') or '') for row in targets}
+            keep = [row for row in rows
+                    if str(row.get('event_id') or '') not in target_ids
+                    and str(row.get('removed_event_id') or '') not in target_ids]
+            stamp = self._now()
+            for row in targets:
+                event_id = str(row.get('event_id') or '')
+                markers.append({
+                    'schema_version': FEEDBACK_SCHEMA_VERSION,
+                    'event_id': 'fb-purge-' + hashlib.sha256(event_id.encode('utf-8')).hexdigest()[:16],
+                    'idem_key': make_idem_key('', str(row.get('exp_id') or ''), 'feedback_purged', event_id),
+                    'at': stamp, 'role': self.role, 'request_id': '',
+                    'exp_id': str(row.get('exp_id') or ''),
+                    'event_type': 'feedback_purged',
+                    'result_id': f'purge:{event_id}',
+                    'removed_event_id': event_id,
+                    'removed_event_type': str(row.get('event_type') or ''),
+                    'actor': 'lan',
+                    'note': _sanitize_text(note, 200),
+                })
+            text = ''.join(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n'
+                           for item in [*keep, *markers])
+            temporary = self.path.with_name(f'.{self.path.name}.purge-{uuid.uuid4().hex}')
+            with temporary.open('w', encoding='utf-8') as handle:
+                handle.write(text)
+                handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
+            os.replace(temporary, self.path)
+            self._scan_cache = None
+        return markers
 
     def record_pending_delivery(self, *, request_id, session_key='', entry_mode='chat',
                                 injected=(), trial=None, autonomy_run_id=''):

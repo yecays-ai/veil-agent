@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch, patch
 
 from veil.brain import p7_console
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
@@ -108,6 +108,69 @@ class P7S4ConsoleTests(unittest.TestCase):
             'verification': {'exposed_count': 2, 'positive_outcomes': 2, 'negative_outcomes': 0,
                              'consecutive_negatives': 0, 'review_flag': False},
         }
+
+    def test_full_candidate_query_pages_old_history(self):
+        candidates = [self._candidate(f'exp-old-{index}', status='confirmed',
+                                      created=f'2026-11-{1 + index % 27:02d}T10:00:00+08:00')
+                      for index in range(205)]
+        self._seed(candidates)
+        self.assertEqual(len(self.cons.all_experience_candidates()), 205)
+        first = self.cons.experience_candidates_page(page=1, limit=100)
+        last = self.cons.experience_candidates_page(page=3, limit=100)
+        self.assertEqual(first['total'], 205)
+        self.assertEqual(last['pages'], 3)
+        self.assertEqual(len(last['items']), 5)
+        oldest_id = last['items'][-1]['id']
+        detail = p7_console.experience_detail(self.hub, oldest_id)
+        self.assertTrue(detail['ok'], detail)
+        status = self.cons.status(experience_page=3, experience_limit=100)
+        self.assertEqual(status['experience_paging']['total'], 205)
+        self.assertEqual(len(status['experience_candidates']), 5)
+
+    def test_sync_failure_is_reported_and_recoverable(self):
+        self._seed([self._candidate('exp-sync')])
+        for index in (1, 2):
+            self.ledger.confirm_delivery(
+                request_id=f'req-sync-{index}', injected=[{'id': 'exp-sync'}],
+                tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
+                                 'call_id': f'sync-{index}', 'experience_ids': ['exp-sync']}],
+            )
+        view = p7_console.feedback_view(self.hub, exp_id='exp-sync')
+        event_id = next(item['event_id'] for item in view['items']
+                        if item['event_type'] == 'tool_outcome' and not item['removed'])
+        with patch.object(self.cons, 'sync_feedback_stats', side_effect=RuntimeError('state broken')):
+            res = p7_console.remove_feedback(self.hub, [event_id], action='remove')
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['status_code'], 503)
+        self.assertTrue(res['tombstone_written'])
+        self.assertTrue(res['retryable'])
+        pending_file = self.root / 'peter' / 'experience-feedback-sync-pending.json'
+        self.assertTrue(pending_file.is_file())
+        recovered = p7_console.recover_feedback_state(self.hub)
+        self.assertTrue(recovered['ok'])
+        self.assertTrue(recovered['recovered'])
+        self.assertFalse(pending_file.exists())
+
+    def test_permanent_purge_removes_content_and_backup_cannot_resurrect(self):
+        self._seed([self._candidate('exp-purge')])
+        self.ledger.confirm_delivery(
+            request_id='req-purge', injected=[{'id': 'exp-purge'}],
+            tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
+                             'call_id': 'purge-1', 'experience_ids': ['exp-purge']}],
+        )
+        view = p7_console.feedback_view(self.hub, exp_id='exp-purge')
+        event_id = next(item['event_id'] for item in view['items'] if item['event_type'] == 'tool_outcome')
+        bundle = self.root / 'bundle-before-purge'
+        brain_backup.backup_bundle(self.root / 'peter', bundle)
+        res = p7_console.remove_feedback(self.hub, [event_id], action='purge', note='永久删除')
+        self.assertTrue(res['ok'], res)
+        self.assertTrue(res['permanent'])
+        self.assertNotIn(event_id, {row.get('event_id') for row in self.ledger.read_all()})
+        self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))
+        brain_backup.restore_bundle(bundle, self.root / 'peter')
+        restored_ids = {row.get('event_id') for row in self.ledger.read_all()}
+        self.assertNotIn(event_id, restored_ids, 'old backup must not resurrect a purged row')
+        self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))
 
     def test_settings_status_revision_and_409(self):
         first = p7_console.experience_injection_status(self.hub)
@@ -233,6 +296,41 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(item['delivery'])
         self.assertFalse(any(d.get('event_type') == 'tool_outcome' and d.get('state') == '出错'
                              for d in item['delivery']), 'diagnostics must not attach other requests')
+
+    def test_recall_keeps_historical_content_and_candidate_details(self):
+        self._seed([self._candidate('exp-hist', status='uncertain',
+                                    guidance='current guidance text')])
+        self.store.append('peter/context-log.jsonl', {
+            'time': '2026-11-29T05:00:00+08:00', 'request_id': 'req-hist', 'sent': True,
+            'p7_experience_hints': {
+                'status': 'injected', 'selected': 1, 'used_tokens': 60, 'budget_tokens': 600,
+                'provider_selected': 2, 'candidate_pool': 2, 'item_limit': 2,
+                'candidates': [
+                    {'id': 'exp-hist', 'decision': 'selected', 'score': 0.81,
+                     'channels': {'semantic': 0.7, 'signal': 0.9, 'lexical': 0.5}, 'reasons': []},
+                    {'id': 'exp-drop', 'decision': 'filtered', 'score': 0.2,
+                     'channels': {}, 'reasons': ['threshold']},
+                ],
+                'candidates_truncated': False,
+                'injected_items': [{
+                    'id': 'exp-hist', 'guidance': 'historical guidance text',
+                    'trigger_condition': 'historical trigger', 'status': 'confirmed',
+                    'tier': 'L1_user_feedback', 'match_score': 0.81,
+                    'content_source': 'injected',
+                }],
+            },
+        })
+        item = p7_console.recall_diagnostics(self.hub, limit=5)['items'][0]
+        injected = item['injected_items'][0]
+        self.assertEqual(injected['guidance'], 'historical guidance text')
+        self.assertEqual(injected['trigger_condition'], 'historical trigger')
+        self.assertEqual(injected['status'], 'confirmed')
+        self.assertEqual(injected['current']['guidance'], 'current guidance text')
+        self.assertEqual(injected['current']['status'], 'uncertain')
+        self.assertEqual(item['candidate_pool'], 2)
+        self.assertEqual(len(item['candidates']), 2)
+        self.assertEqual(item['candidates'][1]['reasons'], ['threshold'])
+        self.assertEqual(item['item_limit'], 2)
 
     def test_health_checks_report_each_injected_fault(self):
         role = self.root / 'peter'

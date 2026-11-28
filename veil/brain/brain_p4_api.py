@@ -217,12 +217,14 @@ def _consolidator_for(hub):
         return None
 
 
-def consolidation_status(hub, *, runs_limit=12):
+def consolidation_status(hub, *, runs_limit=12, experience_page=1, experience_limit=100):
     cons = _consolidator_for(hub)
     if cons is None:
         return {'available': False, 'error': '认知巩固模块未就绪'}
     try:
-        return cons.status(runs_limit=runs_limit)
+        return cons.status(runs_limit=runs_limit,
+                           experience_page=experience_page,
+                           experience_limit=experience_limit)
     except Exception as exc:
         return {'available': False, 'error': type(exc).__name__}
 

@@ -3661,6 +3661,29 @@ class CognitiveConsolidator:
                 break
         return out
 
+    def all_experience_candidates(self):
+        """Every retained candidate (newest first), without the legacy 200-row console cap."""
+        with self.mutex:
+            state = self._load_state()
+            rows = list(state.get('experience_candidates') or [])
+        return [_normalise_experience(row) for row in reversed(rows) if isinstance(row, dict)]
+
+    def experience_candidates_page(self, *, page=1, limit=100):
+        """Bounded page over the full retained candidate set, including old/history rows."""
+        rows = self.all_experience_candidates()
+        total = len(rows)
+        page = max(1, int(page or 1))
+        limit = max(1, min(500, int(limit or 100)))
+        start = (page - 1) * limit
+        pages = max(1, (total + limit - 1) // limit)
+        return {
+            'items': rows[start:start + limit],
+            'page': page,
+            'limit': limit,
+            'total': total,
+            'pages': pages,
+        }
+
     def _read_state_shared(self, timeout=0.2):
         """Read state under the same lock boundary that veto commits use.
 
@@ -4188,7 +4211,7 @@ class CognitiveConsolidator:
             return {'ok': True, 'item': dict(target), 'message': str(msg or '')}
 
     # ------------------------------------------------------------------ status projection
-    def status(self, *, runs_limit=12):
+    def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         values = self.settings()
         with self.mutex:
             state = self._load_state()
@@ -4225,6 +4248,7 @@ class CognitiveConsolidator:
             'outdated': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'outdated'),
             'vetoed': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'vetoed'),
         }
+        exp_page = self.experience_candidates_page(page=experience_page, limit=experience_limit)
         ui_runs = list(reversed([r for r in (state.get('recent_ui_runs') or []) if isinstance(r, dict)]))
         shown_runs = ui_runs[:max(1, min(16, int(runs_limit or 12)))] if ui_runs else self.recent_runs(limit=runs_limit)
         return {
@@ -4257,7 +4281,11 @@ class CognitiveConsolidator:
                 'counts': exp_counts,
             },
             'pending_cognition_updates': self.list_pending_cognition(status='pending'),
-            'experience_candidates': self.list_experience_candidates(limit=MAX_EXPERIENCE_CANDIDATES),
+            'experience_candidates': exp_page['items'],
+            'experience_paging': {
+                'page': exp_page['page'], 'limit': exp_page['limit'],
+                'total': exp_page['total'], 'pages': exp_page['pages'],
+            },
             'recent_runs': shown_runs,
             'guards': {
                 'default_disabled': True,
