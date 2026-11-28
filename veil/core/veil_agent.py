@@ -2406,6 +2406,8 @@ class Chat:
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
         self._p7_active_evidence_ids = set()
+        self._p7_pending_write_failed = False
+        self.p7_feedback_error = ''
         self.autonomy_interrupted = False
         self.turn_done = False
         self.message_turn_done = False
@@ -4345,6 +4347,21 @@ class Chat:
         p7_session = getattr(self, '_turn_p7_session_key', '') or ''
         tool_summaries = getattr(self, 'last_tool_summaries', None) or ()
         if fb is not None and p7_req and (p7_injected or p7_trial or (delivered and tool_summaries)):
+            if getattr(self, '_p7_pending_write_failed', False):
+                # The pre-send pending record never reached disk; rebuild it at finalize before
+                # writing delivery truth so reconcile/facts still line up.
+                try:
+                    fb.record_pending_delivery(
+                        request_id=p7_req,
+                        session_key=p7_session,
+                        entry_mode=p7_entry,
+                        injected=p7_injected,
+                        trial=p7_trial,
+                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
+                    )
+                    self._p7_pending_write_failed = False
+                except Exception as exc:
+                    self._note_p7_feedback_failure('pending_delivery_retry', exc)
             try:
                 if delivered:
                     fb.confirm_delivery(
@@ -4364,10 +4381,15 @@ class Chat:
                         injected=p7_injected,
                         trial=p7_trial,
                     )
+                self.p7_feedback_error = ''
             except Exception as exc:
                 # Delivery truth must not be lost just because the local audit ledger is unwritable.
-                logger.warning('P7 feedback ledger finalize failed: %s', type(exc).__name__)
-                self.p7_feedback_error = type(exc).__name__
+                self._note_p7_feedback_failure('finalize', exc)
+
+    def _note_p7_feedback_failure(self, action, exc):
+        """Surface (and retain for health diagnostics) a local feedback-ledger write failure."""
+        logger.warning('P7 feedback ledger %s failed: %s', action, type(exc).__name__)
+        self.p7_feedback_error = f'{action}:{type(exc).__name__}'
 
     def _rollback_undelivered_recall(self, req_id):
         """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""
@@ -4567,6 +4589,7 @@ class Chat:
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
         self._p7_active_evidence_ids = set()
+        self._p7_pending_write_failed = False
         self.last_reply_message_id = None
         self.last_reply_request_id = None
         self.reply_row_saved = False
@@ -5107,8 +5130,8 @@ class Chat:
                 and isinstance(p7_debug.get('trial'), dict)):
             try:
                 self.experience_feedback.cancel_trial_reservation(p7_debug['trial'])
-            except Exception:
-                pass
+            except Exception as exc:
+                self._note_p7_feedback_failure('cancel_trial', exc)
         self._turn_p7_request_id = str(request_id or '')
         self._turn_p7_session_key = self._conversation_key()
         self._turn_p7_entry_mode = entry_mode
@@ -5125,8 +5148,9 @@ class Chat:
                     trial=self._turn_p7_trial,
                     autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                self._p7_pending_write_failed = True
+                self._note_p7_feedback_failure('pending_delivery', exc)
         context_modules = [{'label': labels.get(id(message), ''),
                             'chars': context_chars([message])}
                            for message in [*auxiliary_context, *runtime_required]]
@@ -5460,8 +5484,8 @@ class Chat:
                                 session_key=self._conversation_key(),
                                 result_suffix=str(tool_call_id or ''),
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            self._note_p7_feedback_failure('commitment_outcome', exc)
             elif call.function.name == 'autonomy_history':
                 from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
                 args = json.loads(call.function.arguments or '{}')
@@ -7112,8 +7136,9 @@ class Chat:
                                         injected=added,
                                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                                     )
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    self._p7_pending_write_failed = True
+                                    self._note_p7_feedback_failure('pending_delivery_tool_step', exc)
                         new_trial = tool_debug.get('trial')
                         if isinstance(new_trial, dict) and self._turn_p7_trial is None:
                             self._turn_p7_trial = dict(new_trial)
@@ -7126,8 +7151,9 @@ class Chat:
                                         trial=self._turn_p7_trial,
                                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                                     )
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    self._p7_pending_write_failed = True
+                                    self._note_p7_feedback_failure('pending_delivery_tool_step', exc)
                 if batch_new_info:
                     no_progress_batches = 0
                 else:

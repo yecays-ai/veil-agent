@@ -173,6 +173,23 @@ class SituationEnvelope:
         return cls(text=value if isinstance(value, str) else '')
 
 
+def _claim_relevant(claim_text, quote_text):
+    """Conservative programmatic L1 gate: a user utterance must overlap the claim it cites.
+
+    Empty `claim_text` keeps the legacy classification for callers that only probe a ref.
+    Short affirmations are accepted because they answer the immediately preceding claim.
+    """
+    claim = ' '.join(str(claim_text or '').split()).strip().lower()
+    quote = ' '.join(str(quote_text or '').split()).strip().lower()
+    if not claim:
+        return True
+    if not quote:
+        return False
+    if quote in {'yes', 'yeah', 'yep', 'ok', 'okay', 'sure', '好', '好的', '可以', '行', '对', '是', '嗯', '嗯嗯'}:
+        return True
+    return bool(_lexical_tokens(claim) & _lexical_tokens(quote))
+
+
 class EvidenceValidator:
     """Validate role-local evidence under one wall-clock budget and fail closed."""
 
@@ -548,7 +565,7 @@ class EvidenceValidator:
         deadline = deadline or _Deadline(milliseconds)
         return [self.validate(candidate, deadline=deadline) for candidate in candidates]
 
-    def inspect_ref_tier(self, ref, *, deadline=None):
+    def inspect_ref_tier(self, ref, *, deadline=None, claim_text=''):
         """Programmatically verify one evidence_ref and determine its objective L1-L4 capability.
 
         Never trusts model self-classification: checks actual speaker role, DB quotes/sources,
@@ -577,7 +594,8 @@ class EvidenceValidator:
                 row = next((r for r in (rows or ()) if self._row_matches(r, ref_id, ('message_id', 'id'))), None)
             if isinstance(row, dict):
                 base['text'] = str(row.get('content') or row.get('text') or '')[:400]
-                if str(row.get('role') or '').lower() == 'user':
+                if (str(row.get('role') or '').lower() == 'user'
+                        and _claim_relevant(claim_text, base['text'])):
                     base['tier'] = 'L1_user_feedback'
                     base['run_key'] = f'chat:{ref_id}'
             return base
@@ -662,19 +680,25 @@ class EvidenceValidator:
                                 mem_ids.extend(str(r[0]) for r in conn.execute(
                                     'SELECT memory_id FROM event_sources WHERE event_id=?', (ref_id,)) if r[0])
                         has_user = False
+                        user_quote = ''
                         for mid in mem_ids[:6]:
                             if 'quotes' in tables:
-                                q = conn.execute(
-                                    "SELECT 1 FROM quotes WHERE memory_id=? AND lower(COALESCE(speaker,'')) IN ('user','lan') LIMIT 1",
+                                for (quote_text,) in conn.execute(
+                                    "SELECT text FROM quotes WHERE memory_id=? "
+                                    "AND lower(COALESCE(speaker,'')) IN ('user','lan')",
                                     (mid,),
-                                ).fetchone()
-                                if q:
-                                    has_user = True
-                                    break
+                                ).fetchall():
+                                    if _claim_relevant(claim_text, quote_text):
+                                        has_user = True
+                                        user_quote = str(quote_text or '')[:200]
+                                        break
+                            if has_user:
+                                break
                             # A chat source alone does not prove that the cited speaker was the user.
                         if has_user:
                             base['tier'] = 'L1_user_feedback'
                             base['run_key'] = ref
+                            base['text'] = (base['text'] + ' | user: ' + user_quote)[:400]
                     finally:
                         conn.close()
                 except sqlite3.Error:

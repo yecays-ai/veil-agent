@@ -213,6 +213,34 @@ class P7S3EvidencePromotionTests(unittest.TestCase):
         res = cons.run_once(trigger='manual', force=True)
         return cons, res, verifier
 
+    def test_unrelated_user_quote_does_not_earn_l1_or_promote(self):
+        conn = sqlite3.connect(self.db)
+        brain_writer.apply_create_memory(conn, {
+            'id': 'mem-dinner', 'body': 'dinner plan', 'title': 'Dinner',
+            'type': 'story', 'importance': 5, 'domain': [], 'tags': [],
+        })
+        conn.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
+                     "VALUES('mem-dinner', 0, 'user', '今晚想吃火锅')")
+        conn.commit()
+        brain_writer.refresh_digest(conn)
+        conn.close()
+        cons, res, _ = self._run_consolidation(
+            [{
+                'kind': 'communication_pattern', 'experience_type': 'success',
+                'domain': 'relationship_consensus',
+                'trigger_condition': 'when an export file fails',
+                'guidance': 'check the failed file before replying',
+                'reason': 'an unrelated dinner quote must not support this',
+                'evidence_refs': ['memory:mem-dinner'],
+            }],
+            p7_overrides={'enabled': True},
+        )
+        self.assertTrue(res['ok'], res)
+        cand = cons.list_experience_candidates()[0]
+        self.assertNotEqual(cand['origin_evidence_tier'], 'L1_user_feedback',
+                            'an unrelated user quote must not be classified as L1')
+        self.assertEqual(cand['status'], 'uncertain')
+
     def test_zero_circular_self_certification_l3_and_l4_never_promote(self):
         # Clean autonomy with NO tools (L3) + assistant-only chat / unquoted memory (L4)
         self.store.append('peter/autonomy.jsonl', {
@@ -652,7 +680,7 @@ class P7S3UnverifiedTrialAndLedgerTests(unittest.TestCase):
 
     def test_adopted_trial_graduates_from_one_real_user_feedback(self):
         conn = sqlite3.connect(self.db)
-        conn.execute("INSERT INTO quotes(memory_id, ord, speaker, text) VALUES('mem-1', 0, 'user', '这样整理更清楚')")
+        conn.execute("INSERT INTO quotes(memory_id, ord, speaker, text) VALUES('mem-1', 0, 'user', 'summarize key columns before drafting reply')")
         conn.commit()
         conn.close()
         self._seed_candidate({

@@ -2091,7 +2091,7 @@ class CognitiveConsolidator:
             _norm_text(exp.get('guidance', '')),
         ])[:16]
 
-    def _classify_experience_evidence(self, refs, mem_by_id, auto_by_id, feedback_items=()):
+    def _classify_experience_evidence(self, refs, mem_by_id, auto_by_id, feedback_items=(), claim_text=''):
         """Programmatically verify evidence refs into L1/L2/L3/L4 tiers; never trust model self-labels."""
         from veil.brain.experience_provider import EvidenceValidator
         validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
@@ -2123,7 +2123,7 @@ class CognitiveConsolidator:
         for ref in refs or ():
             if not isinstance(ref, str) or ':' not in ref:
                 continue
-            info = validator.inspect_ref_tier(ref)
+            info = validator.inspect_ref_tier(ref, claim_text=claim_text)
             kind, ref_id = ref.split(':', 1)
             if info['state'] == 'valid':
                 tier = info['tier']
@@ -2284,14 +2284,14 @@ class CognitiveConsolidator:
             if self._is_vetoed_experience(exp.get('guidance', ''), exp_list, profile_data, vetoed_ledger):
                 verdicts[key] = {'verdict': 'contradicted', 'reason': 'vetoed'}
                 continue
-            ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items)
+            ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
             # If this duplicates an existing candidate, combine refs so corroboration across runs can qualify.
             dup = next((e for e in exp_list if isinstance(e, dict)
                         and e.get('status') in ('confirmed', 'uncertain')
                         and e.get('content_key') == key), None)
             if dup is not None:
                 merged_refs = list(dict.fromkeys([*(dup.get('evidence_refs') or ()), *valid_refs]))
-                ev_info = self._classify_experience_evidence(merged_refs, mem_by_id, auto_by_id, feedback_items)
+                ev_info = self._classify_experience_evidence(merged_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
             promoter = self._promotion_eligible_before_s3(exp, ev_info, p7_settings)
             if not promoter:
                 continue
@@ -2515,7 +2515,7 @@ class CognitiveConsolidator:
                 new_rec['evidence_fingerprints'] = {}
                 new_rec['core_evidence_refs'] = []
             # Trial graduation produces a new `success` candidate; promote only if domain switch + S3 approve.
-            ev_info = self._classify_experience_evidence(merged_refs, {}, {}, rows)
+            ev_info = self._classify_experience_evidence(merged_refs, {}, {}, rows, claim_text=f"{new_rec.get('trigger_condition', '')} {new_rec.get('guidance', '')} {new_rec.get('reason', '')}")
             if stats['l1_pos'] >= 1:
                 ev_info['tier'] = 'L1_user_feedback'
             elif len(stats['l2_runs']) >= 2:
@@ -2949,7 +2949,7 @@ class CognitiveConsolidator:
                     now_stamp = self._now()
                     dup['evidence_refs'] = merged_refs
                     dup['updated_at'] = now_stamp
-                    ev_info = self._classify_experience_evidence(merged_refs, mem_by_id, auto_by_id, feedback_items)
+                    ev_info = self._classify_experience_evidence(merged_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
                     dup['origin_evidence_tier'] = ev_info['tier']
                     try:
                         from veil.brain.experience_provider import EvidenceValidator, core_evidence_refs
@@ -2984,7 +2984,7 @@ class CognitiveConsolidator:
                 if cand_target is not None and self._is_related_experience(cand_target, exp):
                     superseded_target = cand_target
 
-            ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items)
+            ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
             record = {
                 'id': new_id,
                 'schema_version': EXPERIENCE_SCHEMA_VERSION,
@@ -3998,7 +3998,10 @@ class CognitiveConsolidator:
                     from veil.brain.experience_provider import EvidenceValidator
                     validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
                     l1_refs = [ref for ref in clean_refs
-                               if validator.inspect_ref_tier(ref).get('tier') == 'L1_user_feedback']
+                               if validator.inspect_ref_tier(
+                                   ref,
+                                   claim_text=f"{target.get('trigger_condition', '')} {target.get('guidance', '')}",
+                               ).get('tier') == 'L1_user_feedback']
                     trial_id = self.feedback_ledger.trial_for_exp(cid)
                     if trial_id and l1_refs:
                         self.feedback_ledger.record_trial_outcome(
