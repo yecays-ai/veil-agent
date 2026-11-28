@@ -975,6 +975,7 @@ class LearnedContext:
                             continue
                         if (found is None and role == 'user' and rid == mid and valid):
                             found = {
+                                'role': 'user',
                                 'text': text,
                                 'time': row.get('time') if isinstance(row.get('time'), str) else '',
                                 'seq': line_no,
