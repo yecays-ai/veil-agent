@@ -3926,7 +3926,6 @@ class CognitiveConsolidator:
             if not isinstance(ver, dict):
                 ver = _normalise_experience(target)['verification']
                 target['verification'] = ver
-            before_ver = json.loads(json.dumps(ver))
             if stance == 'rebut':
                 ver['explicit_rebutted_count'] = int(ver.get('explicit_rebutted_count') or 0) + 1
             elif stance == 'suspend':
@@ -3973,47 +3972,27 @@ class CognitiveConsolidator:
                 rows.append(draft)
             if op_key:
                 operations[op_key] = {'stance': stance, 'revision_draft_id': draft_id, 'at': now_stamp}
+            written = []
+            if self.feedback_ledger is not None:
+                try:
+                    written = self.feedback_ledger.record_reflection(
+                        request_id=request_id, exp_id=cid, stance=stance, basis=clean_basis,
+                        result_id=operation_id, suggested_exception=clean_exc,
+                        suggested_guidance=clean_guid, evidence_refs=clean_refs,
+                        session_key=session_key, revision_draft_id=draft_id, prelocked=True,
+                    )
+                except OSError:
+                    # Ledger is the durable audit/counter source; nothing is persisted when it fails.
+                    return {'ok': False, 'error': 'Reflection audit record could not be written; nothing was applied.'}
+                if written and stance in ('rebut', 'suspend'):
+                    pf = state.setdefault('processed_feedback_ids', {})
+                    for item in written:
+                        if item.get('event_id'):
+                            pf[item['event_id']] = now_stamp
             if stance in ('rebut', 'suspend', 'propose_revision') or op_key:
                 self._save_state(state, lock=False)
 
         if self.feedback_ledger is not None:
-            try:
-                written = self.feedback_ledger.record_reflection(
-                    request_id=request_id, exp_id=cid, stance=stance, basis=clean_basis,
-                    result_id=operation_id, suggested_exception=clean_exc,
-                    suggested_guidance=clean_guid, evidence_refs=clean_refs,
-                    session_key=session_key, revision_draft_id=draft_id,
-                )
-            except OSError:
-                # The ledger is the durable audit/counter source. Undo the in-memory application so
-                # the same operation ID can be retried into one consistent state.
-                with self.mutex, write_lock(self.store, self.cfg.id):
-                    rollback = self._load_state()
-                    operations_rollback = rollback.setdefault('reflection_operations', {})
-                    if op_key:
-                        operations_rollback.pop(op_key, None)
-                    target_rollback = next(
-                        (r for r in (rollback.get('experience_candidates') or [])
-                         if isinstance(r, dict) and r.get('id') == cid), None,
-                    )
-                    if target_rollback is not None:
-                        target_rollback['verification'] = before_ver
-                    if draft_id:
-                        rollback['experience_candidates'] = [
-                            r for r in (rollback.get('experience_candidates') or [])
-                            if not (isinstance(r, dict) and r.get('id') == draft_id)
-                        ]
-                    self._save_state(rollback, lock=False)
-                return {'ok': False, 'error': 'Reflection audit record could not be written; nothing was applied.'}
-            # The state mutation is the single application; background settlement must not apply it again.
-            if written and stance in ('rebut', 'suspend'):
-                with self.mutex, write_lock(self.store, self.cfg.id):
-                    st = self._load_state()
-                    pf = st.setdefault('processed_feedback_ids', {})
-                    for item in written:
-                        if item.get('event_id'):
-                            pf[item['event_id']] = now_stamp
-                    self._save_state(st, lock=False)
             if stance == 'adopt' and clean_refs:
                 try:
                     from veil.brain.experience_provider import EvidenceValidator

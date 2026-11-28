@@ -1,6 +1,6 @@
 # 当前状态
 
-> 更新：2026-11-29 02:00 +08:00 · 基线 `main = 64fa112`（工单 471 · PR #472 已合并）· 正式运行目录仍为 `d7fe9ec` · **工单 473 / P7-S3** 四级证据晋升、自主判断与反馈演化闭环已完成隔离实现；PR #474 已开，46 条行内审查归并为 12 类并完成集中修复，定向 299/299 与 VEIL Lab `run verify` 通过，待复审；未部署、默认关闭。
+> 更新：2026-11-29 02:00 +08:00 · 基线 `main = 64fa112`（工单 471 · PR #472 已合并）· 正式运行目录仍为 `d7fe9ec` · **工单 473 / P7-S3** 四级证据晋升、自主判断与反馈演化闭环已完成隔离实现；PR #474 已开，46 条行内审查归并为 12 类并完成集中修复，定向 300/300 与 VEIL Lab `run verify` 通过，待复审；未部署、默认关闭。
 > **待你验收的事项与唯一验收状态统一在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。** 本文只写进度，不另存验收状态。
 
 ## 一句话现状
@@ -13,7 +13,7 @@
 
 | 工单 | PR | 合并提交 | 合并时间（UTC） | 部署 | 验收入口（以 ACCEPTANCE 为准） |
 | --- | --- | --- | --- | --- | --- |
-| 473 · P7-S3 四级证据晋升、自主判断与反馈演化闭环 | #474（Issue #473） | — | — | 未部署，默认关闭；PR 审查修复后定向 299/299 与 Lab verify 通过，待复审 | [B-17](docs/ACCEPTANCE.md#b-17-p7-s3-四级证据晋升自主判断与反馈演化闭环工单-473) |
+| 473 · P7-S3 四级证据晋升、自主判断与反馈演化闭环 | #474（Issue #473） | — | — | 未部署，默认关闭；PR 审查修复后定向 300/300 与 Lab verify 通过，待复审 | [B-17](docs/ACCEPTANCE.md#b-17-p7-s3-四级证据晋升自主判断与反馈演化闭环工单-473) |
 | 471 · P7-S2 情境识别、语义匹配与经验注入 | #472 | `64fa112` | 2026-11-28 15:40 UTC | 未部署，默认关闭 | [B-16](docs/ACCEPTANCE.md#b-16-p7-s2-情境识别语义匹配与经验注入工单-471) |
 | 469 · P7-S1 生产经验 Provider、证据新鲜度与协同恢复 | #470 | `73d93e7` | 2026-11-28 09:23 UTC | 未部署，默认关闭 | [B-15](docs/ACCEPTANCE.md#b-15-p7-s1-生产经验-provider证据新鲜度与协同恢复工单-469--pr-470) |
 | 467 · P7-0 情境触发式经验注入与自主判断力完整施工规划 | #468 | `c7f23ed` | 2026-11-28 07:29 UTC | 文档类 | [P7-0 规划报告](docs/reports/p7-0-experience-injection-construction-plan-20261128.md) |
@@ -56,7 +56,7 @@
 - **自主判断工具 `experience_reflect`**：新增于 `memory_admin` 工具组（不进 `ALWAYS_ON`，≤1500B），在 P7 开启时由 `memory.experience.hints.md` 与 `expand_capability` 引导按需发现；只写反馈记录、悬置冷却（`suspension_until`）或 `uncertain` 修订草案，绝不改写已确认正文、绕过 Lan 否决或放宽工具权限；不虚构 `adopted`/`adjusted` 统计。
 - **原子幂等反馈账本与闭环接线**：新增 `veil/brain/experience_feedback.py`（`ExperienceFeedbackLedger`，跨进程写锁 + `(request_id, exp_id, event_type, result_id)` 幂等键 + 脱敏 + `brain_backup.py` `idem_key` 去重合并）；发送前原子落盘 `pending_delivery`，`_finalize_recall_delivery()` 按真实送达落盘 `delivery_sent`/`delivery_cancelled` 与多条客观工具结果，`ongoing_update` 与 `AutonomyController` 自动关联承诺与自主结果；崩溃后按 `chat.jsonl`/`autonomy.jsonl`/`tools.jsonl` 事实自动协调；连续 2 次客观负结果自动降级 `objective_corroboration` 项，巩固器消费未结算反馈并形成可追溯 `supersedes` 修订链且在下轮实际生效。
 - **PR #474 审查修复**：46 条行内意见归并为 12 类（试用副作用与工具归属、试用预留/毕业、反思越权与原子性、证据归因、L1/终态校验、锁顺序与并发计数、崩溃恢复、送达真值、反馈批次时序、S3 判决复用、备份、长期增长与可观测性）。核心改动包括：试用必须声明真实只读 `trial_tool`，工具/试用结果只在执行器显式关联时入账；试用占位原子化且取消可重试；反思仅接受本轮注入经验，账本失败回滚状态；计数按账本事件重算；崩溃恢复补写工具/试用/自主结果；账本幂等键改尾扫描，状态映射封顶。
-- **隔离验收**：定向 12 模块 **299/299** 通过；VEIL Lab 首次失败 run 保留，最终 run `veil-lab/runs/p7-s3-pr474-review-rel2-20261129T011406/reports/latest.md` 通过（快照 r5、mock、¥0、44/44 工具、正式目录 0 改动）。为不修改正式快照/配置也不放宽断言，最终 run 在隔离副本内使用 1 条明确标注的合成关系底色夹具，仅核验模块加载。详见 [`docs/reports/p7-s3-pr474-review-fixes-20261129.md`](docs/reports/p7-s3-pr474-review-fixes-20261129.md)。
+- **隔离验收**：定向 12 模块 **300/300** 通过；VEIL Lab 首次失败 run 保留，最终 run `veil-lab/runs/p7-s3-pr474-review-rel2-20261129T011406/reports/latest.md` 通过（快照 r5、mock、¥0、44/44 工具、正式目录 0 改动）。为不修改正式快照/配置也不放宽断言，最终 run 在隔离副本内使用 1 条明确标注的合成关系底色夹具，仅核验模块加载。详见 [`docs/reports/p7-s3-pr474-review-fixes-20261129.md`](docs/reports/p7-s3-pr474-review-fixes-20261129.md)。
 
 ## 上一单（工单 471 · PR #472 · P7-S2）已合并
 
@@ -148,7 +148,7 @@
 ## 已确认的推进顺序
 
 1. 工单 469 / PR #470、工单 471 / PR #472 已合并；均未部署，P7 默认关闭。
-2. 工单 473 / PR #474 已开：46 条行内审查归并为 12 类并完成集中修复，定向 299/299 与 VEIL Lab verify 通过，等待复审与 CI。
+2. 工单 473 / PR #474 已开：46 条行内审查归并为 12 类并完成集中修复，定向 300/300 与 VEIL Lab verify 通过，等待复审与 CI。
 3. 未经 Lan 明确指令不合并、不部署、不启动 P7-S4/S5。
 
 ## 下一步

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, _merge_verification
 from veil.brain.experience_feedback import (
@@ -727,6 +727,38 @@ class P7S3UnverifiedTrialAndLedgerTests(unittest.TestCase):
         before = len(ledger.read_all())
         ledger.record_pending_delivery(request_id='req-grow', injected=[{'id': 'exp-grow'}])
         self.assertEqual(len(ledger.read_all()), before, 'tail cache must keep idempotency over long history')
+
+    def test_reflection_ledger_failure_leaves_no_partial_state_and_retry_applies_once(self):
+        self._seed_candidate({
+            'id': 'exp-ref-fail', 'schema_version': 'p7.experience.v1', 'content_key': 'ref-fail',
+            'kind': 'behavioral_pattern', 'experience_type': 'success', 'domain': 'work_method',
+            'trigger_condition': 'reflection retry', 'guidance': 'keep one application',
+            'reason': 'test', 'evidence_refs': ['memory:mem-1'], 'status': 'uncertain',
+            'created_at': '2026-11-28T10:00:00+08:00', 'updated_at': '2026-11-28T10:00:00+08:00',
+        })
+        ledger = self.cons.feedback_ledger
+        with patch.object(ledger, 'record_reflection', side_effect=OSError('disk full')):
+            res = self.cons.record_experience_reflection(
+                experience_id='exp-ref-fail', stance='rebut', basis='temporary failure',
+                operation_id='op-ref-fail',
+            )
+        self.assertFalse(res['ok'])
+        after = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-ref-fail')
+        self.assertEqual(after['verification'].get('explicit_rebutted_count', 0), 0,
+                         'a failed audit write must not persist counters')
+        self.assertNotIn('op-ref-fail', self.cons._load_state().get('reflection_operations') or {})
+        self.assertFalse([r for r in ledger.read_all()
+                          if r.get('event_type') == 'reflection' and r.get('exp_id') == 'exp-ref-fail'])
+        retry = self.cons.record_experience_reflection(
+            experience_id='exp-ref-fail', stance='rebut', basis='retry after failure',
+            operation_id='op-ref-fail',
+        )
+        self.assertTrue(retry['ok'], retry)
+        after = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-ref-fail')
+        self.assertEqual(after['verification']['explicit_rebutted_count'], 1)
+        reflections = [r for r in ledger.read_all()
+                       if r.get('event_type') == 'reflection' and r.get('exp_id') == 'exp-ref-fail']
+        self.assertEqual(len(reflections), 1, 'retry must append exactly one audit event')
 
     def test_long_term_state_maps_are_bounded_and_positive_resets_negative_streak(self):
         state = self.cons._load_state()

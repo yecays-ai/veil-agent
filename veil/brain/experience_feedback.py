@@ -270,14 +270,22 @@ class ExperienceFeedbackLedger:
         """Exp IDs whose current trial was reserved/started/delivered, excluding cancelled ones."""
         return self._scan_state_locked()[1]
 
-    def _append_records(self, records, *, reject_trial_exp_ids=()):
-        """Atomically append deduplicated records under per-role mutex + cross-process write_lock."""
+    def _append_records(self, records, *, reject_trial_exp_ids=(), prelocked=False):
+        """Append under the role write lock (or under a caller-held write lock)."""
+        if not records:
+            return []
+        if prelocked:
+            return self._append_records_locked(records, reject_trial_exp_ids=reject_trial_exp_ids)
+        with write_lock(self.store, self.role):
+            return self._append_records_locked(records, reject_trial_exp_ids=reject_trial_exp_ids)
+
+    def _append_records_locked(self, records, *, reject_trial_exp_ids=()):
+        """Atomically append deduplicated records; the caller holds the role write lock."""
         if not records:
             return []
         self.role_dir.mkdir(parents=True, exist_ok=True)
         written = []
-        # Every path that needs both locks takes the role lock first.
-        with write_lock(self.store, self.role), self._mutex:
+        with self._mutex:
             seen, reserved = self._scan_state_locked()
             if reserved & {str(e) for e in reject_trial_exp_ids if e}:
                 return []
@@ -590,7 +598,7 @@ class ExperienceFeedbackLedger:
 
     def record_reflection(self, *, request_id, exp_id, stance, basis, result_id='',
                           suggested_exception='', suggested_guidance='', evidence_refs=(),
-                          session_key='', revision_draft_id=''):
+                          session_key='', revision_draft_id='', prelocked=False):
         op_id = str(result_id or uuid.uuid4().hex[:12])
         return self._append_records([{
             'request_id': str(request_id or ''),
@@ -604,7 +612,7 @@ class ExperienceFeedbackLedger:
             'evidence_refs': _sanitize_refs(evidence_refs),
             'session_key': str(session_key or ''),
             'revision_draft_id': str(revision_draft_id or ''),
-        }])
+        }], prelocked=prelocked)
 
     def record_commitment_outcome(self, *, request_id='', exp_ids=(), item_id, status,
                                   text='', outcome='positive', evidence_tier='L2_objective_action',
@@ -612,7 +620,9 @@ class ExperienceFeedbackLedger:
         cid = str(item_id or '').strip()
         if not cid:
             return []
-        targets = [str(e) for e in (exp_ids or ()) if e] or ['*']
+        targets = [str(e) for e in (exp_ids or ()) if e]
+        if not targets:
+            return []
         suffix = f':{result_suffix}' if result_suffix else ''
         res_id = f'ongoing:{cid}:{status}{suffix}'
         ref = f'ongoing:{cid}'

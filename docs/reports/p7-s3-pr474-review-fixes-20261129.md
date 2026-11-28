@@ -4,7 +4,7 @@
 - 分支 / worktree：`ticket/473-p7-s3-evidence-feedback-loop` / `worktrees/473-p7-s3`
 - 基线：`main = 64fa112`（工单 471 · PR #472 已合并）
 - PR：[#474](https://github.com/yecays-ai/veil-agent/pull/474)
-- 结论：审查实质问题集中修复完成；定向 12 模块 **299/299** 通过；VEIL Lab 隔离 `run verify` 通过（44/44 工具、正式目录 0 改动）；未合并、未部署、未动正式数据。
+- 结论：审查实质问题集中修复完成；定向 12 模块 **300/300** 通过；VEIL Lab 隔离 `run verify` 通过（44/44 工具、正式目录 0 改动）；未合并、未部署、未动正式数据。
 
 ## 1. 审查意见归并与处理
 
@@ -52,7 +52,7 @@ set PYTHONPATH=tests
   tests.test_brain_backup
 ```
 
-结果：**299/299 通过**（S3 单模块 13 项）。`py_compile` 通过。全程假模型/假数据，零网络、零费用。
+结果：**300/300 通过**（S3 单模块 14 项）。`py_compile` 通过。全程假模型/假数据，零网络、零费用。
 
 S3 新增/加强的回归覆盖：
 
@@ -79,7 +79,7 @@ cd veil-lab
 ..\veil-agent\.venv\Scripts\python.exe -m veil_lab --json run verify p7-s3-pr474-review-rel2-20261129T011406
 ```
 
-- 代码覆盖：本分支审查修复提交（基于 `18bf81a`），`run/code/veil` 共 212 文件，覆盖清单 SHA-256 `f0d85bf11978e422627ea6dc30b3b4f41f791dc247c7dd42c94d892d1b4f5b56`；
+- 代码覆盖：本分支审查修复提交（基于 `18bf81a`），`run/code/veil` 共 212 文件，覆盖清单 SHA-256 `b935ffe5382a57c1c3f4bb7c971c9cf33509216e667dc1af5ebc1389b11b1c65`；
 - 结果：**通过**；上下文模块全部加载，`relationship_base` ok；工具 44/44；正式目录 `production_unchanged: true`；无外部通道、无网络、¥0；
 - 基线漂移处理：当前正式快照里的唯一关系条目已被语义治理判为 `authority_unverified`，仅开启 `profile.relationship_base.enabled` 也无法渲染。为不修改正式快照/正式配置、也不放宽断言，该 run 在**隔离副本**内加入 1 条明确标注的 `source=lan`、`locked=true` 合成关系底色夹具，仅用于核验模块加载，不写入正式数据，也不作为真实关系内容证据；
 - 首次失败的 run 保留，最终 run 的成功不以修改首次报告或验证脚本换取。
