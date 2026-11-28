@@ -137,3 +137,38 @@ test('Brain Recall renders the real P7 slot diagnostics', async () => {
   assert.match(out, /read the file first/);
   assert.match(out, /delivery_sent/);
 });
+
+test('Brain Health renders the H-8 P7 probes with evidence and action entry', async () => {
+  const h8 = {
+    id: 'H-8', title: '运行期召回、整理与注入异常统计', severity: 'warn',
+    status_label: '1 项需关注', impact: 'P7 自动体检 9 项', object: 'logs',
+    basis: '日志', source: 'runtime', confidence: '高可信', scope: 'current', evidences: [],
+    p7_checks: {
+      checked: 9, warnings: 1,
+      items: [{ id: 'P7-2', title: '已失效证据继续参与注入', severity: 'error',
+        status_label: '1 条失效经验仍被注入', reason: '候选已悬置',
+        evidences: ['exp-1:req-1'], action: '召回与注入 → 打开对应请求' }],
+    },
+  };
+  const request = async url => {
+    const target = String(url);
+    if (target.includes('/api/brain/health/settings')) return { ok: true, status: 200, json: async () => ({
+      settings: { enabled: true, schedule: 'manual_only' },
+    }) };
+    if (target.includes('/api/brain/health')) return { ok: true, status: 200, json: async () => ({
+      report: { generated_at: '2026-11-29T04:00:00+08:00', checks: [h8],
+        summary: { good: 8, warn: 1, error: 0 } },
+      settings: { enabled: true, schedule: 'manual_only' },
+    }) };
+    return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
+  };
+  const { window, request: req } = harness(request);
+  const host = new Element('section');
+  await window.veilBrain.renderPage('brain-health', host, req);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const out = texts(host).join('\n');
+  assert.match(out, /P7 自动体检/);
+  assert.match(out, /P7-2/);
+  assert.match(out, /1 条失效经验仍被注入/);
+  assert.match(out, /处理入口/);
+});
