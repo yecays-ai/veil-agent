@@ -46,7 +46,7 @@ node --test desktop\tests\*.test.cjs
 
 - run：`veil-lab/runs/p7-s4-console-20261129T033623`
 - 快照：`peter-20261127T170245 / r5`；mock；¥0；正式目录 0 改动。
-- 代码覆盖：S4 分支 `veil/` 213 文件，manifest `e5eed130222653e35b955ca4382ca92bd5c8143d4b12f374ae87cc9968d19567`。
+- 代码覆盖：S4 分支 `veil/` 213 文件，manifest `fdcf5307d14e7b758a2475b14feee6b9d2125aae67c88a2bd0434d591d822c97`。
 - `run verify`：**通过**；44/44 工具；`relationship_base` 模块加载（与 S3 相同：在隔离副本内使用 1 条明确标注的合成关系底色夹具，不改正式快照/配置，不放宽断言）。
 - 生产链路探针（`run/reports/s4-probe.json`）：
   1. 用 run 副本内真实记忆计算证据指纹，确认 1 条已确认经验可注入；
