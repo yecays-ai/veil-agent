@@ -1520,12 +1520,16 @@ class AutonomyController:
                 self.active = False
                 self.hub.autonomy_busy = False
                 self.hub.autonomy_interrupted.clear()
+            snap_p7 = run_snap if 'run_snap' in locals() and isinstance(run_snap, dict) else {}
             if not self.rows or self.rows[-1].get('started_at') != started_at:
+                record['p7_feedback'] = {
+                    'request_id': str(snap_p7.get('request_id') or ''),
+                    'experience_ids': list(snap_p7.get('p7_injected_ids') or ()),
+                }
                 self._append(record)
             fb_ledger = getattr(self.chat, 'experience_feedback', None)
             if fb_ledger is not None:
                 try:
-                    snap_p7 = run_snap if 'run_snap' in locals() and isinstance(run_snap, dict) else {}
                     fb_ledger.record_autonomy_outcome(
                         request_id=str(snap_p7.get('request_id') or ''),
                         autonomy_run_id=started_at,

@@ -127,6 +127,13 @@ def is_low_risk_trial(candidate):
         return False
     if candidate.get('requires_permission') or candidate.get('requires_cost') or candidate.get('external_side_effect'):
         return False
+    try:
+        from veil.autonomy.delegate_agent import READ_ONLY_TOOLS
+        trial_tool = str(candidate.get('trial_tool') or '').strip()
+        if not trial_tool or trial_tool not in READ_ONLY_TOOLS:
+            return False
+    except Exception:
+        return False
     combined = ' '.join(str(candidate.get(k) or '') for k in ('trigger_condition', 'guidance', 'reason'))
     if not combined.strip() or _HIGH_RISK_TRIAL_RE.search(combined):
         return False
@@ -165,9 +172,11 @@ class ExperienceFeedbackLedger:
         self.store = store
         self.role = str(role)
         self._now = now_fn or _now
+        self._started_at = _parse_dt(self._now())
         lock_key = (os.path.normcase(os.path.abspath(str(store.root))), self.role)
         with self._ROLE_LOCKS_MUTEX:
             self._mutex = self._ROLE_LOCKS.setdefault(lock_key, threading.RLock())
+        self._scan_cache = None
 
     @property
     def role_dir(self) -> Path:
@@ -177,28 +186,103 @@ class ExperienceFeedbackLedger:
     def path(self) -> Path:
         return self.role_dir / FEEDBACK_FILENAME
 
-    def _existing_keys_locked(self):
-        keys = set()
-        for row in _read_jsonl_safe(self.path):
-            key = row.get('idem_key')
-            if isinstance(key, str) and key:
-                keys.add(key)
-            else:
-                keys.add(make_idem_key(
-                    row.get('request_id'), row.get('exp_id'),
-                    row.get('event_type'), row.get('result_id'),
-                ))
-        return keys
+    @staticmethod
+    def _row_keys(row, keys, reserved):
+        key = row.get('idem_key')
+        if isinstance(key, str) and key:
+            keys.add(key)
+        else:
+            keys.add(make_idem_key(
+                row.get('request_id'), row.get('exp_id'),
+                row.get('event_type'), row.get('result_id'),
+            ))
+        if (row.get('event_type') in ('trial_reserved', 'trial_started', 'trial_delivered', 'trial_outcome')
+                and row.get('exp_id')):
+            reserved.add(str(row.get('exp_id')))
+        if row.get('event_type') == 'trial_cancelled' and row.get('trial_id'):
+            # Cancellation releases the reservation but keeps all other trial rows intact.
+            cancelled = row.get('exp_id')
+            if cancelled:
+                reserved.discard(str(cancelled))
 
-    def _append_records(self, records):
+    def _scan_new_rows_locked(self, path, offset, keys, reserved):
+        try:
+            with path.open('rb') as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            return offset
+        consumed = offset
+        for raw in data.splitlines(keepends=True):
+            if not raw.endswith(b'\n'):
+                break
+            consumed += len(raw)
+            try:
+                row = json.loads(raw.decode('utf-8', 'replace'))
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                self._row_keys(row, keys, reserved)
+        return consumed
+
+    @staticmethod
+    def _prefix_sha(path, length):
+        if length <= 0:
+            return ''
+        try:
+            with path.open('rb') as handle:
+                return hashlib.sha256(handle.read(length)).hexdigest()
+        except OSError:
+            return ''
+
+    def _scan_state_locked(self):
+        """Incrementally rebuild idempotency keys from only the appended tail of the ledger."""
+        path = self.path
+        try:
+            size = path.stat().st_size if path.is_file() else 0
+        except OSError:
+            size = 0
+        cache = self._scan_cache
+        keys, reserved = set(), set()
+        offset = 0
+        if (isinstance(cache, dict) and size >= cache.get('offset', 0)
+                and cache.get('offset', 0) > 0):
+            sig = self._prefix_sha(path, cache.get('head_len', 0))
+            if sig == cache.get('head_sha'):
+                offset = int(cache['offset'])
+                keys = cache.get('keys') if isinstance(cache.get('keys'), set) else set()
+                reserved = cache.get('reserved') if isinstance(cache.get('reserved'), set) else set()
+        consumed = self._scan_new_rows_locked(path, offset, keys, reserved)
+        head_len = min(consumed, 4096)
+        self._scan_cache = {
+            'offset': consumed,
+            'head_len': head_len,
+            'head_sha': self._prefix_sha(path, head_len),
+            'keys': keys,
+            'reserved': reserved,
+        }
+        return keys, reserved
+
+    def _existing_keys_locked(self):
+        return self._scan_state_locked()[0]
+
+    def _reserved_trial_exp_ids_locked(self):
+        """Exp IDs whose current trial was reserved/started/delivered, excluding cancelled ones."""
+        return self._scan_state_locked()[1]
+
+    def _append_records(self, records, *, reject_trial_exp_ids=()):
         """Atomically append deduplicated records under per-role mutex + cross-process write_lock."""
         if not records:
             return []
         self.role_dir.mkdir(parents=True, exist_ok=True)
         written = []
-        with self._mutex, write_lock(self.store, self.role):
-            seen = self._existing_keys_locked()
+        # Every path that needs both locks takes the role lock first.
+        with write_lock(self.store, self.role), self._mutex:
+            seen, reserved = self._scan_state_locked()
+            if reserved & {str(e) for e in reject_trial_exp_ids if e}:
+                return []
             to_write = []
+            pending_keys, pending_reserved, pending_release = set(), set(), set()
             for rec in records:
                 if not isinstance(rec, dict):
                     continue
@@ -209,9 +293,13 @@ class ExperienceFeedbackLedger:
                 if not ev_type or not res_id:
                     continue
                 idem_key = make_idem_key(req_id, exp_id, ev_type, res_id)
-                if idem_key in seen:
+                if idem_key in seen or idem_key in pending_keys:
                     continue
-                seen.add(idem_key)
+                pending_keys.add(idem_key)
+                if ev_type in ('trial_reserved', 'trial_started', 'trial_delivered', 'trial_outcome') and exp_id:
+                    pending_reserved.add(exp_id)
+                elif ev_type == 'trial_cancelled' and exp_id:
+                    pending_release.add(exp_id)
                 event_id = str(rec.get('event_id') or '').strip()
                 if not event_id:
                     event_id = 'fb-' + hashlib.sha256(idem_key.encode('utf-8')).hexdigest()[:16]
@@ -254,8 +342,45 @@ class ExperienceFeedbackLedger:
                     os.fsync(handle.fileno())
                 except OSError:
                     pass
+            seen.update(pending_keys)
+            reserved.update(pending_reserved)
+            reserved.difference_update(pending_release)
+            try:
+                new_offset = self.path.stat().st_size
+            except OSError:
+                new_offset = self._scan_cache.get('offset', 0) if isinstance(self._scan_cache, dict) else 0
+            head_len = min(new_offset, 4096)
+            self._scan_cache = {
+                'offset': new_offset,
+                'head_len': head_len,
+                'head_sha': self._prefix_sha(self.path, head_len),
+                'keys': seen,
+                'reserved': reserved,
+            }
             written = to_write
         return written
+
+    def reserve_trial(self, *, trial_id, exp_id):
+        """Atomically claim the one trial opportunity for a candidate."""
+        tid, eid = str(trial_id or '').strip(), str(exp_id or '').strip()
+        if not tid or not eid:
+            return False
+        return bool(self._append_records([{
+            'request_id': '', 'exp_id': eid, 'event_type': 'trial_reserved',
+            'result_id': f'trial:{tid}:reserved', 'trial_id': tid,
+        }], reject_trial_exp_ids=(eid,)))
+
+    def cancel_trial_reservation(self, trial):
+        if not isinstance(trial, dict):
+            return []
+        tid = str(trial.get('trial_id') or '')
+        eid = str(trial.get('experience_id') or '')
+        if not tid or not eid:
+            return []
+        return self._append_records([{
+            'request_id': '', 'exp_id': eid, 'event_type': 'trial_cancelled',
+            'result_id': f'trial:{tid}:cancelled', 'trial_id': tid,
+        }])
 
     def read_all(self):
         with self._mutex:
@@ -340,10 +465,8 @@ class ExperienceFeedbackLedger:
                     'reconciled': bool(reconciled),
                 })
 
-        # Record objective tool outcomes for every real tool executed in this request.
-        # Each tool gets its own stable result_id so multiple results in one request are never collapsed.
+        # Tool results are evidence only when the executor supplied an explicit experience/trial link.
         _PLUMBING_TOOLS = {'expand_capability', 'experience_reflect', 'send_message', 'stay_silent', 'reply_later'}
-        target_exp_ids = list(exp_ids) if exp_ids else ['*']
         trial_id = str(trial.get('trial_id') or '') if isinstance(trial, dict) else ''
         trial_exp_id = str(trial.get('experience_id') or '') if isinstance(trial, dict) else ''
         tool_positives = 0
@@ -358,6 +481,9 @@ class ExperienceFeedbackLedger:
             state_str = str(summary.get('state') or '').strip()
             call_id = str(summary.get('call_id') or summary.get('id') or f'{req_id}:t{idx}')
             is_ok = state_str == '成功'
+            is_failure = state_str in ('失败', '出错', '结果不确定')
+            if not is_ok and not is_failure:
+                continue
             outcome = 'positive' if is_ok else 'negative'
             if is_ok:
                 tool_positives += 1
@@ -366,7 +492,9 @@ class ExperienceFeedbackLedger:
             ref = f'tool:{call_id}'
             if VALID_EVIDENCE_REF_RE.fullmatch(ref):
                 tool_refs.append(ref)
-            run_key = str(autonomy_run_id or session_key or req_id)
+            run_key = str(autonomy_run_id or req_id or call_id)
+            linked_ids = summary.get('experience_ids')
+            target_exp_ids = [str(e) for e in (linked_ids or ()) if str(e) in exp_ids]
             for exp_id in target_exp_ids:
                 records.append({
                     'at': stamp,
@@ -398,8 +526,19 @@ class ExperienceFeedbackLedger:
                 'autonomy_run_id': str(autonomy_run_id or ''),
                 'reconciled': bool(reconciled),
             })
-            if tool_positives > 0 or tool_negatives > 0:
-                trial_outcome = 'negative' if tool_negatives > 0 else 'positive'
+            linked_trial = [s for s in (tool_summaries or ()) if isinstance(s, dict)
+                            and str(s.get('trial_id') or '') == trial_id]
+            linked_states = [str(s.get('state') or '') for s in linked_trial]
+            linked_refs = []
+            for idx, item in enumerate(linked_trial):
+                call_id = str(item.get('call_id') or item.get('id') or f'{req_id}:trial:{idx}')
+                ref = f'tool:{call_id}'
+                if VALID_EVIDENCE_REF_RE.fullmatch(ref):
+                    linked_refs.append(ref)
+            trial_positives = sum(state == '成功' for state in linked_states)
+            trial_negatives = sum(state in ('失败', '出错', '结果不确定') for state in linked_states)
+            if trial_positives or trial_negatives:
+                trial_outcome = 'negative' if trial_negatives else 'positive'
                 records.append({
                     'at': stamp,
                     'request_id': req_id,
@@ -409,9 +548,9 @@ class ExperienceFeedbackLedger:
                     'trial_id': trial_id,
                     'outcome': trial_outcome,
                     'evidence_tier': 'L2_objective_action',
-                    'evidence_refs': tool_refs[:6],
-                    'run_key': str(autonomy_run_id or session_key or req_id),
-                    'detail': f'tools ok={tool_positives}, failed={tool_negatives}',
+                    'evidence_refs': linked_refs[:6],
+                    'run_key': str(autonomy_run_id or req_id),
+                    'detail': f'tools ok={trial_positives}, failed={trial_negatives}',
                 })
         return self._append_records(records)
 
@@ -502,13 +641,17 @@ class ExperienceFeedbackLedger:
             return []
         ok_tools = [t for t in (tools or ()) if isinstance(t, dict) and t.get('state') == '成功']
         failed_tools = [t for t in (tools or ()) if isinstance(t, dict) and t.get('state') != '成功']
-        outcome = 'positive' if (clean and result in ('成功', '完成', '') and not failed_tools and ok_tools) else (
-            'negative' if (not clean or failed_tools or result == '失败') else 'neutral'
+        # Tool events carry objective outcomes; the autonomy summary must not count them twice.
+        outcome = 'neutral' if (ok_tools or failed_tools) else (
+            'negative' if not clean else 'neutral'
         )
         tier = 'L2_objective_action' if (clean and (ok_tools or failed_tools)) else (
             'L3_autonomy_reflection' if clean else 'L4_self_eval'
         )
-        targets = [str(e) for e in (injected_exp_ids or ()) if e] or ['*']
+        targets = [str(e) for e in (injected_exp_ids or ()) if e]
+        if not targets:
+            # No experience shaped this run: keep the ledger free of placeholder '*' rows.
+            return []
         ref = f'autonomy:{run_id}'
         records = []
         for exp_id in targets:
@@ -599,7 +742,8 @@ class ExperienceFeedbackLedger:
                 if started not in autonomy_run_ids:
                     continue
                 audit = row.get('output_audit') if isinstance(row.get('output_audit'), dict) else {}
-                if row.get('result') in ('成功', '完成') and audit.get('clean') is True:
+                if (row.get('result') in ('成功', '完成') and audit.get('clean') is True
+                        and (row.get('reply_delivered') is True or row.get('message_id'))):
                     delivered_auto.add(started)
         return delivered_reqs, failed_reqs, delivered_auto
 
@@ -645,13 +789,18 @@ class ExperienceFeedbackLedger:
         cancelled_count = 0
         still_pending = 0
         stamp = self._now()
+        recovered = []
 
         def is_stale(row):
             if force_stale:
                 return True
             row_dt = _parse_dt(row.get('at'))
             if now_dt is None or row_dt is None:
-                return True
+                return False
+            # A long request in this process is active even if a caller forgot to pass its ID.
+            # Only entries inherited from an earlier process are crash orphans eligible for timeout.
+            if self._started_at is None or row_dt >= self._started_at:
+                return False
             return (now_dt - row_dt).total_seconds() >= max(0, int(stale_seconds))
 
         for (req, eid), row in unresolved.items():
@@ -669,6 +818,7 @@ class ExperienceFeedbackLedger:
                     'reconciled': True,
                 })
                 sent_count += 1
+                recovered.append((req, row, None))
             elif req in failed_reqs or is_stale(row):
                 to_write.append({
                     'at': stamp, 'request_id': req, 'exp_id': eid,
@@ -690,6 +840,7 @@ class ExperienceFeedbackLedger:
                     'event_type': 'trial_delivered', 'result_id': f'trial:{tid}:delivered',
                     'trial_id': tid, 'reconciled': True,
                 })
+                recovered.append((req, row, {'trial_id': tid, 'experience_id': str(row.get('exp_id') or '')}))
             elif req in failed_reqs or is_stale(row):
                 to_write.append({
                     'at': stamp, 'request_id': req, 'exp_id': str(row.get('exp_id') or ''),
@@ -698,12 +849,50 @@ class ExperienceFeedbackLedger:
                 })
 
         self._append_records(to_write)
+        # A crash after autonomy.jsonl was committed but before its feedback write must not lose
+        # the run's objective outcome. Rebuild it idempotently from the persisted run row.
+        self._recover_autonomy_outcomes(auto_ids)
+        tool_rows = _read_jsonl_safe(self.role_dir / 'tools.jsonl')
+        for req, row, trial in recovered:
+            summaries = [item for item in tool_rows if str(item.get('request_id') or '') == req]
+            if summaries:
+                self.confirm_delivery(
+                    request_id=req,
+                    session_key=str(row.get('session_key') or ''),
+                    entry_mode=str(row.get('entry_mode') or 'chat'),
+                    injected=[str(row.get('exp_id') or '')] if trial is None else (),
+                    trial=trial,
+                    tool_summaries=summaries,
+                    autonomy_run_id=str(row.get('autonomy_run_id') or ''),
+                    reconciled=True,
+                )
         return {
             'checked': len(unresolved) + len(unresolved_trials),
             'sent': sent_count,
             'cancelled': cancelled_count,
             'still_pending': still_pending,
         }
+
+    def _recover_autonomy_outcomes(self, auto_ids):
+        ids = {str(item) for item in (auto_ids or ()) if item}
+        if not ids:
+            return
+        for row in _read_jsonl_safe(self.role_dir / 'autonomy.jsonl'):
+            run_id = str(row.get('started_at') or '')
+            if run_id not in ids or not row.get('finished_at'):
+                continue
+            link = row.get('p7_feedback') if isinstance(row.get('p7_feedback'), dict) else {}
+            exp_ids = [str(item) for item in (link.get('experience_ids') or ()) if item]
+            if not exp_ids:
+                continue
+            self.record_autonomy_outcome(
+                request_id=str(link.get('request_id') or ''),
+                autonomy_run_id=run_id,
+                clean=bool((row.get('output_audit') or {}).get('clean')),
+                result=str(row.get('result') or ''),
+                tools=row.get('tools') or (),
+                injected_exp_ids=exp_ids,
+            )
 
     def active_or_completed_trial_exp_ids(self):
         """Return experience IDs that already have a delivered/active/completed trial (prevent spam)."""
@@ -716,8 +905,22 @@ class ExperienceFeedbackLedger:
             if not tid or not eid:
                 continue
             ev = row.get('event_type')
-            if ev == 'trial_started':
+            if ev in ('trial_reserved', 'trial_started'):
                 started[tid] = eid
             elif ev == 'trial_cancelled':
                 cancelled.add(tid)
         return {eid for tid, eid in started.items() if tid not in cancelled}
+
+    def trial_for_exp(self, exp_id):
+        eid = str(exp_id or '')
+        cancelled = set()
+        trials = []
+        for row in self.read_all():
+            tid = str(row.get('trial_id') or '')
+            if not tid:
+                continue
+            if row.get('event_type') == 'trial_cancelled':
+                cancelled.add(tid)
+            elif str(row.get('exp_id') or '') == eid and row.get('event_type') in ('trial_reserved', 'trial_started', 'trial_delivered'):
+                trials.append(tid)
+        return next((tid for tid in reversed(trials) if tid not in cancelled), '')

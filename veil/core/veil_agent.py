@@ -4,6 +4,7 @@ import ast
 import base64
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -52,6 +53,8 @@ REMOVED_TOOL_HINTS = {
 
 from veil.paths import PROJECT_ROOT as ROOT
 MILLION = Decimal(1_000_000)
+
+logger = logging.getLogger(__name__)
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
 # One JSON message already carries its own separators; this is only the tokenizer's
 # per-item framing allowance (about four tokens), not another 256-byte payload.
@@ -2402,6 +2405,7 @@ class Chat:
         self.autonomy_budget_limited = False
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
+        self._p7_active_evidence_ids = set()
         self.autonomy_interrupted = False
         self.turn_done = False
         self.message_turn_done = False
@@ -2715,9 +2719,21 @@ class Chat:
             request_id=str(request_id or ''),
             session_key=session_key,
             operation_id=op_id,
+            allowed_experience_ids={
+                str(item.get('id') or item.get('experience_id') or '')
+                for item in [*(getattr(self, '_turn_p7_injected', ()) or ()),
+                             *([getattr(self, '_turn_p7_trial', None)] if getattr(self, '_turn_p7_trial', None) else [])]
+                if isinstance(item, dict)
+            },
         )
         if not res.get('ok'):
             return str(res.get('error') or 'Reflection rejected.'), '被拒绝', 'experience_reflect'
+        if args.get('stance') in ('adopt', 'adjust'):
+            active = getattr(self, '_p7_active_evidence_ids', None)
+            if not isinstance(active, set):
+                active = set()
+                self._p7_active_evidence_ids = active
+            active.add(str(args.get('experience_id') or ''))
         draft_note = f' Draft revision {res["revision_draft_id"]} saved as uncertain for review.' if res.get('revision_draft_id') else ''
         return (
             f'Recorded {res["stance"]} reflection for {res["experience_id"]}. '
@@ -2962,6 +2978,16 @@ class Chat:
                         debug['used_tokens'] = used
                         debug['trial'] = dict(trial)
                         trial_rendered = kept_with_trial
+            if trial_rendered is None and isinstance(trial, dict):
+                # Reservation is claimed before rendering so concurrent turns cannot double-offer
+                # the same candidate. Release it when the trial never reaches the request.
+                feedback = getattr(provider, 'feedback', None)
+                cancel = getattr(feedback, 'cancel_trial_reservation', None)
+                if callable(cancel):
+                    try:
+                        cancel(trial)
+                    except Exception:
+                        pass
         debug['injected_items'] = injected_items
         rendered = trial_rendered if trial_rendered is not None else kept
         if not rendered:
@@ -4338,8 +4364,10 @@ class Chat:
                         injected=p7_injected,
                         trial=p7_trial,
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                # Delivery truth must not be lost just because the local audit ledger is unwritable.
+                logger.warning('P7 feedback ledger finalize failed: %s', type(exc).__name__)
+                self.p7_feedback_error = type(exc).__name__
 
     def _rollback_undelivered_recall(self, req_id):
         """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""
@@ -4393,6 +4421,7 @@ class Chat:
             'leisure_association': la_copy,
             'p7_injected_ids': [str(item.get('id')) for item in (getattr(self, '_turn_p7_injected', ()) or ())
                                 if isinstance(item, dict) and item.get('id')],
+            'p7_evidence_ids': sorted(getattr(self, '_p7_active_evidence_ids', set()) or ()),
             'request_id': str(getattr(self, '_turn_p7_request_id', '') or ''),
         }
         while len(snaps) > 8:
@@ -4537,6 +4566,7 @@ class Chat:
         self.autonomy_budget_limited = False
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
+        self._p7_active_evidence_ids = set()
         self.last_reply_message_id = None
         self.last_reply_request_id = None
         self.reply_row_saved = False
@@ -5073,6 +5103,12 @@ class Chat:
                 and p7_debug.get('status') in ('injected', 'trial_only')):
             p7_debug['status'] = 'trimmed_by_request_budget'
         p7_surviving = p7_experience_hints is not None and p7_experience_hints in auxiliary_context
+        if (not p7_surviving and self.experience_feedback is not None
+                and isinstance(p7_debug.get('trial'), dict)):
+            try:
+                self.experience_feedback.cancel_trial_reservation(p7_debug['trial'])
+            except Exception:
+                pass
         self._turn_p7_request_id = str(request_id or '')
         self._turn_p7_session_key = self._conversation_key()
         self._turn_p7_entry_mode = entry_mode
@@ -5901,13 +5937,22 @@ class Chat:
             reason = ' '.join(str(display_detail).split()) if result_state != '成功' else None
             self._trace(display_call(name, execution.summary, result_state, reason), 'tool')
         delivery = {'result_state': result_state} if result_state != execution.state else {}
+        evidence_ids = sorted(getattr(self, '_p7_active_evidence_ids', set()) or ())
+        trial = getattr(self, '_turn_p7_trial', None)
+        # A trial outcome is attributable only when the declared read-only trial step itself ran.
+        trial_link = (str(trial.get('trial_id') or '') if isinstance(trial, dict)
+                      and str(trial.get('trial_tool') or '') == name else '')
         summaries.append({'tool': name, 'path': execution.summary,
                           'state': execution.state, **delivery,
+                          **({'experience_ids': evidence_ids} if evidence_ids else {}),
+                          **({'trial_id': trial_link} if trial_link else {}),
                           **({'failure_digest': hashlib.sha256(
                               str(execution.failure_detail or execution.result).encode('utf-8', 'replace')
                           ).hexdigest()[:12]} if result_state != '成功' else {})})
         verified = {'checkpoint_verified': True} if execution.checkpoint_verified else {}
-        log_tool(name, execution.summary, execution.state, **verified, **delivery)
+        log_tool(name, execution.summary, execution.state, **verified, **delivery,
+                 **({'experience_ids': evidence_ids} if evidence_ids else {}),
+                 **({'trial_id': trial_link} if trial_link else {}))
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
@@ -7065,6 +7110,20 @@ class Chat:
                                         session_key=self._conversation_key(),
                                         entry_mode='tool_step',
                                         injected=added,
+                                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
+                                    )
+                                except Exception:
+                                    pass
+                        new_trial = tool_debug.get('trial')
+                        if isinstance(new_trial, dict) and self._turn_p7_trial is None:
+                            self._turn_p7_trial = dict(new_trial)
+                            if self.experience_feedback is not None:
+                                try:
+                                    self.experience_feedback.record_pending_delivery(
+                                        request_id=str(request_id or ''),
+                                        session_key=self._conversation_key(),
+                                        entry_mode='tool_step',
+                                        trial=self._turn_p7_trial,
                                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                                     )
                                 except Exception:

@@ -374,7 +374,7 @@ class EvidenceValidator:
             if not self._clean_audit(row):
                 return 'invalid', ''
             return 'valid', _digest({key: row.get(key) for key in (
-                'started_at', 'ended_at', 'summary', 'output', 'output_audit', 'result', 'status')})
+                'started_at', 'ended_at', 'summary', 'output', 'output_audit', 'result', 'status', 'tools')})
         return 'invalid', ''
 
     def _validate_tool(self, ref_id, deadline):
@@ -422,7 +422,13 @@ class EvidenceValidator:
         try:
             if not path.is_file():
                 return 'invalid', ''
-            raw = json.loads(path.read_text(encoding='utf-8'))
+            if path.stat().st_size > MAX_EVIDENCE_BYTES:
+                return 'unavailable', ''
+            with path.open('r', encoding='utf-8') as handle:
+                text = handle.read(MAX_EVIDENCE_BYTES + 1)
+            if len(text.encode('utf-8', 'replace')) > MAX_EVIDENCE_BYTES or deadline.expired():
+                return 'unavailable', ''
+            raw = json.loads(text)
         except (OSError, ValueError, UnicodeError):
             return 'unavailable', ''
         if not isinstance(raw, dict):
@@ -592,9 +598,10 @@ class EvidenceValidator:
             except Exception:
                 row = None
             if isinstance(row, dict) and str(row.get('task_id') or '') == ref_id:
-                base['tier'] = 'L2_objective_action'
                 base['objective_kind'] = 'long_task'
-                base['run_key'] = f'long_task:{ref_id}'
+                if str(row.get('status') or '').lower() in ('completed', 'complete', 'done', '完成', '失败', 'failed'):
+                    base['tier'] = 'L2_objective_action'
+                    base['run_key'] = f'long_task:{ref_id}'
                 base['text'] = f"long_task={ref_id} status={row.get('status', '')} {str(row.get('summary') or row.get('goal') or '')[:300]}".strip()
             return base
         if kind == 'ongoing':
@@ -607,9 +614,10 @@ class EvidenceValidator:
             items = ongoing.get('items') if isinstance(ongoing, dict) else ongoing
             row = next((i for i in (items or ()) if isinstance(i, dict) and str(i.get('id') or '') == ref_id), None)
             if isinstance(row, dict):
-                base['tier'] = 'L2_objective_action'
                 base['objective_kind'] = 'commitment'
-                base['run_key'] = f'ongoing:{ref_id}'
+                if str(row.get('status') or '').lower() in ('completed', 'complete', 'done', '完成', '失败', 'failed', 'overdue') or row.get('overdue') is True:
+                    base['tier'] = 'L2_objective_action'
+                    base['run_key'] = f'ongoing:{ref_id}'
                 base['text'] = f"ongoing={ref_id} status={row.get('status', '')} overdue={bool(row.get('overdue'))} {str(row.get('text') or '')[:300]}".strip()
             return base
         if kind == 'autonomy':
@@ -663,14 +671,7 @@ class EvidenceValidator:
                                 if q:
                                     has_user = True
                                     break
-                            if 'sources' in tables:
-                                s = conn.execute(
-                                    "SELECT 1 FROM sources WHERE memory_id=? AND (kind='chat' OR ref LIKE 'chat:%') LIMIT 1",
-                                    (mid,),
-                                ).fetchone()
-                                if s:
-                                    has_user = True
-                                    break
+                            # A chat source alone does not prove that the cited speaker was the user.
                         if has_user:
                             base['tier'] = 'L1_user_feedback'
                             base['run_key'] = ref
@@ -1198,9 +1199,19 @@ class ExperienceHintProvider:
                 not normalized or normalized in self._SHORT_ACKS or not _lexical_tokens(normalized)):
             return None
         try:
-            pool = self.consolidator.query_experience_candidates(
-                situation='', statuses=('uncertain',), semantic_pool=True, limit=64, semantic_offset=0,
-            )
+            pool = []
+            offset = 0
+            while len(pool) < 2048:
+                batch = self.consolidator.query_experience_candidates(
+                    situation='', statuses=('uncertain',), semantic_pool=True,
+                    limit=256, semantic_offset=offset,
+                )
+                if not batch:
+                    break
+                pool.extend(batch[:256])
+                if len(batch) < 256:
+                    break
+                offset += 256
         except Exception:
             return None
         already_tried = self.feedback.active_or_completed_trial_exp_ids()
@@ -1250,14 +1261,18 @@ class ExperienceHintProvider:
         if best is None:
             return None
         score, row, evidence_state = best
+        trial_id = 'trial-' + uuid.uuid4().hex[:10]
+        if not self.feedback.reserve_trial(trial_id=trial_id, exp_id=str(row.get('id') or '')):
+            return None
         return {
-            'trial_id': 'trial-' + uuid.uuid4().hex[:10],
+            'trial_id': trial_id,
             'experience_id': str(row.get('id') or ''),
             'trigger_condition': str(row.get('trigger_condition') or ''),
             'guidance': str(row.get('guidance') or ''),
             'reason': str(row.get('reason') or ''),
             'domain': self._domain(row),
             'experience_type': 'unverified_improvement',
+            'trial_tool': str(row.get('trial_tool') or ''),
             'evidence_state': evidence_state,
             'match_score': round(float(score), 6),
         }

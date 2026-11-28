@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.brain.cognitive_consolidation import CognitiveConsolidator
+from veil.brain.cognitive_consolidation import CognitiveConsolidator, _merge_verification
 from veil.brain.experience_feedback import (
     EXPERIENCE_REFLECT_TOOL,
     ExperienceFeedbackLedger,
@@ -325,6 +325,13 @@ class P7S3EvidencePromotionTests(unittest.TestCase):
         self.assertEqual(by_domain['relationship_consensus']['status'], 'uncertain',
                          'L2 must NEVER auto-promote relationship_consensus')
 
+        learned_path = self.root / 'peter' / 'learned-context.json'
+        learned = json.loads(learned_path.read_text(encoding='utf-8'))
+        for item in learned['ongoing']['items']:
+            if item.get('id') == ongoing_id:
+                item['status'] = 'completed'
+        learned_path.write_text(json.dumps(learned, ensure_ascii=False), encoding='utf-8')
+
         # Case B: auto_promote_commitment=True ONLY -> commitment promotes, work_method does NOT!
         # Use fresh role to test cleanly.
         self.store.replace('peter/cognitive-consolidation-state.json', {})
@@ -363,8 +370,9 @@ class P7S3EvidencePromotionTests(unittest.TestCase):
         by_domain2 = {item['domain']: item for item in cons2.list_experience_candidates()}
         self.assertEqual(by_domain2['work_method']['status'], 'uncertain',
                          'auto_promote_commitment must not authorize work_method')
-        self.assertEqual(by_domain2['commitment_accountability']['status'], 'confirmed')
-        self.assertEqual(by_domain2['commitment_accountability']['promoted_by'], 'objective_corroboration')
+        commitment = by_domain2.get('commitment_accountability')
+        self.assertTrue(commitment is None or commitment['status'] == 'uncertain',
+                        'a cached or non-terminal ongoing item must never auto-promote')
         self.assertEqual(by_domain2['relationship_consensus']['status'], 'confirmed')
         self.assertEqual(by_domain2['relationship_consensus']['promoted_by'], 's3_user_evidence')
 
@@ -452,6 +460,7 @@ class P7S3UnverifiedTrialAndLedgerTests(unittest.TestCase):
             'trigger_condition': 'export formatting check mismatch',
             'guidance': 'summarize key columns before drafting reply',
             'reason': 'hypothesis to test once', 'evidence_refs': ['memory:mem-1'],
+            'trial_tool': 'read_text_file',
             'status': 'uncertain', 'created_at': '2026-11-28T10:00:00+08:00', 'updated_at': '2026-11-28T10:00:00+08:00',
         }
         high_risk = {
@@ -538,9 +547,9 @@ class P7S3UnverifiedTrialAndLedgerTests(unittest.TestCase):
 
         # 8 concurrent threads confirming the same delivery with 3 distinct tool results
         tools = [
-            {'tool': 'read_text_file', 'state': '成功', 'call_id': 'c1'},
-            {'tool': 'search_files', 'state': '成功', 'call_id': 'c2'},
-            {'tool': 'edit_file', 'state': '出错', 'call_id': 'c3'},
+            {'tool': 'read_text_file', 'state': '成功', 'call_id': 'c1', 'experience_ids': ['exp-conc']},
+            {'tool': 'search_files', 'state': '成功', 'call_id': 'c2', 'experience_ids': ['exp-conc']},
+            {'tool': 'edit_file', 'state': '出错', 'call_id': 'c3', 'experience_ids': ['exp-conc']},
         ]
 
         def worker(_):
@@ -592,6 +601,147 @@ class P7S3UnverifiedTrialAndLedgerTests(unittest.TestCase):
         before_count = len(ledger.read_all())
         brain_backup.restore_bundle(bundle_dir, self.root / 'peter')
         self.assertEqual(len(ledger.read_all()), before_count)
+
+    def test_cancelled_trial_can_be_reoffered_and_crashed_autonomy_outcome_recovers(self):
+        self._seed_candidate({
+            'id': 'exp-unv-retry', 'schema_version': 'p7.experience.v1', 'content_key': 'unv-retry',
+            'kind': 'tool_lesson', 'experience_type': 'unverified_improvement', 'domain': 'work_method',
+            'trigger_condition': 'export formatting check mismatch',
+            'guidance': 'summarize key columns before drafting reply',
+            'reason': 'hypothesis to test once', 'evidence_refs': ['memory:mem-1'],
+            'trial_tool': 'read_text_file',
+            'status': 'uncertain', 'created_at': '2026-11-28T10:00:00+08:00',
+            'updated_at': '2026-11-28T10:00:00+08:00',
+        })
+        env = SituationEnvelope(text='export formatting check mismatch', context_signal={'is_work_task': True})
+        ledger = self.cons.feedback_ledger
+
+        first = self.provider.select_trial(env)
+        self.assertIsNotNone(first)
+        ledger.record_pending_delivery(request_id='req-cancel', trial=first)
+        ledger.cancel_delivery(request_id='req-cancel', trial=first)
+        # A reservation that never reached the request must not burn the one trial opportunity.
+        self.assertNotIn('exp-unv-retry', ledger.active_or_completed_trial_exp_ids())
+        second = self.provider.select_trial(env)
+        self.assertIsNotNone(second, 'a cancelled trial must be offerable again')
+        self.assertNotEqual(second['trial_id'], first['trial_id'])
+
+        # Crash after autonomy.jsonl was committed but before record_autonomy_outcome: reconcile
+        # must rebuild the objective outcome from the persisted run row, exactly once.
+        ledger.record_pending_delivery(
+            request_id='req-auto-crash', injected=[{'id': 'exp-auto'}], autonomy_run_id='run-auto-crash',
+        )
+        self.store.append('peter/chat.jsonl', {
+            'role': 'assistant', 'content': 'Delivered before crash.',
+            'request_id': 'req-auto-crash', 'message_id': 'msg-auto-crash',
+        })
+        self.store.append('peter/autonomy.jsonl', {
+            'started_at': 'run-auto-crash', 'finished_at': '2026-11-28T16:05:00+08:00',
+            'result': '失败', 'output_audit': {'clean': False, 'issues': []}, 'tools': [],
+            'p7_feedback': {'request_id': 'req-auto-crash', 'experience_ids': ['exp-auto']},
+        })
+        ledger.reconcile_pending_deliveries(force_stale=True)
+        outcomes = [r for r in ledger.read_all() if r.get('event_type') == 'autonomy_outcome'
+                    and r.get('autonomy_run_id') == 'run-auto-crash']
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]['outcome'], 'negative')
+        ledger.reconcile_pending_deliveries(force_stale=True)
+        outcomes = [r for r in ledger.read_all() if r.get('event_type') == 'autonomy_outcome'
+                    and r.get('autonomy_run_id') == 'run-auto-crash']
+        self.assertEqual(len(outcomes), 1, 'recovered autonomy outcome must be idempotent')
+
+    def test_adopted_trial_graduates_from_one_real_user_feedback(self):
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO quotes(memory_id, ord, speaker, text) VALUES('mem-1', 0, 'user', '这样整理更清楚')")
+        conn.commit()
+        conn.close()
+        self._seed_candidate({
+            'id': 'exp-unv-l1', 'schema_version': 'p7.experience.v1', 'content_key': 'unv-l1',
+            'kind': 'tool_lesson', 'experience_type': 'unverified_improvement', 'domain': 'work_method',
+            'trigger_condition': 'export formatting check mismatch',
+            'guidance': 'summarize key columns before drafting reply',
+            'reason': 'hypothesis to test once', 'evidence_refs': ['memory:mem-1'],
+            'trial_tool': 'read_text_file',
+            'status': 'uncertain', 'created_at': '2026-11-28T10:00:00+08:00',
+            'updated_at': '2026-11-28T10:00:00+08:00',
+        })
+        env = SituationEnvelope(text='export formatting check mismatch', context_signal={'is_work_task': True})
+        trial = self.provider.select_trial(env)
+        self.assertIsNotNone(trial)
+        ledger = self.cons.feedback_ledger
+        ledger.record_pending_delivery(request_id='req-trial-l1', trial=trial)
+        ledger.confirm_delivery(request_id='req-trial-l1', trial=trial)
+        res = self.cons.record_experience_reflection(
+            experience_id='exp-unv-l1', stance='adopt', basis='Lan confirmed this structure works',
+            evidence_refs=['memory:mem-1'], request_id='req-trial-l1', operation_id='op-adopt-l1',
+        )
+        self.assertTrue(res['ok'], res)
+        sync = self.cons.sync_feedback_stats(reconcile=False)
+        self.assertEqual(len(sync['graduated']), 1, sync)
+        cands = {c['id']: c for c in self.cons.list_experience_candidates()}
+        self.assertEqual(cands['exp-unv-l1']['status'], 'outdated')
+        new = cands[cands['exp-unv-l1']['superseded_by']]
+        self.assertEqual(new['experience_type'], 'success')
+        self.assertEqual(new['status'], 'confirmed')
+        self.assertEqual(new['promoted_by'], 's3_user_evidence')
+
+    def test_recovered_delivery_restores_linked_tool_results_without_placeholder_rows(self):
+        ledger = self.cons.feedback_ledger
+        ledger.record_pending_delivery(request_id='req-crash-tools', injected=[{'id': 'exp-tools'}])
+        self.store.append('peter/chat.jsonl', {
+            'role': 'assistant', 'content': 'Delivered before crash.',
+            'request_id': 'req-crash-tools', 'message_id': 'msg-crash-tools',
+        })
+        self.store.append('peter/tools.jsonl', {
+            'request_id': 'req-crash-tools', 'call_id': 'crash-ok',
+            'tool': 'read_text_file', 'state': '成功', 'experience_ids': ['exp-tools'],
+        })
+        self.store.append('peter/tools.jsonl', {
+            'request_id': 'req-crash-tools', 'call_id': 'crash-bad',
+            'tool': 'search_files', 'state': '出错', 'experience_ids': ['exp-tools'],
+        })
+        ledger.reconcile_pending_deliveries(force_stale=True)
+        outcomes = [r for r in ledger.read_all() if r.get('event_type') == 'tool_outcome'
+                    and r.get('request_id') == 'req-crash-tools']
+        self.assertEqual(len(outcomes), 2, 'crashed tool results must be rebuilt from tools.jsonl')
+        self.assertEqual({r['outcome'] for r in outcomes}, {'positive', 'negative'})
+        # An autonomy run that never injected an experience must not write a placeholder '*' row.
+        self.assertEqual(ledger.record_autonomy_outcome(
+            autonomy_run_id='run-empty', clean=True, result='完成', tools=(), injected_exp_ids=(),
+        ), [])
+
+    def test_ledger_tail_scan_cache_survives_long_history(self):
+        ledger = self.cons.feedback_ledger
+        path = ledger.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as handle:
+            for index in range(3000):
+                handle.write(json.dumps({
+                    'event_id': f'old-{index}', 'idem_key': f'old|exp-old|tool_outcome|{index}',
+                    'event_type': 'tool_outcome', 'exp_id': 'exp-old',
+                    'request_id': 'old', 'result_id': str(index),
+                }) + '\n')
+        ledger._scan_cache = None
+        ledger.record_pending_delivery(request_id='req-grow', injected=[{'id': 'exp-grow'}])
+        self.assertEqual(ledger._scan_cache['offset'], path.stat().st_size)
+        before = len(ledger.read_all())
+        ledger.record_pending_delivery(request_id='req-grow', injected=[{'id': 'exp-grow'}])
+        self.assertEqual(len(ledger.read_all()), before, 'tail cache must keep idempotency over long history')
+
+    def test_long_term_state_maps_are_bounded_and_positive_resets_negative_streak(self):
+        state = self.cons._load_state()
+        state['analyzed_feedback_ids'] = {f'fb-{i}': 'x' for i in range(4200)}
+        state['reflection_operations'] = {f'op-{i}': {} for i in range(2200)}
+        self.cons._save_state(state)
+        saved = self.cons._load_state()
+        self.assertLessEqual(len(saved['analyzed_feedback_ids']), 4000)
+        self.assertLessEqual(len(saved['reflection_operations']), 2000)
+
+        row = {'verification': {'consecutive_negatives': 0, 'last_verified_at': '2026-11-28T16:00:00+08:00'}}
+        disk = {'verification': {'consecutive_negatives': 1, 'last_verified_at': ''}}
+        _merge_verification(row, disk)
+        self.assertEqual(row['verification']['consecutive_negatives'], 0,
+                         'a later positive event must reset the older negative streak')
 
 
 class P7S3ToolLoopAndFullClosedLoopTests(unittest.TestCase):
@@ -720,7 +870,7 @@ class P7S3ToolLoopAndFullClosedLoopTests(unittest.TestCase):
             'experience_id': 'exp-loop-1', 'stance': 'rebut', 'basis': 'cross role attempt',
         }))
         self.assertEqual(g_state, '被拒绝')
-        self.assertIn('not found', g_msg)
+        self.assertIn('not injected', g_msg)
 
     def test_full_closed_loop_failure_demotion_consolidation_revision_and_effective_re_injection(self):
         # End-to-end: confirmed v1 (objective_corroboration) -> 2 real tool failures -> auto-demote ->
@@ -770,8 +920,15 @@ class P7S3ToolLoopAndFullClosedLoopTests(unittest.TestCase):
         chat.consolidation._save_state(state)
 
         # Turn 1 & Turn 2: v1 injected, real tool fails twice -> consecutive_negatives=2 -> auto-demoted!
-        chat.send('When checking broken export file, please inspect it.')
-        chat.send('When checking broken export file, try inspecting again.')
+        for index in (1, 2):
+            chat.experience_feedback.record_pending_delivery(
+                request_id=f'req-fail-{index}', injected=[{'id': 'exp-v1'}])
+            chat.experience_feedback.confirm_delivery(
+                request_id=f'req-fail-{index}', injected=[{'id': 'exp-v1'}],
+                tool_summaries=[{'tool': 'read_text_file', 'state': '出错',
+                                 'call_id': f'fail-{index}', 'experience_ids': ['exp-v1']}],
+            )
+            chat.consolidation.sync_feedback_stats(reconcile=False)
         v1_after = next(c for c in chat.consolidation.list_experience_candidates() if c['id'] == 'exp-v1')
         self.assertEqual(v1_after['verification']['exposed_count'], 2)
         self.assertEqual(v1_after['verification']['negative_outcomes'], 2)
@@ -779,19 +936,17 @@ class P7S3ToolLoopAndFullClosedLoopTests(unittest.TestCase):
         self.assertTrue(v1_after['verification']['review_flag'])
         self.assertEqual(v1_after['status'], 'uncertain', '2 consecutive objective failures must auto-demote')
 
-        # Now 2 independent clean L2 autonomy tool runs succeed with the revised approach
-        store.append('peter/autonomy.jsonl', {
-            'started_at': '2026-11-28T14:00:00+08:00', 'result': '完成',
-            'decision': 'List directory before reading broken export file',
-            'tools': [{'tool': 'list_directory', 'state': '成功'}],
-            'output_audit': {'clean': True, 'issues': []},
-        })
-        store.append('peter/autonomy.jsonl', {
-            'started_at': '2026-11-28T15:00:00+08:00', 'result': '完成',
-            'decision': 'List directory before reading broken export file again',
-            'tools': [{'tool': 'list_directory', 'state': '成功'}],
-            'output_audit': {'clean': True, 'issues': []},
-        })
+        # Two explicitly linked, independent L2 tool results support the revised approach.
+        for index in (1, 2):
+            store.append('peter/tools.jsonl', {
+                'request_id': f'req-success-{index}', 'call_id': f'success-{index}',
+                'tool': 'list_directory', 'state': '成功',
+            })
+            chat.experience_feedback.confirm_delivery(
+                request_id=f'req-success-{index}', injected=[{'id': 'exp-v1'}],
+                tool_summaries=[{'tool': 'list_directory', 'state': '成功',
+                                 'call_id': f'success-{index}', 'experience_ids': ['exp-v1']}],
+            )
         chat.consolidation.model = _FakeConsolidationModel({
             'cognition_updates': [],
             'importance_proposals': [],
@@ -801,20 +956,20 @@ class P7S3ToolLoopAndFullClosedLoopTests(unittest.TestCase):
                 'guidance': 'list directory first to confirm exact filename before reading',
                 'exceptions': ['when exact absolute path was just verified'],
                 'reason': 'direct read failed twice while listing first succeeded twice',
-                'evidence_refs': ['autonomy:2026-11-28T14:00:00+08:00', 'autonomy:2026-11-28T15:00:00+08:00'],
+                'evidence_refs': ['tool:success-1', 'tool:success-2'],
                 'supersedes_id': 'exp-v1',
             }],
         })
         chat.consolidation.semantic_verifier = _FakeSemanticVerifier('supported')
         chat.consolidation.update_settings({'enabled': True, 'min_new_items': 1})
         cons_res = chat.consolidation.run_once(trigger='manual', force=True)
-        self.assertTrue(cons_res['ok'])
+        self.assertTrue(cons_res['ok'], cons_res)
 
         cands = {c['id']: c for c in chat.consolidation.list_experience_candidates()}
         self.assertEqual(cands['exp-v1']['status'], 'outdated')
         v2_id = cands['exp-v1']['superseded_by']
         self.assertTrue(v2_id)
-        self.assertEqual(cands[v2_id]['status'], 'confirmed')
+        self.assertEqual(cands[v2_id]['status'], 'confirmed', cands[v2_id])
         self.assertEqual(cands[v2_id]['supersedes'], 'exp-v1')
         self.assertEqual(cands[v2_id]['promoted_by'], 'objective_corroboration')
 

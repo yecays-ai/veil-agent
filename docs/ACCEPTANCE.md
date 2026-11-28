@@ -350,14 +350,15 @@ PR #456 已合并为 `95dc26a`，正式目录 2026-11-27 06:54 +08:00 重新打�
 
 ### B-17 P7-S3 四级证据晋升、自主判断与反馈演化闭环（工单 473）
 
-- **状态**：工单 473 已完成隔离实现与集中回归，待 PR 复审；未合并、未部署、默认关闭，未进行 Lan 体验验收。
+- **状态**：PR [#474](https://github.com/yecays-ai/veil-agent/pull/474) 已开；PR 审查 46 条行内意见归并为 12 类并完成集中修复，定向 12 模块回归与 VEIL Lab `run verify` 通过；未合并、未部署、默认关闭，未进行 Lan 体验验收。
 - **本阶段证明**：
   1. L1–L4 程序化证据核验：忽略模型自报等级，L3 纯自主反思与 L4 自我评价 0% 自动晋升；关系共识仅认 L1 + S3，承诺与自主/工具分域开关互不越权；P7 默认关闭时不额外调用 S3 核验。
-  2. `unverified_improvement` 多层硬拦截（含手工 confirm 返回 409 与正常槽位 0 注入）；仅低风险无外部副作用方案可获单次带 `trial_id` 实践机会，经 1 次 L1 或 2 次独立 L2 正向结果后生成新 `success` 候选并淘汰旧项。
-  3. `experience_reflect` 归入 `memory_admin` 组（不在 `ALWAYS_ON`，≤1500B），在真实模型工具循环中经 `expand_capability` 可发现可调用；支持 `rebut`/`suspend`/`propose_revision`/`adjust`/`adopt`，不篡改已确认正文、不绕过 Lan 否决、不放宽权限、不虚构 `adopted`/`adjusted` 指标。
-  4. `experience-feedback.jsonl` 原子写锁与 `(request_id, exp_id, event_type, result_id)` 并发幂等，保留同请求多条工具结果；发送前落盘 `pending_delivery`，真实送达落 `delivery_sent`、失败落 `delivery_cancelled`，崩溃重启按 `chat.jsonl`/`autonomy.jsonl`/`tools.jsonl` 自动协调；备份恢复按 `idem_key` 去重合并。
+  2. `unverified_improvement` 多层硬拦截（含手工 confirm 返回 409 与正常槽位 0 注入）；仅声明真实只读 `trial_tool` 且无外部副作用的方案可获单次带 `trial_id` 实践机会，取消后不消耗机会；1 次真实 L1 或 2 次独立 L2 正向结果后生成新 `success` 候选并淘汰旧项。
+  3. `experience_reflect` 归入 `memory_admin` 组（不在 `ALWAYS_ON`，≤1500B），在真实模型工具循环中经 `expand_capability` 可发现可调用；只接受本轮实际注入/试用的经验，支持 `rebut`/`suspend`/`propose_revision`/`adjust`/`adopt`，不篡改已确认正文、不绕过 Lan 否决、不放宽权限、不虚构 `adopted`/`adjusted` 指标。
+  4. `experience-feedback.jsonl` 原子写锁与 `(request_id, exp_id, event_type, result_id)` 并发幂等，保留同请求多条工具结果；发送前落盘 `pending_delivery`，真实送达落 `delivery_sent`、失败落 `delivery_cancelled`，崩溃重启按 `chat.jsonl`/`autonomy.jsonl`/`tools.jsonl` 自动补写送达、工具、试用与自主结果；备份恢复按 `idem_key` 去重合并。
   5. 完整闭环：连续 2 次客观工具失败自动降级程序晋升项，巩固器消费未结算反馈与新实证后生成修订版并淘汰旧版，下轮实际注入修订版正文与例外条件。
-- **已知未证明项**：P7-S4 Brain UI/H-8 主动体检面板、P7-S5 10 场景 ON/OFF 自动验收与正式 Windows 部署尚未施工。
+- **开发侧证据**：[PR #474 审查修复与隔离验收记录](reports/p7-s3-pr474-review-fixes-20261129.md)。定向 12 模块 299/299 通过；VEIL Lab 首次失败 run `veil-lab/runs/p7-s3-pr474-review-20261129-20261129T005808/reports/latest.md` 保留为基线漂移证据，最终 run `veil-lab/runs/p7-s3-pr474-review-rel2-20261129T011406/reports/latest.md` 通过（快照 r5、mock、¥0、44/44 工具、正式目录 0 改动）。为不修改正式快照/配置也不放宽断言，最终 run 在隔离副本内使用 1 条明确标注的合成关系底色夹具，仅核验模块加载，不作为真实关系内容。
+- **已知未证明项**：P7-S4 Brain UI/H-8 主动体检面板（含反馈记录的查看/删除）、P7-S5 10 场景 ON/OFF 自动验收与正式 Windows 部署尚未施工；反馈账本的归档/压缩尚未做。
 - [x] 开发侧：L1–L4 零循环自证与三类分域授权互不越权通过
 - [x] 开发侧：待验证硬拦截、低风险单次实践队列与实证毕业流转通过
 - [x] 开发侧：真实工具循环发现 `experience_reflect`、并发幂等、崩溃恢复与修订生效闭环通过

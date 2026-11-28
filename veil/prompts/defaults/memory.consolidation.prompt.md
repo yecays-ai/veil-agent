@@ -49,6 +49,7 @@ Return ONLY strict JSON with exact top-level keys:
     {
       "kind": "behavioral_pattern" | "tool_lesson" | "communication_pattern" | "autonomy_lesson",
       "experience_type": "success" | "failure" | "unfulfilled_commitment" | "unverified_improvement",
+      "trial_tool": "" | "exact existing read-only tool name",
       "domain": "relationship_consensus" | "commitment_accountability" | "work_method" | "autonomous_practice",
       "trigger_condition": "specific recurring situation",
       "guidance": "reusable actionable lesson",
