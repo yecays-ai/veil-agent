@@ -13,7 +13,7 @@
 
 | 工单 | PR | 合并提交 | 合并时间（UTC） | 部署 | 验收入口（以 ACCEPTANCE 为准） |
 | --- | --- | --- | --- | --- | --- |
-| 475 · P7-S4 Brain 管理界面、H-8 自动体检与细粒度诊断 | 待开 PR（Issue #475） | — | — | 未部署，P7 默认关闭；开发侧 305/305、桌面 76/76、Lab verify+探针通过，待 PR 审查 | [B-18](docs/ACCEPTANCE.md#b-18-p7-s4-brain-管理界面h-8-自动体检与细粒度诊断工单-475) |
+| 475 · P7-S4 Brain 管理界面、H-8 自动体检与细粒度诊断 | 待开 PR（Issue #475） | — | — | 未部署，P7 默认关闭；开发侧 306/306、桌面 78/78、Lab verify+探针通过，待 PR 审查 | [B-18](docs/ACCEPTANCE.md#b-18-p7-s4-brain-管理界面h-8-自动体检与细粒度诊断工单-475) |
 | 473 · P7-S3 四级证据晋升、自主判断与反馈演化闭环 | #474（Issue #473） | `6372256` | 2026-11-28 19:11 UTC | 未部署，默认关闭 | [B-17](docs/ACCEPTANCE.md#b-17-p7-s3-四级证据晋升自主判断与反馈演化闭环工单-473) |
 | 471 · P7-S2 情境识别、语义匹配与经验注入 | #472 | `64fa112` | 2026-11-28 15:40 UTC | 未部署，默认关闭 | [B-16](docs/ACCEPTANCE.md#b-16-p7-s2-情境识别语义匹配与经验注入工单-471) |
 | 469 · P7-S1 生产经验 Provider、证据新鲜度与协同恢复 | #470 | `73d93e7` | 2026-11-28 09:23 UTC | 未部署，默认关闭 | [B-15](docs/ACCEPTANCE.md#b-15-p7-s1-生产经验-provider证据新鲜度与协同恢复工单-469--pr-470) |
@@ -58,7 +58,7 @@
 - **真实召回/注入诊断**：新增 `/api/brain/p7-recall` 与召回页 P7 面板，展示候选召回、匹配分、过滤原因、预算、实际注入内容、实践、送达/反馈链路；不使用静态占位。
 - **H-8 九项自动体检**：H-8 附挂 `p7_checks`，覆盖否决复活、失效证据注入、跨角色、账本重复/断链/写失败、pending 超时、连续负面/待复核、费用越界、异常误触率、备份 generation；健康页显示原因、证据与处理入口。
 - **路由与配置/费用**：`desktop/main.cjs` 补齐 GET/POST 白名单；P7 配置沿用既有 `/api/config/overview` 总览；P7 灰区费用按 `p7_experience_gate` 分类纳入现有预算。
-- **验证**：Python 13 模块 **305/305**；桌面 **76/76**；VEIL Lab run `p7-s4-console-20261129T033623` `run verify` 通过（44/44、正式目录 0 改动）且真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复；报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
+- **验证**：Python 13 模块 **306/306**；桌面 **78/78**；VEIL Lab run `p7-s4-console-20261129T033623` `run verify` 通过（44/44、正式目录 0 改动）且真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复；报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
 
 ## 本单（工单 473 · P7-S3）做了什么
 

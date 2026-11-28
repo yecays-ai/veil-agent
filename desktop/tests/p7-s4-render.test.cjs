@@ -70,3 +70,70 @@ test('Brain Home renders the live P7 card with effective state and revision save
   assert.match(out, /客观实证晋升（≥2 次独立成功）/);
   assert.match(out, /配置版本 2/);
 });
+
+function harness(request) {
+  const document = {
+    createElement: tag => new Element(tag),
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+    body: new Element('body'), addEventListener() {}, removeEventListener() {},
+  };
+  const window = { confirm: () => false };
+  vm.runInNewContext(brainSource, { window, document, navigator: {}, URL, URLSearchParams, Blob, TextEncoder });
+  return { window, document, request };
+}
+
+test('Brain Cognition renders the P7 provenance controls for a returned candidate', async () => {
+  const candidate = {
+    id: 'exp-abc', kind: 'tool_lesson', experience_type: 'success',
+    domain: 'work_method', status: 'confirmed', origin_evidence_tier: 'L2_objective_action',
+    promoted_by: 'objective_corroboration', trigger_condition: 'when export fails',
+    guidance: 'read the file first', reason: 'two runs', evidence_refs: ['tool:c1'],
+    exceptions: ['when path verified'], locked: false, verification: { exposed_count: 2, positive_outcomes: 2 },
+  };
+  const request = async url => {
+    const target = String(url);
+    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({
+      available: true, effective: { code: 'active', status_text: '已启用' }, budget: {},
+      settings: { enabled: true }, experience_candidates: [candidate],
+      pending_cognition_updates: [], recent_runs: [], totals: {}, p7_interface: { counts: {} },
+    }) };
+    return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
+  };
+  const { window, request: req } = harness(request);
+  const host = new Element('section');
+  await window.veilBrain.renderPage('brain-cognition', host, req);
+  const out = texts(host).join('\n');
+  assert.match(out, /来源、演化与反馈/);
+  assert.match(out, /成功经验/);
+  assert.match(out, /read the file first/);
+  assert.match(out, /驳回|否决/);
+});
+
+test('Brain Recall renders the real P7 slot diagnostics', async () => {
+  const request = async url => {
+    const target = String(url);
+    if (target.includes('/api/brain/recall-turns')) return { ok: true, status: 200, json: async () => ({
+      items: [], total: 0, page: 1, limit: 20, trends: [],
+    }) };
+    if (target.includes('/api/brain/p7-recall')) return { ok: true, status: 200, json: async () => ({
+      available: true, count: 1, items: [{
+        request_id: 'req-p7', time: '2026-11-29T03:00:00+08:00', status: 'injected',
+        selected: 1, used_tokens: 80, budget_tokens: 600, provider_selected: 2,
+        filter_reasons: ['filtered_cooldown'], injected_items: [{
+          id: 'exp-abc', status: 'confirmed', tier: 'L2_objective_action', match_score: 0.83,
+          trigger_condition: 'when export fails', guidance: 'read the file first',
+        }], trial: null, delivery: [{ event_type: 'delivery_sent', exp_id: 'exp-abc' }],
+      }],
+    }) };
+    return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
+  };
+  const { window, request: req } = harness(request);
+  const host = new Element('section');
+  await window.veilBrain.renderPage('brain-recall', host, req);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const out = texts(host).join('\n');
+  assert.match(out, /P7 召回与注入诊断/);
+  assert.match(out, /req-p7/);
+  assert.match(out, /read the file first/);
+  assert.match(out, /delivery_sent/);
+});

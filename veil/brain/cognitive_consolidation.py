@@ -541,12 +541,25 @@ def _merge_verification(row, disk_row):
     if not cur and not disk:
         return
     merged = dict(cur)
+    # A settlement projection is computed from the current active ledger. When it is newer than
+    # the disk projection it is authoritative even if a counter went down (feedback was removed).
+    projection_newer = (int(cur.get('projection_seq') or 0) > int(disk.get('projection_seq') or 0)
+                        or (int(cur.get('projection_seq') or 0) == int(disk.get('projection_seq') or 0)
+                            and _stamp_after(cur.get('projection_at'), disk.get('projection_at'))))
     for key in ('exposed_count', 'explicit_rebutted_count', 'explicit_suspended_count',
                 'positive_outcomes', 'negative_outcomes'):
         c_val = cur.get(key) if type(cur.get(key)) is int and cur.get(key) >= 0 else 0
         d_val = disk.get(key) if type(disk.get(key)) is int and disk.get(key) >= 0 else 0
-        merged[key] = max(c_val, d_val)
-    for key in ('last_exposed_at', 'last_verified_at', 'suspension_until'):
+        merged[key] = c_val if projection_newer else max(c_val, d_val)
+    for key in ('last_exposed_at', 'last_verified_at'):
+        c_ts, d_ts = str(cur.get(key) or ''), str(disk.get(key) or '')
+        if projection_newer:
+            merged[key] = c_ts
+        elif _stamp_after(d_ts, c_ts):
+            merged[key] = d_ts
+        else:
+            merged[key] = c_ts
+    for key in ('suspension_until',):
         c_ts, d_ts = str(cur.get(key) or ''), str(disk.get(key) or '')
         if _stamp_after(d_ts, c_ts):
             merged[key] = d_ts
@@ -558,13 +571,20 @@ def _merge_verification(row, disk_row):
         merged['review_flag'] = True
     c_neg = cur.get('consecutive_negatives') if type(cur.get('consecutive_negatives')) is int else 0
     d_neg = disk.get('consecutive_negatives') if type(disk.get('consecutive_negatives')) is int else 0
-    if _stamp_after(cur.get('last_verified_at'), disk.get('last_verified_at')):
+    if projection_newer:
+        merged['consecutive_negatives'] = c_neg
+    elif _stamp_after(cur.get('last_verified_at'), disk.get('last_verified_at')):
         # A later positive event resets the sequence; never resurrect the older disk streak.
         merged['consecutive_negatives'] = c_neg
     elif _stamp_after(disk.get('last_verified_at'), cur.get('last_verified_at')):
         merged['consecutive_negatives'] = d_neg
     else:
         merged['consecutive_negatives'] = max(c_neg, d_neg)
+    merged['projection_at'] = (cur.get('projection_at')
+                               if _stamp_after(cur.get('projection_at'), disk.get('projection_at'))
+                               else disk.get('projection_at') or '')
+    merged['projection_seq'] = max(int(cur.get('projection_seq') or 0),
+                                   int(disk.get('projection_seq') or 0))
     row['verification'] = merged
 
 
@@ -2322,6 +2342,50 @@ class CognitiveConsolidator:
             return 'uncertain', ''
         return 'confirmed', promoter
 
+    def _revalidate_objective_promotions(self, state, rows):
+        """Demote objective promotions whose remaining active evidence no longer clears the bar.
+
+        Runs on every feedback projection (including startup/consolidation), so a crash between
+        a tombstone and the next UI action cannot leave a confirmed item injectable.
+        """
+        demoted = []
+        now_stamp = self._now()
+        for target in state.get('experience_candidates') or ():
+            if not isinstance(target, dict) or target.get('status') != 'confirmed':
+                continue
+            if target.get('promoted_by') != 'objective_corroboration' or target.get('locked') is True:
+                continue
+            exp_id = str(target.get('id') or '')
+            related = [row for row in rows if str(row.get('exp_id') or '') == exp_id]
+            domain = str(target.get('domain') or '')
+            verification = target.get('verification') if isinstance(target.get('verification'), dict) else {}
+            if domain == 'commitment_accountability':
+                keep = any(row.get('event_type') == 'commitment_outcome'
+                           and row.get('outcome') == 'positive' for row in related)
+            else:
+                positive_runs = set()
+                for row in related:
+                    if (row.get('event_type') in ('tool_outcome', 'autonomy_outcome', 'trial_outcome')
+                            and row.get('outcome') == 'positive'):
+                        run_key = str(row.get('run_key') or row.get('autonomy_run_id')
+                                      or row.get('request_id') or row.get('event_id') or '')
+                        if run_key:
+                            positive_runs.add(run_key)
+                try:
+                    consecutive = int(verification.get('consecutive_negatives') or 0)
+                except (TypeError, ValueError):
+                    consecutive = 0
+                keep = len(positive_runs) >= 2 and consecutive < 2
+            if keep:
+                continue
+            target['status'] = 'uncertain'
+            target['promoted_by'] = ''
+            target['updated_at'] = now_stamp
+            verification['review_flag'] = True
+            verification['demoted_reason'] = 'feedback_removed'
+            demoted.append(exp_id)
+        return demoted
+
     def _settle_feedback_into_state(self, state, *, p7_settings=None, verifier=None,
                                     profile_data=None, stopped=lambda: False):
         """Settle unprocessed experience-feedback.jsonl events into candidate verification & trial graduation."""
@@ -2418,6 +2482,8 @@ class CognitiveConsolidator:
             positives = [row for row in outcomes if row.get('outcome') == 'positive']
             if positives:
                 ver['last_verified_at'] = str(positives[-1].get('at') or '')
+            ver['projection_at'] = now_stamp
+            ver['projection_seq'] = int(ver.get('projection_seq') or 0) + 1
             if consecutive >= 2:
                 ver['review_flag'] = True
                 if (target.get('status') == 'confirmed'
@@ -2428,8 +2494,7 @@ class CognitiveConsolidator:
                     if exp_id not in demoted:
                         demoted.append(exp_id)
 
-        # Second pass: graduate unverified_improvement trials once 1 L1 positive or 2 independent L2 positives exist
-        # and no negative trial counterevidence exists.
+        # Second pass: graduate unverified_improvement trials once 1 L1 positive or 2 independent L2 positives exist        # and no negative trial counterevidence exists.
         trial_stats = {}
         for fb in rows:
             if fb.get('event_type') != 'trial_outcome':
@@ -2455,6 +2520,7 @@ class CognitiveConsolidator:
 
         p7_cfg = p7_settings if isinstance(p7_settings, dict) else self._p7_settings()
         vetoed_ledger = state.get('vetoed_experiences') or []
+        demoted.extend(self._revalidate_objective_promotions(state, rows))
         for eid, stats in trial_stats.items():
             old = by_id.get(eid)
             if (old is None or old.get('experience_type') != 'unverified_improvement'
@@ -2540,9 +2606,10 @@ class CognitiveConsolidator:
             exp_list.append(new_rec)
             by_id[new_id] = new_rec
             graduated.append({'from_id': eid, 'to_id': new_id, 'status': new_rec['status']})
-        return {'settled': settled, 'demoted': demoted, 'graduated': graduated}
+        return {'settled': settled, 'demoted': list(dict.fromkeys(demoted)), 'graduated': graduated}
 
-    def sync_feedback_stats(self, *, reconcile=True, active_request_ids=(), force_stale=False):
+    def sync_feedback_stats(self, *, reconcile=True, active_request_ids=(), force_stale=False,
+                            force_save=False):
         """Reconcile pending deliveries and apply unsettled feedback events atomically to state."""
         if self.feedback_ledger is None:
             return {'settled': 0, 'demoted': [], 'graduated': []}
@@ -2559,7 +2626,7 @@ class CognitiveConsolidator:
             result = self._settle_feedback_into_state(
                 state, p7_settings=p7_cfg, verifier=self.semantic_verifier, profile_data=profile_data,
             )
-            if result['settled'] or result['graduated'] or result['demoted']:
+            if force_save or result['settled'] or result['graduated'] or result['demoted']:
                 self._save_state(state)
             newly_confirmed = [g['to_id'] for g in result['graduated'] if g.get('status') == 'confirmed']
         if newly_confirmed:
@@ -3253,6 +3320,15 @@ class CognitiveConsolidator:
             self._save_state(state)
             parsed = pending.get('parsed') or {'cognition_updates': [], 'importance_proposals': [], 'experience_candidates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
+            if self.feedback_ledger is not None:
+                # A tombstone may land after the batch was checkpointed but before resume.
+                # Never apply/analyse feedback the user has since removed.
+                active_feedback = {str(row.get('event_id') or '')
+                                   for row in self.feedback_ledger.read_active_rows()}
+                sent_batch['feedback_items'] = [
+                    row for row in (sent_batch.get('feedback_items') or ())
+                    if str(row.get('event_id') or '') in active_feedback
+                ]
             cached_verdicts = dict(pending.get('semantic_verdicts') or {})
             cached_exp_verdicts = dict(pending.get('experience_verdicts') or {})
             run_id = str(pending.get('run_id') or 'cons-resume')

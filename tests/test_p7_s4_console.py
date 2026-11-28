@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -137,6 +138,8 @@ class P7S4ConsoleTests(unittest.TestCase):
         ids = [item['event_id'] for item in view['items']
                if item['event_type'] == 'tool_outcome' and not item['removed']]
         self.assertEqual(len(ids), 2)
+        bundle = self.root / 'bundle'
+        brain_backup.backup_bundle(self.root / 'peter', bundle)
         res = p7_console.remove_feedback(self.hub, ids, action='remove', note='Lan 删除测试')
         self.assertTrue(res['changed'])
         self.assertEqual(res['demoted'], ['exp-1'])
@@ -148,8 +151,6 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(all(item['removal'].get('actor') == 'lan'
                             for item in view['items'] if item['removed']))
 
-        bundle = self.root / 'bundle'
-        brain_backup.backup_bundle(self.root / 'peter', bundle)
         brain_backup.restore_bundle(bundle, self.root / 'peter')
         view = p7_console.feedback_view(self.hub, exp_id='exp-1')
         self.assertEqual(view['counts']['removed'], 2, 'backup restore must not resurrect removed feedback')
@@ -158,6 +159,38 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(restored['ok'])
         view = p7_console.feedback_view(self.hub, exp_id='exp-1')
         self.assertEqual(view['counts']['removed'], 1)
+
+    def test_removed_delivery_updates_projection_and_startup_revalidates(self):
+        self._seed([self._candidate('exp-proj', promoted_by='lan')])
+        for index in (1, 2):
+            self.ledger.confirm_delivery(
+                request_id=f'req-proj-{index}', injected=[{'id': 'exp-proj'}],
+                tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
+                                 'call_id': f'proj-{index}', 'experience_ids': ['exp-proj']}],
+            )
+        self.cons.sync_feedback_stats(reconcile=False)
+        cand = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-proj')
+        self.assertEqual(cand['verification']['exposed_count'], 2)
+        view = p7_console.feedback_view(self.hub, exp_id='exp-proj')
+        delivery = next(item['event_id'] for item in view['items']
+                        if item['event_type'] == 'delivery_sent' and not item['removed'])
+        p7_console.remove_feedback(self.hub, [delivery], action='remove')
+        cand = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-proj')
+        self.assertEqual(cand['verification']['exposed_count'], 1,
+                         'removal must persist a freshly recomputed projection even without new events')
+
+        view = p7_console.feedback_view(self.hub, exp_id='exp-proj')
+        tool_ids = [item['event_id'] for item in view['items']
+                    if item['event_type'] == 'tool_outcome' and not item['removed']]
+        p7_console.remove_feedback(self.hub, tool_ids, action='remove')
+        state = self.cons._load_state()
+        state['experience_candidates'][0]['status'] = 'confirmed'
+        state['experience_candidates'][0]['promoted_by'] = 'objective_corroboration'
+        self.cons._save_state(state)
+        sync = self.cons.sync_feedback_stats(reconcile=False, force_save=True)
+        self.assertIn('exp-proj', sync['demoted'])
+        cand = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-proj')
+        self.assertEqual(cand['status'], 'uncertain')
 
     def test_experience_detail_history_diff_trial_and_recall_diagnostics(self):
         self._seed([
@@ -186,6 +219,11 @@ class P7S4ConsoleTests(unittest.TestCase):
             tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
                              'call_id': 'p7c', 'experience_ids': ['exp-v2']}],
         )
+        self.ledger.confirm_delivery(
+            request_id='req-other', injected=[{'id': 'exp-v2'}],
+            tool_summaries=[{'tool': 'search_files', 'state': '出错',
+                             'call_id': 'other-bad', 'experience_ids': ['exp-v2']}],
+        )
         recall = p7_console.recall_diagnostics(self.hub, limit=5)
         self.assertTrue(recall['available'])
         item = recall['items'][0]
@@ -193,6 +231,8 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertEqual(item['injected_items'][0]['match_score'], 0.83)
         self.assertTrue(item['injected_items'][0]['guidance'])
         self.assertTrue(item['delivery'])
+        self.assertFalse(any(d.get('event_type') == 'tool_outcome' and d.get('state') == '出错'
+                             for d in item['delivery']), 'diagnostics must not attach other requests')
 
     def test_health_checks_report_each_injected_fault(self):
         role = self.root / 'peter'
@@ -219,14 +259,17 @@ class P7S4ConsoleTests(unittest.TestCase):
         ]
         (role / 'experience-feedback.jsonl').write_text(
             '\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
-        context = [{'sent': True, 'request_id': f'r{i}',
+        context = [{'sent': True, 'request_id': f'r{i}', 'time': '2026-11-29T01:00:00+08:00',
                     'p7_experience_hints': {'status': 'injected',
-                                            'injected_items': [{'id': 'exp-veto'}]}}
+                                            'injected_items': [{'id': 'exp-veto'},
+                                                               {'id': 'exp-review', 'match_score': 0.2}]}}
                    for i in range(25)]
         (role / 'context-log.jsonl').write_text(
             '\n'.join(json.dumps(row) for row in context) + '\n', encoding='utf-8')
         (self.root / 'costs.jsonl').write_text(
-            json.dumps({'category': 'p7_experience_gate', 'amount': 0.5}) + '\n', encoding='utf-8')
+            json.dumps({'type': 'settle', 'time': datetime.now().astimezone().isoformat(),
+                        'character': 'peter', 'category': 'p7_experience_gate',
+                        'amount': 0.5, 'id': 'cost-p7-1'}) + '\n', encoding='utf-8')
         (role / 'experience-feedback-errors.jsonl').write_text(
             json.dumps({'action': 'finalize', 'error': 'OSError'}) + '\n', encoding='utf-8')
         health = p7_console.health_checks(role)
@@ -234,7 +277,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         ids = {item['id'] for item in health['items']}
         self.assertEqual(ids, {f'P7-{i}' for i in range(1, 10)})
         severities = {item['id']: item['severity'] for item in health['items']}
-        for check_id in ('P7-1', 'P7-3', 'P7-4', 'P7-7'):
+        for check_id in ('P7-1', 'P7-2', 'P7-3', 'P7-4', 'P7-7'):
             self.assertEqual(severities[check_id], 'error', check_id)
         for check_id in ('P7-5', 'P7-6', 'P7-8', 'P7-9'):
             self.assertIn(severities[check_id], ('warn', 'error'), check_id)

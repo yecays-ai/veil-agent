@@ -6,7 +6,7 @@
 
 ## 当前停点
 
-- **S3 已合并**：PR #474 于 `2026-11-28 19:11 UTC` 合并为 `6372256`；未部署，P7 默认关闭。S3 的 46 条审查意见归并 12 类后修复，定向 301/301、Lab verify 与失败 run 证据见 [`docs/reports/p7-s3-pr474-review-fixes-20261129.md`](docs/reports/p7-s3-pr474-review-fixes-20261129.md)。
+- **S3 已合并**：PR #474 合并为 `6372256`；部署与默认开关状态见 `STATUS.md`。S3 的 46 条审查意见归并 12 类后修复，定向 301/301、Lab verify 与失败 run 证据见 [`docs/reports/p7-s3-pr474-review-fixes-20261129.md`](docs/reports/p7-s3-pr474-review-fixes-20261129.md)。
 - **P7-S4 已实现**：新增 `veil/brain/p7_console.py`，在既有 Brain 页面/API 上完成：
   - 记忆监控 P7 开关组、实时生效态与关闭原因、revision + 409、默认关闭；
   - 关系与成长经验卡片完整溯源（分类/状态/证据等级/证据/原因/例外/统计/实践/修订历史与 diff/锁定/确认/否决/过时/恢复）；
@@ -14,7 +14,7 @@
   - 召回与注入真实诊断（候选/匹配分/过滤/预算/实际注入/实践/送达/反馈/修订链路）；
   - H-8 九项 P7 自动体检（否决复活、失效注入、跨角色、账本完整性、pending 超时、连续负面、费用、误触率、备份 generation），每项带原因、证据与处理入口；
   - `desktop/main.cjs` 新路由白名单与 P7 配置/费用入口。
-- **验证**：Python 13 模块 **305/305**；桌面 **76/76**（新增 S4 5 项）；VEIL Lab run `p7-s4-console-20261129T033623`：`run verify` 通过（44/44、正式目录 0 改动），真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复，9 项体检全 good。报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
+- **验证**：Python 13 模块 **306/306**；桌面 **78/78**（新增 S4 8 项）；VEIL Lab run `p7-s4-console-20261129T033623`：`run verify` 通过（44/44、正式目录 0 改动），真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复，9 项体检全 good。报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
 
 ## 独占文件
 

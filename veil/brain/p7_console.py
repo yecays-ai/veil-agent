@@ -53,10 +53,7 @@ def _ledger(hub):
 def _candidates(cons):
     if cons is None:
         return []
-    try:
-        return list(cons.list_experience_candidates(limit=200))
-    except Exception:
-        return []
+    return list(cons.list_experience_candidates(limit=200))
 
 
 def _state(cons):
@@ -105,7 +102,10 @@ def experience_injection_status(hub):
         revision = provider.settings_revision()
     except Exception as exc:
         return {'available': False, 'error': type(exc).__name__}
-    candidates = _candidates(cons)
+    try:
+        candidates = _candidates(cons)
+    except Exception as exc:
+        return {'available': False, 'error': 'candidate_state_unavailable:' + type(exc).__name__}
     counts = {
         'total': len(candidates),
         'confirmed': sum(1 for item in candidates if item.get('status') == 'confirmed'),
@@ -229,7 +229,10 @@ def _history(cons, target):
 
 def experience_detail(hub, exp_id):
     cons = _consolidator(hub)
-    target = next((item for item in _candidates(cons) if item.get('id') == exp_id), None)
+    try:
+        target = next((item for item in _candidates(cons) if item.get('id') == exp_id), None)
+    except Exception as exc:
+        return {'ok': False, 'error': 'candidate_state_unavailable:' + type(exc).__name__}
     if target is None:
         return {'ok': False, 'error': '经验不存在'}
     ledger = _ledger(hub)
@@ -311,47 +314,6 @@ def feedback_view(hub, *, exp_id='', limit=300):
     }
 
 
-def _demote_lost_objective_basis(cons):
-    """A removed feedback row must not leave an objective promotion standing on vanished evidence."""
-    ledger = getattr(cons, 'feedback_ledger', None)
-    if ledger is None:
-        return []
-    active = ledger.read_active_rows()
-    with cons.mutex:
-        state = cons._load_state()
-        changed = []
-        for row in state.get('experience_candidates') or ():
-            if not isinstance(row, dict) or row.get('status') != 'confirmed':
-                continue
-            if row.get('promoted_by') != 'objective_corroboration':
-                continue
-            exp_id = str(row.get('id') or '')
-            related = [item for item in active if str(item.get('exp_id') or '') == exp_id]
-            domain = str(row.get('domain') or '')
-            if domain == 'commitment_accountability':
-                keep = any(item.get('event_type') == 'commitment_outcome'
-                           and item.get('outcome') == 'positive' for item in related)
-            else:
-                positives = {str(item.get('run_key') or item.get('request_id') or '')
-                             for item in related
-                             if item.get('event_type') == 'tool_outcome' and item.get('outcome') == 'positive'}
-                negatives = [item for item in related
-                             if item.get('event_type') == 'tool_outcome' and item.get('outcome') == 'negative']
-                keep = len({key for key in positives if key}) >= 2 and not negatives
-            if keep:
-                continue
-            row['status'] = 'uncertain'
-            row['promoted_by'] = ''
-            row['updated_at'] = _now()
-            verification = row.setdefault('verification', {})
-            verification['review_flag'] = True
-            verification['demoted_reason'] = 'feedback_removed'
-            changed.append(exp_id)
-        if changed:
-            cons._save_state(state)
-        return changed
-
-
 def remove_feedback(hub, event_ids, *, action='remove', note=''):
     ledger = _ledger(hub)
     if ledger is None:
@@ -363,11 +325,8 @@ def remove_feedback(hub, event_ids, *, action='remove', note=''):
     demoted = []
     if cons is not None:
         try:
-            cons.sync_feedback_stats(reconcile=False)
-        except Exception:
-            pass
-        try:
-            demoted = _demote_lost_objective_basis(cons)
+            sync_res = cons.sync_feedback_stats(reconcile=False, force_save=True)
+            demoted = list(sync_res.get('demoted') or [])
         except Exception:
             demoted = []
     return {
@@ -386,20 +345,13 @@ def recall_diagnostics(hub, *, limit=30):
     if role_dir is None:
         return {'available': False, 'items': []}
     path = role_dir / 'context-log.jsonl'
-    rows = []
-    try:
-        with path.open('r', encoding='utf-8', errors='replace') as handle:
-            for line in handle:
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict) and isinstance(item.get('p7_experience_hints'), dict):
-                    rows.append(item)
-    except OSError:
-        return {'available': False, 'items': []}
+    rows = [item for item in _read_jsonl(path, limit=5000)
+            if isinstance(item.get('p7_experience_hints'), dict)]
     rows = rows[-max(1, min(200, int(limit or 30))):]
-    candidates = {item.get('id'): item for item in _candidates(_consolidator(hub))}
+    try:
+        candidates = {item.get('id'): item for item in _candidates(_consolidator(hub))}
+    except Exception:
+        candidates = {}
     feedback = _feedback_rows(hub)
     out = []
     for row in reversed(rows):
@@ -451,19 +403,37 @@ def _read_json(path):
 
 
 def _read_jsonl(path, limit=5000):
-    out = []
+    """Bounded tail read: only the last `limit` lines are loaded, not the whole growing log."""
+    path = Path(path)
     try:
-        with Path(path).open('r', encoding='utf-8', errors='replace') as handle:
-            for line in handle:
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict):
-                    out.append(item)
+        size = path.stat().st_size
     except OSError:
         return []
-    return out[-limit:]
+    if size <= 0:
+        return []
+    limit = max(1, min(10000, int(limit or 5000)))
+    chunks, newlines, pos = [], 0, size
+    try:
+        with path.open('rb') as handle:
+            while pos > 0 and newlines <= limit:
+                step = min(64 * 1024, pos)
+                pos -= step
+                handle.seek(pos)
+                chunk = handle.read(step)
+                chunks.append(chunk)
+                newlines += chunk.count(b'\n')
+    except OSError:
+        return []
+    data = b''.join(reversed(chunks))
+    out = []
+    for raw in data.splitlines()[-limit:]:
+        try:
+            item = json.loads(raw.decode('utf-8', 'replace'))
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
 
 
 def _check(check_id, title, severity, status_label, reason, evidences, action):
@@ -511,16 +481,22 @@ def health_checks(role_dir):
         if row.get('sent') is False:
             continue
         debug = row.get('p7_experience_hints') or {}
+        stamp = str(row.get('time') or '')
         for item in debug.get('injected_items') or ():
             if isinstance(item, dict) and item.get('id'):
-                injected.setdefault(str(item['id']), []).append(str(row.get('request_id') or ''))
+                injected.setdefault(str(item['id']), []).append(
+                    (str(row.get('request_id') or ''), stamp))
     stale_injected = []
     for exp_id, requests in injected.items():
         cand = by_id.get(exp_id) or {}
         verification = cand.get('verification') if isinstance(cand.get('verification'), dict) else {}
+        changed_at = str(cand.get('updated_at') or '')
+        # Only injections at or after the candidate's last change are judged by its current state;
+        # a later veto/suspension must not retroactively mark an earlier valid injection as stale.
+        current_requests = [(rid, at) for rid, at in requests if not changed_at or not at or at >= changed_at]
         if (verification.get('review_flag') or str(verification.get('suspension_until') or '') > _now()
-                or cand.get('status') != 'confirmed'):
-            stale_injected.append(f'{exp_id}:{",".join(requests[-3:])}')
+                or cand.get('status') != 'confirmed') and current_requests:
+            stale_injected.append(f'{exp_id}:{",".join(rid for rid, _at in current_requests[-3:])}')
     checks.append(_check(
         'P7-2', '已失效证据继续参与注入', 'error' if stale_injected else 'good',
         f'{len(stale_injected)} 条失效经验仍被注入' if stale_injected else '未发现失效注入',
@@ -559,14 +535,26 @@ def health_checks(role_dir):
     ))
 
     now_dt = datetime.now(timezone.utc)
-    pending = []
+    removal_state = {}
     for row in feedback:
+        target = str(row.get('removed_event_id') or '')
+        if not target:
+            continue
+        if row.get('event_type') == 'feedback_removed':
+            removal_state[target] = 'removed'
+        elif row.get('event_type') == 'feedback_restored':
+            removal_state[target] = 'restored'
+    active_feedback = [row for row in feedback
+                       if row.get('event_type') not in ('feedback_removed', 'feedback_restored')
+                       and removal_state.get(str(row.get('event_id') or ''), 'active') != 'removed']
+    pending = []
+    for row in active_feedback:
         if row.get('event_type') not in ('pending_delivery', 'trial_started'):
             continue
         key = (row.get('request_id'), row.get('exp_id'))
         done = any(item.get('request_id') == key[0] and item.get('exp_id') == key[1]
                    and item.get('event_type') in ('delivery_sent', 'delivery_cancelled', 'trial_delivered', 'trial_cancelled')
-                   for item in feedback)
+                   for item in active_feedback)
         if done:
             continue
         at = str(row.get('at') or '')
@@ -585,10 +573,15 @@ def health_checks(role_dir):
         pending, '运行一次巩固/协调，或打开对应请求核对送达事实' if pending else '',
     ))
 
+    def _negative_count(row):
+        try:
+            return int((row.get('verification') or {}).get('consecutive_negatives') or 0)
+        except (TypeError, ValueError, AttributeError):
+            return 0
+
     review = [str(row.get('id') or '') for row in candidates
               if (isinstance(row.get('verification'), dict)
-                  and (row['verification'].get('review_flag')
-                       or int(row['verification'].get('consecutive_negatives') or 0) >= 2))]
+                  and (row['verification'].get('review_flag') or _negative_count(row) >= 2))]
     checks.append(_check(
         'P7-6', '连续负面结果与待复核经验', 'warn' if review else 'good',
         f'{len(review)} 条经验待复核' if review else '无待复核经验',
@@ -597,13 +590,27 @@ def health_checks(role_dir):
     ))
 
     spent = 0.0
+    today = datetime.now().astimezone().strftime('%Y-%m-%d')
+    seen_cost_ids = set()
     for row in _read_jsonl(role_dir.parent / 'costs.jsonl', 5000):
-        label = ' '.join(str(row.get(key) or '') for key in ('category', 'purpose', 'kind', 'id'))
-        if 'p7' in label.lower() or 'experience' in label.lower() or '经验' in label:
-            try:
-                spent += float(row.get('amount') if row.get('amount') is not None else row.get('cost_cny') or 0)
-            except (TypeError, ValueError):
-                pass
+        if str(row.get('type') or '').lower() != 'settle':
+            continue
+        if row.get('character') and str(row.get('character')) != role_dir.name:
+            continue
+        if not str(row.get('time') or '').startswith(today):
+            continue
+        label = ' '.join(str(row.get(key) or '') for key in ('category', 'accounting', 'purpose', 'kind'))
+        if not ('p7' in label.lower() or 'experience' in label.lower() or '经验' in label):
+            continue
+        cost_id = str(row.get('id') or '')
+        if cost_id and cost_id in seen_cost_ids:
+            continue
+        if cost_id:
+            seen_cost_ids.add(cost_id)
+        try:
+            spent += float(row.get('amount') if row.get('amount') is not None else row.get('cost_cny') or 0)
+        except (TypeError, ValueError):
+            pass
     cap = 0.0
     try:
         cap = float(settings.get('semantic_gate_daily_budget_cny') or 0.0)
@@ -618,15 +625,25 @@ def health_checks(role_dir):
     ))
 
     sent = [row for row in context if row.get('sent') is not False]
-    injected_turns = sum(1 for row in sent
-                         if (row.get('p7_experience_hints') or {}).get('status') in ('injected', 'trial_only'))
+    injected_turns = 0
+    weak_matches = 0
+    for row in sent:
+        debug = row.get('p7_experience_hints') or {}
+        if debug.get('status') not in ('injected', 'trial_only'):
+            continue
+        injected_turns += 1
+        scores = [item.get('match_score') for item in (debug.get('injected_items') or ())
+                  if isinstance(item, dict) and isinstance(item.get('match_score'), (int, float))]
+        if scores and max(scores) < 0.3:
+            weak_matches += 1
     rate = (injected_turns / len(sent)) if sent else 0.0
-    false_trigger = len(sent) >= 20 and rate > 0.9
+    false_trigger = len(sent) >= 20 and rate > 0.9 and weak_matches > injected_turns / 2
     checks.append(_check(
         'P7-8', '异常误触率', 'warn' if false_trigger else 'good',
-        f'{rate * 100:.0f}% 的请求触发 P7' if false_trigger else '触发率正常',
-        '以真实发送请求中的 P7 注入比例作为误触代理指标。' if sent else '尚无可统计的真实请求。',
-        [f'{injected_turns}/{len(sent)}'], '记忆监控 → 关闭/收窄 P7 或检查匹配阈值' if false_trigger else '',
+        f'{rate * 100:.0f}% 请求触发且多数匹配偏弱' if false_trigger else '触发率正常',
+        '仅当高触发率同时伴随多数弱匹配（<0.30）时提示误触；单纯频繁注入不算异常。' if sent else '尚无可统计的真实请求。',
+        [f'{injected_turns}/{len(sent)}', f'weak={weak_matches}'],
+        '记忆监控 → 关闭/收窄 P7 或检查匹配阈值' if false_trigger else '',
     ))
 
     revisions = set()

@@ -442,7 +442,7 @@ class ExperienceFeedbackLedger:
                 'request_id': '',
                 'exp_id': str(row.get('exp_id') or ''),
                 'event_type': 'feedback_removed' if action == 'remove' else 'feedback_restored',
-                'result_id': f'{action}:{event_id}:{stamp}',
+                'result_id': f'{action}:{event_id}:{uuid.uuid4().hex[:10]}',
                 'removed_event_id': event_id,
                 'removed_event_type': str(row.get('event_type') or ''),
                 'actor': 'lan',

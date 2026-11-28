@@ -14,7 +14,7 @@
 | 反馈查看、逐条撤销与删除 | `ExperienceFeedbackLedger.read_active_rows/remove_events`（append-only 墓碑）、`/api/brain/experience-feedback`、删除后重算统计并降级失去客观依据的晋升项 | 删除→恢复、备份恢复不复活、统计下降 |
 | 召回与注入真实诊断 | `/api/brain/p7-recall`、`p7_console.recall_diagnostics`、召回页 P7 面板 | Lab 真实 `Chat._send` 注入一条经验并回读请求/送达/反馈 |
 | H-8 九项自动体检 | `p7_console.health_checks`、`brain_health.py` H-8 `p7_checks`、健康页渲染 | 合成 9 类故障逐项报出；干净夹具 9/9 good |
-| 路由与配置/费用 | `desktop/main.cjs` 白名单、`/api/config/overview` 已有 P7 配置项、费用分类 `p7_experience_gate` | 桌面 76/76（含新增路由/UI 5 项） |
+| 路由与配置/费用 | `desktop/main.cjs` 白名单、`/api/config/overview` 已有 P7 配置项、费用分类 `p7_experience_gate` | 桌面 78/78（含新增路由/UI 8 项） |
 
 ## 2. 自动验收证据
 
@@ -32,7 +32,7 @@ set PYTHONPATH=tests
   tests.test_autonomy tests.test_brain_backup
 ```
 
-结果：**305/305 通过**（S4 单模块 4 项）。
+结果：**306/306 通过**（S4 单模块 5 项）。
 
 ### 2.2 桌面
 
@@ -40,7 +40,7 @@ set PYTHONPATH=tests
 node --test desktop\tests\*.test.cjs
 ```
 
-结果：**76/76 通过**，其中 `p7-s4-console.test.cjs` 4 项覆盖新路由白名单、P7 开关组、经验溯源/反馈按钮、召回与 H-8 渲染。
+结果：**78/78 通过**，其中 `p7-s4-console.test.cjs` 4 项覆盖路由白名单与源码契约，`p7-s4-render.test.cjs` 3 项实际渲染 Brain Home P7 卡片、关系与成长溯源按钮、召回诊断。
 
 ### 2.3 VEIL Lab 隔离运行
 

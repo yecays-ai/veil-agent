@@ -1225,6 +1225,12 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                              'error': type(exc).__name__}
             checks[-1]['p7_checks'] = p7_health
             items = p7_health.get('items') or []
+            scan_error = str(p7_health.get('error') or '')
+            if scan_error and not items:
+                items = [{'id': 'P7-0', 'title': 'P7 自动体检未完成', 'severity': 'warn',
+                          'status_label': '扫描失败', 'reason': scan_error,
+                          'evidences': [], 'action': '检查经验状态/账本文件格式后重试'}]
+                checks[-1]['p7_checks']['items'] = items
             errors = sum(1 for item in items if item.get('severity') == 'error')
             warns = sum(1 for item in items if item.get('severity') == 'warn')
             if errors:
