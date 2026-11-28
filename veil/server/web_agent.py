@@ -2770,6 +2770,43 @@ def make_handler(hub, token):
                     self._send(400, {'error': 'limit 必须为整数。'})
                     return
                 self._send(200, consolidation_status(hub, runs_limit=runs_limit))
+            elif url.path == '/api/brain/experience-injection':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                self._send(200, p7_console.experience_injection_status(hub))
+            elif url.path == '/api/brain/experience-detail':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                exp_id = str((query.get('id') or [''])[0] or '')
+                if not exp_id:
+                    self._send(400, {'ok': False, 'error': '缺少经验 ID。'})
+                    return
+                res = p7_console.experience_detail(hub, exp_id)
+                self._send(200 if res.get('ok') else 404, res)
+            elif url.path == '/api/brain/experience-feedback':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                try:
+                    limit_num = max(1, min(1000, int((query.get('limit') or ['300'])[0] or 300)))
+                except ValueError:
+                    self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
+                    return
+                self._send(200, p7_console.feedback_view(
+                    hub, exp_id=str((query.get('exp_id') or [''])[0] or ''), limit=limit_num,
+                ))
+            elif url.path == '/api/brain/p7-recall':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                try:
+                    limit_num = max(1, min(200, int((query.get('limit') or ['30'])[0] or 30)))
+                except ValueError:
+                    self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
+                    return
+                self._send(200, p7_console.recall_diagnostics(hub, limit=limit_num))
             elif url.path == '/api/brain/memory-proposals':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -3995,6 +4032,36 @@ def make_handler(hub, token):
                 from veil.brain.brain_p4_api import run_consolidation
                 res = run_consolidation(hub, force=raw_force)
                 code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
+                self._send(code, res)
+            elif url.path == '/api/brain/experience-injection':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                values = body.get('values') if isinstance(body.get('values'), dict) else body
+                exp_rev = body.get('expected_revision')
+                if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
+                    self._send(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
+                    return
+                if values is body and 'expected_revision' in body:
+                    values = {key: value for key, value in body.items() if key != 'expected_revision'}
+                res = p7_console.set_experience_injection_settings(
+                    hub, values, expected_revision=exp_rev,
+                )
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif url.path == '/api/brain/experience-feedback':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                event_ids = body.get('event_ids')
+                if not isinstance(event_ids, list) or not all(isinstance(item, str) for item in event_ids):
+                    self._send(400, {'ok': False, 'error': 'event_ids 必须是字符串数组。'})
+                    return
+                action = str(body.get('action') or 'remove')
+                res = p7_console.remove_feedback(
+                    hub, event_ids, action=action, note=str(body.get('note') or ''),
+                )
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif url.path == '/api/brain/consolidation/experience':
                 if not self._guard(self.headers.get('X-Token')):

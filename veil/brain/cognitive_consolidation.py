@@ -1375,7 +1375,7 @@ class CognitiveConsolidator:
             try:
                 self.feedback_ledger.reconcile_pending_deliveries()
                 analyzed_fb = state.get('analyzed_feedback_ids') or {}
-                for fb in self.feedback_ledger.read_all():
+                for fb in self.feedback_ledger.read_active_rows():
                     fid = str(fb.get('event_id') or '')
                     if not fid or fid in analyzed_fb:
                         continue
@@ -2327,7 +2327,7 @@ class CognitiveConsolidator:
         """Settle unprocessed experience-feedback.jsonl events into candidate verification & trial graduation."""
         if self.feedback_ledger is None:
             return {'settled': 0, 'demoted': [], 'graduated': []}
-        rows = self.feedback_ledger.read_all()
+        rows = self.feedback_ledger.read_active_rows()
         if not rows:
             return {'settled': 0, 'demoted': [], 'graduated': []}
         processed = state.setdefault('processed_feedback_ids', {})
@@ -3799,9 +3799,9 @@ class CognitiveConsolidator:
             return None
 
     def decide_experience_candidate(self, candidate_id, action, note=''):
-        """Lan sovereignty over P7 experience candidates: confirm | veto | outdated | restore."""
+        """Lan sovereignty over P7 experience candidates: confirm | veto | outdated | restore | lock | unlock."""
         action = str(action or '').strip()
-        if action not in ('confirm', 'veto', 'outdated', 'restore'):
+        if action not in ('confirm', 'veto', 'outdated', 'restore', 'lock', 'unlock'):
             return {'ok': False, 'error': 'unknown_action', 'status_code': 400}
         cid = str(candidate_id or '').strip()
         if not cid:
@@ -3826,6 +3826,14 @@ class CognitiveConsolidator:
                 }
             mapping = {'confirm': 'confirmed', 'veto': 'vetoed', 'outdated': 'outdated', 'restore': 'confirmed'}
             now_stamp = self._now()
+            if action in ('lock', 'unlock'):
+                target['locked'] = action == 'lock'
+                target['decision'] = action
+                target['decided_by'] = 'lan'
+                target['decided_at'] = now_stamp
+                target['updated_at'] = now_stamp
+                self._save_state(state, lock=False)
+                return {'ok': True, 'candidate': _normalise_experience(target)}
             target['status'] = mapping[action]
             target['decision'] = action
             target['decided_by'] = 'lan'

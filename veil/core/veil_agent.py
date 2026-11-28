@@ -4390,6 +4390,13 @@ class Chat:
         """Surface (and retain for health diagnostics) a local feedback-ledger write failure."""
         logger.warning('P7 feedback ledger %s failed: %s', action, type(exc).__name__)
         self.p7_feedback_error = f'{action}:{type(exc).__name__}'
+        try:
+            self.store.append(f'{self.cfg.id}/experience-feedback-errors.jsonl', {
+                'at': now(), 'action': str(action or ''), 'error': type(exc).__name__,
+                'request_id': str(getattr(self, '_turn_p7_request_id', '') or ''),
+            })
+        except Exception:
+            pass
 
     def _rollback_undelivered_recall(self, req_id):
         """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""

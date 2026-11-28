@@ -394,6 +394,63 @@ class ExperienceFeedbackLedger:
         with self._mutex:
             return _read_jsonl_safe(self.path)
 
+    @staticmethod
+    def _removal_state(rows):
+        """Map removed event_id -> latest action ('removed' or 'restored')."""
+        state = {}
+        for row in rows or ():
+            kind = str(row.get('event_type') or '')
+            target = str(row.get('removed_event_id') or '')
+            if not target:
+                continue
+            if kind == 'feedback_removed':
+                state[target] = 'removed'
+            elif kind == 'feedback_restored':
+                state[target] = 'restored'
+        return state
+
+    def read_active_rows(self):
+        """Feedback rows that still participate in statistics; removals are append-only tombstones."""
+        rows = self.read_all()
+        state = self._removal_state(rows)
+        return [row for row in rows
+                if row.get('event_type') not in ('feedback_removed', 'feedback_restored')
+                and state.get(str(row.get('event_id') or ''), 'active') != 'removed']
+
+    def remove_events(self, event_ids, *, action='remove', note=''):
+        """Append a tombstone (remove) or a restore record for existing feedback events."""
+        if action not in ('remove', 'restore'):
+            return []
+        wanted = [str(item) for item in (event_ids or ()) if item]
+        if not wanted:
+            return []
+        rows = self.read_all()
+        by_id = {str(row.get('event_id') or ''): row for row in rows if isinstance(row, dict)}
+        state = self._removal_state(rows)
+        stamp = self._now()
+        records = []
+        for event_id in dict.fromkeys(wanted):
+            row = by_id.get(event_id)
+            if row is None:
+                continue
+            current = state.get(event_id, 'active')
+            if action == 'remove' and current == 'removed':
+                continue
+            if action == 'restore' and current != 'removed':
+                continue
+            records.append({
+                'request_id': '',
+                'exp_id': str(row.get('exp_id') or ''),
+                'event_type': 'feedback_removed' if action == 'remove' else 'feedback_restored',
+                'result_id': f'{action}:{event_id}:{stamp}',
+                'removed_event_id': event_id,
+                'removed_event_type': str(row.get('event_type') or ''),
+                'actor': 'lan',
+                'note': _sanitize_text(note, 200),
+                'at': stamp,
+            })
+        return self._append_records(records)
+
     def record_pending_delivery(self, *, request_id, session_key='', entry_mode='chat',
                                 injected=(), trial=None, autonomy_run_id=''):
         """Write pending_delivery records BEFORE the model call (idempotent on request_id+exp_id)."""

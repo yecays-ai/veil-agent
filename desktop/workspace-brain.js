@@ -499,6 +499,77 @@
     });
   }
 
+  function buildP7InjectionPanel(req, host, data) {
+    const card = el('article', 'veil-card');
+    const eff = data.effective || {};
+    const head = el('div', 'veil-card-head');
+    head.append(
+      el('h3', '', '情境经验注入（P7）'),
+      pill(eff.status_text || '已关闭', eff.code === 'enabled_ready' ? 'good' : (eff.code === 'disabled' ? '' : 'warn')),
+    );
+    const counts = data.counts || {};
+    card.append(
+      head,
+      el('small', 'muted', `生效说明：${eff.reason || '无'}`),
+      el('small', 'muted',
+        `已确认 ${counts.confirmed || 0} · 待确认 ${counts.uncertain || 0} · 已过时 ${counts.outdated || 0} · 已否决 ${counts.vetoed || 0} · 待实践 ${counts.trials || 0}`),
+    );
+    const settings = data.settings || {};
+    const defs = [
+      ['enabled', '总开关（默认关闭）'],
+      ['allow_in_autonomy', '自主活动可注入'],
+      ['allow_tool_step_recheck', '工具步骤可按需补检'],
+      ['auto_promote_objective', '客观实证晋升（≥2 次独立成功）'],
+      ['auto_promote_commitment', '承诺履约晋升（独立授权）'],
+      ['semantic_gate_enabled', '灰区语义复核（独立日预算）'],
+    ];
+    const grid = el('div', 'veil-subpanel');
+    const inputs = {};
+    for (const [key, label] of defs) {
+      const row = el('label', 'inline-controls');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.gap = '8px';
+      const inp = el('input');
+      inp.type = 'checkbox';
+      inp.checked = Boolean(settings[key]);
+      row.append(inp, el('span', '', label));
+      grid.append(row);
+      inputs[key] = inp;
+    }
+    const save = btn('保存并下一轮生效', 'sm primary');
+    const msg = el('small', 'muted', `配置版本 ${data.settings_revision ?? ''}；默认关闭，未开启时不查询候选、不注入、不产生额外费用。`);
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      const values = {};
+      for (const [key] of defs) values[key] = Boolean(inputs[key].checked);
+      const res = await reqJson(req, '/api/brain/experience-injection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values, expected_revision: data.settings_revision }),
+      });
+      save.disabled = false;
+      if (res.ok && res.data?.ok) {
+        renderBrainHome(host, req);
+        return;
+      }
+      if (res.status === 409 || res.data?.status_code === 409) {
+        msg.textContent = '配置已在其他窗口被更新，请刷新后再保存。';
+      } else {
+        msg.textContent = res.data?.error || '保存失败。';
+      }
+    });
+    const budget = data.budget || {};
+    card.append(
+      grid,
+      save,
+      msg,
+      el('small', 'muted',
+        `灰区复核：${budget.gate_enabled ? '已启用' : '未启用'} · 今日 ¥${Number(budget.gate_spent_cny || 0).toFixed(4)} / ¥${Number(budget.gate_daily_cap_cny || 0).toFixed(4)}`),
+    );
+    return card;
+  }
+
   async function renderMemoryReevalHistory(req, item, refresh) {
     const res = await reqJson(req, '/api/brain/memory-proposals?memory_id=' + encodeURIComponent(item.memory_id) + '&limit=30');
     const box = el('div', 'veil-subpanel');
@@ -705,15 +776,19 @@
     }
 
     // 2c. P6-S6-1 memory weights: activation, protective decay and versioned re-evaluation.
-    const [weightsRes, consRes] = await Promise.all([
+    const [weightsRes, consRes, p7Res] = await Promise.all([
       reqJson(req, '/api/brain/memory-weights'),
       reqJson(req, '/api/brain/consolidation'),
+      reqJson(req, '/api/brain/experience-injection'),
     ]);
     if (weightsRes.ok && weightsRes.data?.available) {
       layerCard.append(buildMemoryWeightsPanel(req, host, weightsRes.data));
     }
     if (consRes.ok && consRes.data?.available) {
       layerCard.append(buildConsolidationPanel(req, host, consRes.data));
+    }
+    if (p7Res.ok && p7Res.data?.available) {
+      layerCard.append(buildP7InjectionPanel(req, host, p7Res.data));
     }
 
     // 3. Memory Growth Analysis & One-Click Report
@@ -2128,37 +2203,152 @@
         for (const item of sortedP7) {
           const row = el('div', 'layer-item');
           const stLbl = { confirmed: '已确认', uncertain: '待确认', outdated: '已过时', vetoed: '已否决' }[item.status] || item.status;
+          const typeLbl = {
+            success: '成功经验', failure: '失败经验',
+            unfulfilled_commitment: '未履行承诺', unverified_improvement: '待验证改进',
+          }[item.experience_type] || (item.experience_type || '经验');
+          const ver = item.verification || {};
           row.append(
-            el('strong', '', `[${item.kind || 'experience'}] ${stLbl} · 触发情境：${item.trigger_condition || ''}`),
+            el('strong', '', `[${typeLbl} · ${stLbl}] ${item.trigger_condition || ''}`),
             el('div', 'reader-prose', item.guidance || ''),
-            el('small', 'muted', `原因：${item.reason || ''} · 证据：${(item.evidence_refs || []).join('、')}`),
+            el('small', 'muted',
+              `分类：${item.domain || item.kind || '—'} · 证据等级：${item.origin_evidence_tier || '—'} · 晋升：${item.promoted_by || '—'}`
+              + (item.locked ? ' · 已锁定' : '')),
+            el('small', 'muted', `原因：${item.reason || '无'} · 证据：${(item.evidence_refs || []).join('、') || '无'}`
+              + ` · 例外：${(item.exceptions || []).join('；') || '无'}`),
+            el('small', 'muted',
+              `注入 ${ver.exposed_count || 0} · 正向 ${ver.positive_outcomes || 0} · 负向 ${ver.negative_outcomes || 0}`
+              + ` · 反驳 ${ver.explicit_rebutted_count || 0} · 悬置 ${ver.explicit_suspended_count || 0}`
+              + (ver.review_flag ? ' · 待复核' : '')
+              + (item.supersedes ? ` · 替代 ${item.supersedes}` : '')
+              + (item.superseded_by ? ` · 已被 ${item.superseded_by} 替代` : '')),
           );
-          if (item.status === 'uncertain' || item.status === 'confirmed') {
-            const act = el('div', 'workspace-links');
-            if (item.status !== 'confirmed') {
-              const okBtn = btn('确认生效', 'sm primary');
-              okBtn.addEventListener('click', async () => {
-                okBtn.disabled = true;
-                await reqJson(req, '/api/brain/consolidation/experience', {
-                  method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ id: item.id, action: 'confirm' }),
-                });
-                renderCognitionWorkspace(host, req);
-              });
-              act.append(okBtn);
+          const detailBox = el('div', 'veil-subpanel');
+          detailBox.hidden = true;
+          const detailBtn = btn('来源、演化与反馈', 'sm');
+          detailBtn.addEventListener('click', async () => {
+            detailBox.hidden = !detailBox.hidden;
+            if (detailBox.dataset.loaded === '1') return;
+            detailBtn.disabled = true;
+            const [detailRes, feedbackRes] = await Promise.all([
+              reqJson(req, `/api/brain/experience-detail?id=${encodeURIComponent(item.id)}`),
+              reqJson(req, `/api/brain/experience-feedback?exp_id=${encodeURIComponent(item.id)}&limit=200`),
+            ]);
+            detailBtn.disabled = false;
+            detailBox.replaceChildren();
+            if (detailRes.ok && detailRes.data?.ok) {
+              const det = detailRes.data;
+              const trial = det.trial || {};
+              detailBox.append(el('strong', '', '实践与演化'));
+              detailBox.append(el('small', 'muted',
+                `实践资格：${trial.eligible ? '低风险可实践' : '不满足单次实践条件'} · 状态：${trial.state || 'none'}`
+                + (trial.trial_id ? ` · ${trial.trial_id}` : '')));
+              const history = Array.isArray(det.history) ? det.history : [];
+              for (const verRow of history) {
+                const vBox = el('div', 'flat-entry');
+                vBox.append(el('strong', '', `${verRow.id} · ${verRow.status} · ${verRow.experience_type || ''}`));
+                if (verRow.diff_from_previous?.length) {
+                  vBox.append(el('pre', 'reader-prose', verRow.diff_from_previous.join('\n')));
+                }
+                if (verRow.trigger_diff_from_previous?.length) {
+                  vBox.append(el('pre', 'reader-prose', verRow.trigger_diff_from_previous.join('\n')));
+                }
+                vBox.append(el('small', 'muted',
+                  `适用条件：${verRow.trigger_condition || ''} · 例外：${(verRow.exceptions || []).join('；') || '无'}`
+                  + ` · 更新：${formatTime(verRow.updated_at || verRow.created_at)}`));
+                detailBox.append(vBox);
+              }
             }
-            const vetoBtn = btn('否决', 'sm');
-            vetoBtn.addEventListener('click', async () => {
-              vetoBtn.disabled = true;
+            if (feedbackRes.ok && feedbackRes.data?.available) {
+              detailBox.append(el('strong', '', `反馈账本（${feedbackRes.data.counts?.active || 0} 条有效 / ${feedbackRes.data.counts?.removed || 0} 条已删除）`));
+              for (const fb of (feedbackRes.data.items || []).slice(0, 40)) {
+                const fbRow = el('div', 'flat-entry');
+                fbRow.append(el('small', '',
+                  `${formatTime(fb.at)} · ${fb.event_type}${fb.outcome ? ' · ' + fb.outcome : ''}${fb.stance ? ' · ' + fb.stance : ''}`
+                  + `${fb.tier ? ' · ' + fb.tier : ''}${fb.tool ? ' · ' + fb.tool : ''}${fb.state ? ' · ' + fb.state : ''}`
+                  + `${fb.detail ? ' · ' + fb.detail : ''}${fb.removed ? ' · 已删除' : ''}`));
+                const fbAct = el('div', 'workspace-links');
+                const action = fb.removed ? 'restore' : 'remove';
+                const actionBtn = btn(fb.removed ? '恢复参与统计' : '删除并停止参与统计', 'sm');
+                actionBtn.addEventListener('click', async () => {
+                  actionBtn.disabled = true;
+                  const out = await reqJson(req, '/api/brain/experience-feedback', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event_ids: [fb.event_id], action }),
+                  });
+                  actionBtn.disabled = false;
+                  if (!out.ok || !out.data?.ok) {
+                    alert(out.data?.error || '操作失败。');
+                    return;
+                  }
+                  renderCognitionWorkspace(host, req);
+                });
+                fbAct.append(actionBtn);
+                fbRow.append(fbAct);
+                detailBox.append(fbRow);
+              }
+            }
+            detailBox.dataset.loaded = '1';
+          });
+          const act = el('div', 'workspace-links');
+          act.append(detailBtn);
+          if (item.status !== 'confirmed' && item.experience_type !== 'unverified_improvement') {
+            const okBtn = btn('确认生效', 'sm primary');
+            okBtn.addEventListener('click', async () => {
+              okBtn.disabled = true;
               await reqJson(req, '/api/brain/consolidation/experience', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.id, action: 'veto' }),
+                body: JSON.stringify({ id: item.id, action: 'confirm' }),
               });
               renderCognitionWorkspace(host, req);
             });
-            act.append(vetoBtn);
-            row.append(act);
+            act.append(okBtn);
           }
+          const vetoBtn = btn('否决', 'sm');
+          vetoBtn.addEventListener('click', async () => {
+            vetoBtn.disabled = true;
+            await reqJson(req, '/api/brain/consolidation/experience', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.id, action: 'veto' }),
+            });
+            renderCognitionWorkspace(host, req);
+          });
+          act.append(vetoBtn);
+          if (item.status === 'confirmed' || item.status === 'uncertain') {
+            const outBtn = btn('标为过时', 'sm');
+            outBtn.addEventListener('click', async () => {
+              outBtn.disabled = true;
+              await reqJson(req, '/api/brain/consolidation/experience', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: item.id, action: 'outdated' }),
+              });
+              renderCognitionWorkspace(host, req);
+            });
+            act.append(outBtn);
+          }
+          if (item.status === 'outdated' || item.status === 'vetoed') {
+            const restoreBtn = btn('恢复', 'sm');
+            restoreBtn.addEventListener('click', async () => {
+              restoreBtn.disabled = true;
+              await reqJson(req, '/api/brain/consolidation/experience', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: item.id, action: 'restore' }),
+              });
+              renderCognitionWorkspace(host, req);
+            });
+            act.append(restoreBtn);
+          }
+          const lockBtn = btn(item.locked ? '解锁' : '锁定', 'sm');
+          lockBtn.addEventListener('click', async () => {
+            lockBtn.disabled = true;
+            await reqJson(req, '/api/brain/consolidation/experience', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.id, action: item.locked ? 'unlock' : 'lock' }),
+            });
+            renderCognitionWorkspace(host, req);
+          });
+          act.append(lockBtn);
+          row.append(act, detailBox);
           p7Card.append(row);
         }
       }
@@ -2220,6 +2410,49 @@
     filterBar.append(dateInp, purpSel, modelInp, searchBtn);
 
     const trendCard = el('article', 'veil-card');
+    const p7RecallCard = el('article', 'veil-card');
+    p7RecallCard.append(el('h3', '', 'P7 召回与注入诊断'), el('p', 'muted', '正在读取真实 P7 槽位…'));
+    async function loadP7Recall() {
+      const res = await reqJson(req, '/api/brain/p7-recall?limit=30');
+      if (!res.ok || !res.data?.available) {
+        p7RecallCard.replaceChildren(el('h3', '', 'P7 召回与注入诊断'),
+          el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
+        return;
+      }
+      const items = res.data.items || [];
+      p7RecallCard.replaceChildren(el('h3', '', `P7 召回与注入诊断（最近 ${items.length} 轮）`));
+      if (!items.length) {
+        p7RecallCard.append(el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
+        return;
+      }
+      for (const turn of items) {
+        const box = el('div', 'veil-subpanel');
+        box.append(
+          el('strong', '', `${formatTime(turn.time)} · ${turn.status} · 注入 ${turn.selected} 条 · ${turn.used_tokens}/${turn.budget_tokens} tokens`),
+          el('small', 'muted', `请求 ${turn.request_id || '—'}${turn.autonomy_run_id ? ' · 自主 ' + turn.autonomy_run_id : ''}`
+            + ` · Provider 候选 ${turn.provider_selected}`
+            + (turn.filter_reasons?.length ? ` · 过滤：${turn.filter_reasons.join('、')}` : '')),
+        );
+        for (const exp of (turn.injected_items || [])) {
+          box.append(el('div', 'reader-prose',
+            `[${exp.id}] ${exp.status || ''} · ${exp.tier || '—'} · 匹配 ${typeof exp.match_score === 'number' ? exp.match_score.toFixed(3) : '—'}`
+            + `\n触发：${exp.trigger_condition || ''}\n指导：${exp.guidance || ''}`
+            + (exp.superseded_by ? `\n已被 ${exp.superseded_by} 替代` : '')));
+        }
+        if (turn.trial) {
+          box.append(el('small', 'muted',
+            `实践：${turn.trial.trial_id || ''} · ${turn.trial.experience_id || ''} · ${turn.trial.guidance || ''}`));
+        }
+        for (const delivery of (turn.delivery || [])) {
+          box.append(el('small', 'muted',
+            `反馈链路：${delivery.event_type}${delivery.outcome ? ' · ' + delivery.outcome : ''}`
+            + `${delivery.tool ? ' · ' + delivery.tool : ''}${delivery.state ? ' · ' + delivery.state : ''}`
+            + `${delivery.trial_id ? ' · ' + delivery.trial_id : ''}`));
+        }
+        p7RecallCard.append(box);
+      }
+    }
+    loadP7Recall();
     const split = el('div', 'split-reader');
     const listPane = el('div', 'index-pane');
     const detailPane = el('article', 'veil-card reader-pane');
@@ -2496,7 +2729,7 @@
     }
 
     split.append(listPane, detailPane);
-    host.replaceChildren(filterBar, trendCard, split, pager);
+    host.replaceChildren(filterBar, p7RecallCard, trendCard, split, pager);
     await loadTurns();
     return;
   }
@@ -2722,6 +2955,25 @@
           pill(chk.status_label || (chk.severity === 'good' ? '正常' : '需关注'), chk.severity === 'good' ? 'good' : (chk.severity === 'error' ? 'danger' : 'warn')),
         );
         item.append(cHead, el('p', '', chk.impact || ''));
+        if (chk.p7_checks && Array.isArray(chk.p7_checks.items) && chk.p7_checks.items.length) {
+          const p7Box = el('div', 'veil-subpanel');
+          p7Box.append(el('strong', '',
+            `P7 自动体检：${chk.p7_checks.checked || chk.p7_checks.items.length} 项，`
+            + `${chk.p7_checks.warnings || 0} 项需关注`));
+          for (const probe of chk.p7_checks.items) {
+            const line = el('div', 'flat-entry');
+            line.append(
+              el('strong', '', `${probe.id || ''} ${probe.title || ''} · ${probe.status_label || ''}`),
+              el('small', 'muted', probe.reason || ''),
+            );
+            if (Array.isArray(probe.evidences) && probe.evidences.length) {
+              line.append(el('small', 'muted', `证据：${probe.evidences.join('；')}`));
+            }
+            if (probe.action) line.append(el('small', '', `处理入口：${probe.action}`));
+            p7Box.append(line);
+          }
+          item.append(p7Box);
+        }
 
         const tech = el('details', 'tech-evidence');
         if (chk.severity === 'warn' || chk.severity === 'error') tech.open = true;
