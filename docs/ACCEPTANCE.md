@@ -357,7 +357,7 @@ PR #456 已合并为 `95dc26a`，正式目录 2026-11-27 06:54 +08:00 重新打�
   3. `experience_reflect` 归入 `memory_admin` 组（不在 `ALWAYS_ON`，≤1500B），在真实模型工具循环中经 `expand_capability` 可发现可调用；只接受本轮实际注入/试用的经验，支持 `rebut`/`suspend`/`propose_revision`/`adjust`/`adopt`，不篡改已确认正文、不绕过 Lan 否决、不放宽权限、不虚构 `adopted`/`adjusted` 指标。
   4. `experience-feedback.jsonl` 原子写锁与 `(request_id, exp_id, event_type, result_id)` 并发幂等，保留同请求多条工具结果；发送前落盘 `pending_delivery`，真实送达落 `delivery_sent`、失败落 `delivery_cancelled`，崩溃重启按 `chat.jsonl`/`autonomy.jsonl`/`tools.jsonl` 自动补写送达、工具、试用与自主结果；备份恢复按 `idem_key` 去重合并。
   5. 完整闭环：连续 2 次客观工具失败自动降级程序晋升项，巩固器消费未结算反馈与新实证后生成修订版并淘汰旧版，下轮实际注入修订版正文与例外条件。
-- **开发侧证据**：[PR #474 审查修复与隔离验收记录](reports/p7-s3-pr474-review-fixes-20261129.md)。定向 12 模块 300/300 通过；VEIL Lab 首次失败 run `veil-lab/runs/p7-s3-pr474-review-20261129-20261129T005808/reports/latest.md` 保留为基线漂移证据，最终 run `veil-lab/runs/p7-s3-pr474-review-rel2-20261129T011406/reports/latest.md` 通过（快照 r5、mock、¥0、44/44 工具、正式目录 0 改动）。为不修改正式快照/配置也不放宽断言，最终 run 在隔离副本内使用 1 条明确标注的合成关系底色夹具，仅核验模块加载，不作为真实关系内容。
+- **开发侧证据**：[PR #474 审查修复与隔离验收记录](reports/p7-s3-pr474-review-fixes-20261129.md)。定向 12 模块 301/301 通过；VEIL Lab 首次失败 run `veil-lab/runs/p7-s3-pr474-review-20261129-20261129T005808/reports/latest.md` 保留为基线漂移证据，最终 run `veil-lab/runs/p7-s3-pr474-review-rel2-20261129T011406/reports/latest.md` 通过（快照 r5、mock、¥0、44/44 工具、正式目录 0 改动）。为不修改正式快照/配置也不放宽断言，最终 run 在隔离副本内使用 1 条明确标注的合成关系底色夹具，仅核验模块加载，不作为真实关系内容。
 - **已知未证明项**：P7-S4 Brain UI/H-8 主动体检面板（含反馈记录的查看/删除）、P7-S5 10 场景 ON/OFF 自动验收与正式 Windows 部署尚未施工；反馈账本的归档/压缩尚未做。
 - [x] 开发侧：L1–L4 零循环自证与三类分域授权互不越权通过
 - [x] 开发侧：待验证硬拦截、低风险单次实践队列与实证毕业流转通过
