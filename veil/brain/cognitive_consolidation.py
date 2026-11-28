@@ -543,8 +543,14 @@ def _merge_verification(row, disk_row):
     merged = dict(cur)
     # A settlement projection is computed from the current active ledger. When it is newer than
     # the disk projection it is authoritative even if a counter went down (feedback was removed).
-    projection_newer = (int(cur.get('projection_seq') or 0) > int(disk.get('projection_seq') or 0)
-                        or (int(cur.get('projection_seq') or 0) == int(disk.get('projection_seq') or 0)
+    def _seq(value):
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    projection_newer = (_seq(cur.get('projection_seq')) > _seq(disk.get('projection_seq'))
+                        or (_seq(cur.get('projection_seq')) == _seq(disk.get('projection_seq'))
                             and _stamp_after(cur.get('projection_at'), disk.get('projection_at'))))
     for key in ('exposed_count', 'explicit_rebutted_count', 'explicit_suspended_count',
                 'positive_outcomes', 'negative_outcomes'):
@@ -583,8 +589,8 @@ def _merge_verification(row, disk_row):
     merged['projection_at'] = (cur.get('projection_at')
                                if _stamp_after(cur.get('projection_at'), disk.get('projection_at'))
                                else disk.get('projection_at') or '')
-    merged['projection_seq'] = max(int(cur.get('projection_seq') or 0),
-                                   int(disk.get('projection_seq') or 0))
+    merged['projection_seq'] = max(_seq(cur.get('projection_seq')),
+                                   _seq(disk.get('projection_seq')))
     row['verification'] = merged
 
 
@@ -2483,7 +2489,10 @@ class CognitiveConsolidator:
             if positives:
                 ver['last_verified_at'] = str(positives[-1].get('at') or '')
             ver['projection_at'] = now_stamp
-            ver['projection_seq'] = int(ver.get('projection_seq') or 0) + 1
+            try:
+                ver['projection_seq'] = int(ver.get('projection_seq') or 0) + 1
+            except (TypeError, ValueError):
+                ver['projection_seq'] = 1
             if consecutive >= 2:
                 ver['review_flag'] = True
                 if (target.get('status') == 'confirmed'
