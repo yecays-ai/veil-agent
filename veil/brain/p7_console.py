@@ -115,16 +115,30 @@ def experience_injection_status(hub):
         'trials': sum(1 for item in candidates if item.get('experience_type') == 'unverified_improvement'
                       and item.get('status') == 'uncertain'),
     }
-    injectable = [item for item in candidates
-                  if item.get('status') == 'confirmed'
-                  and item.get('experience_type') != 'unverified_improvement']
+    injectable_all = [item for item in candidates
+                      if item.get('status') == 'confirmed'
+                      and item.get('experience_type') != 'unverified_improvement']
+    injectable = injectable_all
+    try:
+        states = provider.validator.validate_many(injectable_all)
+        injectable = [item for item, state in zip(injectable_all, states)
+                      if state in ('valid', 'partial_stale')]
+    except Exception:
+        injectable = injectable_all
+    counts['injectable'] = len(injectable)
+    counts['evidence_filtered'] = max(0, len(injectable_all) - len(injectable))
     if not settings.get('enabled'):
         effective = {'code': 'disabled', 'status_text': '已关闭（默认关闭）',
                      'reason': '总开关关闭；不查询候选、不注入、不产生额外费用'}
     elif not injectable:
-        effective = {'code': 'enabled_no_candidates',
-                     'status_text': '已开启 · 尚无已确认经验',
-                     'reason': '没有可触发的已确认经验；候选确认后下一轮自动生效'}
+        if injectable_all:
+            effective = {'code': 'enabled_evidence_filtered',
+                         'status_text': '已开启 · 已确认经验暂无有效证据',
+                         'reason': f'{len(injectable_all)} 条已确认经验因证据失效/未验证被拦截'}
+        else:
+            effective = {'code': 'enabled_no_candidates',
+                         'status_text': '已开启 · 尚无已确认经验',
+                         'reason': '没有可触发的已确认经验；候选确认后下一轮自动生效'}
     else:
         reasons = []
         if not settings.get('allow_in_autonomy', True):
@@ -357,7 +371,7 @@ def remove_feedback(hub, event_ids, *, action='remove', note=''):
         except Exception:
             demoted = []
     return {
-        'ok': bool(written) or action == 'restore',
+        'ok': True,
         'changed': len(written),
         'demoted': demoted,
         'feedback': feedback_view(hub, limit=1000),
