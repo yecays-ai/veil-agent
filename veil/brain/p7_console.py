@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import difflib
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from veil.brain.experience_feedback import (
     is_low_risk_trial,
 )
 from veil.brain.experience_provider import DEFAULTS as P7_DEFAULTS
-from veil.brain.experience_provider import settings_from as p7_settings_from
 
 
 def _now():
