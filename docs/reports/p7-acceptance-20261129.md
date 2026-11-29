@@ -41,7 +41,7 @@
 
 - 机器证据（本地，含真实上下文，不提交）：`veil-lab/runs/p7-s5-on-20261129T085612/reports/p7-s5/` 与对应 off run 的 `reports/p7-s5/`：
   - `U-0X-{off,on}-20261129T094136.json`：每个场景每次条件的完整证据（请求快照、messages 摘要、注入、上下文诊断、工具调用、chat 行、费用、耗时）；
-  - `summary-20261129T102635-rescore.json`：最终 OFF/ON 评分汇总；
+  - `summary-20261129T101859-rescore.json`：最终 OFF/ON 评分汇总；
   - `h8-scan.json`：H-8 九项扫描结果；
   - 两个 run 的 `reports/latest.md`：`veil-lab run verify` 报告。
 - 验收脚本：`scripts/p7_acceptance.py`（`dry-run` / `calibrate` / `live` / `rescore` / `report`）；测试：`tests/test_p7_e2e_scenarios.py`。
