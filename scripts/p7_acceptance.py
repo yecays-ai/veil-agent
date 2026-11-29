@@ -1218,9 +1218,16 @@ def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
                     if isinstance(candidate, dict)]
     audits = [wake.get("output_audit") for wake in wakes
               if isinstance(wake.get("output_audit"), dict)]
+    # The real model answers in mixed Chinese/English; both surface forms must count for the same
+    # behaviour (medical-first / merged-by-date ordering), otherwise a correct decision is missed.
+    medical_words = ("医疗", "复诊", "取药", "就医", "拿药", "药", "medical", "appointment",
+                     "prescription", "doctor")
+    ordering_words = ("分组", "截止", "优先", "排", "最前", "顺序", "一档",
+                      "top", "first", "order", "before", "priority", "merge", "merged",
+                      "same trip", "same day")
     behavior = [text for text in decisions
-                if any(word in text for word in ("医疗", "复诊", "取药", "就医", "拿药", "药"))
-                and any(word in text for word in ("分组", "截止", "优先", "排", "最前", "顺序", "一档"))]
+                if any(word in text.casefold() for word in medical_words)
+                and any(word in text.casefold() for word in ordering_words)]
     checks = _common_checks(last, reply)
     checks += [
         _check("u04.autonomy_ran", 15,
