@@ -33,7 +33,7 @@ ALL_CHECK_IDS = ('H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7', 'H-8', 'H-9')
 _PROCESS_STARTED_AT = datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def runtime_identity():
+def _loaded_code_version():
     version = 'unknown'
     try:
         root = Path(__file__).resolve().parents[2]
@@ -45,7 +45,14 @@ def runtime_identity():
                 version = result.stdout.strip()
     except Exception:
         pass
-    return {'code_version': version, 'process_started_at': _PROCESS_STARTED_AT}
+    return version
+
+
+_LOADED_CODE_VERSION = _loaded_code_version()
+
+
+def runtime_identity():
+    return {'code_version': _LOADED_CODE_VERSION, 'process_started_at': _PROCESS_STARTED_AT}
 # The health scan must not assume one embedding size: the model identity and the dimensions the
 # database actually stores are the source of truth (same rule as P6-S1 G-A14 in recall).
 VECTOR_MODEL_META = 'embedding_model'
@@ -1214,7 +1221,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 recall_window = recall_rows
                 exp_window = exp_fail_rows
                 page_window = page_err_rows
-                recall_retained = retained(recall_rows, 200)
+                recall_retained = retained(recall_rows, 240)
                 exp_retained = retained(exp_fail_rows, 20)
                 context_retained = retained(context_rows, 600)
                 times = [str(row.get('time') or '') for row in recall_window if row.get('time')]
@@ -1240,10 +1247,13 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                                         'detail': detail, 'candidates': judgement.get('candidates')})
                 degraded_groups = Counter()
                 for row in recall_window:
-                    degraded = row.get('degraded')
+                    retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
+                    degraded = row.get('degraded') or retrieval.get('degraded') or retrieval.get('fallback')
                     if isinstance(degraded, dict):
                         degraded_groups[f"{degraded.get('stage') or '?'}:{degraded.get('reason') or '?'}:"
                                         f"{degraded.get('detail') or ''}"] += 1
+                    elif degraded:
+                        degraded_groups[f'retrieval:{degraded}'] += 1
                 degraded_count = sum(degraded_groups.values())
                 budget_drop_count = sum(1 for row in recall_window if row.get('budget_dropped'))
                 # A judge failure with a degraded marker is one event, not two. Count distinct rows;
@@ -1251,8 +1261,11 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 recall_warn_rows = 0
                 for row in recall_window:
                     judgement = row.get('judge')
+                    retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
                     if (isinstance(judgement, dict) and judgement.get('status') == 'failed'
                             or isinstance(row.get('degraded'), dict)
+                            or row.get('failure')
+                            or retrieval.get('degraded') or retrieval.get('fallback')
                             or row.get('budget_dropped')):
                         recall_warn_rows += 1
                 degraded_overlap = sum(
@@ -1274,7 +1287,8 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 covered = int(recovery.get('covered') or 0)
                 historical = int(recovery.get('historical') or 0)
                 # Quality/fact drafts belong to H-9's recovery backlog, not a second H-8 fault.
-                runtime_warns = recall_warn_rows + len(page_window)
+                operational_exp_failures = sum(exp_groups[name] for name in ('request', 'cut_off', 'format'))
+                runtime_warns = recall_warn_rows + len(page_window) + operational_exp_failures
                 attrib = len(judge_fails) - judge_groups.get('unattributed', 0)
                 impact = (
                     f"窗口内检索样本 {len(recall_window)} 轮：检索降级 {degraded_count} 次"
@@ -1371,7 +1385,10 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             recovered = int(recovery.get('recovered') or 0)
             covered = int(recovery.get('covered') or 0)
             historical = int(recovery.get('historical') or 0)
-            last_error = last.get('kind') == 'error'
+            last_terminal = _parse_dt(recovery.get('last_terminal_time'))
+            last_run = _parse_dt(last.get('time'))
+            last_error = (last.get('kind') == 'error'
+                          and not (last_terminal and last_run and last_terminal >= last_run))
             judge_breaker = bool(judge_status and judge_status.get('breaker_open'))
             backlog = pending + needs_review + needs_source
             bg_warn = frozen or judge_breaker or last_error or backlog > 0

@@ -53,6 +53,13 @@ _EXPLICIT_PAST = re.compile(
     re.I,
 )
 
+_COMMITMENT = re.compile(
+    r'(?:别忘|不要忘|记得|提醒(?:我|一下)?|盯着点|留意一下|等会|待会|稍后|回头|答应|约定|承诺|'
+    r'\b(?:don[\'’]?t\s+forget|remember\s+to|remind\s+me|keep\s+an\s+eye\s+on|'
+    r'follow\s+up|later|promise(?:d)?)\b)',
+    re.I,
+)
+
 _SHORT_ACK = frozenset({
     '嗯', '哦', '对', '是', '好', '行', '可以', '好的', '好呀', '嗯嗯', '嗯好', '对对', '对啊',
     '是的', '哈哈', '哈哈哈', 'ok', 'okay', 'yes', 'no', 'yep', 'nope', 'lol', 'haha', 'thx',
@@ -102,6 +109,7 @@ def analyze(query: str, recent=None, *, explicit_past: bool = False, followup: b
             'is_work_task': False,
             'has_emotion_signal': False,
             'has_work_signal': False,
+            'has_commitment_signal': False,
             'recent_emotion_signal': False,
             'reasons': ['empty_query'],
         }
@@ -113,6 +121,7 @@ def analyze(query: str, recent=None, *, explicit_past: bool = False, followup: b
             'is_work_task': False,
             'has_emotion_signal': False,
             'has_work_signal': False,
+            'has_commitment_signal': False,
             'recent_emotion_signal': False,
             'reasons': ['sticker_only'],
         }
@@ -125,6 +134,7 @@ def analyze(query: str, recent=None, *, explicit_past: bool = False, followup: b
             'is_work_task': False,
             'has_emotion_signal': False,
             'has_work_signal': False,
+            'has_commitment_signal': False,
             'recent_emotion_signal': False,
             'reasons': ['short_ack'],
         }
@@ -132,6 +142,7 @@ def analyze(query: str, recent=None, *, explicit_past: bool = False, followup: b
     has_tech_cmd = bool(_TECH_ERROR_OR_CMD.search(text))
     has_work = has_tech_cmd or bool(_WORK_TOPIC.search(text))
     has_emotion = bool(_EMOTION_OR_RELATION.search(text))
+    has_commitment = bool(_COMMITMENT.search(text))
     has_past = bool(explicit_past or _EXPLICIT_PAST.search(text))
     recent_window = _recent_text(recent)
     recent_emotion = bool(_EMOTION_OR_RELATION.search(recent_window)) if recent_window else False
@@ -195,6 +206,7 @@ def analyze(query: str, recent=None, *, explicit_past: bool = False, followup: b
         'has_tech_cmd': has_tech_cmd,
         'has_emotion_signal': has_emotion,
         'has_work_signal': has_work,
+        'has_commitment_signal': has_commitment,
         'recent_emotion_signal': recent_emotion,
         'reasons': reasons,
     }

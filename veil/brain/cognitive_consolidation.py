@@ -156,6 +156,30 @@ def _clip(text, limit=240):
     return value if len(value) <= limit else value[:max(1, limit - 1)] + '…'
 
 
+FEEDBACK_SELECTION_MAX = 16
+
+
+def _fair_feedback_slice(items, limit):
+    """Bound a feedback batch without starving either end of the backlog.
+
+    Initial selection, the exact subset actually sent after byte-budget trimming and the persisted
+    analysed markers all use this helper. A naive head slice after trimming would keep only the
+    oldest feedback again and permanently starve the newest Lan decisions (or a newest-first slice
+    would starve the oldest backlog); this keeps both ends for limit >= 2 and the newest item for a
+    one-item budget.
+    """
+    values = list(items or ())
+    if limit is None or limit >= len(values):
+        return values
+    if limit <= 0:
+        return []
+    if limit == 1:
+        return values[-1:]
+    older = (limit + 1) // 2
+    newer = limit - older
+    return values[:older] + (values[-newer:] if newer else [])
+
+
 def _sha(payload):
     encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(encoded.encode('ascii')).hexdigest()
@@ -508,9 +532,8 @@ def _embedding_generation(cache):
 
 def _merge_candidate_embedding(row, disk_row):
     """Preserve the latest locked cache write, independently of wall-clock time."""
-    normalized = _normalise_experience(row)
-    text = (f"{normalized.get('trigger_condition', '')} | {normalized.get('domain', '')}"
-            f" | {normalized.get('experience_type', '')}")
+    from veil.brain.experience_provider import experience_embedding_text
+    text = experience_embedding_text(_normalise_experience(row))
     fingerprint = hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()
     current = row.get('trigger_embedding') if isinstance(row.get('trigger_embedding'), dict) else {}
     disk = disk_row.get('trigger_embedding') if isinstance(disk_row.get('trigger_embedding'), dict) else {}
@@ -1254,6 +1277,7 @@ class CognitiveConsolidator:
         snap = {
             'facts': '',
             'growth': '',
+            'section_capacity': {},
             'relationship_items': [],
             'ongoing_items': [],
             'vetoed_count': 0,
@@ -1269,6 +1293,12 @@ class CognitiveConsolidator:
         sections = status.get('sections') or {}
         snap['facts'] = str((sections.get('facts') or {}).get('text') or '')
         snap['growth'] = str((sections.get('growth') or {}).get('text') or '')
+        for section in ('facts', 'growth'):
+            item = sections.get(section) if isinstance(sections.get(section), dict) else {}
+            snap['section_capacity'][section] = {
+                'remaining_bytes': int(item.get('remaining_bytes') or 0),
+                'degraded': bool(item.get('degraded')),
+            }
         rel = (status.get('relationship') or {})
         snap['relationship_items'] = [
             {
@@ -1415,7 +1445,10 @@ class CognitiveConsolidator:
                     actionable_feedback += 1
             except Exception:
                 feedback_items = []
-        feedback_items = feedback_items[:16]
+        # Split the bounded batch between both ends: new Lan decisions are prompt, while the
+        # oldest backlog is guaranteed to drain instead of being starved by continuous arrivals.
+        if len(feedback_items) > FEEDBACK_SELECTION_MAX:
+            feedback_items = _fair_feedback_slice(feedback_items, FEEDBACK_SELECTION_MAX)
         if not self._p7_settings().get('enabled'):
             actionable_feedback = 0
             feedback_items = []
@@ -1502,11 +1535,18 @@ class CognitiveConsolidator:
         new_slice = batch['new_memories'][:new_limit] if new_limit is not None else batch['new_memories']
         anchor_slice = batch['anchor_memories'][:anchor_limit] if anchor_limit is not None else batch['anchor_memories']
         auto_slice = batch['autonomy_items'][:auto_limit] if auto_limit is not None else batch['autonomy_items']
+        feedback_pool = [fb for fb in (batch.get('feedback_items') or ())
+                         if fb.get('event_type') != 'delivery_sent']
+        feedback_slice = _fair_feedback_slice(feedback_pool, feedback_limit)
         return {
             'as_of': self._now(),
             'existing_cognition': {
-                'facts': _clip(existing['facts'], 900),
-                'growth': _clip(existing['growth'], 1100),
+                # A revision must quote an exact existing paragraph; clipping the section here
+                # would hide the tail of a full/degraded section and make precise revisions
+                # impossible. Section budgets (facts 1800 B, growth 2000 B) already bound these.
+                'facts': existing['facts'],
+                'growth': existing['growth'],
+                'section_capacity': existing.get('section_capacity') or {},
                 'relationship': [
                     {
                         'id': r['id'], 'text': _clip(r['text'], 200), 'status': r['status'],
@@ -1536,7 +1576,7 @@ class CognitiveConsolidator:
                 for a in auto_slice
             ],
             'experience_feedback': [
-                {
+                {key: value for key, value in {
                     'event_type': fb.get('event_type'),
                     'exp_id': fb.get('exp_id'),
                     'outcome': fb.get('outcome', ''),
@@ -1550,9 +1590,8 @@ class CognitiveConsolidator:
                     'trial_id': fb.get('trial_id', ''),
                     'tool': fb.get('tool', ''),
                     'state': fb.get('state', ''),
-                }
-                for fb in (batch.get('feedback_items') or [])[:feedback_limit]
-                if fb.get('event_type') != 'delivery_sent'
+                }.items() if value not in ('', [], None)}
+                for fb in feedback_slice
             ],
         }
 
@@ -1562,8 +1601,9 @@ class CognitiveConsolidator:
         sent_new = list(batch['new_memories'][:cur_new])
         sent_anc = list(batch['anchor_memories'][:cur_anc])
         sent_auto = list(batch['autonomy_items'][:cur_auto])
-        sent_fb = [fb for fb in (batch.get('feedback_items') or [])
-                   if fb.get('event_type') != 'delivery_sent'][:cur_feedback]
+        feedback_pool = [fb for fb in (batch.get('feedback_items') or ())
+                         if fb.get('event_type') != 'delivery_sent']
+        sent_fb = _fair_feedback_slice(feedback_pool, cur_feedback)
         existing = batch['existing_cognition']
         batch_refs = set()
         mem_by_id = {}
@@ -1609,6 +1649,8 @@ class CognitiveConsolidator:
             'new_count': len(sent_new) + len(sent_auto),
             'trimmed_new_count': len(batch['new_memories']) - len(sent_new),
             'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
+            'selected_feedback_count': len(feedback_pool),
+            'trimmed_feedback_count': len(feedback_pool) - len(sent_fb),
         }
 
     def _fit_messages(self, system, batch, max_bytes):
@@ -3370,11 +3412,17 @@ class CognitiveConsolidator:
                     semantic_verdicts=verdicts, experience_verdicts=exp_verdicts,
                 )
                 # Mark only feedback that the model actually received AND that was successfully
-                # applied; a failed apply must stay eligible for the resumed batch.
-                analyzed = state.setdefault('analyzed_feedback_ids', {})
-                for item in sent_batch.get('feedback_items') or ():
-                    if item.get('event_id'):
-                        analyzed[item['event_id']] = self._now()
+                # applied. A section-budget rejection is not consumption: keeping the feedback
+                # eligible lets the next run (after capacity frees) deliver it instead of losing it.
+                if retryable_refs:
+                    state['last_feedback_retry_pending'] = len(
+                        [item for item in (sent_batch.get('feedback_items') or ())
+                         if item.get('event_id')])
+                else:
+                    analyzed = state.setdefault('analyzed_feedback_ids', {})
+                    for item in sent_batch.get('feedback_items') or ():
+                        if item.get('event_id'):
+                            analyzed[item['event_id']] = self._now()
                 newly_confirmed_ids = list(applied.pop('newly_confirmed_ids', []) or [])
             except Exception as exc:
                 # Preserve pending_commit so the next run resumes committing at ¥0!

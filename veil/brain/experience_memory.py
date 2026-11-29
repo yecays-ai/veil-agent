@@ -468,6 +468,8 @@ class ExperienceMemory:
             status, error = 'needs-source', 'legacy record has no source window'
         elif item.get('kind') == 'update' and not isinstance(item.get('seen'), str):
             status, error = 'needs-review', 'missing source version'
+        elif item.get('problem') and item.get('problem') != 'fact_mismatch':
+            status, error = 'needs-review', 'draft still fails quality review'
         else:
             status, error = 'pending', ''
         self._set_recovery_state(item, status, attempts=0, last_error=error)
@@ -523,6 +525,7 @@ class ExperienceMemory:
             item['next_retry_at'] = str(state.get('next_retry_at') or '')
             item['memory_id'] = str(state.get('memory_id') or item.get('id') or '')
             item['event_id'] = str(state.get('event_id') or '')
+            item['state_time'] = str(state.get('time') or '')
             out.append(item)
         out.sort(key=lambda row: str(row.get('time') or ''))
         return out
@@ -542,31 +545,40 @@ class ExperienceMemory:
                   'chars': len(str(item.get('draft') or '')),
                   'last_error': item['last_error'][:120]}
                  for item in items[:12]]
-        return {'total': len(items), **counts, 'items': clean}
+        terminal_times = [item.get('state_time') or '' for item in items
+                          if item['status'] in ('recovered', 'covered', 'historical')]
+        return {'total': len(items), **counts,
+                'last_terminal_time': max(terminal_times, default=''), 'items': clean}
 
     def _ensure_recovery_ledger(self):
-        """Ticket 478: import legacy failure-log drafts once, before the 20-row ring evicts them."""
+        """Import every retained failure draft not already represented in the durable ledger."""
         rows = self._events()
-        if any(row.get('kind') == 'legacy-import' and int(row.get('version') or 0) >= 1 for row in rows):
+        try:
+            failures = self.store.read(self.failures_path)
+        except Exception:
             return
         known = set()
         for row in rows:
             if row.get('kind') == 'manual-review':
                 for item in row.get('items') or []:
-                    if isinstance(item, dict) and item.get('draft'):
-                        known.add(self._draft_hash(item['draft']))
+                    if isinstance(item, dict) and item.get('ref'):
+                        known.add(str(item['ref']))
             elif row.get('kind') == 'update-pending-review' and row.get('draft'):
-                known.add(self._draft_hash(row['draft']))
+                known.add(str(row.get('ref') or ''))
         added = 0
-        for failure in self.failures():
+        for failure in failures:
             draft = failure.get('draft')
             if not isinstance(draft, str) or not draft.strip():
                 continue
             digest = self._draft_hash(draft)
-            if digest in known:
+            identity = self._draft_hash(
+                f"{failure.get('time')}\0{failure.get('stage')}\0{failure.get('source_key')}\0"
+                f"{failure.get('ref')}\0{failure.get('id')}\0{failure.get('title')}\0{digest}")[:16]
+            ref = 'legacy:' + identity
+            if ref in known:
                 continue
             review = {
-                'ref': 'legacy:' + digest[:16],
+                'ref': ref,
                 'kind': str(failure.get('kind') or ('update' if failure.get('id') else 'entry')),
                 'id': failure.get('id'),
                 'title': failure.get('title'),
@@ -589,10 +601,11 @@ class ExperienceMemory:
                 'time': failure.get('time') or self.budget.clock(),
             })
             self._queue_recovery(review, '', [], [], None)
-            known.add(digest)
+            known.add(ref)
             added += 1
-        self.store.append(self.path, {'kind': 'legacy-import', 'version': 1, 'added': added,
-                                      'time': self.budget.clock()})
+        if added:
+            self.store.append(self.path, {'kind': 'legacy-import', 'version': 2, 'added': added,
+                                          'time': self.budget.clock()})
 
     def _message_coverage(self, message_ids, memory_id=None):
         """Fraction of this batch's messages already present in an existing event stage."""
@@ -656,10 +669,12 @@ class ExperienceMemory:
         message_ids = item.get('message_ids') or []
         draft = str(item.get('draft') or '').strip()
         if kind == 'entry':
-            if self._message_coverage(message_ids) >= 0.5 or self._recent_entry_coverage(item):
-                return 'covered', {'reason': 'messages already in an event stage'}
             if not source_key or not message_ids or not draft or not item.get('title'):
                 return 'needs-source', {'reason': 'missing source window or title'}
+            if item.get('problem'):
+                return 'needs-review', {'reason': 'draft still fails quality review'}
+            if SECRET.search(draft) or len(draft) > ENTRY_CHARS:
+                return 'needs-review', {'reason': 'draft fails safety or length review'}
             source = item.get('source') or {'kind': 'chat', 'from': covers[0] if covers else '',
                                             'to': covers[-1] if covers else '',
                                             'message_ids': message_ids, 'count': len(message_ids)}
@@ -795,6 +810,7 @@ class ExperienceMemory:
             # Ticket 478: pending drafts are independent of the chat cursor. Preserve legacy records
             # once, then let the existing recovery path consume anything it can prove recoverable.
             self._ensure_recovery_ledger()
+            self._failure_context = None
             recovery = self._recover_pending(force=force)
             pending = self.pending()
             reason = 'forced' if force and pending else self.due(pending)
@@ -811,7 +827,10 @@ class ExperienceMemory:
                     break
                 batch.append({**item, 'text': text})
                 used += len(text)
-            return self._digest(batch, reason)
+            try:
+                return self._digest(batch, reason)
+            finally:
+                self._failure_context = None
 
     def _alive(self, memory_id):
         """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
@@ -1015,14 +1034,16 @@ class ExperienceMemory:
             provider['max_input_tokens'] * Decimal(str(provider['input_cny_per_million']))
             + MAX_OUTPUT_TOKENS * Decimal(str(provider['output_cny_per_million']))) / Decimal(1_000_000)
 
-    def _format_repair_messages(self, messages, output):
+    def _format_repair_messages(self, messages, output, expect):
         """Ticket 478: one bounded repair ask for a non-truncated reply with the wrong shape.
         The invalid text is shown back as data so the model can correct the keys without guessing."""
         raw = str(output or '').strip()
         parts = list(messages)
         if raw:
             parts.append({'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
-        parts.append({'role': 'user', 'content': prompts.text('memory.experience.format_repair')})
+        instruction = prompts.text('memory.experience.format_repair')
+        instruction += '\nRequired top-level JSON key(s): ' + ', '.join(expect) + '.'
+        parts.append({'role': 'user', 'content': instruction})
         return parts
 
     def _call_model(self, messages, stage='first', expect=('entries', 'updates')):
@@ -1057,7 +1078,9 @@ class ExperienceMemory:
             # never an unbounded retry loop. A run already retried for cut-off does not get a third ask.
             if not self._retried and self._format_retried < 1:
                 self._format_retried += 1
-                repaired = self._format_repair_messages(messages, output)
+                repaired = self._format_repair_messages(messages, output, expect)
+                if self.spent_today() + self._worst_for(repaired) > Decimal(str(self.settings['daily_budget_cny'])):
+                    raise UserError('经历整理格式修复未执行：今天的花费上限不够；聊天记录不受影响。')
                 output, finish, used = self._request(repaired, stage, thinking='disabled')
                 if usable(output):
                     return output
@@ -1102,7 +1125,7 @@ class ExperienceMemory:
     def _problem(self, text, limit, batch):
         """What is wrong with a text that cannot be written as it is, or None. Never shows a secret back."""
         if SECRET.search(text):
-            return None
+            return 'contains secret-like text; remove credentials and keep only the non-secret fact.'
         if limit and len(text) > limit:
             # Ticket 386: "shorten it" alone left 4 of 6 drafts still 8 to 99 characters over after two tries
             # (11-17 to 11-18); aiming well under the cap leaves room for miscounting. Ticket 421 removes the
@@ -1157,7 +1180,8 @@ class ExperienceMemory:
             if not title or not text or fault or SECRET.search(text):
                 dropped += 1
                 continue
-            entries.append({'title': title, 'text': text, **({'continues': continues} if continues else {})})
+            entries.append({'title': title, 'text': text, 'entry_index': index,
+                            **({'continues': continues} if continues else {})})
         for item in raw_updates[:MAX_UPDATES]:
             memory_id = item.get('id') if isinstance(item, dict) else None
             text = str(item.get('text') or '').strip() if isinstance(item, dict) else ''
@@ -1487,6 +1511,7 @@ class ExperienceMemory:
                         if text else 'came back empty'
                     if text and not fault and item['kind'] == 'entry':
                         entries.append({'title': item['title'], 'text': text,
+                                        'entry_index': item['entry_index'],
                                         **({'continues': item['continues']} if item['continues'] else {})})
                     elif text and not fault and not any(u['id'] == item['id'] for u in updates):
                         updates.append({'id': item['id'], 'text': text})
@@ -1597,7 +1622,7 @@ class ExperienceMemory:
                         'draft': update['text'],
                         'time': self.budget.clock(),
                     })
-                    self._queue_recovery(review, source_key, span, message_ids, source)
+                    self._queue_recovery(review, update_key, span, message_ids, source)
                     continue
                 if saved == 'locked':
                     # Lan locked it between the check above and the write. Keep the draft once and let
@@ -1624,7 +1649,8 @@ class ExperienceMemory:
                     raise UserError('经历整理的更新没有保存；保留当前记忆并等待重试，没有推进游标。')
                 updated += 1
             for number, entry in enumerate(entries):
-                written += self._save_entry(entry, span, source, source_key, number) is not None
+                written += self._save_entry(
+                    entry, span, source, source_key, int(entry.get('entry_index', number))) is not None
         except Exception as exc:
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                           'detail': str(exc)[:300] if isinstance(exc, UserError) else '',

@@ -8,11 +8,13 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from veil.brain.cognitive_consolidation import (
     COST_ACCOUNTING,
     COST_CATEGORY,
     CognitiveConsolidator,
+    _fair_feedback_slice,
     parse_consolidation_output,
 )
 from veil.brain.learned_context import LearnedContext
@@ -231,6 +233,158 @@ class CognitiveConsolidationTests(unittest.TestCase):
         self.assertEqual((contract['budget_tokens'], contract['max_items']), (600, 4))
         self.assertEqual(contract['injectable_statuses'], ['confirmed'])
         self.assertFalse(contract['injected_in_head'])
+
+    def test_model_payload_exposes_facts_and_growth_capacity(self):
+        cons = self._make_consolidator(_ScriptedModel([]))
+        cons.profile = SimpleNamespace(status=lambda **_kwargs: {
+            'available': True,
+            'sections': {
+                'facts': {'text': 'known', 'bytes': 5, 'max_bytes': 1200,
+                          'remaining_bytes': 1195, 'degraded': False},
+                'growth': {'text': 'legacy growth', 'bytes': 2100, 'max_bytes': 2000,
+                           'remaining_bytes': 0, 'degraded': True},
+            },
+            'relationship': {'items': [], 'vetoed': []},
+            'ongoing': {'items': []},
+        })
+        existing = cons._existing_cognition_snapshot()
+        self.assertEqual(existing['section_capacity']['growth'], {
+            'remaining_bytes': 0, 'degraded': True,
+        })
+        payload = cons._build_payload({
+            'existing_cognition': existing, 'existing_experiences': [],
+            'new_memories': [], 'anchor_memories': [], 'autonomy_items': [],
+            'feedback_items': [],
+        })
+        self.assertTrue(payload['existing_cognition']['section_capacity']['growth']['degraded'])
+
+    def test_fair_feedback_slice_keeps_both_ends(self):
+        items = [{'event_id': f'fb-{index}'} for index in range(16)]
+        self.assertEqual(_fair_feedback_slice(items, 16), items)
+        self.assertEqual([row['event_id'] for row in _fair_feedback_slice(items, 6)],
+                         ['fb-0', 'fb-1', 'fb-2', 'fb-13', 'fb-14', 'fb-15'])
+        self.assertEqual([row['event_id'] for row in _fair_feedback_slice(items, 1)], ['fb-15'])
+        self.assertEqual(_fair_feedback_slice(items, 0), [])
+
+    def test_budget_trimmed_payload_and_sent_batch_keep_newest_feedback(self):
+        cons = self._make_consolidator(_ScriptedModel([]))
+        items = [{'event_id': f'fb-{index}', 'event_type': 'user_decision',
+                  'basis': f'basis-{index}', 'outcome': 'positive'} for index in range(16)]
+        batch = {
+            'new_memories': [], 'anchor_memories': [], 'autonomy_items': [],
+            'feedback_items': items,
+            'existing_cognition': cons._existing_cognition_snapshot(),
+            'existing_experiences': [],
+        }
+        payload = cons._build_payload(batch, feedback_limit=6)
+        bases = [row.get('basis') for row in payload['experience_feedback']]
+        self.assertEqual(bases, ['basis-0', 'basis-1', 'basis-2',
+                                 'basis-13', 'basis-14', 'basis-15'])
+        sent = cons._build_sent_batch(batch, 0, 0, 0, 6)
+        self.assertEqual([row['event_id'] for row in sent['feedback_items']],
+                         ['fb-0', 'fb-1', 'fb-2', 'fb-13', 'fb-14', 'fb-15'])
+        self.assertEqual(sent['trimmed_feedback_count'], 10)
+
+    def test_fit_messages_budget_trim_keeps_the_newest_feedback(self):
+        cons = self._make_consolidator(_ScriptedModel([]))
+        items = [{'event_id': f'fb-{index}', 'event_type': 'user_decision',
+                  'basis': f'basis-{index}-' + 'x' * 110, 'outcome': 'positive'}
+                 for index in range(16)]
+        batch = {
+            'new_memories': [], 'anchor_memories': [], 'autonomy_items': [],
+            'feedback_items': items,
+            'existing_cognition': cons._existing_cognition_snapshot(),
+            'existing_experiences': [],
+        }
+
+        def fake_size(messages):
+            payload = json.loads(messages[1]['content'])
+            return 1000 + 500 * len(payload['experience_feedback'])
+
+        with patch('veil.core.veil_agent.request_byte_size', side_effect=fake_size):
+            messages, size, error, sent = cons._fit_messages('sys', batch, 1600)
+        self.assertEqual(error, '')
+        self.assertLessEqual(size, 1600)
+        self.assertEqual([row['event_id'] for row in sent['feedback_items']], ['fb-15'])
+        self.assertEqual(sent['trimmed_feedback_count'], 15)
+        self.assertIn('basis-15', json.dumps(messages, ensure_ascii=False))
+        self.assertNotIn('basis-0-', json.dumps(messages, ensure_ascii=False))
+
+    def test_payload_shows_full_growth_for_exact_revision_when_capacity_is_full(self):
+        cons = self._make_consolidator(_ScriptedModel([]))
+        growth = 'G' * 1500
+        facts = 'F' * 700
+        cons.profile = SimpleNamespace(status=lambda **_kwargs: {
+            'available': True,
+            'sections': {
+                'facts': {'text': facts, 'bytes': len(facts), 'max_bytes': 1800,
+                          'remaining_bytes': 1100, 'degraded': False},
+                'growth': {'text': growth, 'bytes': len(growth), 'max_bytes': 2000,
+                           'remaining_bytes': 0, 'degraded': True},
+            },
+            'relationship': {'items': [], 'vetoed': []},
+            'ongoing': {'items': []},
+        })
+        existing = cons._existing_cognition_snapshot()
+        payload = cons._build_payload({
+            'existing_cognition': existing, 'existing_experiences': [],
+            'new_memories': [], 'anchor_memories': [], 'autonomy_items': [],
+            'feedback_items': [],
+        })
+        self.assertEqual(payload['existing_cognition']['growth'], growth)
+        self.assertEqual(payload['existing_cognition']['facts'], facts)
+        self.assertEqual(payload['existing_cognition']['section_capacity']['growth'],
+                         {'remaining_bytes': 0, 'degraded': True})
+
+    def test_budget_rejected_growth_keeps_feedback_eligible_until_capacity_frees(self):
+        _insert_memory(self.db_path, 'mem-budget', 'Budget lesson',
+                       'Cross-day lesson: keep the newest evidence visible instead of burying it.')
+        self.store.append('peter/experience-feedback.jsonl', {
+            'schema_version': 'p7.experience-feedback.v1', 'event_id': 'fb-budget',
+            'idem_key': 'idem-budget', 'at': self.clock(), 'role': 'peter',
+            'request_id': 'req-budget', 'exp_id': 'exp-budget', 'event_type': 'user_decision',
+            'outcome': 'positive', 'result_id': 'decision-budget',
+            'evidence_ref': 'memory:mem-budget', 'evidence_refs': ['memory:mem-budget'],
+        })
+        model = _ScriptedModel([{
+            'cognition_updates': [{
+                'kind': 'new', 'section': 'growth',
+                'text': 'A cross-day lesson: keep the newest evidence visible.',
+                'replace_old_text': '',
+                'reason': 'Two independent experiences point the same way.',
+                'evidence_refs': ['memory:mem-budget'],
+                'claim_status': 'evidence_backed',
+            }],
+            'importance_proposals': [], 'experience_candidates': [],
+        }] * 2)
+        self.store.replace('peter/experience-injection.json', {
+            'enabled': True, 'allow_in_autonomy': True, 'allow_tool_step_recheck': True,
+            'auto_promote_objective': False, 'auto_promote_commitment': False,
+            'semantic_gate_enabled': False, 'session_cooldown_turns': 0, '_revision': 2,
+        })
+        cons = self._make_consolidator(model)
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 0.5})
+        fill = 'G' * 1950
+        message, label, _ = self.profile.invoke('profile_append', {'section': 'growth', 'text': fill})
+        self.assertEqual(label, '成功', message)
+
+        first = cons.run_once(trigger='manual', force=True)
+        self.assertTrue(first['ok'], first)
+        updates = first['results']['cognition_updates']
+        self.assertEqual(updates[0]['governance_outcome'], 'rejected_budget', updates[0])
+        state = cons._load_state()
+        self.assertNotIn('fb-budget', state.get('analyzed_feedback_ids') or {})
+
+        self.profile.invoke('profile_replace', {
+            'section': 'growth', 'old_text': fill, 'new_text': 'short growth',
+        })
+        second = cons.run_once(trigger='manual', force=True)
+        self.assertTrue(second['ok'], second)
+        applied = second['results']['cognition_updates'][0]
+        self.assertEqual(applied['governance_outcome'], 'accepted', applied)
+        self.assertIn(applied['effective_status'], ('effective_learned', 'effective_confirmed'))
+        state = cons._load_state()
+        self.assertIn('fb-budget', state.get('analyzed_feedback_ids') or {})
 
     def test_defaults_disabled_and_settings_persist_across_restart(self):
         cons = self._make_consolidator(_ScriptedModel([]))

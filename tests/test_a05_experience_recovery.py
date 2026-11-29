@@ -60,11 +60,11 @@ class A05RecoveryTests(Fixture):
         self.fixes(('d0', NARRATIVE))
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         summary = self.feature.recovery_summary()
-        self.assertEqual(summary['pending'], 1)
+        self.assertEqual(summary['needs-review'], 1)
         self.assertEqual(summary['items'][0]['kind'], 'entry')
         self.assertIn('word for word', self.store.read('fake/experience-memory-failures.jsonl')[-1]['problem'])
 
-    def test_pending_entry_survives_checkpoint_and_recovers_once(self):
+    def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
         self.long_english(NARRATIVE)
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
         self.reply([{'title': 'copy', 'text': NARRATIVE}])
@@ -74,15 +74,24 @@ class A05RecoveryTests(Fixture):
         checkpoint = [r for r in self.store.read('fake/experience-memory.jsonl')
                       if r.get('kind') == 'checkpoint'][-1]
         self.assertEqual(len(checkpoint['unfixed']), 1)
-        # A restarted process reads the same durable ledger and consumes the pending row; the chat
-        # cursor already moved, so this proves recovery is not tied to the checkpoint.
+        # A restarted process reads the same durable ledger but must not persist the rejected text.
         restarted = self.make()
-        self.assertEqual(restarted.run_if_due(force=True), 'written')
-        self.assertEqual(len(self.ombre.items), 1)
-        self.assertEqual(restarted.recovery_summary()['recovered'], 1)
-        # Running again must not write the same entry twice.
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
-        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(len(self.ombre.items), 0)
+        self.assertEqual(restarted.recovery_summary()['needs-review'], 1)
+        self.assertEqual(restarted.run_if_due(force=True), 'not_due')
+
+    def test_valid_later_entry_keeps_original_index_when_earlier_entry_is_rejected(self):
+        self.long_english(NARRATIVE)
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.reply([{'title': 'copy', 'text': NARRATIVE},
+                    {'title': 'valid', 'text': 'A separate concise experience.'}])
+        self.fixes(('d0', NARRATIVE))
+        self.fixes(('d0', NARRATIVE))
+        self.assertEqual(self.feature.run_if_due(), 'written')
+        entries = [row for row in self.store.read('fake/experience-memory.jsonl') if row.get('kind') == 'entry']
+        self.assertEqual(entries[0]['entry_index'], 1)
+        self.assertEqual(self.feature.recovery_summary()['needs-review'], 1)
 
     def test_ring_eviction_keeps_legacy_draft_in_the_ledger(self):
         self.store.append('fake/experience-memory-failures.jsonl', {
@@ -104,6 +113,9 @@ class A05RecoveryTests(Fixture):
                                                 ensure_ascii=False)]
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(len(self.requests), 2)
+        repair = '\n'.join(str(message.get('content') or '') for message in self.requests[1])
+        self.assertIn('Previous invalid reply:', repair)
+        self.assertIn('Required top-level JSON key(s): entries, updates.', repair)
         self.assertEqual(self.feature.status()['last']['kind'], 'checkpoint')
         self.assertEqual(self.store.read('fake/experience-memory-failures.jsonl')[0]['what'], 'unreadable')
 
@@ -125,8 +137,11 @@ class A05RecoveryTests(Fixture):
         summary = self.feature.recovery_summary()
         self.assertEqual(summary['needs-review'], 1)
         self.assertEqual(summary['items'][0]['kind'], 'update')
-        # A pending review must not block a normal tidy or be reported as an entry queue.
-        self.assertEqual(self.feature.run_if_due(force=True), 'not_due')
+        # A pending review must not block a normal due tidy or be reported as an entry queue.
+        self.add(long_talk(DAY1))
+        self.reply([{'title': 'new', 'text': '一段新的记忆。'}])
+        self.assertEqual(self.feature.run_if_due(force=True), 'written')
+        self.assertEqual(len(self.ombre.items), 1)
 
 
     def test_fact_mismatch_gets_one_repair_then_recovery(self):
