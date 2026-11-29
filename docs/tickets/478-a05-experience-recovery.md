@@ -43,7 +43,7 @@
 - [x] 持久恢复状态、自动消费、幂等与覆盖检查；`scripts/p6_s2_recover_history.py` 增加 `audit_recovery()` 读取同一账本。
 - [x] H-8/H-9 口径、`degraded`、旧 schema 原因不可考、恢复积压与运行身份。
 - [x] 隔离链路验收（10 场景）：相关 174 项通过；VEIL Lab run `a05-chain2-20261129-20261129T213526` 真实 Store/Memory/EventMemory，mock，正式数据 0 改动；实际恢复 `268d1c729ac5`，事实故事写入 `0638c4b4566f`；真实 H-8/H-9 扫描跑通。
-- [ ] PR、CI、审查；不合并、不部署、不写正式数据。
+- [x] PR #479 已开；CI/审查进行中，不合并、不部署、不写正式数据。
 
 ## 验证结果
 

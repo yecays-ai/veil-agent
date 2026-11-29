@@ -1,6 +1,6 @@
 # HANDOFF
 
-> 更新：2026-11-29 21:35 +08:00 · 基线 `main = e1eb35b` · 分支 `ticket/478-a05-experience-recovery` · worktree `worktrees/478-a05-experience-recovery` · 工单 478 A-05 恢复与 H-8/H-9 口径修复开发完成，待 PR/审查
+> 更新：2026-11-29 21:35 +08:00 · 基线 `main = e1eb35b` · 分支 `ticket/478-a05-experience-recovery` · worktree `worktrees/478-a05-experience-recovery` · 工单 478 A-05 恢复与 H-8/H-9 口径修复开发完成，PR #479 待审查/CI
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 
