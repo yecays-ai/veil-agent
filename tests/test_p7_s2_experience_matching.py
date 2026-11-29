@@ -275,6 +275,51 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
         self.assertFalse(ExperienceHintProvider._exception_matches(
             row, _lexical_tokens(unrelated), unrelated))
 
+    def test_exception_matching_rejects_negation_and_semantic_inversion(self):
+        follow_up = candidate('follow-up', 'Lan 提到复查或身体情况时', guidance='先问结果，再决定是否提醒。',
+                              exceptions=['Lan 明确说不用跟进、她自己会处理时'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            follow_up, _lexical_tokens('Lan 明确说要跟进，她自己不会处理'),
+            'Lan 明确说要跟进，她自己不会处理'))
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens('这次不要完整段落，随便写写就行'),
+            '这次不要完整段落，随便写写就行'))
+        empathy = candidate('empathy', 'Lan 情绪需要被接住时', guidance='先共情。',
+                             exceptions=['Lan 明确说要先共情、不要讲道理时'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            empathy, _lexical_tokens('先讲道理再共情'), '先讲道理再共情'))
+
+    def test_exception_matching_accepts_short_natural_restatements_with_negation(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        for text in ('这次别列条目，写成完整段落的正式汇报',
+                     '这次周报麻烦正式一点，写完整段落，别给我列条了'):
+            self.assertTrue(ExperienceHintProvider._exception_matches(
+                weekly, _lexical_tokens(text), text))
+        follow_up = candidate('follow-up', 'Lan 提到复查或身体情况时', guidance='先问结果。',
+                              exceptions=['Lan 明确说不用跟进、她自己会处理时'])
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            follow_up, _lexical_tokens('这次我自己会处理，你不用跟进'),
+            '这次我自己会处理，你不用跟进'))
+
+    def test_exception_matching_mixed_language_keeps_shared_concepts(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        mixed = '这次周报 write full paragraphs, 别列条目'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens(mixed), mixed))
+
+    @unittest.skip('cross-language-only exception matching needs the semantic verifier; '
+                   'documented limitation, no paid model call in this ticket')
+    def test_exception_matching_cross_language_only_is_a_known_limitation(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        text = 'this time write full paragraphs, no bullet points'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens(text), text))
+
     def test_confirm_after_enable_warms_candidate_and_stale_save_keeps_vector(self):
         embedder = FakeEmbedder(lambda _text: (1.0, 0.0))
         budget = FakeBudget()

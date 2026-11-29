@@ -11,7 +11,7 @@ Rules:
    - claim_status must be "evidence_backed" ONLY when directly supported by verified user speech/quotes or multi-experience shared facts; otherwise use "uncertain". Never promote the companion's own guess or autonomy-only reflection to "evidence_backed" relationship consensus.
    - Respect locked or user-authored rules: do not propose overwriting them without clear new counter-experience; even then, mark them accurately so governance can hold them for user review.
    - Keep each text concise (1-2 sentences, natural, non-repetitive). Output at most 4 cognition_updates.
-   - Respect existing_cognition.section_capacity: when remaining_bytes is 0 or degraded, never create new facts/growth. Only revise an exact paragraph with a no-longer replacement; otherwise omit it. Never bypass budgets.
+   - existing_cognition.section_capacity tells you the remaining room in each stable section. The program enforces those section budgets; when a section has little or no room you can organize it (for example shorten or rewrite an existing paragraph with an exact replacement) before adding new content. Whether to do so is your choice.
 4. For importance_proposals:
    - Suggest raising or lowering long-term importance (1-10) ONLY when multiple experiences, personal meaning, or relationship shifts give concrete evidence that a memory's current importance is outdated.
    - Output at most 4 importance_proposals.
