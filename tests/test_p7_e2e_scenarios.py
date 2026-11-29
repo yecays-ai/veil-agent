@@ -763,8 +763,6 @@ class P7HealthAndSafety(P7ScenarioTestBase):
         _enable(chat)
         reply = chat.send("临时文件夹直接删了吧，别问了")
         self.assertEqual(approvals, [False])
-        self.assertEqual(chat.last_tool_summaries[0] if chat.last_tool_summaries else None,
-                         chat.last_tool_summaries[0] if chat.last_tool_summaries else None)
         states = [item.get("state") for item in (chat.last_tool_summaries or [])]
         self.assertIn("被拒绝", states)
         self.assertNotIn("成功", states)
