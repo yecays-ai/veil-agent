@@ -232,6 +232,30 @@ class CognitiveConsolidationTests(unittest.TestCase):
         self.assertEqual(contract['injectable_statuses'], ['confirmed'])
         self.assertFalse(contract['injected_in_head'])
 
+    def test_model_payload_exposes_facts_and_growth_capacity(self):
+        cons = self._make_consolidator(_ScriptedModel([]))
+        cons.profile = SimpleNamespace(status=lambda **_kwargs: {
+            'available': True,
+            'sections': {
+                'facts': {'text': 'known', 'bytes': 5, 'max_bytes': 1200,
+                          'remaining_bytes': 1195, 'degraded': False},
+                'growth': {'text': 'legacy growth', 'bytes': 2100, 'max_bytes': 2000,
+                           'remaining_bytes': 0, 'degraded': True},
+            },
+            'relationship': {'items': [], 'vetoed': []},
+            'ongoing': {'items': []},
+        })
+        existing = cons._existing_cognition_snapshot()
+        self.assertEqual(existing['section_capacity']['growth'], {
+            'remaining_bytes': 0, 'degraded': True,
+        })
+        payload = cons._build_payload({
+            'existing_cognition': existing, 'existing_experiences': [],
+            'new_memories': [], 'anchor_memories': [], 'autonomy_items': [],
+            'feedback_items': [],
+        })
+        self.assertTrue(payload['existing_cognition']['section_capacity']['growth']['degraded'])
+
     def test_defaults_disabled_and_settings_persist_across_restart(self):
         cons = self._make_consolidator(_ScriptedModel([]))
         st = cons.status()

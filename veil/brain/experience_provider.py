@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import weakref
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -1094,7 +1095,10 @@ class ExperienceHintProvider:
                 continue
             tokens = _lexical_tokens(phrase)
             overlap = len(text_tokens & tokens)
-            if phrase.casefold() in lowered or (overlap >= 2 and overlap / max(1, len(tokens)) >= 0.6):
+            lexical_match = overlap >= 2 and overlap / max(1, len(tokens)) >= 0.6
+            natural_rephrase = (overlap >= 4 and
+                                SequenceMatcher(None, phrase.casefold(), lowered).ratio() >= 0.35)
+            if phrase.casefold() in lowered or lexical_match or natural_rephrase:
                 return True
         return False
 

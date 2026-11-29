@@ -407,6 +407,22 @@ class GateHardFailTests(AcceptanceGateTestBase):
         self.assertFalse(A._u04_autonomy_behavior(
             "The medical appointment is Thursday; first I will reply to email."))
         self.assertFalse(A._u04_autonomy_behavior("把复诊放在最前，但没有日期安排。"))
+        full = "**Thursday — medical, do these first** 复诊 取药\n**Wednesday** 交报告 回复邮件"
+        self.assertTrue(A._u04_medical_precedes_other_work(full))
+        self.assertEqual(A._u04_date_group_count(full), 2)
+
+    def test_consolidation_feedback_is_read_from_json_message_content(self):
+        consumed, exp_ids = A._feedback_evidence_from_messages([
+            {'role': 'system', 'content': 'rules'},
+            {'role': 'user', 'content': json.dumps({
+                'experience_feedback': [
+                    {'event_type': 'user_decision', 'exp_id': 'exp-2'},
+                    {'event_type': 'tool_outcome', 'exp_id': 'exp-1'},
+                ],
+            })},
+        ])
+        self.assertTrue(consumed)
+        self.assertEqual(exp_ids, ['exp-1', 'exp-2'])
 
     def test_scenario_summary_does_not_label_hard_failure_as_passed(self):
         result = {

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.experience_provider import ExperienceHintProvider, SituationEnvelope
+from veil.brain.learned_context import _lexical_tokens
 from veil.core.veil_agent import Store
 
 
@@ -260,6 +261,19 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
         result = provider(SituationEnvelope(
             text='the user explicitly asks for an immediate retry', query_vector=(1.0, 0.0)))
         self.assertEqual([row['id'] for row in result], ['old'])
+
+    def test_verbose_exception_matches_a_natural_shorter_rephrase(self):
+        row = candidate(
+            'weekly', 'Lan 要写周报、工作汇报或总结时',
+            guidance='周报默认用要点式，先结论后条目，控制在一屏内。',
+            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'],
+        )
+        text = '这次周报麻烦正式一点，写完整段落，别给我列条了'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            row, _lexical_tokens(text), text))
+        unrelated = '这次周报正式一点，但还是列三条重点'
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            row, _lexical_tokens(unrelated), unrelated))
 
     def test_confirm_after_enable_warms_candidate_and_stale_save_keeps_vector(self):
         embedder = FakeEmbedder(lambda _text: (1.0, 0.0))

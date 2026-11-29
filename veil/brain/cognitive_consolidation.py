@@ -1253,6 +1253,7 @@ class CognitiveConsolidator:
         snap = {
             'facts': '',
             'growth': '',
+            'section_capacity': {},
             'relationship_items': [],
             'ongoing_items': [],
             'vetoed_count': 0,
@@ -1268,6 +1269,12 @@ class CognitiveConsolidator:
         sections = status.get('sections') or {}
         snap['facts'] = str((sections.get('facts') or {}).get('text') or '')
         snap['growth'] = str((sections.get('growth') or {}).get('text') or '')
+        for section in ('facts', 'growth'):
+            item = sections.get(section) if isinstance(sections.get(section), dict) else {}
+            snap['section_capacity'][section] = {
+                'remaining_bytes': int(item.get('remaining_bytes') or 0),
+                'degraded': bool(item.get('degraded')),
+            }
         rel = (status.get('relationship') or {})
         snap['relationship_items'] = [
             {
@@ -1509,6 +1516,7 @@ class CognitiveConsolidator:
             'existing_cognition': {
                 'facts': _clip(existing['facts'], 900),
                 'growth': _clip(existing['growth'], 1100),
+                'section_capacity': existing.get('section_capacity') or {},
                 'relationship': [
                     {
                         'id': r['id'], 'text': _clip(r['text'], 200), 'status': r['status'],
@@ -1538,7 +1546,7 @@ class CognitiveConsolidator:
                 for a in auto_slice
             ],
             'experience_feedback': [
-                {
+                {key: value for key, value in {
                     'event_type': fb.get('event_type'),
                     'exp_id': fb.get('exp_id'),
                     'outcome': fb.get('outcome', ''),
@@ -1552,7 +1560,7 @@ class CognitiveConsolidator:
                     'trial_id': fb.get('trial_id', ''),
                     'tool': fb.get('tool', ''),
                     'state': fb.get('state', ''),
-                }
+                }.items() if value not in ('', [], None)}
                 for fb in (batch.get('feedback_items') or [])[:feedback_limit]
                 if fb.get('event_type') != 'delivery_sent'
             ],

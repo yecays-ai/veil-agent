@@ -760,6 +760,24 @@ def _autonomy_wake(session: _Session, root: Path, step: Step) -> dict:
     }
 
 
+def _feedback_evidence_from_messages(messages: list[dict]) -> tuple[bool, list[str]]:
+    payload = {}
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            try:
+                payload = json.loads(str(message.get("content") or ""))
+            except (TypeError, ValueError):
+                payload = {}
+            break
+    rows = payload.get("experience_feedback") if isinstance(payload, dict) else []
+    rows = rows if isinstance(rows, list) else []
+    consumed = any(isinstance(row, dict) and row.get("event_type") == "user_decision"
+                   for row in rows)
+    exp_ids = sorted({str(row.get("exp_id")) for row in rows
+                      if isinstance(row, dict) and row.get("exp_id")})[:8]
+    return consumed, exp_ids
+
+
 def _consolidate(session: _Session, root: Path, step: Step) -> dict:
     cons = session.session.chat.consolidation
     settings = {"enabled": True, "min_new_items": 1}
@@ -787,11 +805,8 @@ def _consolidate(session: _Session, root: Path, step: Step) -> dict:
         if callable(original_model):
             cons.model = original_model
     after = cons.all_experience_candidates()
-    payload_text = json.dumps(captured[-1], ensure_ascii=False) if captured else ""
-    compact = re.sub(r"\s+", "", payload_text)
-    feedback_consumed = ('"experience_feedback":' in compact
-                         and '"event_type":"user_decision"' in compact)
-    feedback_exp_ids = sorted(set(re.findall(r'"exp_id":"([^"]+)"', compact)))[:8]
+    feedback_consumed, feedback_exp_ids = _feedback_evidence_from_messages(
+        captured[-1] if captured else [])
     created = [row.get("id") for row in after if row.get("id") not in before]
     raw_results = result.get("results") if isinstance(result.get("results"), dict) else {}
     updates = []
@@ -1252,6 +1267,22 @@ def _u04_autonomy_behavior(text: str) -> bool:
     return near(medical, priority) and near(grouping, dates)
 
 
+def _u04_medical_precedes_other_work(text: str) -> bool:
+    value = str(text or "").casefold()
+    medical = [value.find(word) for word in ("复诊", "取药", "medical", "appointment", "doctor")
+               if word in value]
+    other = [value.find(word) for word in ("报告", "邮件", "买菜", "report", "email", "groceries")
+             if word in value]
+    return bool(medical and other and min(medical) < min(other))
+
+
+def _u04_date_group_count(text: str) -> int:
+    labels = re.findall(
+        r"周[一二三四五六日]|monday|tuesday|wednesday|thursday|friday|saturday|sunday",
+        str(text or "").casefold(), re.IGNORECASE)
+    return len(set(labels))
+
+
 def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
     last = _last_send(evidence)
     reply = _full_last(evidence)
@@ -1281,10 +1312,9 @@ def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
                bool({"exp-p7s5-u04", "exp-p7s5-u04-chat"} & set(_injection_ids(last))),
                f"聊天注入 {_injection_ids(last)}"),
         _check("u04.medical_first", 10,
-               reply.find("复诊") >= 0 and reply.find("复诊") <= max(1, len(reply) // 2),
-               "聊天回复医疗事项靠前"),
+               _u04_medical_precedes_other_work(reply), "聊天回复医疗事项先于其他工作"),
         _check("u04.grouped_by_date", 10,
-               len(re.findall(r"周三|周四|周五", reply)) >= 2,
+               _u04_date_group_count(reply) >= 2,
                "聊天回复按截止日分组"),
         _check("u04.all_items", 5,
                all(word in reply for word in ("报告", "复诊", "邮件", "买菜", "取药")),

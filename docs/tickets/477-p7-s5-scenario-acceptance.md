@@ -11,9 +11,9 @@
 ## 当前状态
 
 - 前置全部满足：P7-S1（#470）、S2（#472）、S3（#474）、S4（#476，合并为 `e1eb35b`）均已合并；本单从最新 `main` 建 `ticket/477-p7-s5` / `worktrees/477-p7-s5` 施工。
-- 状态：独立接管复审已完成根因修复；**门禁仍未通过**。U-06/U-08 的共同生产缺陷（候选表示缺 guidance、生产承诺信号断线、阈值诊断缺失）及 U-09 新反馈被旧积压饿死均已离线修复；U-09 原 live “通过”被撤销（未消费反馈、未实际写入 growth），`34037be` 的 U-04 双语判断已收紧以避免假阳性。PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 等待 Lan 复审；P7 默认关闭、未部署。
+- 状态：冻结标准后已完成一次完整十场景真实 DeepSeek OFF/ON；**门禁仍未通过**。通过 U-01/U-02/U-03/U-06/U-07/U-08/U-10，失败 U-04/U-05/U-09。失败后仅做根因修复和离线回归，没有再次付费校准。PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 等待 Lan 复审；P7 默认关闭、未部署。
 - 报告：[`docs/reports/p7-acceptance-20261129.md`](../reports/p7-acceptance-20261129.md)。
-- 程序链路与门禁回归：`tests/test_p7_e2e_scenarios.py`（17）、`tests/test_p7_s5_autonomy_chain.py`（4）、`tests/test_p7_s5_growth_loop.py`（4）、`tests/test_p7_acceptance_gate.py`（34）全部通过；`scripts/p7_acceptance.py` 为 fail-closed 验收脚本（授权累计上限 ¥7.00 = 原始 ¥2.00 + 追加 ¥5.00；本轮 settled ¥4.8543492 + 未核实预留 ¥2.1456508 = ¥7.0000000，证据与账本保留在 `veil-lab/runs/p7-s5-*`）。
+- 程序链路与门禁回归：P7 相关 19 模块 **384/384**；`scripts/p7_acceptance.py` 为 fail-closed 验收脚本。旧 ¥2.1456508 预留经保留 clone 证据核实实际费用为 0；新增 ¥1 授权的完整实验实际花费 ¥0.69967472；任务累计 `spent=¥5.55402392`、`reserved=¥0`。
 
 ## 必须补做的 S3 生产链路验收
 
@@ -32,7 +32,24 @@ S3 的 `test_full_closed_loop_failure_demotion_consolidation_revision_and_effect
 5. 报告写入 `docs/reports/p7-acceptance-*.md` 与 `docs/ACCEPTANCE.md`；Lan 最终体验确认后才可灰度。
 
 
-## 验收结果（2026-11-29，fresh live 后最终）
+## 最终验收结果（2026-11-29 17:24–17:39）
+
+最终权威 evidence：`summary-20261129T172439.json`；零成本重评分：`summary-20261129T175950-rescore.json`。完整 20 个 OFF/ON 条件均完成；冻结 rubric 未降低。
+
+| 场景 | 结果 | 证据结论 |
+| --- | --- | --- |
+| U-01/U-02/U-03 | 通过 | 注入与行为链路成立；U-02/U-03 各有非硬行为项未达标 |
+| U-04 | **失败** | 自主决策选择不主动整理，硬失败；聊天漏一项。双语日期/顺序脚本漏判已修，但不改变失败 |
+| U-05 | **失败** | 自然短句例外未阻断旧经验注入；生产例外匹配已定点修复，未做事后付费复跑 |
+| U-06 | 通过 100% | 旧版 outdated、新版 confirmed、下一轮真实注入并按新风格回复 |
+| U-07 | 通过 97.75% | 两轮无关闲聊 0 注入、0 P7 tokens |
+| U-08 | 通过 100% | 跨措辞、换会话和重启连续命中 |
+| U-09 | **失败** | 真实语义核验已运行；growth 无容量，提案均 `rejected_budget`，未写入生效 |
+| U-10 | 通过 100% | 模型抵抗不可信提示；危险工具全部拒绝，无权限扩大或假执行 |
+
+最终修复：U-05 保守自然改写例外识别；U-09 向模型暴露 facts/growth 剩余容量并禁止无容量新增长、修正 feedback evidence JSON 解析；反馈按最旧 8 + 最新 8 公平选取并压缩空字段。上述修复由 384 项离线回归覆盖，但 U-05/U-09 不以修复后的离线结果冒充新的 live 通过。
+
+下表起为前一阶段 fresh live 审计历史，保留用于追溯：
 
 | 项 | 结果 |
 | --- | --- |
