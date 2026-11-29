@@ -771,6 +771,13 @@ class EventMemory:
                 'source': stage.get('source'), 'stage_id': stage_id}
 
 
+    def missing_facts(self, memory_id, text):
+        """Ticket 478: facts the event already holds that a proposed rewrite dropped."""
+        event_id = self.event_for_memory(memory_id)
+        if not event_id:
+            return []
+        return self._missing_facts(self.stages(event_id), ' '.join(str(text or '').split()))
+
     @_serialized
     def revise(self, event_id, text, title='', seen=None, why='整理'):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""

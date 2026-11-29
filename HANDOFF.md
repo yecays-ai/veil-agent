@@ -1,44 +1,32 @@
 # HANDOFF
 
-> 更新：2026-11-29 03:50 +08:00 · 基线 `main = 6372256`（工单 473 · PR #474 已合并）· 分支 `ticket/475-p7-s4` · worktree `worktrees/475-p7-s4` · Issue #475 · 工单 475 / P7-S4 已完成开发与隔离自动验收，待 PR 审查
+> 更新：2026-11-29 21:35 +08:00 · 基线 `main = e1eb35b` · 分支 `ticket/478-a05-experience-recovery` · worktree `worktrees/478-a05-experience-recovery` · 工单 478 A-05 恢复与 H-8/H-9 口径修复开发完成，待 PR/审查
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 
-## 当前停点
+## 当前停点（工单 478）
 
-- **S3 已合并**：PR #474 合并为 `6372256`；部署与默认开关状态见 `STATUS.md`。S3 的 46 条审查意见归并 12 类后修复，定向 301/301、Lab verify 与失败 run 证据见 [`docs/reports/p7-s3-pr474-review-fixes-20261129.md`](docs/reports/p7-s3-pr474-review-fixes-20261129.md)。
-- **P7-S4 已实现**：新增 `veil/brain/p7_console.py`，在既有 Brain 页面/API 上完成：
-  - 记忆监控 P7 开关组、实时生效态与关闭原因、revision + 409、默认关闭；
-  - 关系与成长经验卡片完整溯源（分类/状态/证据等级/证据/原因/例外/统计/实践/修订历史与 diff/锁定/确认/否决/过时/恢复）；
-  - 反馈账本查看、逐条撤销/删除与恢复；append-only 墓碑，删除后统计重算并降级失去客观依据的晋升项，备份恢复不复活；
-  - 召回与注入真实诊断（候选/匹配分/过滤/预算/实际注入/实践/送达/反馈/修订链路）；
-  - H-8 九项 P7 自动体检（否决复活、失效注入、跨角色、账本完整性、pending 超时、连续负面、费用、误触率、备份 generation），每项带原因、证据与处理入口；
-  - `desktop/main.cjs` 新路由白名单与 P7 配置/费用入口。
-- **S5 登记**：S3 直写账本模拟闭环的缺口已登记 Issue #477 / 工单 477，S5 不在本单施工。
-- **验证**：Python 13 模块 **310/310**；桌面 **79/79**（新增 S4 9 项）；VEIL Lab run `p7-s4-console-20261129T033623`：`run verify` 通过（44/44、正式目录 0 改动），真实 `Chat._send` 探针完成注入→送达→诊断→删除/恢复，9 项体检全 good。报告见 [`docs/reports/p7-s4-console-acceptance-20261129.md`](docs/reports/p7-s4-console-acceptance-20261129.md)。
+- **A-05 结案已撤销**：`docs/ACCEPTANCE.md` B-3 改为“原结案已撤销 · 待恢复授权”；原 `out_len=0` 只统计 `output`，漏掉 7 条 `draft`。
+- **代码修改**：
+  - `veil/brain/experience_memory.py`：事实感知逐字门（`_mask_facts` / `_ascii_word_grams` / `_cjk_prose_windows`）、一次格式修复重试、`manual-review`/`update-pending-review` 的 `recovery-state` 持久账本、`_ensure_recovery_ledger` 旧草稿保全、`_recover_pending`/`_recover_item` 自动消费、覆盖判定与幂等。
+  - `veil/brain/event_memory.py`：`missing_facts()` 供事实修复复用。
+  - `veil/brain/brain_health.py`：H-8 显式保留窗口/上限、判官原因分组、`degraded`、旧 schema 不可考、恢复积压分离；H-9 读最近一次整理、待处理/已恢复/已覆盖、运行代码与进程启动时间。
+  - `veil/prompts/registry.py` + `veil/prompts/defaults/memory.experience.format_repair.md`：格式修复提示词入注册表。
+  - `scripts/p6_s2_recover_history.py`：`audit_recovery()` 读取同一份恢复账本，`--audit` 一并输出。
+- **验证**：相关 174 项通过（experience / A-05 / health / P6-S2 / P4P5 / P7-S4 / prompt registry / P6-S1）；VEIL Lab run `a05-chain2-20261129-20261129T213526` 真实 Store/Memory/EventMemory，mock，正式数据 0 改动；隔离副本实际恢复 20:37 一条到 `268d1c729ac5`，事实故事写入 `0638c4b4566f`；真实 H-8/H-9 扫描跑通。完整套件仍有既有 `test_maintenance`、冷备份 `desktop-data`、真实 opencode 环境失败，未归因于本单。
+- **未执行**：正式数据恢复、正式进程重启、部署、合并、结案；等 PR 复审和 Lan 授权。
 
-## 独占文件
+## 下一步（工单 478）
 
-- `veil/brain/p7_console.py`（新增）
-- `veil/brain/experience_feedback.py`
-- `veil/brain/cognitive_consolidation.py`
-- `veil/brain/brain_health.py`
-- `veil/server/web_agent.py`
-- `veil/core/veil_agent.py`
-- `desktop/workspace-brain.js`
-- `desktop/main.cjs`
-- `desktop/tests/p7-s4-console.test.cjs`（新增）
-- `tests/test_p7_s4_console.py`（新增）
-- `docs/tickets/475-p7-s4-brain-ui-health-diagnostics.md`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`、`docs/reports/p7-s4-console-acceptance-20261129.md`
+1. 提交 PR（不合并），跑 CI，按 `pr-review` 处理实质意见。
+2. PR 打开后暂停，把 PR 链接、CI、隔离验收结果交给 Lan；不自动合并。
+3. 正式数据恢复/重启前单独申请授权；不在未授权时写 `data/peter`。
+4. 判官 timeout 仅列为待验证项，不阻塞本单。
 
-## 下一步
+## 独占文件（工单 478）
 
-1. 推送分支、开 PR、等 CI 与审查；只修实质问题，集中一次推送。
-2. PR 达到可合并状态后停止，等 Lan 指令；**S4 不自动合并**。
-3. 不提前施工 S5；不部署、不启停正式 Peter、不写正式数据/配置。
+`veil/brain/experience_memory.py`、`veil/brain/event_memory.py`、`veil/brain/brain_health.py`、`scripts/p6_s2_recover_history.py`、`veil/prompts/registry.py`、`veil/prompts/defaults/memory.experience.format_repair.md`、`tests/test_a05_experience_recovery.py`、`tests/test_experience_memory.py`、`tests/test_p5_health_period_orphans.py`、`tests/test_p6_s2_write_and_recovery.py`、`docs/tickets/478-a05-experience-recovery.md`、`docs/reports/a05-experience-recovery-audit-20261129.md`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
 
-## 已知边界
+## 上一停点（工单 475 · P7-S4）
 
-- P7 默认关闭；S4 只做管理与诊断，回复质量/10 场景验收留给 S5。
-- Lab 的关系底色模块仍使用隔离副本内 1 条明确标注的合成夹具，原因与 S3 验收记录一致。
-- 备份 generation 检查只做配置 revision、账本 schema 与可选 marker 的交叉核对，不改造现有备份格式。
+- PR #476 已合并为 `e1eb35b`，未部署、P7 默认关闭；S5 未施工。详见 `STATUS.md` / `docs/ACCEPTANCE.md` B-18。

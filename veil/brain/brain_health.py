@@ -11,8 +11,10 @@ import json
 import math
 import os
 import sqlite3
+import subprocess
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -26,6 +28,24 @@ _SCAN_LOCK = threading.Lock()
 _ACTIVE_SCAN = False
 _SETTINGS_LOCK = threading.Lock()
 ALL_CHECK_IDS = ('H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7', 'H-8', 'H-9')
+# Ticket 478: the health report must identify the code that actually produced it. The module was
+# imported when the running process started; a newer checkout on disk must not be claimed.
+_PROCESS_STARTED_AT = datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def runtime_identity():
+    version = 'unknown'
+    try:
+        root = Path(__file__).resolve().parents[2]
+        if (root / '.git').exists():
+            result = subprocess.run(
+                ['git', '-C', str(root), 'rev-parse', '--short', 'HEAD'],
+                capture_output=True, text=True, timeout=2)
+            if result.returncode == 0 and result.stdout.strip():
+                version = result.stdout.strip()
+    except Exception:
+        pass
+    return {'code_version': version, 'process_started_at': _PROCESS_STARTED_AT}
 # The health scan must not assume one embedding size: the model identity and the dimensions the
 # database actually stores are the source of truth (same rule as P6-S1 G-A14 in recall).
 VECTOR_MODEL_META = 'embedding_model'
@@ -1183,35 +1203,128 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     omitted_by_request[rid] = max(omitted_by_request.get(rid, 0),
                                                   int(row.get('empty_memory_notices_omitted') or 0))
                 empty_notices_omitted = sum(omitted_by_request.values())
-                degraded_count = 0
-                judge_fail_count = 0
-                budget_drop_count = 0
-                for row in recall_rows:
-                    if row.get('failure') or 'keyword' in str(row.get('retrieval_mode', '')):
-                        degraded_count += 1
-                    j = row.get('judge')
-                    if isinstance(j, dict) and j.get('status') == 'failed':
-                        judge_fail_count += 1
-                    if row.get('budget_dropped'):
-                        budget_drop_count += 1
+                # Ticket 478: "window" means the selected range or the log's retained span, never
+                # an implied lifetime. The recall and failure files are rings; report their caps.
+                def retained(rows, limit):
+                    times = [str(row.get('time') or '') for row in rows if row.get('time')]
+                    return {'rows': len(rows), 'limit': int(limit),
+                            'from': min(times) if times else '', 'to': max(times) if times else '',
+                            'truncated': len(rows) >= int(limit)}
 
-                runtime_warns = degraded_count + judge_fail_count + len(exp_fail_rows) + len(page_err_rows)
+                recall_window = recall_rows
+                exp_window = exp_fail_rows
+                page_window = page_err_rows
+                recall_retained = retained(recall_rows, 200)
+                exp_retained = retained(exp_fail_rows, 20)
+                context_retained = retained(context_rows, 600)
+                times = [str(row.get('time') or '') for row in recall_window if row.get('time')]
+                window_from = from_date or (min(times) if times else '')
+                window_to = to_date or (max(times) if times else '')
+
+                judge_groups = Counter()
+                judge_fails = []
+                for row in recall_window:
+                    judgement = row.get('judge')
+                    if not isinstance(judgement, dict) or judgement.get('status') != 'failed':
+                        continue
+                    reason = str(judgement.get('reason') or '')
+                    detail = str(judgement.get('detail') or '')
+                    if not reason:
+                        group = 'unattributed'
+                    elif reason == 'timeout':
+                        group = f'timeout:{detail or "unknown"}'
+                    else:
+                        group = reason
+                    judge_groups[group] += 1
+                    judge_fails.append({'time': str(row.get('time') or ''), 'group': group,
+                                        'detail': detail, 'candidates': judgement.get('candidates')})
+                degraded_groups = Counter()
+                for row in recall_window:
+                    degraded = row.get('degraded')
+                    if isinstance(degraded, dict):
+                        degraded_groups[f"{degraded.get('stage') or '?'}:{degraded.get('reason') or '?'}:"
+                                        f"{degraded.get('detail') or ''}"] += 1
+                degraded_count = sum(degraded_groups.values())
+                budget_drop_count = sum(1 for row in recall_window if row.get('budget_dropped'))
+                # A judge failure with a degraded marker is one event, not two. Count distinct rows;
+                # the degraded breakdown is explanatory, not an additional alarm.
+                recall_warn_rows = 0
+                for row in recall_window:
+                    judgement = row.get('judge')
+                    if (isinstance(judgement, dict) and judgement.get('status') == 'failed'
+                            or isinstance(row.get('degraded'), dict)
+                            or row.get('budget_dropped')):
+                        recall_warn_rows += 1
+                degraded_overlap = sum(
+                    1 for row in recall_window
+                    if isinstance(row.get('degraded'), dict)
+                    and isinstance(row.get('judge'), dict) and row['judge'].get('status') == 'failed')
+
+                exp_groups = Counter()
+                for row in exp_window:
+                    what = str(row.get('what') or 'unknown')
+                    exp_groups[{'request_failed': 'request', 'cut_off': 'cut_off',
+                                'unreadable': 'format', 'unfixed_draft': 'quality',
+                                'fact_mismatch': 'fact'}.get(what, what)] += 1
+                recovery = (experience_status or {}).get('recovery') or {}
+                pending = int(recovery.get('pending') or 0)
+                needs_review = int(recovery.get('needs-review') or 0)
+                needs_source = int(recovery.get('needs-source') or 0)
+                recovered = int(recovery.get('recovered') or 0)
+                covered = int(recovery.get('covered') or 0)
+                historical = int(recovery.get('historical') or 0)
+                # Quality/fact drafts belong to H-9's recovery backlog, not a second H-8 fault.
+                runtime_warns = recall_warn_rows + len(page_window)
+                attrib = len(judge_fails) - judge_groups.get('unattributed', 0)
+                impact = (
+                    f"窗口内检索样本 {len(recall_window)} 轮：检索降级 {degraded_count} 次"
+                    f"（其中判官失败 {degraded_overlap} 次，已包含在判官失败中），"
+                    f"判官失败 {len(judge_fails)} 次（可归因 {attrib}，原因不可考 {judge_groups.get('unattributed', 0)}），"
+                    f"预算裁剪 {budget_drop_count} 次，"
+                    f"经历整理窗口失败 {len(exp_window)} 次（请求 {exp_groups.get('request', 0)} / "
+                    f"截断 {exp_groups.get('cut_off', 0)} / 格式 {exp_groups.get('format', 0)} / "
+                    f"质量 {exp_groups.get('quality', 0)} / 事实 {exp_groups.get('fact', 0)}）；"
+                    f"待处理 {pending + needs_review + needs_source} 条（见 H-9），已恢复 {recovered}，已覆盖 {covered}，"
+                    f"历史关闭 {historical}；认知页写入错误 {len(page_window)} 次。"
+                    f"统计窗口 {window_from or '未知'}..{window_to or '未知'}（检索日志保留 {recall_retained['rows']}/"
+                    f"上限 {recall_retained['limit']} 行，失败日志保留 {exp_retained['rows']}/上限 {exp_retained['limit']} 行；"
+                    f"窗口外不可见，不代表零）。"
+                    f"实际发送 {len(sent_context)} 次；缓存用量已报告 {len(cache_rows)} 次"
+                    + (f"（{cached_input}/{actual_input} tokens）" if actual_input else '')
+                    + f"；后续工具请求省略空记忆提示 {empty_notices_omitted} 块；P7 槽位注入 {p7_injected} 次。")
+                evidences = []
+                for group, count in judge_groups.most_common(5):
+                    label = '原因不可考（旧 schema）' if group == 'unattributed' else group
+                    evidences.append({'label': f'判官失败 · {label}',
+                                      'note': f'{count} 次', 'group': group,
+                                      'basis': 'recall-diagnostics.jsonl judge.reason/detail'})
+                for group, count in degraded_groups.most_common(3):
+                    evidences.append({'label': f'召回降级 · {group}',
+                                      'note': f'{count} 次',
+                                      'basis': 'recall-diagnostics.jsonl degraded'})
                 checks.append({
                     'id': 'H-8',
                     'title': '运行期召回、整理与注入异常统计',
                     'severity': 'warn' if runtime_warns else 'good',
                     'status_label': f"{runtime_warns} 次运行降级/异常" if runtime_warns else '运行平稳',
-                    'impact': (f"窗口内检索样本 {len(recall_rows)} 轮：检索降级 {degraded_count} 次，判官超时/失败 {judge_fail_count} 次，预算裁剪 {budget_drop_count} 次，经历整理失败 {len(exp_fail_rows)} 次，认知页写入错误 {len(page_err_rows)} 次。"
-                               f"实际发送 {len(sent_context)} 次；缓存用量已报告 {len(cache_rows)} 次"
-                               + (f"（{cached_input}/{actual_input} tokens）" if actual_input else '')
-                               + f"；后续工具请求省略空记忆提示 {empty_notices_omitted} 块；P7 槽位注入 {p7_injected} 次。"),
+                    'impact': impact,
                     'object': 'recall-diagnostics.jsonl / context-log.jsonl / experience-memory-failures.jsonl / peter-page-errors.jsonl',
-                    'basis': f"时间窗 [{from_date or '全部'}, {to_date or '今天'}] 日志统计",
-                    'source': 'role runtime jsonl',
-                    'confidence': '高可信（真实日志计数）',
-                    'evidences': [],
+                    'basis': f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
+                    'source': 'role runtime jsonl + experience ledger',
+                    'confidence': '高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
+                    'evidences': evidences,
                     'scope': 'range' if range_requested else 'range (all logs)',
                     'period': {'from_date': from_date, 'to_date': to_date} if range_requested else None,
+                    'window': {'from': window_from, 'to': window_to,
+                               'recall_rows': len(recall_window), 'experience_rows': len(exp_window)},
+                    'runtime': runtime_identity(),
+                    'retention': {'recall': recall_retained, 'experience': exp_retained,
+                                  'context': context_retained},
+                    'breakdown': {'judge': dict(judge_groups), 'degraded': dict(degraded_groups),
+                                  'experience': dict(exp_groups), 'recovery': {
+                                      'pending': pending, 'needs_review': needs_review,
+                                      'needs_source': needs_source, 'recovered': recovered,
+                                      'covered': covered, 'historical': historical}},
                 })
 
         # H-8 P7 addendum: nine experience-layer probes (veto revival, stale injection, cross-role,
@@ -1249,20 +1362,68 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             exp_avail = bool(experience_status and experience_status.get('available'))
             exp_enabled = bool(experience_status and experience_status.get('enabled'))
             exp_kept = int((experience_status or {}).get('failures_kept') or 0)
+            drafts_kept = int((experience_status or {}).get('drafts_kept') or 0)
+            last = (experience_status or {}).get('last') or {}
+            recovery = (experience_status or {}).get('recovery') or {}
+            pending = int(recovery.get('pending') or 0)
+            needs_review = int(recovery.get('needs-review') or 0)
+            needs_source = int(recovery.get('needs-source') or 0)
+            recovered = int(recovery.get('recovered') or 0)
+            covered = int(recovery.get('covered') or 0)
+            historical = int(recovery.get('historical') or 0)
+            last_error = last.get('kind') == 'error'
             judge_breaker = bool(judge_status and judge_status.get('breaker_open'))
-            bg_warn = frozen or exp_kept > 0 or judge_breaker
+            backlog = pending + needs_review + needs_source
+            bg_warn = frozen or judge_breaker or last_error or backlog > 0
+            labels = []
+            if frozen:
+                labels.append('写入已冻结')
+            if judge_breaker:
+                labels.append('判官已熔断')
+            if last_error:
+                labels.append('最近一次整理失败')
+            if backlog:
+                labels.append(f'待处理 {backlog} 条')
+            status_label = ' · '.join(labels) if labels else '护栏正常'
+            last_text = ('无' if not last else
+                         f"{last.get('kind') or '?'} @ {last.get('time') or '?'}，"
+                         f"写入 {last.get('written', 0)}、更新 {last.get('updated', 0)}、"
+                         f"未修复 {last.get('unfixed', 0)}、拒绝 {last.get('rejected', 0)}、"
+                         f"延后 {last.get('deferred', 0)}"
+                         + (f"，{last.get('detail')}" if last.get('detail') else ''))
+            identity = runtime_identity()
+            impact = (
+                f"Brain 写入冻结：{'是' if frozen else '否'}；自动经历整理：{'已开启' if exp_enabled else '已关闭'}"
+                f"（可用={exp_avail}）；判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
+                f"最近一次整理：{last_text}。"
+                f"当前待处理 {backlog} 条（待自动 {pending} / 待人工 {needs_review} / 待补来源 {needs_source}），"
+                f"已恢复 {recovered}，已覆盖 {covered}，历史关闭 {historical}；"
+                f"失败日志保留 {exp_kept} 行（上限 20，其中草稿 {drafts_kept} 条），不是完整生命周期。"
+                f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。")
+            evidences = []
+            for item in (recovery.get('items') or [])[:6]:
+                if item.get('status') in ('recovered', 'covered', 'historical'):
+                    continue
+                evidences.append({'label': f"{item.get('kind')} · {item.get('status')}",
+                                  'note': f"{item.get('title') or item.get('memory_id') or item.get('ref')}"
+                                          f" · {item.get('time')}",
+                                  'basis': 'experience-memory.jsonl recovery-state'})
             checks.append({
                 'id': 'H-9',
                 'title': '后台整理与写入保护机制状态',
                 'severity': 'warn' if bg_warn else 'good',
-                'status_label': '写入已冻结' if frozen else ('存在告警态' if bg_warn else '护栏正常'),
-                'impact': (f"Brain 写入冻结：{'是' if frozen else '否'}；自动经历整理：{'已开启' if exp_enabled else '已关闭'}（可用={exp_avail}，留存失败草稿={exp_kept}）；判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"),
-                'object': 'brain-write-freeze / ExperienceMemory / RecallJudge',
-                'basis': '直接读取运行组件 status() 与锁标志文件',
+                'status_label': status_label,
+                'impact': impact,
+                'object': 'brain-write-freeze / ExperienceMemory recovery ledger / RecallJudge',
+                'basis': '直接读取运行组件 status()、recovery-state 账本与锁标志文件',
                 'source': 'live runtime components',
-                'confidence': '高可信（实时状态读数）',
-                'evidences': [],
+                'confidence': '高可信（实时状态读数；失败日志只作保留窗口证据）',
+                'evidences': evidences,
                 'scope': 'current',
+                'runtime': identity,
+                'recovery': {'pending': pending, 'needs_review': needs_review,
+                             'needs_source': needs_source, 'recovered': recovered,
+                             'covered': covered, 'historical': historical},
             })
 
         if range_requested:
@@ -1373,6 +1534,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             'scanned_at': _now_iso(),
             'duration_ms': elapsed_ms,
             'read_only': True,
+            'runtime': runtime_identity(),
             'from_date': from_date,
             'to_date': to_date,
             'scope': {
@@ -1425,6 +1587,8 @@ def export_report(report, fmt='markdown'):
         f"- 检查时间：{report.get('scanned_at', '未知')}",
         f"- 耗时：{report.get('duration_ms', 0)} ms（零写操作，零外部 Token 消耗）",
         f"- 数据范围：{scope.get('label') or '全库当前'}",
+        f"- 运行代码：{((report.get('runtime') or {}).get('code_version')) or '未知'}；"
+        f"进程启动：{((report.get('runtime') or {}).get('process_started_at')) or '未知'}",
         f"- 整体状态：{s.get('status_label', '未知')}（正常 {s.get('good_count', 0)} / 关注 {s.get('warn_count', 0)}）",
     ]
     if report.get('from_date') or report.get('to_date'):

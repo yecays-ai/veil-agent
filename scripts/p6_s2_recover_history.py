@@ -124,6 +124,56 @@ def _committed_recovery(db: Path, keys: list[str]) -> tuple[str, str] | None:
         connection.close()
 
 
+def audit_recovery(role_dir: str | Path) -> dict[str, Any]:
+    """Ticket 478: counts from the same durable recovery ledger the runtime consumer uses."""
+    role = Path(role_dir)
+    rows = _read_jsonl(role / 'experience-memory.jsonl')
+    states = {}
+    for row in rows:
+        if row.get('kind') != 'recovery-state':
+            continue
+        key = (str(row.get('source_key') or ''), str(row.get('ref') or ''))
+        if key[1]:
+            states[key] = row
+    reviews = {}
+    for row in rows:
+        kind = row.get('kind')
+        if kind not in ('manual-review', 'update-pending-review'):
+            continue
+        items = row.get('items')
+        if not isinstance(items, list) or not items:
+            if kind == 'update-pending-review':
+                items = [{'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
+                          'kind': 'update', 'id': row.get('memory_id'),
+                          'draft': row.get('draft'), 'seen': row.get('seen')}]
+            else:
+                continue
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            ref = str(item.get('ref') or f"{row.get('time') or ''}:{index}")
+            key = (str(row.get('source_key') or ''), ref)
+            review = dict(item)
+            review['message_ids'] = list(row.get('message_ids') or [])
+            review['source_key'] = key[0]
+            reviews[key] = review
+    counts = {'pending': 0, 'needs-review': 0, 'needs-source': 0,
+              'recovered': 0, 'covered': 0, 'historical': 0}
+    for key, item in reviews.items():
+        state = states.get(key) or {}
+        status = str(state.get('status') or '')
+        if not status:
+            if item.get('kind') == 'update' and not isinstance(item.get('seen'), str):
+                status = 'needs-review'
+            elif not key[0] or not (item.get('message_ids') or []):
+                status = 'needs-source'
+            else:
+                status = 'pending'
+        if status in counts:
+            counts[status] += 1
+    return {'total': len(reviews), **counts}
+
+
 def audit_failures(role_dir: str | Path) -> dict[str, Any]:
     """Audit historical unfixed_draft and update-conflict batches in role_dir."""
     role = Path(role_dir)
@@ -181,6 +231,7 @@ def audit_failures(role_dir: str | Path) -> dict[str, Any]:
         'unfixed_drafts': unfixed,
         'conflict_count': len(conflicts),
         'conflicts': conflicts,
+        'recovery': audit_recovery(role),
     }
 
 

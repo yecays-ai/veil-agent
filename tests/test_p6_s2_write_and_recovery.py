@@ -750,6 +750,29 @@ class TestRecoverHistory(unittest.TestCase):
         result = audit_failures(self.role_dir)
         self.assertTrue(result['unfixed_drafts'][0]['already_recovered'])
 
+    def test_audit_recovery_reads_the_runtime_pending_state(self):
+        """Ticket 478: the existing audit tool consumes the same durable recovery ledger as the runtime."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
+        from p6_s2_recover_history import audit_recovery
+        rows = [
+            {'kind': 'manual-review', 'source_key': 'chat:a', 'message_ids': ['m1'],
+             'covers': ['2026-11-28T10:00+08:00', '2026-11-28T11:00+08:00'],
+             'items': [{'ref': 'd0', 'kind': 'entry', 'title': 'pending', 'draft': 'draft'}],
+             'time': '2026-11-28T12:00:00+08:00'},
+            {'kind': 'recovery-state', 'source_key': 'chat:a', 'ref': 'd0',
+             'status': 'needs-review', 'attempts': 2, 'time': '2026-11-28T12:01:00+08:00'},
+            {'kind': 'manual-review', 'source_key': '', 'message_ids': [],
+             'items': [{'ref': 'legacy:1', 'kind': 'entry', 'title': 'legacy', 'draft': 'draft'}],
+             'time': '2026-11-21T12:00:00+08:00'},
+        ]
+        (self.role_dir / 'experience-memory.jsonl').write_text(
+            ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
+        result = audit_recovery(self.role_dir)
+        self.assertEqual(result['total'], 2)
+        self.assertEqual(result['needs-review'], 1)
+        self.assertEqual(result['needs-source'], 1)
+        self.assertEqual(result['pending'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
