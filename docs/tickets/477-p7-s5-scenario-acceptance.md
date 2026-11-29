@@ -10,8 +10,10 @@
 
 ## 当前状态
 
-- 前置：P7-S1（#470）、S2（#472）、S3（#474）已合并；S4（Issue #475 / PR #476）完成管理与诊断，待合并。
-- 本 Issue 仅登记范围与遗留验收项，S4 未合并前不施工。
+- 前置全部满足：P7-S1（#470）、S2（#472）、S3（#474）、S4（#476，合并为 `e1eb35b`）均已合并；本单从最新 `main` 建 `ticket/477-p7-s5` / `worktrees/477-p7-s5` 施工。
+- 状态：开发与开发侧自动验收完成（十场景 OFF/ON、S3 生产链路闭环、S1–S4 联合回归、VEIL Lab verify、H-8 九项体检与故障注入、证据失效/永久删除/并发/长期增长/权限边界），PR 待审查与合并；P7 默认关闭、未部署，Lan 的最终体验确认仍待进行。
+- 报告：[`docs/reports/p7-acceptance-20261129.md`](../reports/p7-acceptance-20261129.md)。
+- `tests/test_p7_e2e_scenarios.py`（16 项）覆盖 U-01~U-10 与 S3 闭环；`scripts/p7_acceptance.py` 负责在 VEIL Lab 隔离快照跑真实 DS API 的 OFF/ON 对照与评分复算（默认 ¥1.90、硬上限 ¥2.00，本地证据在 `veil-lab/runs/p7-s5-*`）。
 
 ## 必须补做的 S3 生产链路验收
 
@@ -28,3 +30,18 @@ S3 的 `test_full_closed_loop_failure_demotion_consolidation_revision_and_effect
 3. 真实生产链路闭环场景必须经过 `Chat._send` 与真实工具循环，不接受账本直写。
 4. `veil-lab run verify`、H-8 故障注入与角色隔离全通过；失败阻断交付。
 5. 报告写入 `docs/reports/p7-acceptance-*.md` 与 `docs/ACCEPTANCE.md`；Lan 最终体验确认后才可灰度。
+
+
+## 验收结果（2026-11-29）
+
+| 项 | 结果 |
+| --- | --- |
+| U-01 ~ U-10 真实 DeepSeek OFF/ON | ON 侧 10/10 通过（OFF 为基线，详见报告表） |
+| S3 遗留生产链路闭环 | 真实 `Chat._send` → 注入 → 工具循环 → 客观反馈 → 自动降级 → 巩固修订 → 下一轮注入，通过 |
+| S1–S4 联合回归 | Python 16 模块 **333/333**；桌面 **79/79**；`py_compile` 通过 |
+| VEIL Lab `run verify` | off / on 两路均通过（mock，正式目录 0 改动） |
+| H-8 | 干净夹具 9/9 good；九类故障注入逐项报出；扫描失败升级 `P7-0` |
+| 数据/权限 | 证据失效停止注入且不误降级；永久删除不复活；并发幂等；3000 行长期增长；越权注入不放宽审批；角色隔离 |
+| 费用 | 应用账本口径 **¥1.5881 / ¥2.00**（含失败重跑与校准） |
+
+**未证明/边界**：基线 Peter 在 OFF 状态下本身中英混用、个别回复跑题（非 P7 引入，建议单独体验单）；U-05/U-07 是零退化型场景，OFF=ON=100% 不构成改善证据；巩固模型一次 `invalid_response` 按后台任务语义只重试一次；单快照、单模型、单日，长期趋势归 P8；Lan 最终体验确认待做。
