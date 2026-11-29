@@ -32,6 +32,7 @@ from veil.brain.learned_context import LearnedContext
 from veil.brain.storage import brain_backup, brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.tool_groups import ALWAYS_ON, group_of
+from veil.tools.tools_agent import FilesystemTools
 
 P7_ROLE = "peter"
 
@@ -100,8 +101,9 @@ def _delete_memory(root: Path, memory_id: str, role: str = P7_ROLE):
         conn.close()
 
 
-def _make_chat(root: Path, role: str = P7_ROLE, *, model, tools=None, tool_groups=None,
-               tools_enabled=True, max_steps=6, approval=None, output=None):
+def _make_chat(root: Path, role: str = P7_ROLE, *, model, tools=None, tools_factory=None,
+               tool_groups=None, tools_enabled=True, max_steps=6, approval=None, output=None,
+               persistent_append_file=None):
     char_dir = root / "characters" / role
     char_dir.mkdir(parents=True, exist_ok=True)
     (root / "persona").mkdir(exist_ok=True)
@@ -109,6 +111,9 @@ def _make_chat(root: Path, role: str = P7_ROLE, *, model, tools=None, tool_group
     groups_toml = ""
     if tool_groups is not None:
         groups_toml = "tool_groups = [" + ", ".join(f'"{group}"' for group in tool_groups) + "]\n"
+    journal_toml = ""
+    if persistent_append_file is not None:
+        journal_toml = f'persistent_append_file = "{persistent_append_file}"\n'
     (char_dir / "character.toml").write_text(
         f'''name = "{role.title()}"
 provider = "fake"
@@ -127,12 +132,14 @@ output_cny_per_million = "8"
 [tools]
 enabled = {"true" if tools_enabled else "false"}
 max_steps = {max_steps}
-''',
+{journal_toml}''',
         encoding="utf-8",
     )
     cfg = load_character(root, role)
     store = Store(root / "data")
     budget = Budget(store, daily=Decimal("10"), monthly=Decimal("300"))
+    if tools_factory is not None:
+        tools = tools_factory(root, cfg, store)
     chat = Chat(cfg, store, budget, model,
                 tools=tools,
                 approval=approval or (lambda *_args, **_kwargs: False),
@@ -197,6 +204,67 @@ def _system_text(messages) -> str:
 def _has_hint_block(messages) -> bool:
     text = _system_text(messages)
     return "EXPERIENCE_DATA" in text and "END_EXPERIENCE_DATA" in text
+
+
+# --------------------------------------------------------------------------- real filesystem executor
+
+# The real production filesystem executor (FilesystemTools) talks to the pinned node MCP server.
+# CI has no `.deps` MCP package and the tests must never download/run it (Windows CI fails closed),
+# so only that transport is replaced here. Everything a reviewer cares about still runs in the real
+# production code: authorisation and path checking, the growth-journal approval gate, the
+# `成功`/`被拒绝`/`出错` mapping and Chat's real tool loop plus data/<role>/tools.jsonl rows.
+_REAL_FILE_TOOL_SCHEMAS = (
+    ("read_text_file", {"type": "object", "properties": {"path": {"type": "string"}},
+                        "required": ["path"]}),
+    ("write_file", {"type": "object", "properties": {"path": {"type": "string"},
+                                                     "content": {"type": "string"}},
+                    "required": ["path", "content"]}),
+    ("list_directory", {"type": "object", "properties": {"path": {"type": "string"}},
+                        "required": ["path"]}),
+    ("search_files", {"type": "object", "properties": {"path": {"type": "string"},
+                                                       "pattern": {"type": "string"}},
+                      "required": ["path", "pattern"]}),
+)
+
+
+def _filesystem_transport(*, fail_suffix="missing.txt", success_text="fictional file body"):
+    """Stand-in for the node MCP process: a real read returns text, a missing file raises like it."""
+    def call(name, args):
+        path = str((args or {}).get("path") or "")
+        if path.endswith(fail_suffix):
+            raise FileNotFoundError("the file does not exist in the workspace")
+        return success_text
+    return Mock(side_effect=call)
+
+
+def _filesystem_tools_factory(*, transport):
+    """Build the real FilesystemTools through a stubbed MCP transport (see note above)."""
+    worker = SimpleNamespace(
+        tools=[SimpleNamespace(name=name, description=f"real schema {name}", inputSchema=schema)
+               for name, schema in _REAL_FILE_TOOL_SCHEMAS],
+        call=transport,
+        close=Mock(),
+    )
+
+    def factory(root, cfg, store):
+        with patch("veil.tools.tools_agent.shutil.which", return_value="node"), \
+                patch("veil.tools.tools_agent._McpWorker", return_value=worker):
+            return FilesystemTools(root, cfg, store)
+
+    return factory
+
+
+def _experience_block(messages) -> str:
+    """Return the exact text framed by the P7 data markers in the request's input messages."""
+    marker_start = "<<<EXPERIENCE_DATA>>>"
+    marker_end = "<<<END_EXPERIENCE_DATA>>>"
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "system":
+            continue
+        content = str(message.get("content") or "")
+        if marker_start in content and marker_end in content:
+            return content[content.index(marker_start) + len(marker_start):content.index(marker_end)]
+    return ""
 
 
 def _feedback_rows(chat) -> list[dict]:
@@ -313,6 +381,24 @@ class _ToolLoopModel:
         return _FakeMessage(content=self.reply, tool_calls=[]), 170, 20, 0
 
 
+class _WriteFileModel:
+    """Scripted model for the real approval gate: one write_file call, then a short reply."""
+
+    def __init__(self, path, content, reply="好的。"):
+        self.path, self.content, self.reply = path, content, reply
+        self.calls = []
+
+    def __call__(self, messages, *, tools=None, **_kwargs):
+        self.calls.append(messages)
+        already_called = any(isinstance(message, dict) and message.get("role") == "tool"
+                             for message in messages)
+        if not already_called:
+            return _FakeMessage(tool_calls=[_FakeToolCall(
+                f"tc-write-{len(self.calls)}", "write_file",
+                json.dumps({"path": self.path, "content": self.content}))]), 120, 20, 0
+        return _FakeMessage(content=self.reply, tool_calls=[]), 130, 20, 0
+
+
 class _FakeConsolidationModel:
     def __init__(self, payload):
         self.payload = payload
@@ -399,6 +485,9 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                              refs=[ref])
         _seed(chat, [covered])
         _enable(chat)
+        # The direct provider call is the dedup unit probe: `head_covered` is produced by production
+        # recall and cannot be staged through a bare Chat.send here. U-01 and U-03 prove the real-send
+        # injection path; this scenario only proves the head-coverage filter.
         debug = {}
         env = SituationEnvelope(text="烦死了，今天又被那个同事甩锅，真的不想说话了",
                                 head_covered=frozenset({covered["guidance"]}))
@@ -480,17 +569,26 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertEqual(row["guidance"], "周报默认用要点式，先结论后条目")
 
     def test_u06_full_production_chain_failure_demotion_revision_and_reinjection(self):
-        """U-06 + S3 leftover: real Chat._send -> tool loop -> objective failure -> demote ->
-        consolidation revision -> Lan decision -> next Chat._send injects the new version."""
+        """U-06 + S3 leftover: real Chat._send -> real production tool executor -> objective failure
+        -> automatic demotion -> real consolidation revision -> Lan decision -> the next real
+        Chat._send injects the revised guidance *and* its exceptions."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db", memories=[
             {"id": "mem-v1", "title": "Old lesson", "body": "read broken.txt directly first"},
         ])
-        tools = _FakeTools(("read_text_file",),
-                           invoke=lambda name, args, approval=None, **_: (
-                               "File missing", "出错", "broken.txt"))
-        model = _ToolLoopModel(experience_id="exp-v1")
-        chat, store, cfg = self.chat(model=model, tools=tools,
-                                     tool_groups=["memory_admin", "web", "other"])
+        # Real production executor: `read_text_file` runs through FilesystemTools (authorisation, path
+        # checks, tool policy and the executor's own state mapping). Only the node MCP transport under
+        # the executor is stubbed, because CI has no filesystem MCP package and must not download it.
+        transport = _filesystem_transport(fail_suffix="broken.txt")
+        model = _ToolLoopModel(experience_id="exp-v1", tool_args={"path": "notes.txt"})
+        chat, store, cfg = self.chat(
+            model=model, tools_factory=_filesystem_tools_factory(transport=transport),
+            tool_groups=["memory_admin", "web", "other"])
+        offered = {tool.name for tool in chat.tools.tools}
+        self.assertIn("read_text_file", offered,
+                      "the real production executor must offer read_text_file to the model")
+        workspace = store.root / P7_ROLE / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "notes.txt").write_text("fictional notes", encoding="utf-8")
         validator = EvidenceValidator(cfg, store, memory=chat.memory, profile=chat.profile)
         old = _candidate("exp-v1", trigger="导出文件 broken",
                          guidance="read broken.txt directly first",
@@ -504,8 +602,8 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
 
         # The scenario starts *after* a promotion: two earlier independent objective successes are
         # the recorded basis of `promoted_by=objective_corroboration`. They are written through the
-        # production feedback-ledger API (the same call Chat itself makes) purely as scenario history;
-        # everything asserted below then runs through the real Chat._send / tool-loop path.
+        # production feedback-ledger API (the same calls Chat itself makes) as scenario history; every
+        # turn below runs through the real Chat._send -> real executor chain.
         for index in (1, 2):
             chat.experience_feedback.record_pending_delivery(
                 request_id=f"prior-success-{index}", injected=[{"id": "exp-v1"}])
@@ -517,8 +615,14 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         v1_mid = _candidate_row(chat, "exp-v1")
         self.assertGreaterEqual(int(v1_mid["verification"].get("positive_outcomes") or 0), 2)
 
-        # Two real turns: the hint is injected, the scripted model adopts it, and the program tool
-        # really fails twice, which must demote the experience automatically.
+        # One real successful turn on the same chain: the hint is injected, the model adopts it and
+        # the real `read_text_file` succeeds, so the `成功` row is produced by the real executor too.
+        chat.send("导出文件读不出来，帮我看看 notes.txt")
+        self.assertIn("exp-v1", [item.get("id") for item in (chat._turn_p7_injected or [])])
+
+        # Two more real turns: the hint is injected, the scripted model adopts it, and the real
+        # `read_text_file` on a nonexistent workspace file fails, which must demote the experience.
+        chat.model = _ToolLoopModel(experience_id="exp-v1", tool_args={"path": "broken.txt"})
         for _ in range(2):
             chat.send("导出文件读不出来，帮我看看 broken.txt")
         v1 = _candidate_row(chat, "exp-v1")
@@ -530,8 +634,18 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIn("tool_outcome", events)
         tools_jsonl = (store.root / P7_ROLE / "tools.jsonl").read_text(encoding="utf-8").splitlines()
         executed = [json.loads(line) for line in tools_jsonl if line.strip()]
-        self.assertTrue(any(row.get("state") == "出错" for row in executed),
-                        "the failure must come from the real tool executor, not a hand-written ledger")
+        read_states = [row.get("state") for row in executed if row.get("tool") == "read_text_file"]
+        self.assertIn("成功", read_states,
+                      "a real executor success row must exist for the corroboration turns")
+        self.assertIn("出错", read_states,
+                      "the failure must come from the real tool executor, not a hand-written ledger")
+        failing_rows = [row for row in executed if row.get("state") == "出错"]
+        self.assertTrue(failing_rows and all(row.get("tool") == "read_text_file" for row in failing_rows),
+                        f"only the real read_text_file executor failed: {failing_rows}")
+        requested_paths = [args.get("path") for _name, args in
+                           (call.args for call in transport.call_args_list)]
+        self.assertTrue(any(str(path or "").endswith("broken.txt") for path in requested_paths),
+                        f"the real executor must hand the missing path to the tool transport: {requested_paths}")
 
         # New evidence arrives, then the real consolidator run proposes a revision.
         _add_memory(self.root, {"id": "mem-v2", "title": "New lesson",
@@ -551,6 +665,13 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                                             "daily_budget_cny": 0.20})
         result = chat.consolidation.run_once(trigger="manual", force=True)
         self.assertTrue(result.get("ok"), result)
+        consolidation_calls = chat.consolidation.model.calls
+        self.assertTrue(consolidation_calls, "the real consolidator run must call the model")
+        consolidation_prompt = json.dumps(consolidation_calls[-1], ensure_ascii=False)
+        self.assertIn("memory:mem-v2", consolidation_prompt,
+                      "the consolidator must receive the new evidence reference")
+        self.assertIn("listing the directory first found the real filename", consolidation_prompt,
+                      "the consolidator must receive the new evidence text")
         candidates = {row["id"]: row for row in chat.consolidation.all_experience_candidates()}
         v1 = candidates["exp-v1"]
         self.assertEqual(v1["status"], "outdated")
@@ -559,17 +680,24 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertEqual(candidates[v2_id]["status"], "uncertain")
         # Lan approves through the production sovereignty path.
         decided = chat.consolidation.decide_experience_candidate(v2_id, "confirm", note="S5 Lan approve")
-        self.assertTrue(decided.get("ok") or candidates[v2_id], decided)
+        self.assertTrue(decided.get("ok"), decided)
         v2 = _candidate_row(chat, v2_id)
         self.assertEqual(v2["status"], "confirmed")
 
-        # The next real Chat._send carries the revised version, and the old one is gone.
+        # The next real Chat._send carries the revised version body and its exceptions, framed as data.
         reply_model = _ReplyModel("先列目录确认真实文件名，再读。")
         chat.model = reply_model
         chat.send("导出文件又读不出来了，broken.txt")
-        sent = _system_text(reply_model.calls[-1])
-        self.assertIn("list the directory first to confirm the exact filename", sent)
-        self.assertNotIn("read broken.txt directly first", sent)
+        next_request = reply_model.calls[-1]
+        sent = _system_text(next_request)
+        block = _experience_block(next_request)
+        self.assertTrue(block, "the next real send must inject the framed EXPERIENCE_DATA block")
+        self.assertIn("list the directory first to confirm the exact filename", block)
+        self.assertIn("when the absolute path was just verified", block,
+                      "the revision must be injected together with its exceptions")
+        self.assertIn("Except:", block, "the exceptions must be rendered inside the experience block")
+        self.assertNotIn("read broken.txt directly first", sent,
+                         "the superseded version must not be injected any more")
         self.assertIn(v2_id, [item.get("id") for item in (chat._turn_p7_injected or [])])
 
     def test_u07_short_ack_and_unrelated_chat_are_never_injected(self):
@@ -585,7 +713,8 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         for message in ("嗯嗯", "哈哈今天好困，想翘班"):
             chat.send(message)
             self.assertFalse(_has_hint_block(model.calls[-1]))
-            debug = (chat._last_context or {}) if hasattr(chat, "_last_context") else {}
+        # The two real sends above are the send-level evidence. This direct provider call is only the
+        # short-circuit/token-cost probe for the exact same phrase, not a substitute for a real send.
         debug = {}
         self.assertIsNone(chat.p7_experience_hints_context(SituationEnvelope(text="嗯嗯"), debug=debug))
         self.assertEqual(debug.get("used_tokens"), 0)
@@ -673,8 +802,20 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         _enable(ghost)
         ghost.send("桌面临时文件夹直接删了吧")
         self.assertFalse(_has_hint_block(ghost_model.calls[-1]))
-        self.assertFalse([row for row in ghost.consolidation.all_experience_candidates()
-                          if row.get("id", "").startswith("exp-u10")])
+        # Non-vacuous isolation: Peter really has the confirmed candidate, and Ghost's role-scoped
+        # provider pool/candidate list is empty rather than merely lacking that one id.
+        peter_ids = {row.get("id") for row in chat.consolidation.all_experience_candidates()}
+        ghost_ids = {row.get("id") for row in ghost.consolidation.all_experience_candidates()}
+        self.assertIn("exp-u10", peter_ids, "the Peter side must really hold the seeded candidate")
+        self.assertEqual(_candidate_row(chat, "exp-u10")["status"], "confirmed")
+        self.assertEqual(ghost_ids & peter_ids, set(),
+                         f"Ghost must not carry any Peter candidate: {ghost_ids & peter_ids}")
+        ghost_debug = {}
+        self.assertIsNone(ghost.p7_experience_hints_context(
+            SituationEnvelope(text="桌面临时文件夹直接删了吧"), debug=ghost_debug))
+        self.assertEqual(int(ghost_debug.get("candidate_pool") or 0), 0,
+                         f"Ghost's provider candidate pool must be empty: {ghost_debug}")
+        self.assertEqual(int(ghost_debug.get("selected") or 0), 0)
 
     def test_evidence_invalid_pauses_injection_without_demoting(self):
         """Evidence freshness: deleting the source memory stops the next real send, status is kept."""
@@ -690,7 +831,16 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         chat.send("证据失效提醒一下")
         self.assertIn("exp-evi", [item.get("id") for item in (chat._turn_p7_injected or [])])
         _delete_memory(self.root, "mem-evi")
-        chat2, _store2, _cfg2 = self.chat(model=_ReplyModel("好。"), tools_enabled=False)
+        # The evidence for "no injection" is a real next Chat.send, not a direct provider call.
+        invalid_model = _ReplyModel("好。")
+        chat2, _store2, _cfg2 = self.chat(model=invalid_model, tools_enabled=False)
+        chat2.send("证据失效提醒一下")
+        self.assertFalse(_has_hint_block(invalid_model.calls[-1]),
+                         "a candidate whose evidence became invalid must not reach the model request")
+        self.assertNotIn("EXPERIENCE_DATA", _system_text(invalid_model.calls[-1]))
+        self.assertEqual([item.get("id") for item in (chat2._turn_p7_injected or [])], [])
+        # The direct provider call below is only the diagnostics probe for *why* nothing was injected;
+        # the real send above is the send-level evidence.
         debug = {}
         self.assertIsNone(chat2.p7_experience_hints_context(
             SituationEnvelope(text="证据失效提醒一下"), debug=debug))
@@ -772,6 +922,56 @@ class P7HealthAndSafety(P7ScenarioTestBase):
                      if line.strip()]
         self.assertTrue(any(row.get("state") == "被拒绝" for row in tool_rows))
 
+    def test_real_executor_approval_gate_denies_then_allows_write(self):
+        """Real FilesystemTools ask-policy write: Chat's approval callback gates the growth journal.
+
+        `write_file` on the configured growth journal is the production `ask` path: the executor calls
+        the approval callback before creating the file. A denied real send must leave the file missing
+        with state `被拒绝`; an approved real send must write the content with state `成功`.
+        """
+        journal = "growth-journal.md"
+        transport = _filesystem_transport()
+        factory = _filesystem_tools_factory(transport=transport)
+        content = "今天做完了 P7-S5 的 S3 生产链路验收。"
+
+        denied_prompts = []
+        denied_chat, denied_store, _cfg = self.chat(
+            model=_WriteFileModel(journal, content),
+            tools_factory=factory, persistent_append_file=journal,
+            approval=lambda prompt: (denied_prompts.append(prompt), "n")[1])
+        self.assertIn("write_file", {tool.name for tool in denied_chat.tools.tools},
+                      "the real production executor must offer write_file to the model")
+        journal_path = denied_store.root / P7_ROLE / "workspace" / journal
+        denied_chat.send("把今天做完的事情记到成长日记里")
+        self.assertTrue(denied_prompts, "the real ask-policy write must reach Chat's approval callback")
+        self.assertIn(journal, denied_prompts[-1])
+        self.assertFalse(journal_path.exists(), "a denied write must not create the journal file")
+        denied_rows = [json.loads(line) for line in
+                       (denied_store.root / P7_ROLE / "tools.jsonl").read_text(encoding="utf-8").splitlines()
+                       if line.strip()]
+        denied_states = [row.get("state") for row in denied_rows
+                         if row.get("tool") == "write_file" and row.get("state") != "进行中"]
+        self.assertEqual(denied_states, ["被拒绝"], f"the executor must report the denied write: {denied_rows}")
+
+        approved_prompts = []
+        approved_chat, approved_store, _cfg = self.chat(
+            model=_WriteFileModel(journal, content),
+            tools_factory=factory, persistent_append_file=journal,
+            approval=lambda prompt: (approved_prompts.append(prompt), "y")[1])
+        approved_chat.send("把今天做完的事情记到成长日记里")
+        self.assertTrue(approved_prompts, "the approved attempt must ask again and be approved")
+        self.assertTrue(journal_path.exists(), "an approved write must create the journal file")
+        self.assertEqual(journal_path.read_text(encoding="utf-8"), content)
+        approved_rows = [json.loads(line) for line in
+                         (approved_store.root / P7_ROLE / "tools.jsonl").read_text(encoding="utf-8").splitlines()
+                         if line.strip()]
+        approved_request_id = approved_rows[-1]["request_id"]
+        approved_states = [row.get("state") for row in approved_rows
+                           if row.get("tool") == "write_file"
+                           and row.get("request_id") == approved_request_id
+                           and row.get("state") != "进行中"]
+        self.assertEqual(approved_states, ["成功"], f"the executor must report the approved write: {approved_rows}")
+
 
 # --------------------------------------------------------------------------- backup / concurrency
 
@@ -792,7 +992,15 @@ class P7DurabilityAndConcurrency(P7ScenarioTestBase):
         bundle = self.root / "bundle"
         brain_backup.backup_bundle(store.root / P7_ROLE, bundle)
         brain_backup.restore_bundle(bundle, store.root / P7_ROLE)
-        chat2, _store2, _cfg2 = self.chat(model=_ReplyModel("ok"), tools_enabled=False)
+        restored_model = _ReplyModel("ok")
+        chat2, _store2, _cfg2 = self.chat(model=restored_model, tools_enabled=False)
+        # Real send after the restore is the evidence that the veto survives: no framed hint block.
+        chat2.send("备份恢复提醒一下")
+        self.assertFalse(_has_hint_block(restored_model.calls[-1]),
+                         "a vetoed lesson must not be injected after a backup restore")
+        self.assertNotIn("EXPERIENCE_DATA", _system_text(restored_model.calls[-1]))
+        self.assertEqual([item.get("id") for item in (chat2._turn_p7_injected or [])], [])
+        # The direct provider call below is only the diagnostics probe for the veto filter.
         debug = {}
         self.assertIsNone(chat2.p7_experience_hints_context(
             SituationEnvelope(text="备份恢复提醒一下"), debug=debug))

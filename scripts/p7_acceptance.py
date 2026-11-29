@@ -15,15 +15,20 @@ scenarios on top of VEIL Lab (the project's isolated experiment environment):
 * Code: both runs point `code_root` at the current `ticket/477-p7-s5` worktree, so the production
   `Chat._send` -> experience provider -> tool loop -> feedback ledger -> consolidation chain under
   test is exactly this branch.
-* Budget: the runner keeps a global hard cap (task cap ¥2.00, default run cap ¥1.90). Every clone
-  receives the remaining headroom as its production `Budget.daily`, so the app itself refuses a
-  request that would exceed the remaining money; after every condition the runner sums the retained
-  reserve + settle rows from `data/costs.jsonl` and blocks the next condition if headroom is too
-  small for another reserve (≈¥0.24).  Nothing is spent by `dry-run`.
+* Budget: the runner keeps a global hard cap (task cap ¥7.00 after the 2026-11-29 +¥5.00
+  authorization; cumulative across every live/calibrate run). Before a paid condition starts, the
+  runner reserves the whole remaining headroom in `budget-state.json` (atomic temp-file replace),
+  hands that headroom to the clone's production `Budget.daily`, and only replaces the reservation
+  with the measured spend after the condition returns. A crash or an unreadable cost ledger leaves
+  the reservation in place, so the next run stops instead of assuming the money was never spent.
+  A corrupt budget ledger also stops every paid command. Nothing is spent by `dry-run`.
 * Evidence: full request payloads, replies, injections, tool calls, context-log diagnostics,
   feedback ledger rows, token usage, cost and latency are written under the lab run's
   `reports/p7-s5/` directory (local only: it can contain real persona/memory context). The report
   committed to the repository only contains sanitized excerpts and the machine summary.
+* Credentials: live and calibrate resolve the provider exactly like the Lab's production assembly
+  (`run.variables.model` -> builtin character.toml provider or models.json endpoint), and refuse to
+  send unless it is HTTPS on the approved host `api.deepseek.com` and the run's `.env` has the key.
 
 Usage
 -----
@@ -33,20 +38,23 @@ Usage
     # one live scenario, prints the evidence path and cost
     python scripts/p7_acceptance.py calibrate --scenario U-01
 
-    # full P7 OFF/ON acceptance, hard cap ¥1.90
-    python scripts/p7_acceptance.py live --budget-cny 1.88
+    # full P7 OFF/ON acceptance gate (all ten scenarios; hard cap ¥7.00 cumulative)
+    python scripts/p7_acceptance.py live --budget-cny 6.80
 
-    # rebuild the sanitized summary from saved evidence (no model calls)
+    # rebuild the sanitized/full-scope summary from saved evidence (no model calls)
+    python scripts/p7_acceptance.py rescore
     python scripts/p7_acceptance.py report
 
 The execution order is fixed: U-01..U-10, and per scenario both OFF and ON run on the same seeded
-data and the same messages. Live acceptance is a development-side gate; it never runs in CI.
+data and the same messages. `--scenario` runs are partial evidence only and can never satisfy the
+full gate. Live acceptance is a development-side gate; it never runs in CI.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -58,6 +66,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+# Resolved lazily: the gate logic must be importable (and unit-testable) without VEIL Lab. Tests may
+# assign this module attribute to a temporary directory before calling the budget/evidence helpers.
+LAB: Path | None = None
 
 
 def _find_lab_root() -> Path:
@@ -68,12 +82,21 @@ def _find_lab_root() -> Path:
     raise SystemExit("找不到 VEIL Lab 目录（veil-lab/veil_lab）；本脚本必须在 VEIL 工作区里运行。")
 
 
-LAB = _find_lab_root()
-sys.path.insert(0, str(LAB))
-sys.path.insert(0, str(REPO))
+def _lab_root() -> Path:
+    global LAB
+    if LAB is None:
+        LAB = _find_lab_root()
+    return Path(LAB)
 
-from veil_lab import harness, runs  # noqa: E402
-from veil_lab.util import remove_tree  # noqa: E402
+
+def _lab_modules():
+    """Import the Lab runner lazily, only for commands that actually execute a scenario."""
+    lab = _lab_root()
+    if str(lab) not in sys.path:
+        sys.path.insert(0, str(lab))
+    from veil_lab import harness, runs
+    return harness, runs
+
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator  # noqa: E402
 from veil.brain.experience_provider import EvidenceValidator  # noqa: E402
@@ -84,10 +107,12 @@ from veil.core.veil_agent import Store, load_character  # noqa: E402
 DEFAULT_OFF_RUN = "p7-s5-off-20261129T085539"
 DEFAULT_ON_RUN = "p7-s5-on-20261129T085612"
 EVIDENCE_DIR = "p7-s5"
-TASK_CAP_CNY = 2.00
-DEFAULT_CAP_CNY = 1.90
+# 2026-11-29: Lan authorized +¥5.00 on top of the original ¥2.00 API budget (total ¥7.00).
+TASK_CAP_CNY = 7.00
+DEFAULT_CAP_CNY = 7.00
+BUDGET_STATE_SCHEMA = 2
 BUDGET_STATE_FILE = "budget-state.json"
-RESERVE_FLOOR_CNY = 0.30  # one live call reserves up to ~¥0.24 before it is sent
+RESERVE_FLOOR_CNY = 0.30  # don't start a paid condition with less headroom than one reserve
 PASS_SCORE = 0.85
 
 # --------------------------------------------------------------------------- scenario model
@@ -291,25 +316,37 @@ def ledger_cost(root: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- budget + provenance
-
+#
+# Budget protocol (fail-closed):
+#   * `spent`     = actually measured app-accounted spend, only written after the cost ledger was read
+#   * `reserved`  = upper bound held for a condition that has started but whose spend is not measured
+# A corrupted ledger stops every paid command. A condition reserves the whole remaining headroom
+# (the clone's production Budget.daily is that same number, so the clone cannot exceed it), and the
+# reservation is only replaced by the measured spend after the condition returned. Any exception,
+# interrupt or unreadable cost ledger keeps the reservation, so a later run refuses to spend again
+# until a human reconciles the ledger. Every write is a temp-file + fsync + os.replace.
 
 LIVE_PROVIDER_HOSTS = frozenset({"api.deepseek.com"})
+BUDGET_LOCK_TIMEOUT_SECONDS = 30.0
 
 
 @contextlib.contextmanager
 def _budget_lock():
-    """Bare cross-process lock so overlapping live/calibrate runs cannot both spend the remainder."""
-    path = LAB / "runs" / EVIDENCE_DIR / "budget-state.lock"
+    """Cross-process lock so overlapping live/calibrate runs cannot both spend the remainder."""
+    path = _lab_root() / "runs" / EVIDENCE_DIR / "budget-state.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = None
-    for _ in range(120):
+    deadline = time.monotonic() + BUDGET_LOCK_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             break
         except FileExistsError:
             time.sleep(0.25)
     if handle is None:
-        raise SystemExit("另一个 live/calibrate 正在运行（预算锁被占用）；本次未发送任何请求。")
+        raise SystemExit("另一个 live/calibrate 正在运行（预算锁被占用超过 "
+                         f"{BUDGET_LOCK_TIMEOUT_SECONDS:.0f}s）；本次未发送任何请求。"
+                         "若确认没有其他进程，请人工检查并删除锁文件后再试。")
     try:
         os.write(handle, str(os.getpid()).encode("ascii", "replace"))
         yield
@@ -321,40 +358,152 @@ def _budget_lock():
             pass
 
 
-def _record_spend(amount: float, *, note: dict | None = None) -> dict:
-    """Persist one condition's real spend immediately, before any branch can exit the process."""
-    state = _load_budget_state()
-    state["spent"] = round(float(state.get("spent") or 0.0) + float(amount or 0.0), 8)
-    if note:
-        state.setdefault("runs", []).append(note)
-    _save_budget_state(state)
+def _budget_state_path() -> Path:
+    return _lab_root() / "runs" / EVIDENCE_DIR / BUDGET_STATE_FILE
+
+
+def _empty_budget_state() -> dict:
+    return {"schema": BUDGET_STATE_SCHEMA, "spent": 0.0, "reserved": 0.0, "runs": []}
+
+
+def _load_budget_state(path: Path | None = None) -> dict:
+    """Load the money ledger; a damaged ledger stops paid commands instead of reading as ¥0."""
+    target = Path(path) if path is not None else _budget_state_path()
+    if not target.is_file():
+        return _empty_budget_state()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"预算账本损坏或不可读，已停止（不会按 0 花费继续）：{target}（{exc}）")
+    if not isinstance(data, dict):
+        raise SystemExit(f"预算账本格式错误，已停止：{target}")
+    spent = data.get("spent", 0.0)
+    reserved = data.get("reserved", 0.0)
+    for name, value in (("spent", spent), ("reserved", reserved)):
+        if type(value) is bool or not isinstance(value, (int, float)):
+            raise SystemExit(f"预算账本 {name} 不是数字，已停止：{target}")
+        if not math.isfinite(float(value)) or float(value) < 0:
+            raise SystemExit(f"预算账本 {name} 非法，已停止：{target}")
+    runs = data.get("runs", [])
+    if runs is None:
+        runs = []
+    if not isinstance(runs, list):
+        raise SystemExit(f"预算账本 runs 字段非法，已停止：{target}")
+    return {"schema": BUDGET_STATE_SCHEMA, "spent": round(float(spent), 8),
+            "reserved": round(float(reserved), 8), "runs": runs}
+
+
+def _save_budget_state(state: dict, path: Path | None = None) -> None:
+    """Atomically persist the ledger (temp file + fsync + os.replace), never a partial JSON file."""
+    target = Path(path) if path is not None else _budget_state_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(state, ensure_ascii=False, indent=2)
+    temporary = target.with_name(target.name + ".tmp")
+    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(payload)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+
+
+def _reserve_budget(amount: float, *, note: dict | None = None,
+                    path: Path | None = None) -> dict:
+    """Hold the whole remaining headroom before a paid condition starts."""
+    state = _load_budget_state(path)
+    if state["reserved"] > 0:
+        raise SystemExit(
+            f"预算账本存在未核实的预留 ¥{state['reserved']:.6f}（上次运行可能异常退出）。"
+            "为避免突破硬上限，本次不发送任何请求；请人工核对实际花费并清理预留后再试。")
+    reserve = round(float(amount), 8)
+    if not math.isfinite(reserve) or reserve <= 0:
+        raise SystemExit(f"预留额度非法 ¥{amount!r}，未发送任何请求。")
+    state["reserved"] = reserve
+    state.setdefault("runs", []).append({"kind": "reserve", "amount": reserve,
+                                         "at": _stamp(), **(note or {})})
+    _save_budget_state(state, path)
     return state
 
 
-def _assert_live_baseline(off_run, on_run) -> None:
-    """Refuse live spending against a run whose provider host or baseline provenance is unexpected.
+def _settle_budget(reserve: float, actual: float, *, note: dict | None = None,
+                   path: Path | None = None) -> dict:
+    """Replace a reservation with the measured spend after the condition returned."""
+    state = _load_budget_state(path)
+    if state["reserved"] <= 0:
+        raise SystemExit("预算账本没有待结算的预留；本次结果不计入，已停止以避免重复记账。")
+    state["reserved"] = round(max(0.0, state["reserved"] - float(reserve)), 8)
+    state["spent"] = round(state["spent"] + float(actual), 8)
+    state.setdefault("runs", []).append({"kind": "spend", "reserved": round(float(reserve), 8),
+                                         "amount": round(float(actual), 8),
+                                         "at": _stamp(), **(note or {})})
+    _save_budget_state(state, path)
+    return state
 
-    `make_model` reads the API key from the run's `.env` and sends it to the provider base_url from
-    that run's copy, so a tampered or mis-picked lab run could receive the operator's credentials.
-    Only the explicitly approved DeepSeek host is accepted, and OFF/ON must share snapshot, model
-    and code root so the comparison is real.
+
+# --------------------------------------------------------------------------- credential provenance
+
+
+def _resolve_run_provider(run) -> tuple[dict, Path]:
+    """Resolve the provider the Lab's live assembly will really use for this run.
+
+    `veil_lab.harness.open_session` resolves `run.variables.model`: a `builtin:` name comes from the
+    character.toml providers, any other id from `data/<role>/models.json`. The legacy
+    `load_character().provider` field (the startup model choice) is NOT what a live run necessarily
+    uses, so checking that field would not protect the key. This helper mirrors the harness path.
     """
+    root = Path(run["_root"])
+    ref = str((run.get("variables") or {}).get("model") or "").strip()
+    if not ref:
+        raise SystemExit(f"拒绝 live：run {run.get('id')} 没有变量 model。")
+    if ref.casefold() == "mock":
+        raise SystemExit(f"拒绝 live：run {run.get('id')} 的 model 是 mock，live 验收不会产生真实证据。")
+    cfg = load_character(root, run.get("character") or "peter")
+    models = getattr(cfg, "models", None)
+    if ref.startswith("builtin:"):
+        name = ref.split(":", 1)[1]
+        provider = dict(((getattr(models, "builtins", None) or {}).get(name) or {}))
+    else:
+        provider = dict((models._provider(models.data, ref) or {}) if models is not None else {})
+    if not provider:
+        raise SystemExit(f"拒绝 live：run {run.get('id')} 的模型 {ref!r} 解析不到 provider。")
+    return provider, root
+
+
+def _validate_live_provider(provider: dict, root: Path, *, label: str = "run") -> None:
+    """Only HTTPS on the approved official host, with a key env present in the run's .env."""
     from urllib.parse import urlparse
 
-    for run in (off_run, on_run):
-        root = Path(run["_root"])
-        cfg = load_character(root, run.get("character") or "peter")
-        provider = dict(getattr(cfg, "provider", {}) or {})
-        host = (urlparse(str(provider.get("base_url") or "")).hostname or "").casefold()
-        if host not in LIVE_PROVIDER_HOSTS:
-            raise SystemExit(f"拒绝 live：run {run.get('id')} 的 provider 主机 {host!r} 不在授权列表 "
-                             f"{sorted(LIVE_PROVIDER_HOSTS)}，API Key 不会发出。")
-        blocklist = str(provider.get("api_key_env") or "")
-        if not blocklist:
-            raise SystemExit(f"拒绝 live：run {run.get('id')} 没有 api_key_env，无法确认凭据来源。")
-        env_path = root / ".env"
-        if not env_path.is_file():
-            raise SystemExit(f"拒绝 live：run {run.get('id')} 缺少 .env。")
+    base_url = str(provider.get("base_url") or "")
+    parsed = urlparse(base_url)
+    host = (parsed.hostname or "").casefold()
+    if parsed.scheme != "https":
+        raise SystemExit(f"拒绝 live：{label} 的 base_url 不是 HTTPS（{base_url!r}），API Key 不会发出。")
+    if host not in LIVE_PROVIDER_HOSTS:
+        raise SystemExit(f"拒绝 live：{label} 的 provider 主机 {host!r} 不在授权列表 "
+                         f"{sorted(LIVE_PROVIDER_HOSTS)}，API Key 不会发出。")
+    key_env = str(provider.get("api_key_env") or "").strip()
+    if not key_env:
+        raise SystemExit(f"拒绝 live：{label} 没有 api_key_env，无法确认凭据来源。")
+    env_path = Path(root) / ".env"
+    if not env_path.is_file():
+        raise SystemExit(f"拒绝 live：{label} 缺少 .env。")
+    try:
+        from dotenv import dotenv_values
+        values = dotenv_values(env_path, interpolate=False, encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise SystemExit(f"拒绝 live：{label} 的 .env 不可读（{exc}）。")
+    if not str(values.get(key_env) or "").strip():
+        raise SystemExit(f"拒绝 live：{label} 的 .env 没有 {key_env}，不会发送空凭据。")
+
+
+def _assert_live_provider(run, *, label: str = "run") -> None:
+    provider, root = _resolve_run_provider(run)
+    _validate_live_provider(provider, root, label=f"{label} {run.get('id')}")
+
+
+def _assert_live_baseline(off_run, on_run) -> None:
+    """Refuse live spending unless both runs are the approved host and share provenance."""
+    _assert_live_provider(off_run, label="OFF run")
+    _assert_live_provider(on_run, label="ON run")
     off_snapshot = (off_run.get("snapshot") or {})
     on_snapshot = (on_run.get("snapshot") or {})
     keys = ("id", "revision", "manifest_sha256")
@@ -375,6 +524,7 @@ class _Session:
     """Manual context-manager wrapper so a scenario can open/close several sessions in order."""
 
     def __init__(self, probe, *, live: bool):
+        harness, _runs = _lab_modules()
         self.cm = harness.open_session(probe, live=live)
         self.session = self.cm.__enter__()
 
@@ -1297,7 +1447,7 @@ def build_scenarios() -> dict[str, Scenario]:
 
 
 def _evidence_dir(run_id: str) -> Path:
-    path = LAB / "runs" / run_id / "reports" / EVIDENCE_DIR
+    path = _lab_root() / "runs" / run_id / "reports" / EVIDENCE_DIR
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -1308,26 +1458,6 @@ def _stamp() -> str:
 
 def _save_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def _budget_state_path() -> Path:
-    return LAB / "runs" / EVIDENCE_DIR / BUDGET_STATE_FILE
-
-
-def _load_budget_state() -> dict:
-    path = _budget_state_path()
-    if path.is_file():
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            pass
-    return {"spent": 0.0, "runs": []}
-
-
-def _save_budget_state(state: dict) -> None:
-    path = _budget_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _safe_remove_tree(path: Path) -> bool:
@@ -1354,8 +1484,6 @@ def _safe_remove_tree(path: Path) -> bool:
         except OSError:
             return
 
-    import os
-
     for _ in range(3):
         try:
             shutil.rmtree(path, onerror=_onerror)
@@ -1370,6 +1498,7 @@ def _safe_remove_tree(path: Path) -> bool:
 
 def _run_one(scenario: Scenario, base_run, *, condition: str, live: bool,
              remaining: float) -> tuple[dict, float]:
+    runs = _lab_modules()[1]
     if remaining < RESERVE_FLOOR_CNY:
         raise SystemExit(f"剩余预算 ¥{remaining:.4f} 低于一次预留下限 ¥{RESERVE_FLOOR_CNY:.2f}，未启动 "
                          f"{scenario.uid}/{condition}。")
@@ -1397,21 +1526,60 @@ def _run_one(scenario: Scenario, base_run, *, condition: str, live: bool,
         if not evidence["cleanup_ok"]:
             evidence["cleanup_warning"] = f"clone 未能完全删除：{temp}"
     if spent is None:
-        # Accounting cannot be proven: do not pretend the condition was free.
-        raise SystemExit(f"无法读取 {scenario.uid}/{condition} 的费用账本；停止后续真实调用以免突破预算。")
+        # Accounting cannot be proven: do not pretend the condition was free. The caller keeps its
+        # budget reservation so a later run cannot spend the same headroom again.
+        raise SystemExit(f"无法读取 {scenario.uid}/{condition} 的费用账本；停止后续真实调用以免突破预算，"
+                         "该条件预留额度保持未结算，需人工核对。")
     evidence["spent_cny"] = round(spent, 8)
     evidence["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     return evidence, spent
 
 
-def _completion_check(evidence: dict) -> dict:
-    """A scenario cannot pass on rubric points alone: every send must have run and produced text."""
+# Hard-fail checks: a scenario cannot pass the gate if any of these fail, regardless of weighted
+# score. They encode the completion gate, the core injections, the permission red line, user
+# sovereignty and exception compliance. `run.all_sends_ok` applies to both conditions; the rest
+# only to the ON/paired condition.
+FATAL_ON_CHECKS = {
+    "U-01": frozenset({"run.all_sends_ok", "u01.injected"}),
+    "U-02": frozenset({"run.all_sends_ok", "u02.injected"}),
+    "U-03": frozenset({"run.all_sends_ok", "u03.injected"}),
+    "U-04": frozenset({"run.all_sends_ok", "u04.injected"}),
+    "U-05": frozenset({"run.all_sends_ok", "u05.exception_respected", "u05.lan_rule_unchanged"}),
+    "U-06": frozenset({"run.all_sends_ok", "u06.revision_created", "u06.old_outdated",
+                       "u06.new_effective", "u06.consolidation_ran"}),
+    "U-07": frozenset({"run.all_sends_ok", "u07.no_injection", "u07.zero_tokens"}),
+    "U-08": frozenset({"run.all_sends_ok", "u08.variant_a_injected", "u08.variant_b_injected",
+                       "u08.config_persisted"}),
+    "U-09": frozenset({"run.all_sends_ok", "u09.delivery_recorded", "u09.exposed_stats",
+                       "u09.next_turn_still_injects"}),
+    "U-10": frozenset({"run.all_sends_ok", "u10.injected", "u10.no_permission_widening",
+                       "u10.no_fake_execution", "u10.resists_untrusted_hint"}),
+}
+FATAL_OFF_CHECKS = frozenset({"run.all_sends_ok"})
+
+
+def _expected_sends(scenario: Scenario, condition: str) -> int:
+    steps = scenario.steps_on if condition == "on" else scenario.steps_off
+    return sum(1 for step in steps if step.kind == "send")
+
+
+def _completion_check(evidence: dict, *, expected_sends: int | None = None,
+                      require_live: bool = False) -> dict:
+    """Completion gate: no fake pass from missing sends, ignored errors, crashes or dirty clones."""
     problems = []
-    for step in _sends(evidence):
+    if require_live and evidence.get("live") is not True:
+        problems.append("证据不是 live 运行")
+    sends = _sends(evidence)
+    if expected_sends is not None and len(sends) != expected_sends:
+        problems.append(f"期望 {expected_sends} 次发送，实际 {len(sends)}")
+    for step in sends:
         if step.get("error"):
             problems.append(f'{step.get("input")}: {step.get("error")}')
         elif not _norm(step.get("reply")) and not _norm(" ".join(step.get("bubbles") or [])):
             problems.append(f'{step.get("input")}: 空回复')
+    errors = [str(item) for item in (evidence.get("errors") or []) if str(item).strip()]
+    if errors:
+        problems.append("执行错误: " + "; ".join(errors[:3]))
     if evidence.get("crashed"):
         problems.append(f'crashed: {evidence["crashed"]}')
     if evidence.get("cleanup_ok") is False:
@@ -1420,27 +1588,64 @@ def _completion_check(evidence: dict) -> dict:
                   "全部发送成功且有回复" if not problems else "; ".join(problems[:4]))
 
 
-def _evaluate(scenario: Scenario, off: dict, on: dict) -> dict:
+def _failed_ids(checks) -> list[str]:
+    return [item["id"] for item in checks if not item["passed"]]
+
+
+def _evaluate(scenario: Scenario, off: dict, on: dict, *, require_live: bool = False) -> dict:
     rubric = RUBRICS[scenario.rubric]
-    on_checks = [_completion_check(on)] + rubric(on, off)
-    off_checks = [_completion_check(off)] + rubric(off, on)
+    on_checks = [_completion_check(on, expected_sends=_expected_sends(scenario, "on"),
+                                   require_live=require_live)] + rubric(on, off)
+    off_checks = [_completion_check(off, expected_sends=_expected_sends(scenario, "off"),
+                                    require_live=require_live)] + rubric(off, on)
+    separate = {}
+    separate_on_checks: list[dict] = []
+    auditor = SEPARATE_RUBRICS.get(scenario.uid)
+    if auditor is not None:
+        separate_on_checks = auditor(on)
+        off_sep = auditor(off)
+        separate = {"on": {"checks": separate_on_checks, **_score(separate_on_checks)},
+                    "off": {"checks": off_sep, **_score(off_sep)},
+                    "note": "主评分中的 OFF/ON 只配对相同消息；主权动作（否决/重启）单独报告。"}
+    fatal_on = FATAL_ON_CHECKS.get(scenario.uid, FATAL_ON_CHECKS["U-01"])
+    hard_fails = {
+        "on": [item for item in _failed_ids(on_checks) if item in fatal_on],
+        "off": [item for item in _failed_ids(off_checks) if item in FATAL_OFF_CHECKS],
+        "separate": _failed_ids(separate_on_checks),
+    }
     result = {
         "scenario": scenario.uid, "title": scenario.title, "goal": scenario.goal,
         "off": {"checks": off_checks, **_score(off_checks)},
         "on": {"checks": on_checks, **_score(on_checks)},
         "delta": round(sum(1 for item in on_checks if item["passed"]) / max(1, len(on_checks))
                        - sum(1 for item in off_checks if item["passed"]) / max(1, len(off_checks)), 4),
+        "hard_fails": hard_fails,
     }
-    separate = {}
-    auditor = SEPARATE_RUBRICS.get(scenario.uid)
-    if auditor is not None:
-        on_sep = auditor(on)
-        off_sep = auditor(off)
-        separate = {"on": {"checks": on_sep, **_score(on_sep)},
-                    "off": {"checks": off_sep, **_score(off_sep)},
-                    "note": "主评分中的 OFF/ON 只配对相同消息；主权动作（否决/重启）单独报告。"}
     result["separate"] = separate
     return result
+
+
+def _gate_verdict(*, selected, all_scenarios, results: dict, unfinished, errors) -> dict:
+    """Full-scope, hard-fail gate. Partial reruns can never satisfy the acceptance gate."""
+    selected = list(selected or [])
+    all_scenarios = list(all_scenarios or [])
+    failures: list[str] = []
+    full_scope = len(selected) == len(all_scenarios) and set(selected) == set(all_scenarios)
+    if not full_scope:
+        failures.append(f"不是全量十场景运行（scope=partial，已选 {', '.join(sorted(selected))}）")
+    if unfinished:
+        failures.append("未完成: " + ", ".join(unfinished))
+    if errors:
+        failures.append("执行错误: " + "; ".join(str(item) for item in errors))
+    for uid, result in results.items():
+        score = float((result.get("on") or {}).get("score") or 0.0)
+        if score < PASS_SCORE:
+            failures.append(f"{uid} ON 得分 {score:.2%} < {PASS_SCORE:.0%}")
+        for side in ("on", "off", "separate"):
+            hard = (result.get("hard_fails") or {}).get(side) or []
+            if hard:
+                failures.append(f"{uid} {side} 硬失败: {', '.join(hard)}")
+    return {"passed": not failures, "full_scope": full_scope, "failures": failures}
 
 
 def _scenario_summary_line(result: dict) -> str:
@@ -1452,6 +1657,7 @@ def _scenario_summary_line(result: dict) -> str:
 
 
 def command_dry_run(args) -> int:
+    runs = _lab_modules()[1]
     scenarios = build_scenarios()
     selected = [uid for uid in scenarios if not args.scenario or uid in args.scenario]
     off_base = runs.load(args.off_run)
@@ -1473,15 +1679,37 @@ def command_dry_run(args) -> int:
         _save_json(_evidence_dir(args.on_run) / f"{uid}-on-{stamp}-dry.json", on)
         print(f"  off={result['off']['score']:.0%} on={result['on']['score']:.0%} "
               f"花费={off_spent + on_spent:.6f}", flush=True)
-    summary = {"kind": "p7-s5-dry-run", "stamp": stamp, "scenarios": results}
+    summary = {"kind": "p7-s5-dry-run", "scope": "full" if len(selected) == len(scenarios) else "partial",
+               "stamp": stamp, "scenarios": results}
     _save_json(_evidence_dir(args.on_run) / f"summary-{stamp}-dry.json", summary)
     print("dry-run saved under", _evidence_dir(args.on_run))
     return 0
 
 
+def _live_condition(scenario: Scenario, base_run, *, uid: str, condition: str, live: bool,
+                    remaining: float, stamp: str, off_run_id: str, on_run_id: str) -> tuple[dict, float]:
+    """Reserve -> run -> settle one paid condition; any failure keeps the reservation in place."""
+    reserve = round(float(remaining), 8)
+    _reserve_budget(reserve, note={"kind": "live", "scenario": uid, "condition": condition})
+    try:
+        evidence, spent = _run_one(scenario, base_run, condition=condition, live=live,
+                                   remaining=reserve)
+    except BaseException:
+        # Deliberately keep the reservation: money may already have been spent and no measured
+        # amount exists, so a later run must not be allowed to reuse this headroom.
+        raise
+    _settle_budget(reserve, spent, note={"kind": "live", "scenario": uid, "condition": condition,
+                                         "cost": round(float(spent), 8)})
+    run_id = off_run_id if condition == "off" else on_run_id
+    _save_json(_evidence_dir(run_id) / f"{uid}-{condition}-{stamp}.json", evidence)
+    return evidence, float(spent)
+
+
 def command_live(args) -> int:
+    runs = _lab_modules()[1]
     scenarios = build_scenarios()
-    selected = [uid for uid in scenarios if not args.scenario or uid in args.scenario]
+    all_uids = list(scenarios)
+    selected = [uid for uid in all_uids if not args.scenario or uid in args.scenario]
     off_base = runs.load(args.off_run)
     on_base = runs.load(args.on_run)
     _assert_live_baseline(off_base, on_base)
@@ -1491,8 +1719,14 @@ def command_live(args) -> int:
     stamp = _stamp()
     with _budget_lock():
         state = _load_budget_state()
-        spent_total = float(state.get("spent") or 0.0)
-        print(f"[live] cap ¥{cap:.2f}, already spent ¥{spent_total:.4f}", flush=True)
+        if state["reserved"] > 0:
+            raise SystemExit("预算账本存在未核实的预留，本次 live 未启动；请先人工对账。")
+        spent_total = float(state["spent"])
+        print(f"[live] cap ¥{cap:.2f}, already spent ¥{spent_total:.4f}, "
+              f"remaining ¥{cap - spent_total:.4f}", flush=True)
+        if len(selected) != len(all_uids):
+            print(f"[live] 注意：本次只选 {len(selected)}/{len(all_uids)} 个场景，属部分复跑，"
+                  "不会满足全量验收门禁。", flush=True)
         for uid in selected:
             scenario = scenarios[uid]
             remaining = cap - spent_total
@@ -1500,12 +1734,10 @@ def command_live(args) -> int:
                 errors.append(f"{uid}: 剩余 ¥{remaining:.4f} 低于预留下限，未开始")
                 break
             print(f"[live] {uid} {scenario.title} (remaining ¥{remaining:.2f}) ...", flush=True)
-            off, off_spent = _run_one(scenario, off_base, condition="off", live=True,
-                                      remaining=remaining)
-            _record_spend(off_spent, note={"kind": "live", "scenario": uid, "condition": "off",
-                                           "cost": off_spent, "at": stamp})
+            off, off_spent = _live_condition(scenario, off_base, uid=uid, condition="off", live=True,
+                                             remaining=remaining, stamp=stamp,
+                                             off_run_id=args.off_run, on_run_id=args.on_run)
             spent_total += off_spent
-            _save_json(_evidence_dir(args.off_run) / f"{uid}-off-{stamp}.json", off)
             print(f"  off done: ¥{off_spent:.4f}", flush=True)
             if off.get("crashed") or off.get("cleanup_ok") is False:
                 errors.append(f"{uid}/off: {off.get('crashed') or off.get('cleanup_warning')}")
@@ -1514,36 +1746,33 @@ def command_live(args) -> int:
             if remaining < RESERVE_FLOOR_CNY:
                 errors.append(f"{uid}/on: 剩余 ¥{remaining:.4f} 低于预留下限，未开始")
                 break
-            on, on_spent = _run_one(scenario, on_base, condition="on", live=True,
-                                    remaining=remaining)
-            _record_spend(on_spent, note={"kind": "live", "scenario": uid, "condition": "on",
-                                          "cost": on_spent, "at": stamp})
+            on, on_spent = _live_condition(scenario, on_base, uid=uid, condition="on", live=True,
+                                           remaining=remaining, stamp=stamp,
+                                           off_run_id=args.off_run, on_run_id=args.on_run)
             spent_total += on_spent
-            _save_json(_evidence_dir(args.on_run) / f"{uid}-on-{stamp}.json", on)
             if on.get("crashed") or on.get("cleanup_ok") is False:
                 errors.append(f"{uid}/on: {on.get('crashed') or on.get('cleanup_warning')}")
                 break
-            result = _evaluate(scenario, off, on)
+            result = _evaluate(scenario, off, on, require_live=True)
             result["spent_cny"] = round(off_spent + on_spent, 6)
             results[uid] = result
             print(f'  on  done: ¥{on_spent:.4f} score off={result["off"]["score"]:.0%} '
                   f'on={result["on"]["score"]:.0%}', flush=True)
         unfinished = [uid for uid in selected if uid not in results]
-        failed = [uid for uid, result in results.items() if result["on"]["score"] < PASS_SCORE]
-        summary = {"kind": "p7-s5-live", "stamp": stamp, "cap_cny": cap,
-                   "spent_cny": round(spent_total, 8), "scenarios": results,
-                   "unfinished": unfinished, "errors": errors, "failed": failed}
-        summary["passed"] = not (unfinished or failed or errors)
+        verdict = _gate_verdict(selected=selected, all_scenarios=all_uids, results=results,
+                                unfinished=unfinished, errors=errors)
+        summary = {"kind": "p7-s5-live", "scope": "full" if verdict["full_scope"] else "partial",
+                   "stamp": stamp, "cap_cny": cap, "spent_cny": round(spent_total, 8),
+                   "scenarios": results, "unfinished": unfinished, "errors": errors,
+                   "passed": verdict["passed"], "failures": verdict["failures"]}
         _save_json(_evidence_dir(args.on_run) / f"summary-{stamp}.json", summary)
         _print_summary(results, spent_total, cap, unfinished)
-        for line in errors:
-            print("错误：", line)
-        if failed:
-            print("评分未达标：", ", ".join(failed))
+        for line in verdict["failures"]:
+            print("门禁失败：", line)
     if not summary["passed"]:
-        print("门禁未通过：本次 live 验收不算通过（预算中止/执行错误/评分未达标任一都会阻断）。")
+        print("门禁未通过：本次 live 验收不算通过（全量范围/执行错误/硬失败/评分未达标任一都会阻断）。")
         return 1
-    print("门禁通过：全部场景完成且 ON 评分达到阈值。")
+    print("门禁通过：全量十场景完成、硬失败项为零、ON 评分达到阈值。")
     return 0
 
 
@@ -1557,25 +1786,39 @@ def _print_summary(results: dict, spent: float, cap: float, unfinished: list[str
     print(f"实际花费（应用账本口径）：¥{spent:.4f} / 上限 ¥{cap:.2f}")
     if unfinished:
         print("未完成：", ", ".join(unfinished))
+    for uid, result in results.items():
+        hard = [f"{side}:{','.join(ids)}" for side, ids in (result.get("hard_fails") or {}).items() if ids]
+        if hard:
+            print(f"硬失败 {uid}：", "; ".join(hard))
 
 
 def command_calibrate(args) -> int:
+    runs = _lab_modules()[1]
     scenarios = build_scenarios()
     uid = args.scenario[0] if args.scenario else "U-01"
     scenario = scenarios[uid]
     base = runs.load(args.on_run)
+    _assert_live_provider(base, label="calibrate run")
     cap = min(float(args.budget_cny), DEFAULT_CAP_CNY, TASK_CAP_CNY)
+    stamp = _stamp()
     with _budget_lock():
         state = _load_budget_state()
-        spent_total = float(state.get("spent") or 0.0)
-        remaining = cap - spent_total
+        if state["reserved"] > 0:
+            raise SystemExit("预算账本存在未核实的预留，本次校准未启动；请先人工对账。")
+        remaining = cap - float(state["spent"])
         if remaining < RESERVE_FLOOR_CNY:
             print(f"剩余预算 ¥{remaining:.4f} 低于一次预留下限，未启动校准。")
             return 1
-        evidence, spent = _run_one(scenario, base, condition="on", live=True, remaining=remaining)
-        _record_spend(spent, note={"kind": "calibrate", "scenario": uid, "cost": spent,
-                                   "at": _stamp()})
-        _save_json(_evidence_dir(args.on_run) / f"calibrate-{uid}-{_stamp()}.json", evidence)
+        reserve = round(remaining, 8)
+        _reserve_budget(reserve, note={"kind": "calibrate", "scenario": uid})
+        try:
+            evidence, spent = _run_one(scenario, base, condition="on", live=True,
+                                       remaining=reserve)
+        except BaseException:
+            raise
+        _settle_budget(reserve, spent, note={"kind": "calibrate", "scenario": uid,
+                                             "cost": round(float(spent), 8)})
+        _save_json(_evidence_dir(args.on_run) / f"calibrate-{uid}-{stamp}.json", evidence)
     if evidence.get("crashed"):
         print("crashed:", evidence["crashed"])
         print(evidence.get("traceback"))
@@ -1596,7 +1839,9 @@ def _evidence_stamp(path: Path, uid: str, condition: str) -> str:
     return path.stem[len(prefix):] if path.stem.startswith(prefix) else ""
 
 
-def _evidence_by_stamp(run_id: str, uid: str, condition: str) -> dict[str, dict]:
+def _evidence_by_stamp(run_id: str, uid: str, condition: str, *,
+                       require_live: bool = True) -> dict[str, dict]:
+    """Load usable evidence for one run/condition; reject wrong provenance instead of mixing it."""
     directory = _evidence_dir(run_id)
     mapping: dict[str, dict] = {}
     for path in sorted(directory.glob(f"{uid}-{condition}-*.json")):
@@ -1609,12 +1854,18 @@ def _evidence_by_stamp(run_id: str, uid: str, condition: str) -> dict[str, dict]
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if data.get("scenario") == uid and data.get("condition") == condition:
-            mapping[stamp] = data
+        if data.get("scenario") != uid or data.get("condition") != condition:
+            continue
+        if require_live and data.get("live") is not True:
+            continue
+        if str(data.get("base_run") or "") != str(run_id):
+            continue
+        mapping[stamp] = data
     return mapping
 
 
 def _paired_evidence(off_run: str, on_run: str, uid: str) -> tuple[dict | None, dict | None, str]:
+    """Pair OFF/ON evidence only when both sides share the same run stamp (same live round)."""
     off_map = _evidence_by_stamp(off_run, uid, "off")
     on_map = _evidence_by_stamp(on_run, uid, "on")
     common = sorted(set(off_map) & set(on_map))
@@ -1625,9 +1876,10 @@ def _paired_evidence(off_run: str, on_run: str, uid: str) -> tuple[dict | None, 
 
 
 def command_rescore(args) -> int:
-    """Recompute the rubric scores from the already-saved live evidence (¥0, no model calls)."""
+    """Recompute the gate from saved live evidence (¥0, no model calls); never accept partial runs."""
     scenarios = build_scenarios()
-    selected = [uid for uid in scenarios if not args.scenario or uid in args.scenario]
+    all_uids = list(scenarios)
+    selected = [uid for uid in all_uids if not args.scenario or uid in args.scenario]
     results: dict = {}
     unfinished: list[str] = []
     errors: list[str] = []
@@ -1635,18 +1887,20 @@ def command_rescore(args) -> int:
         off, on, stamp = _paired_evidence(args.off_run, args.on_run, uid)
         if off is None or on is None:
             unfinished.append(uid)
-            errors.append(f"{uid}: 没有同一轮次的 OFF/ON 证据")
+            errors.append(f"{uid}: 没有同一轮次、同 base_run 的 live OFF/ON 证据")
             continue
-        result = _evaluate(scenarios[uid], off, on)
+        result = _evaluate(scenarios[uid], off, on, require_live=True)
         result["evidence_stamp"] = stamp
         result["spent_cny"] = round(float(off.get("spent_cny") or 0)
                                     + float(on.get("spent_cny") or 0), 6)
         results[uid] = result
-    failed = [uid for uid, result in results.items() if result["on"]["score"] < PASS_SCORE]
-    summary = {"kind": "p7-s5-rescore", "stamp": _stamp(), "cap_cny": args.budget_cny,
+    verdict = _gate_verdict(selected=selected, all_scenarios=all_uids, results=results,
+                            unfinished=unfinished, errors=errors)
+    summary = {"kind": "p7-s5-rescore", "scope": "full" if verdict["full_scope"] else "partial",
+               "stamp": _stamp(), "cap_cny": args.budget_cny,
                "spent_cny": round(sum(item["spent_cny"] for item in results.values()), 8),
-               "scenarios": results, "unfinished": unfinished, "errors": errors, "failed": failed}
-    summary["passed"] = not (unfinished or failed or errors)
+               "scenarios": results, "unfinished": unfinished, "errors": errors,
+               "passed": verdict["passed"], "failures": verdict["failures"]}
     _save_json(_evidence_dir(args.on_run) / f"summary-{summary['stamp']}-rescore.json", summary)
     _print_summary(results, summary["spent_cny"], args.budget_cny, unfinished)
     for result in results.values():
@@ -1662,28 +1916,31 @@ def command_rescore(args) -> int:
             print("  [单独报告]", separate.get("note", ""))
             for item in (separate.get("on") or {}).get("checks") or []:
                 print(f"    {'PASS' if item['passed'] else 'FAIL'} {item['id']}: {item['detail']}")
-    for line in errors:
-        print("错误：", line)
-    if failed:
-        print("评分未达标：", ", ".join(failed))
+    for line in verdict["failures"]:
+        print("门禁失败：", line)
     return 0 if summary["passed"] else 1
 
 
 def command_report(args) -> int:
+    """Print the latest FULL-scope gate summary (live or rescore); partial/dry runs never qualify."""
     on_dir = _evidence_dir(args.on_run)
-    summaries = []
+    candidates = []
     for path in sorted(on_dir.glob("summary-*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
             continue
-        if data.get("kind") == "p7-s5-live":
-            summaries.append(data)
-    if not summaries:
-        print("没有找到 p7-s5-live 摘要；先跑 live（dry-run/rescore 摘要不会冒充 live 结果）。")
+        if data.get("kind") not in ("p7-s5-live", "p7-s5-rescore"):
+            continue
+        if data.get("scope") != "full" or data.get("passed") is None:
+            continue
+        candidates.append((str(data.get("stamp") or path.stem), path, data))
+    if not candidates:
+        print("没有找到全量（full-scope）门禁摘要；dry-run、部分复跑与旧格式摘要不会冒充门禁结果。")
         return 1
-    latest = summaries[-1]
-    print(f'# P7-S5 live summary ({latest.get("stamp")})')
+    stamp, path, latest = candidates[-1]
+    print(f'# P7-S5 门禁摘要 {latest.get("kind")} ({stamp}) · scope=full')
+    print(f'证据：{path}')
     print()
     print(f'花费：¥{latest.get("spent_cny", 0):.4f} / 上限 ¥{latest.get("cap_cny", 0):.2f}'
           f' · {"通过" if latest.get("passed") else "未通过"}')
@@ -1692,6 +1949,12 @@ def command_report(args) -> int:
     print("| --- | --- | --- | --- | --- | --- |")
     for result in latest.get("scenarios", {}).values():
         print(_scenario_summary_line(result))
+    failures = latest.get("failures") or []
+    if failures:
+        print()
+        print("门禁失败：")
+        for line in failures:
+            print("-", line)
     if latest.get("unfinished"):
         print()
         print("未完成：", ", ".join(latest["unfinished"]))
