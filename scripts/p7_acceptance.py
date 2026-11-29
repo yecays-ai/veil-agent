@@ -15,7 +15,7 @@ scenarios on top of VEIL Lab (the project's isolated experiment environment):
 * Code: both runs point `code_root` at the current `ticket/477-p7-s5` worktree, so the production
   `Chat._send` -> experience provider -> tool loop -> feedback ledger -> consolidation chain under
   test is exactly this branch.
-* Budget: the runner keeps a global hard cap (task cap ¥7.00 after the 2026-11-29 +¥5.00
+* Budget: the runner keeps a global hard cap (task cap ¥8.00 after the 2026-11-29 additional ¥1.00
   authorization; cumulative across every live/calibrate run). Before a paid condition starts, the
   runner reserves the whole remaining headroom in `budget-state.json` (atomic temp-file replace),
   hands that headroom to the clone's production `Budget.daily`, and only replaces the reservation
@@ -38,8 +38,8 @@ Usage
     # one live scenario, prints the evidence path and cost
     python scripts/p7_acceptance.py calibrate --scenario U-01
 
-    # full P7 OFF/ON acceptance gate (all ten scenarios; hard cap ¥7.00 cumulative)
-    python scripts/p7_acceptance.py live --budget-cny 6.80
+    # full P7 OFF/ON acceptance gate (all ten scenarios; pass the authorized cumulative cap)
+    python scripts/p7_acceptance.py live --budget-cny 5.8543492
 
     # rebuild the sanitized/full-scope summary from saved evidence (no model calls)
     python scripts/p7_acceptance.py rescore
@@ -107,9 +107,9 @@ from veil.core.veil_agent import Store, load_character  # noqa: E402
 DEFAULT_OFF_RUN = "p7-s5-off-20261129T085539"
 DEFAULT_ON_RUN = "p7-s5-on-20261129T085612"
 EVIDENCE_DIR = "p7-s5"
-# 2026-11-29: Lan authorized +¥5.00 on top of the original ¥2.00 API budget (total ¥7.00).
-TASK_CAP_CNY = 7.00
-DEFAULT_CAP_CNY = 7.00
+# 2026-11-29: total authorization reached ¥8.00; each execution still receives an explicit lower cap.
+TASK_CAP_CNY = 8.00
+DEFAULT_CAP_CNY = 8.00
 BUDGET_STATE_SCHEMA = 2
 BUDGET_STATE_FILE = "budget-state.json"
 RESERVE_FLOOR_CNY = 0.30  # don't start a paid condition with less headroom than one reserve
@@ -768,6 +768,7 @@ def _consolidate(session: _Session, root: Path, step: Step) -> dict:
         cons.update_settings(settings)
     except Exception as exc:
         return {"ok": False, "error": f"settings:{type(exc).__name__}: {exc}"}
+    semantic = _ensure_lab_semantic_verifier(session, root)
     before = {row.get("id") for row in cons.all_experience_candidates()}
     captured: list = []
     original_model = getattr(cons, "model", None)
@@ -815,8 +816,34 @@ def _consolidate(session: _Session, root: Path, step: Step) -> dict:
                     "rejected_ungrounded": raw_results.get("rejected_ungrounded"),
                     "model_calls": len(captured),
                     "feedback_consumed": bool(feedback_consumed),
-                    "feedback_exp_ids": feedback_exp_ids},
+                    "feedback_exp_ids": feedback_exp_ids,
+                    "semantic_verifier": semantic},
     }
+
+
+def _ensure_lab_semantic_verifier(session: _Session, root: Path) -> dict:
+    """Wire the production S3 verifier that the isolated Lab session cannot start itself."""
+    chat = session.session.chat
+    cons = chat.consolidation
+    current = getattr(cons, "semantic_verifier", None)
+    if current is not None and callable(getattr(current, "verify_claim", None)):
+        return {"configured": True, "source": "session"}
+    source_cfg = load_character(root, str(getattr(chat.cfg, "id", "peter") or "peter"))
+    settings = getattr(getattr(source_cfg, "models", None), "semantic_verification", None)
+    if not callable(settings):
+        raise RuntimeError("VEIL Lab 缺少 models.semantic_verification 配置")
+    values = settings()
+    if not isinstance(values, dict) or not values.get("daily_cap_cny") or not values.get("timeout_seconds"):
+        raise RuntimeError("VEIL Lab 语义核验器配置无效")
+    from veil.brain.relationship_semantic import RelationshipSemanticWorker
+    verifier = RelationshipSemanticWorker(
+        cons.cfg, cons.budget, cons.model, settings, profile=cons.profile,
+    )
+    cons.semantic_verifier = verifier
+    chat.relationship_semantic_verifier = verifier
+    return {"configured": True, "source": "lab_character_config",
+            "daily_cap_cny": str(values["daily_cap_cny"]),
+            "timeout_seconds": int(values["timeout_seconds"])}
 
 
 def _lan_decide(session: _Session, experience_id: str, action: str) -> dict:
@@ -2008,6 +2035,10 @@ def command_dry_run(args) -> int:
             _save_json(_evidence_dir(args.off_run) / f"{uid}-off-{stamp}-dry.json", off)
             return 1
         on, on_spent = _run_one(scenario, on_base, condition="on", live=False, remaining=1.0)
+        if on.get("crashed"):
+            print("  ON crashed:", on["crashed"])
+            _save_json(_evidence_dir(args.on_run) / f"{uid}-on-{stamp}-dry.json", on)
+            return 1
         result = _evaluate(scenario, off, on)
         results[uid] = result
         _save_json(_evidence_dir(args.off_run) / f"{uid}-off-{stamp}-dry.json", off)

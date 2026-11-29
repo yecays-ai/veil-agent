@@ -526,7 +526,7 @@ class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
 
 
 class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
-    def test_consolidation_keeps_newest_feedback_when_backlog_exceeds_limit(self):
+    def test_consolidation_balances_oldest_and_newest_feedback_when_backlog_exceeds_limit(self):
         self.init_db()
         chat, _store, _worker = self.build_chat(model=_ReplyModel())
         _enable(chat)
@@ -539,7 +539,9 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
             chat.consolidation._load_state(), chat.consolidation.settings())
         ids = [row.get("exp_id") for row in batch["feedback_items"]]
         self.assertEqual(len(ids), 16)
-        self.assertEqual(ids[0], "exp-04")
+        self.assertEqual(ids[:8], [f"exp-{index:02d}" for index in range(8)])
+        self.assertEqual(ids[8:], [f"exp-{index:02d}" for index in range(12, 20)])
+        self.assertEqual(ids[0], "exp-00")
         self.assertEqual(ids[-1], "exp-19")
 
     def _chat_with_positive_feedback(self):

@@ -1414,8 +1414,10 @@ class CognitiveConsolidator:
                     actionable_feedback += 1
             except Exception:
                 feedback_items = []
-        # Keep the newest unseen feedback; taking the oldest 16 starves later Lan decisions forever.
-        feedback_items = feedback_items[-16:]
+        # Split the bounded batch between both ends: new Lan decisions are prompt, while the
+        # oldest backlog is guaranteed to drain instead of being starved by continuous arrivals.
+        if len(feedback_items) > 16:
+            feedback_items = feedback_items[:8] + feedback_items[-8:]
         if not self._p7_settings().get('enabled'):
             actionable_feedback = 0
             feedback_items = []
