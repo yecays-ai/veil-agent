@@ -526,6 +526,22 @@ class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
 
 
 class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
+    def test_consolidation_keeps_newest_feedback_when_backlog_exceeds_limit(self):
+        self.init_db()
+        chat, _store, _worker = self.build_chat(model=_ReplyModel())
+        _enable(chat)
+        for index in range(20):
+            chat.experience_feedback.record_user_decision(
+                exp_id=f"exp-{index:02d}", action="confirm",
+                decided_at=f"2026-11-29T10:{index:02d}:00+08:00",
+            )
+        batch = chat.consolidation.select_batch(
+            chat.consolidation._load_state(), chat.consolidation.settings())
+        ids = [row.get("exp_id") for row in batch["feedback_items"]]
+        self.assertEqual(len(ids), 16)
+        self.assertEqual(ids[0], "exp-04")
+        self.assertEqual(ids[-1], "exp-19")
+
     def _chat_with_positive_feedback(self):
         model = _AdoptRealToolLoopModel(
             experience_id="exp-grow", tool_args={"path": "notes/export.log"},

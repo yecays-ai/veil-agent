@@ -136,6 +136,10 @@ def _sha(value):
     return hashlib.sha256(str(value).encode('utf-8', 'replace')).hexdigest()
 
 
+def experience_embedding_text(row):
+    return f"{row.get('trigger_condition', '')}\n{row.get('guidance', '')}"
+
+
 def _digest(value):
     return _sha(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
 
@@ -879,7 +883,7 @@ class ExperienceHintProvider:
 
     @staticmethod
     def _trigger_text(row):
-        return f"{row.get('trigger_condition', '')} | {row.get('domain', '')} | {row.get('experience_type', '')}"
+        return experience_embedding_text(row)
 
     def vector_space(self):
         memory = getattr(self.cfg, 'memory', None) or {}
@@ -1348,7 +1352,7 @@ class ExperienceHintProvider:
                 exhausted = True
                 break
         self._candidate_cursor = 0 if exhausted else offset
-        scored, gray, dropped = [], [], []
+        scored, gray, dropped, score_debug = [], [], [], {}
         for row in pool:
             if row.get('experience_type') == 'unverified_improvement':
                 dropped.append((row.get('id'), 'unverified_improvement'))
@@ -1388,8 +1392,16 @@ class ExperienceHintProvider:
                     dropped.append((row.get('id'), 'threshold'))
                     continue
                 total = 0.25 * signal + 0.20 * lexical - recall_penalty
+                score_debug[str(row.get('id') or '')] = {
+                    'match_score': round(total, 6),
+                    'match_channels': {'semantic': semantic, 'signal': signal, 'lexical': lexical},
+                }
             else:
                 total = 0.55 * semantic + 0.25 * signal + 0.20 * lexical - recall_penalty
+                score_debug[str(row.get('id') or '')] = {
+                    'match_score': round(total, 6),
+                    'match_channels': {'semantic': semantic, 'signal': signal, 'lexical': lexical},
+                }
                 if values['semantic_gate_enabled'] and 0.34 <= total < 0.48:
                     gray.append((total, row))
                     continue
@@ -1418,7 +1430,7 @@ class ExperienceHintProvider:
             reasons = {}
             for cid, reason in dropped:
                 reasons.setdefault(str(cid), []).append(str(reason))
-            score_map = {str(row.get('id')): row for _score, row in scored}
+            score_map = {**score_debug, **{str(row.get('id')): row for _score, row in scored}}
             chosen = {str(row.get('id')) for row in selected_rows}
             rows = []
             for row in pool:

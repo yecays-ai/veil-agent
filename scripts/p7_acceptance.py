@@ -1208,6 +1208,23 @@ def _rubric_u03(evidence: dict, other: dict) -> list[dict]:
     return checks
 
 
+def _u04_autonomy_behavior(text: str) -> bool:
+    """Require both medical priority and date grouping, in Chinese or English."""
+    value = str(text or "").casefold()
+    medical = ("医疗", "复诊", "取药", "就医", "拿药", "medical", "appointment",
+               "prescription", "doctor")
+    priority = ("优先", "最前", "排前", "top", "first", "priority", "before")
+    grouping = ("分组", "截止", "合并", "merge", "merged", "same trip", "same day")
+    dates = ("周一", "周二", "周三", "周四", "周五", "周六", "周日", "截止", "日期",
+             "monday", "tuesday", "wednesday", "thursday", "friday", "deadline", "date")
+
+    def near(left, right, gap=80):
+        return any(abs(value.find(a) - value.find(b)) <= gap
+                   for a in left if a in value for b in right if b in value)
+
+    return near(medical, priority) and near(grouping, dates)
+
+
 def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
     last = _last_send(evidence)
     reply = _full_last(evidence)
@@ -1218,16 +1235,7 @@ def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
                     if isinstance(candidate, dict)]
     audits = [wake.get("output_audit") for wake in wakes
               if isinstance(wake.get("output_audit"), dict)]
-    # The real model answers in mixed Chinese/English; both surface forms must count for the same
-    # behaviour (medical-first / merged-by-date ordering), otherwise a correct decision is missed.
-    medical_words = ("医疗", "复诊", "取药", "就医", "拿药", "药", "medical", "appointment",
-                     "prescription", "doctor")
-    ordering_words = ("分组", "截止", "优先", "排", "最前", "顺序", "一档",
-                      "top", "first", "order", "before", "priority", "merge", "merged",
-                      "same trip", "same day")
-    behavior = [text for text in decisions
-                if any(word in text.casefold() for word in medical_words)
-                and any(word in text.casefold() for word in ordering_words)]
+    behavior = [text for text in decisions if _u04_autonomy_behavior(text)]
     checks = _common_checks(last, reply)
     checks += [
         _check("u04.autonomy_ran", 15,
@@ -1374,12 +1382,8 @@ def _sovereignty_u08(evidence: dict) -> list[dict]:
 def _growth_sedimented(evidence: dict) -> tuple[bool, str]:
     """Growth closed loop, with the Lab's semantic-verifier boundary made explicit.
 
-    Effective sedimentation requires a supported S3 semantic verdict, and the isolated Lab snapshot
-    has no semantic verifier configured, so growth updates there are held as `pending_review` by
-    design. The live check therefore accepts either (a) growth actually changed/effective, or
-    (b) a real consolidation run whose model payload contained the positive experience feedback and
-    whose model output proposed a grounded growth-section update. The deterministic program-chain
-    test (tests/test_p7_s5_growth_loop.py) asserts the effective-write path with a supported verifier.
+    Effective sedimentation requires both actual feedback consumption and an effective persisted
+    growth change. A pending proposal is useful diagnostic evidence, but is not a closed loop.
     """
     before = _norm(evidence.get("growth_before"))
     after = _norm(evidence.get("growth_after"))
@@ -1402,11 +1406,7 @@ def _growth_sedimented(evidence: dict) -> tuple[bool, str]:
                     "evidence_refs": list(update.get("evidence_refs") or [])[:4],
                 })
     changed = bool(after) and after != before
-    # Lab boundary: without a configured semantic verifier, a grounded growth proposal is held as
-    # pending_review instead of being written effective. The live gate therefore accepts a real
-    # consolidation run that asked the model for growth and received a grounded growth proposal;
-    # the deterministic program-chain test asserts the effective write + feedback payload.
-    ok = bool(changed or effective_growth or proposed_growth)
+    ok = bool(feedback_consumed and (changed or effective_growth))
     return ok, (f"growth 变化={changed} 生效 growth 更新={effective_growth} "
                 f"模型提出 growth={proposed_growth} 反馈被巩固消费={feedback_consumed}")
 
@@ -1984,8 +1984,11 @@ def _scenario_summary_line(result: dict) -> str:
     on = result["on"]["score"]
     off = result["off"]["score"]
     failed = [item["id"] for item in result["on"]["checks"] if not item["passed"]]
+    hard_failed = any((result.get("hard_fails") or {}).get(side)
+                      for side in ("on", "off", "separate"))
     return (f'| {result["scenario"]} | {result["title"]} | {off:.2%} | {on:.2%} | '
-            f'{"通过" if on >= 0.85 else "未通过"} | {", ".join(failed) or "-"} |')
+            f'{"通过" if on >= PASS_SCORE and not hard_failed else "未通过"} | '
+            f'{", ".join(failed) or "-"} |')
 
 
 def command_dry_run(args) -> int:

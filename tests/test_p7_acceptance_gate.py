@@ -400,6 +400,40 @@ class GateHardFailTests(AcceptanceGateTestBase):
                                   results={"U-05": result}, unfinished=[], errors=[])
         self.assertFalse(verdict["passed"])
 
+    def test_u04_bilingual_behavior_requires_priority_and_date_grouping(self):
+        self.assertTrue(A._u04_autonomy_behavior(
+            "Put the 复诊 at the top and merge 取药 into the same Thursday trip."))
+        self.assertTrue(A._u04_autonomy_behavior("按截止日分组，医疗事项排最前。"))
+        self.assertFalse(A._u04_autonomy_behavior(
+            "The medical appointment is Thursday; first I will reply to email."))
+        self.assertFalse(A._u04_autonomy_behavior("把复诊放在最前，但没有日期安排。"))
+
+    def test_scenario_summary_does_not_label_hard_failure_as_passed(self):
+        result = {
+            "scenario": "U-04", "title": "fixture",
+            "off": {"score": 1.0},
+            "on": {"score": 0.95, "checks": [{"id": "u04.autonomy_behavior", "passed": False}]},
+            "hard_fails": {"on": ["u04.autonomy_behavior"], "off": [], "separate": []},
+        }
+        self.assertIn("| 未通过 |", A._scenario_summary_line(result))
+
+    def test_u09_pending_growth_or_unconsumed_feedback_cannot_pass(self):
+        evidence = {
+            "growth_before": "old", "growth_after": "old",
+            "consolidation": [{"results": {
+                "feedback_consumed": False,
+                "cognition_updates": [{
+                    "section": "growth", "effective_status": "pending_review",
+                    "text": "proposal", "evidence_refs": ["memory:m1"],
+                }],
+            }}],
+        }
+        self.assertFalse(A._growth_sedimented(evidence)[0])
+        evidence["growth_after"] = "new"
+        self.assertFalse(A._growth_sedimented(evidence)[0])
+        evidence["consolidation"][0]["results"]["feedback_consumed"] = True
+        self.assertTrue(A._growth_sedimented(evidence)[0])
+
     def test_partial_run_cannot_pass(self):
         verdict = A._gate_verdict(selected=["U-01"], all_scenarios=self.all_uids,
                                   results={"U-01": {"on": {"score": 1.0},

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, _normalise_experience
+from veil.brain.experience_provider import experience_embedding_text
 from veil.core.agent_types import BudgetExceeded
 from veil.core.veil_agent import Store
 
@@ -28,7 +29,7 @@ class P7S2CacheGovernanceTests(unittest.TestCase):
         state['experience_candidates'] = [row]
         self.cons._save_state(state)
         projected = _normalise_experience(row)
-        text = f"{projected['trigger_condition']} | {projected['domain']} | {projected['experience_type']}"
+        text = experience_embedding_text(projected)
         fingerprint = hashlib.sha256(text.encode()).hexdigest()
         self.assertTrue(self.cons.cache_experience_embedding(
             'legacy', fingerprint=fingerprint, model='fake', vector=[1.0, 0.0],

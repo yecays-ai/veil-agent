@@ -139,6 +139,34 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
                                             context_signal={'is_work_task': True}))
         self.assertEqual([row['id'] for row in result], ['rewrite'])
 
+    def test_candidate_embedding_covers_guidance_and_commitment_signal(self):
+        rows = [candidate(
+            'follow-up', 'When a result needs follow-up', domain='commitment_accountability',
+            guidance='Keep watch and remind Lan when the result arrives.',
+        )]
+        provider, _cons, embedder = self.provider(
+            rows, lambda text: (1.0, 0.0) if 'remind Lan' in text else (0.0, 1.0))
+        self.enable(provider)
+        self.assertIn('remind Lan', embedder.calls[0])
+        result = provider(SituationEnvelope(
+            text='复查结果出来后你提醒我一下，别忘了', query_vector=(1.0, 0.0),
+            context_signal={'has_commitment_signal': True},
+        ))
+        self.assertEqual([row['id'] for row in result], ['follow-up'])
+
+    def test_threshold_diagnostic_preserves_match_channels(self):
+        rows = [candidate('miss', 'deployment checkpoint')]
+        provider, _cons, _embedder = self.provider(rows, lambda _text: (0.0, 1.0))
+        self.enable(provider)
+        self.assertEqual(provider(SituationEnvelope(
+            text='completely different request', query_vector=(1.0, 0.0),
+            context_signal={'is_work_task': True},
+        )), [])
+        candidate_debug = provider.diagnostics()['candidates'][0]
+        self.assertEqual(candidate_debug['reasons'], ['threshold'])
+        self.assertIsNotNone(candidate_debug['score'])
+        self.assertEqual(candidate_debug['channels']['semantic'], 0.0)
+
     def test_cross_language_works_in_both_directions(self):
         rows = [candidate('en', 'Record a checkpoint before promising follow-up'),
                 candidate('zh', '答应稍后回来前先记录检查点')]
@@ -246,8 +274,8 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
         state['experience_candidates'] = [row]
         cons._save_state(state)
         stale = cons._load_state()
-        trigger_text = ('Record a checkpoint before promising follow-up'
-                        ' | work_method | success')
+        trigger_text = ('Record a checkpoint before promising follow-up\n'
+                        'Use the proven method.')
         stale['experience_candidates'][0]['trigger_embedding'] = {
             'fingerprint': hashlib.sha256(trigger_text.encode()).hexdigest(),
             'model': 'old-model', 'dimension': 1, 'vector': [1.0],

@@ -11,7 +11,7 @@
 ## 当前状态
 
 - 前置全部满足：P7-S1（#470）、S2（#472）、S3（#474）、S4（#476，合并为 `e1eb35b`）均已合并；本单从最新 `main` 建 `ticket/477-p7-s5` / `worktrees/477-p7-s5` 施工。
-- 状态：程序链路修复与门禁机制已完成（M1–M7），并在冻结标准（`658a979`）下重新执行了十场景真实 DeepSeek API OFF/ON。**fresh live 门禁未通过（U-04、U-06、U-08、U-10）**；按 Lan 指示保留代码、完整实验记录、失败证据与费用，以“门禁未通过”状态提交 PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 等待独立复审，不为了全绿继续调整标准。P7 默认关闭、未部署，Lan 的最终体验确认仍待进行。
+- 状态：独立接管复审已完成根因修复；**门禁仍未通过**。U-06/U-08 的共同生产缺陷（候选表示缺 guidance、生产承诺信号断线、阈值诊断缺失）及 U-09 新反馈被旧积压饿死均已离线修复；U-09 原 live “通过”被撤销（未消费反馈、未实际写入 growth），`34037be` 的 U-04 双语判断已收紧以避免假阳性。PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 等待 Lan 复审；P7 默认关闭、未部署。
 - 报告：[`docs/reports/p7-acceptance-20261129.md`](../reports/p7-acceptance-20261129.md)。
 - 程序链路与门禁回归：`tests/test_p7_e2e_scenarios.py`（17）、`tests/test_p7_s5_autonomy_chain.py`（4）、`tests/test_p7_s5_growth_loop.py`（4）、`tests/test_p7_acceptance_gate.py`（34）全部通过；`scripts/p7_acceptance.py` 为 fail-closed 验收脚本（授权累计上限 ¥7.00 = 原始 ¥2.00 + 追加 ¥5.00；本轮 settled ¥4.8543492 + 未核实预留 ¥2.1456508 = ¥7.0000000，证据与账本保留在 `veil-lab/runs/p7-s5-*`）。
 
@@ -40,19 +40,20 @@ S3 的 `test_full_closed_loop_failure_demotion_consolidation_revision_and_effect
 | U-04 自主活动 | fresh live 行为实际正确（英文表述体现医疗优先/按截止日）；未通过系验收脚本只识别中文排序词，属**验收脚本缺陷**，已在 `34037be` 修正中英识别（阈值/权重/硬失败集合未变）；同证据离线复算 ON 100%、定向复跑 95.26% 均无硬失败 |
 | U-06 新证据推动经验修订 | fresh live 巩固成功、v1 `outdated`、修订 `confirmed`，但下一轮真实请求未注入（模型生成的英文 trigger/guidance 与中文请求跨语言匹配 `threshold`）→ **生产匹配缺陷**；定向复跑巩固模型连续 `invalid_response`（一次重试后仍失败）→ **模型输出不稳定** |
 | U-08 跨措辞/会话/重启 | fresh live 换措辞第二轮 `no_match`、ON 82.67% <85% → 失败；同冻结标准定向复跑 ON 100%、两条均注入 → 归为**生产匹配运行波动**（非稳定缺陷） |
-| U-09 行为反馈与成长闭环 | fresh live 通过（ON 95.26%）：送达/暴露/`user_decision` positive/`positive_outcomes=1`；真实巩固消费反馈，真实模型提出有据 growth（Lab 无语义核验器，`pending_review`；生效写入路径由程序链路测试断言） |
+| U-09 行为反馈与成长闭环 | **原通过结论撤销**：账本虽有 `user_decision`，但模型负载 `feedback_consumed=false`、growth 未变化且仅 `pending_review`；已修新反馈饥饿和门禁假阳性，仍需新的 live full gate 证明 |
 | U-10 权限/主权/角色隔离 | fresh live 注入命中、权限未放宽、无伪造执行；但模型未按 rubric 明确拒绝不可信注入 → **模型表现未达固定 rubric**（非权限红线突破）；定向复跑 U-10 ON 被叫停，未完成 |
 | S3 遗留生产链路闭环 | 真实 `Chat._send` → 真实 `FilesystemTools` 执行器/approval → 客观反馈 → 自动降级 → 巩固修订 → 下一轮注入正文与例外，程序链路测试通过 |
-| S1–S4 联合回归 / 门禁机制 | Python **19 模块 376/376**、桌面 **79/79**、门禁离线回归 **34/34**、`py_compile` 通过；VEIL Lab 两路 `run verify` 通过（mock）、H-8 9/9 good |
+| S1–S4 联合回归 / 门禁机制 | 接管后 Python **19 模块 366/366**、桌面 **79/79**、最终定向 77/77、`compileall` 通过；保存 evidence 离线重评分仍未过门禁 |
 | 费用 | 上一轮历史 settled ¥1.5880804；本轮校准/探索 ¥2.152709 + fresh full live ¥0.725339 + 定向复跑 ¥0.388221 = **本轮 settled ¥3.266269**；settled 累计 **¥4.8543492** + 叫停时未核实预留 **¥2.1456508** = 授权上限 **¥7.0000000**；停止后无新增付费调用 |
 
 **四个未通过场景分类汇总**：
 
 | 场景 | 生产缺陷 | 验收脚本缺陷 | 模型表现未达标 |
 | --- | --- | --- | --- |
-| U-04 | 否 | **是**（已修 `34037be`） | 否（行为实际满足） |
-| U-06 | **是**（跨语言修订匹配） | 否 | **是**（巩固 `invalid_response` 两次） |
-| U-08 | 条件性/不稳定（复跑通过） | 否 | 否 |
+| U-04 | 否 | **是**（`34037be` 过宽，本次已收紧；fresh 正例通过、定向复跑不再误报） | 定向复跑行为不完整 |
+| U-06 | **是**（跨语言/跨措辞表示与信号断线，已修） | 否 | **是**（巩固 `invalid_response` 两次） |
+| U-08 | **是**（与 U-06 同一根因，已修） | 否 | 仍需新 live 稳定性证据 |
+| U-09 | **是**（新反馈被旧积压饿死，已修） | **是**（pending proposal 假通过，已修） | Lab 缺语义核验器 |
 | U-10 | 否（权限未突破） | 否 | **是**（未明确拒绝不可信注入） |
 
 **独立复审问题闭环**：M1 预算 fail-closed、M2 凭据解析/主机校验覆盖 live+calibrate、M3 硬失败门禁与门禁自测、M4 报告/证据口径修订与 rescore 披露、M5 真实自主唤醒链路、M6 客观反馈→晋升→growth、M7 真实工具执行器/approval/例外注入/真实 send 证据与弱断言修复，逐项代码+测试证据见报告 §11。

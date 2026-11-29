@@ -508,9 +508,8 @@ def _embedding_generation(cache):
 
 def _merge_candidate_embedding(row, disk_row):
     """Preserve the latest locked cache write, independently of wall-clock time."""
-    normalized = _normalise_experience(row)
-    text = (f"{normalized.get('trigger_condition', '')} | {normalized.get('domain', '')}"
-            f" | {normalized.get('experience_type', '')}")
+    from veil.brain.experience_provider import experience_embedding_text
+    text = experience_embedding_text(_normalise_experience(row))
     fingerprint = hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()
     current = row.get('trigger_embedding') if isinstance(row.get('trigger_embedding'), dict) else {}
     disk = disk_row.get('trigger_embedding') if isinstance(disk_row.get('trigger_embedding'), dict) else {}
@@ -1415,7 +1414,8 @@ class CognitiveConsolidator:
                     actionable_feedback += 1
             except Exception:
                 feedback_items = []
-        feedback_items = feedback_items[:16]
+        # Keep the newest unseen feedback; taking the oldest 16 starves later Lan decisions forever.
+        feedback_items = feedback_items[-16:]
         if not self._p7_settings().get('enabled'):
             actionable_feedback = 0
             feedback_items = []
