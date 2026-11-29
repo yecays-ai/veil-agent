@@ -1,6 +1,6 @@
 # HANDOFF
 
-> 更新：2026-11-29 10:55 +08:00 · 基线 `main = e1eb35b`（工单 475 · PR #476 已合并）· 分支 `ticket/477-p7-s5` · worktree `worktrees/477-p7-s5` · Issue #477 · 工单 477 / P7-S5 已完成开发侧自动验收，PR 待审查
+> 更新：2026-11-29 10:55 +08:00 · 基线 `main = e1eb35b`（工单 475 · PR #476 已合并）· 分支 `ticket/477-p7-s5` · worktree `worktrees/477-p7-s5` · Issue #477 · 工单 477 / P7-S5 已完成开发侧自动验收，PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 待审查
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 

@@ -11,7 +11,7 @@
 ## 当前状态
 
 - 前置全部满足：P7-S1（#470）、S2（#472）、S3（#474）、S4（#476，合并为 `e1eb35b`）均已合并；本单从最新 `main` 建 `ticket/477-p7-s5` / `worktrees/477-p7-s5` 施工。
-- 状态：开发与开发侧自动验收完成（十场景 OFF/ON、S3 生产链路闭环、S1–S4 联合回归、VEIL Lab verify、H-8 九项体检与故障注入、证据失效/永久删除/并发/长期增长/权限边界），PR 待审查与合并；P7 默认关闭、未部署，Lan 的最终体验确认仍待进行。
+- 状态：开发与开发侧自动验收完成（十场景 OFF/ON、S3 生产链路闭环、S1–S4 联合回归、VEIL Lab verify、H-8 九项体检与故障注入、证据失效/永久删除/并发/长期增长/权限边界），PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 待审查与合并；P7 默认关闭、未部署，Lan 的最终体验确认仍待进行。
 - 报告：[`docs/reports/p7-acceptance-20261129.md`](../reports/p7-acceptance-20261129.md)。
 - `tests/test_p7_e2e_scenarios.py`（16 项）覆盖 U-01~U-10 与 S3 闭环；`scripts/p7_acceptance.py` 负责在 VEIL Lab 隔离快照跑真实 DS API 的 OFF/ON 对照与评分复算（默认 ¥1.90、硬上限 ¥2.00，本地证据在 `veil-lab/runs/p7-s5-*`）。
 
