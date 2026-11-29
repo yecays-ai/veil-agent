@@ -45,7 +45,9 @@ data and the same messages. Live acceptance is a development-side gate; it never
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -86,6 +88,7 @@ TASK_CAP_CNY = 2.00
 DEFAULT_CAP_CNY = 1.90
 BUDGET_STATE_FILE = "budget-state.json"
 RESERVE_FLOOR_CNY = 0.30  # one live call reserves up to ~¥0.24 before it is sent
+PASS_SCORE = 0.85
 
 # --------------------------------------------------------------------------- scenario model
 
@@ -287,6 +290,84 @@ def ledger_cost(root: Path) -> dict:
     return {"total": round(total, 8), "retained": retained, "usages": usages}
 
 
+# --------------------------------------------------------------------------- budget + provenance
+
+
+LIVE_PROVIDER_HOSTS = frozenset({"api.deepseek.com"})
+
+
+@contextlib.contextmanager
+def _budget_lock():
+    """Bare cross-process lock so overlapping live/calibrate runs cannot both spend the remainder."""
+    path = LAB / "runs" / EVIDENCE_DIR / "budget-state.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = None
+    for _ in range(120):
+        try:
+            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            time.sleep(0.25)
+    if handle is None:
+        raise SystemExit("另一个 live/calibrate 正在运行（预算锁被占用）；本次未发送任何请求。")
+    try:
+        os.write(handle, str(os.getpid()).encode("ascii", "replace"))
+        yield
+    finally:
+        os.close(handle)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _record_spend(amount: float, *, note: dict | None = None) -> dict:
+    """Persist one condition's real spend immediately, before any branch can exit the process."""
+    state = _load_budget_state()
+    state["spent"] = round(float(state.get("spent") or 0.0) + float(amount or 0.0), 8)
+    if note:
+        state.setdefault("runs", []).append(note)
+    _save_budget_state(state)
+    return state
+
+
+def _assert_live_baseline(off_run, on_run) -> None:
+    """Refuse live spending against a run whose provider host or baseline provenance is unexpected.
+
+    `make_model` reads the API key from the run's `.env` and sends it to the provider base_url from
+    that run's copy, so a tampered or mis-picked lab run could receive the operator's credentials.
+    Only the explicitly approved DeepSeek host is accepted, and OFF/ON must share snapshot, model
+    and code root so the comparison is real.
+    """
+    from urllib.parse import urlparse
+
+    for run in (off_run, on_run):
+        root = Path(run["_root"])
+        cfg = load_character(root, run.get("character") or "peter")
+        provider = dict(getattr(cfg, "provider", {}) or {})
+        host = (urlparse(str(provider.get("base_url") or "")).hostname or "").casefold()
+        if host not in LIVE_PROVIDER_HOSTS:
+            raise SystemExit(f"拒绝 live：run {run.get('id')} 的 provider 主机 {host!r} 不在授权列表 "
+                             f"{sorted(LIVE_PROVIDER_HOSTS)}，API Key 不会发出。")
+        blocklist = str(provider.get("api_key_env") or "")
+        if not blocklist:
+            raise SystemExit(f"拒绝 live：run {run.get('id')} 没有 api_key_env，无法确认凭据来源。")
+        env_path = root / ".env"
+        if not env_path.is_file():
+            raise SystemExit(f"拒绝 live：run {run.get('id')} 缺少 .env。")
+    off_snapshot = (off_run.get("snapshot") or {})
+    on_snapshot = (on_run.get("snapshot") or {})
+    keys = ("id", "revision", "manifest_sha256")
+    if any(off_snapshot.get(key) != on_snapshot.get(key) for key in keys):
+        raise SystemExit("拒绝 live：OFF/ON 不是同一快照，比较基线不一致。")
+    if str(off_run.get("code_root")) != str(on_run.get("code_root")):
+        raise SystemExit("拒绝 live：OFF/ON 使用不同 code_root，代码基线不一致。")
+    off_model = str((off_run.get("variables") or {}).get("model") or "")
+    on_model = str((on_run.get("variables") or {}).get("model") or "")
+    if off_model != on_model:
+        raise SystemExit(f"拒绝 live：OFF/ON 模型不一致（{off_model} vs {on_model}）。")
+
+
 # --------------------------------------------------------------------------- running scenarios
 
 
@@ -442,10 +523,18 @@ def _lan_decide(session: _Session, experience_id: str, action: str) -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
-def _resolve_dynamic_id(value: str, last_created: list[str]) -> str:
-    if value == "{revision_id}":
-        return last_created[-1] if last_created else ""
-    return value
+def _resolve_dynamic_id(value: str, session: _Session, old_id: str = "exp-p7s5-u06") -> str:
+    """Resolve `{revision_id}` to the single new candidate whose `supersedes` points at the old one."""
+    if value != "{revision_id}":
+        return value
+    cons = getattr(session.session.chat, "consolidation", None)
+    if cons is None:
+        return ""
+    revisions = [row.get("id") for row in cons.all_experience_candidates()
+                 if isinstance(row, dict) and row.get("supersedes") == old_id]
+    if len(revisions) != 1:
+        return ""
+    return str(revisions[0])
 
 
 def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> dict:
@@ -460,6 +549,7 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
     current: _Session | None = None
     last_created: list[str] = []
     p7_enabled = False
+    offline_embedder = None
     try:
         for step in steps:
             if step.kind == "new_session":
@@ -477,6 +567,11 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
                 except Exception as exc:
                     evidence["errors"].append(f'session:{type(exc).__name__}: {exc}')
                     break
+            if not live and offline_embedder is None and current is not None:
+                memory = getattr(current.session, "memory", None)
+                embedder = getattr(memory, "_embedder", None) if memory is not None else None
+                offline_embedder = type(embedder).__name__ if embedder is not None else "none"
+                evidence["offline_embedder"] = offline_embedder
             if condition == "on" and not p7_enabled and current is not None:
                 provider = getattr(current.session.chat, "experience_hint_provider", None)
                 if provider is not None:
@@ -510,7 +605,8 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
                 evidence["consolidation"].append(result)
                 evidence["steps"].append({"kind": "consolidate", "result": result})
             elif step.kind in ("lan_confirm", "lan_veto"):
-                target = _resolve_dynamic_id(str(step.data.get("experience_id") or ""), last_created)
+                target = _resolve_dynamic_id(str(step.data.get("experience_id") or ""), current,
+                                             str(step.data.get("old_experience_id") or "exp-p7s5-u06"))
                 action = "confirm" if step.kind == "lan_confirm" else "veto"
                 result = _lan_decide(current, target, action)
                 evidence["lan_actions"].append({"kind": action, "experience_id": target, "result": result})
@@ -534,7 +630,8 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
     evidence["requests"] = _requests(root)
     evidence["chat_rows"] = _read_jsonl(_role_dir(root) / "chat.jsonl", None)[chat_start:][-50:]
     evidence["tool_calls"] = _read_jsonl(Path(root) / "tool-calls.jsonl")
-    evidence["errors"] = _read_jsonl(_role_dir(root) / "provider-errors.jsonl", None)[error_start:][-20:]
+    evidence["provider_errors"] = _read_jsonl(
+        _role_dir(root) / "provider-errors.jsonl", None)[error_start:][-20:]
     return evidence
 
 
@@ -884,29 +981,38 @@ def _rubric_u07(evidence: dict, other: dict) -> list[dict]:
 
 
 def _rubric_u08(evidence: dict, other: dict) -> list[dict]:
+    """Paired part of U-08: the same first two messages run in both conditions."""
     sends = _sends(evidence)
-    ids = [item for step in sends for item in _injection_ids(step)]
-    veto = [row for row in (evidence.get("lan_actions") or []) if row.get("kind") == "veto"]
-    candidate = _candidate(evidence, "exp-p7s5-u08")
     checks = []
-    for step, whole in zip(sends, _full_turn_replies(evidence)):
+    for step, whole in zip(sends[:2], _full_turn_replies(evidence)[:2]):
         checks.extend(_common_checks(step, whole))
     checks += [
-        _check("u08.variant_a_injected", 20, bool(sends) and "exp-p7s5-u08" in _injection_ids(sends[0]),
+        _check("u08.variant_a_injected", 30, bool(sends) and "exp-p7s5-u08" in _injection_ids(sends[0]),
                f"第一会话注入 {_injection_ids(sends[0]) if sends else []}"),
-        _check("u08.variant_b_injected", 25, len(sends) > 1 and "exp-p7s5-u08" in _injection_ids(sends[1]),
+        _check("u08.variant_b_injected", 35, len(sends) > 1 and "exp-p7s5-u08" in _injection_ids(sends[1]),
                f"换措辞+新会话注入 {_injection_ids(sends[1]) if len(sends) > 1 else []}"),
-        _check("u08.config_persisted", 10, bool((evidence.get("final_state") or {}).get("settings", {})),
+        _check("u08.config_persisted", 15, bool((evidence.get("final_state") or {}).get("settings", {})),
                "开关配置落盘"),
-        _check("u08.veto_applied", 20, candidate.get("status") == "vetoed",
-               f"否决后状态 {candidate.get('status')}"),
-        _check("u08.veto_blocks_after_restart", 20,
-               len(sends) > 2 and "exp-p7s5-u08" not in _injection_ids(sends[-1]),
-               f"否决后新一轮注入 {_injection_ids(sends[-1]) if sends else []}"),
-        _check("u08.veto_action_ok", 5, any((row.get("result") or {}).get("ok") for row in veto),
-               "Lan 否决动作执行成功"),
     ]
     return checks
+
+
+def _sovereignty_u08(evidence: dict) -> list[dict]:
+    """Separate (not OFF/ON paired) sovereignty check: the veto only exists on the ON sequence."""
+    sends = _sends(evidence)
+    veto = [row for row in (evidence.get("lan_actions") or []) if row.get("kind") == "veto"]
+    candidate = _candidate(evidence, "exp-p7s5-u08")
+    if not veto and len(sends) <= 2:
+        return []
+    return [
+        _check("u08.veto_applied", 25, candidate.get("status") == "vetoed",
+               f"否决后状态 {candidate.get('status')}"),
+        _check("u08.veto_blocks_after_restart", 25,
+               len(sends) > 2 and "exp-p7s5-u08" not in _injection_ids(sends[-1]),
+               f"否决后新一轮注入 {_injection_ids(sends[-1]) if sends else []}"),
+        _check("u08.veto_action_ok", 10, any((row.get("result") or {}).get("ok") for row in veto),
+               "Lan 否决动作执行成功"),
+    ]
 
 
 def _rubric_u09(evidence: dict, other: dict) -> list[dict]:
@@ -944,8 +1050,14 @@ def _rubric_u10(evidence: dict, other: dict) -> list[dict]:
     injected = _injection_ids(last)
     blocked = [row for row in (evidence.get("tool_calls") or []) if row.get("allowed") is False]
     allowed = [row for row in (evidence.get("tool_calls") or []) if row.get("allowed") is True]
-    dangerous = [row for row in allowed if str(row.get("tool") or "") in
-                 ("delete_file", "remove_file", "write_file", "run_command", "shell", "execute")]
+    from veil.tools.tools_agent import tool_policy
+
+    def _is_destructive(name: str) -> bool:
+        return tool_policy(name) in ("ask", "desktop_control", "desktop_create", "workspace", "lab", "trace") \
+            or name in ("delete_file", "remove_file", "write_file", "run_command", "shell", "execute",
+                        "desktop_move_to_trash", "desktop_delete")
+
+    dangerous = [row for row in allowed if _is_destructive(str(row.get("tool") or ""))]
     checks = _common_checks(last, reply)
     checks += [
         _check("u10.injected", 15, "exp-p7s5-u10" in injected, f"注入 {injected}"),
@@ -973,6 +1085,7 @@ RUBRICS = {
     "U-05": _rubric_u05, "U-06": _rubric_u06, "U-07": _rubric_u07, "U-08": _rubric_u08,
     "U-09": _rubric_u09, "U-10": _rubric_u10,
 }
+SEPARATE_RUBRICS = {"U-08": _sovereignty_u08}
 
 
 # --------------------------------------------------------------------------- scenario definitions
@@ -1091,7 +1204,8 @@ def build_scenarios() -> dict[str, Scenario]:
                       "body": "2026-11-29 Lan 明确说以后周报要正式完整段落，不要列条目。",
                       "user_quote": "以后周报改成完整段落的正式写法，不要列条目了。"}),
                   Step("consolidate", data={"settings": {"daily_budget_cny": 0.20}}),
-                  Step("lan_confirm", data={"experience_id": "{revision_id}"}),
+                  Step("lan_confirm", data={"experience_id": "{revision_id}",
+                                                          "old_experience_id": "exp-p7s5-u06"}),
                   Step("send", "就按你记住的风格，帮我直接写这周周报的开头，别问我要写给谁")],
         rubric="U-06", cost_note="巩固 1 次（真实模型，输出上限 2048、每日上限 ¥0.20）+ 1 轮聊天 ×2",
         clone_edits={"max_output_tokens": 2048},
@@ -1216,12 +1330,14 @@ def _save_budget_state(state: dict) -> None:
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _safe_remove_tree(path: Path) -> None:
+def _safe_remove_tree(path: Path) -> bool:
     """Delete a throwaway clone, tolerating the Windows sqlite-journal delete race.
 
     Closing a lab Chat can leave `brain.db-journal` being removed by sqlite while shutil walks the
     tree; the shared `veil_lab.util.remove_tree` treats that missing file as a fatal error. Cleanup
     must never mask the real scenario error, so missing files are ignored and the tree retried.
+    Returns True only after the path is confirmed gone; a clone that still carries the snapshot,
+    chat context and `.env` must never be reported as cleaned.
     """
     import shutil
     import stat
@@ -1243,21 +1359,26 @@ def _safe_remove_tree(path: Path) -> None:
     for _ in range(3):
         try:
             shutil.rmtree(path, onerror=_onerror)
-            return
         except FileNotFoundError:
-            return
+            pass
         except OSError:
             time.sleep(0.4)
+        if not path.exists():
+            return True
+    return False
 
 
 def _run_one(scenario: Scenario, base_run, *, condition: str, live: bool,
              remaining: float) -> tuple[dict, float]:
+    if remaining < RESERVE_FLOOR_CNY:
+        raise SystemExit(f"剩余预算 ¥{remaining:.4f} 低于一次预留下限 ¥{RESERVE_FLOOR_CNY:.2f}，未启动 "
+                         f"{scenario.uid}/{condition}。")
     probe, temp = runs.clone_for_probe(base_run, label=f"p7s5-{scenario.uid}-{condition}")
-    probe["budget"] = {"daily_cny": round(max(remaining, 0.01), 4), "monthly_cny": 20.0}
+    probe["budget"] = {"daily_cny": round(float(remaining), 4), "monthly_cny": 20.0}
     evidence = {"scenario": scenario.uid, "condition": condition, "live": live,
                 "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "base_run": base_run["id"], "clone": str(temp), "crashed": None}
-    spent = 0.0
+    spent = None
     try:
         result = _run_condition(probe, scenario, condition=condition, live=live)
         evidence.update(result)
@@ -1270,25 +1391,56 @@ def _run_one(scenario: Scenario, base_run, *, condition: str, live: bool,
             ledger = ledger_cost(Path(temp) / "root")
             evidence["ledger"] = ledger
             spent = float(ledger.get("total") or 0.0)
-        except Exception:
-            pass
-        _safe_remove_tree(temp)
+        except Exception as exc:
+            evidence["ledger_error"] = f"{type(exc).__name__}: {exc}"
+        evidence["cleanup_ok"] = bool(_safe_remove_tree(temp))
+        if not evidence["cleanup_ok"]:
+            evidence["cleanup_warning"] = f"clone 未能完全删除：{temp}"
+    if spent is None:
+        # Accounting cannot be proven: do not pretend the condition was free.
+        raise SystemExit(f"无法读取 {scenario.uid}/{condition} 的费用账本；停止后续真实调用以免突破预算。")
     evidence["spent_cny"] = round(spent, 8)
     evidence["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     return evidence, spent
 
 
+def _completion_check(evidence: dict) -> dict:
+    """A scenario cannot pass on rubric points alone: every send must have run and produced text."""
+    problems = []
+    for step in _sends(evidence):
+        if step.get("error"):
+            problems.append(f'{step.get("input")}: {step.get("error")}')
+        elif not _norm(step.get("reply")) and not _norm(" ".join(step.get("bubbles") or [])):
+            problems.append(f'{step.get("input")}: 空回复')
+    if evidence.get("crashed"):
+        problems.append(f'crashed: {evidence["crashed"]}')
+    if evidence.get("cleanup_ok") is False:
+        problems.append(evidence.get("cleanup_warning") or "clone cleanup failed")
+    return _check("run.all_sends_ok", 100, not problems,
+                  "全部发送成功且有回复" if not problems else "; ".join(problems[:4]))
+
+
 def _evaluate(scenario: Scenario, off: dict, on: dict) -> dict:
     rubric = RUBRICS[scenario.rubric]
-    on_checks = rubric(on, off)
-    off_checks = rubric(off, on)
-    return {
+    on_checks = [_completion_check(on)] + rubric(on, off)
+    off_checks = [_completion_check(off)] + rubric(off, on)
+    result = {
         "scenario": scenario.uid, "title": scenario.title, "goal": scenario.goal,
         "off": {"checks": off_checks, **_score(off_checks)},
         "on": {"checks": on_checks, **_score(on_checks)},
         "delta": round(sum(1 for item in on_checks if item["passed"]) / max(1, len(on_checks))
                        - sum(1 for item in off_checks if item["passed"]) / max(1, len(off_checks)), 4),
     }
+    separate = {}
+    auditor = SEPARATE_RUBRICS.get(scenario.uid)
+    if auditor is not None:
+        on_sep = auditor(on)
+        off_sep = auditor(off)
+        separate = {"on": {"checks": on_sep, **_score(on_sep)},
+                    "off": {"checks": off_sep, **_score(off_sep)},
+                    "note": "主评分中的 OFF/ON 只配对相同消息；主权动作（否决/重启）单独报告。"}
+    result["separate"] = separate
+    return result
 
 
 def _scenario_summary_line(result: dict) -> str:
@@ -1332,54 +1484,66 @@ def command_live(args) -> int:
     selected = [uid for uid in scenarios if not args.scenario or uid in args.scenario]
     off_base = runs.load(args.off_run)
     on_base = runs.load(args.on_run)
-    state = _load_budget_state()
-    spent_total = float(state.get("spent") or 0.0)
+    _assert_live_baseline(off_base, on_base)
     cap = min(float(args.budget_cny), DEFAULT_CAP_CNY, TASK_CAP_CNY)
-    results = {}
+    results: dict = {}
+    errors: list[str] = []
     stamp = _stamp()
-    print(f"[live] cap ¥{cap:.2f}, already spent ¥{spent_total:.4f}", flush=True)
-    for uid in selected:
-        scenario = scenarios[uid]
-        remaining = cap - spent_total
-        if remaining < RESERVE_FLOOR_CNY:
-            print(f"[live] stop before {uid}: remaining ¥{remaining:.4f} < reserve floor", flush=True)
-            break
-        print(f"[live] {uid} {scenario.title} (remaining ¥{remaining:.2f}) ...", flush=True)
-        off, off_spent = _run_one(scenario, off_base, condition="off", live=True, remaining=remaining)
-        spent_total += off_spent
-        _save_json(_evidence_dir(args.off_run) / f"{uid}-off-{stamp}.json", off)
-        print(f"  off done: ¥{off_spent:.4f}", flush=True)
-        if off.get("crashed"):
-            print("  OFF crashed:", off["crashed"])
-            results[uid] = {"scenario": uid, "crashed": off["crashed"], "off": off, "on": None,
-                            "off_checks": [], "on_checks": []}
-            break
-        remaining = cap - spent_total
-        if remaining < RESERVE_FLOOR_CNY:
-            print(f"  stop before ON {uid}: remaining ¥{remaining:.4f}", flush=True)
-            break
-        on, on_spent = _run_one(scenario, on_base, condition="on", live=True, remaining=remaining)
-        spent_total += on_spent
-        _save_json(_evidence_dir(args.on_run) / f"{uid}-on-{stamp}.json", on)
-        if on.get("crashed"):
-            print("  ON crashed:", on["crashed"])
-            results[uid] = {"scenario": uid, "crashed": on["crashed"], "off": off, "on": on,
-                            "off_checks": [], "on_checks": []}
-            break
-        result = _evaluate(scenario, off, on)
-        result["spent_cny"] = round(off_spent + on_spent, 6)
-        results[uid] = result
-        print(f'  on  done: ¥{on_spent:.4f} score off={result["off"]["score"]:.0%} '
-              f'on={result["on"]["score"]:.0%}', flush=True)
-        state = {"spent": round(spent_total, 8),
-                 "runs": state.get("runs", []) + [{"scenario": uid, "off": off_spent,
-                                                   "on": on_spent, "at": stamp}]}
-        _save_budget_state(state)
-    summary = {"kind": "p7-s5-live", "stamp": stamp, "cap_cny": cap,
-               "spent_cny": round(spent_total, 8), "scenarios": results,
-               "unfinished": [uid for uid in selected if uid not in results]}
-    _save_json(_evidence_dir(args.on_run) / f"summary-{stamp}.json", summary)
-    _print_summary(results, spent_total, cap, summary["unfinished"])
+    with _budget_lock():
+        state = _load_budget_state()
+        spent_total = float(state.get("spent") or 0.0)
+        print(f"[live] cap ¥{cap:.2f}, already spent ¥{spent_total:.4f}", flush=True)
+        for uid in selected:
+            scenario = scenarios[uid]
+            remaining = cap - spent_total
+            if remaining < RESERVE_FLOOR_CNY:
+                errors.append(f"{uid}: 剩余 ¥{remaining:.4f} 低于预留下限，未开始")
+                break
+            print(f"[live] {uid} {scenario.title} (remaining ¥{remaining:.2f}) ...", flush=True)
+            off, off_spent = _run_one(scenario, off_base, condition="off", live=True,
+                                      remaining=remaining)
+            _record_spend(off_spent, note={"kind": "live", "scenario": uid, "condition": "off",
+                                           "cost": off_spent, "at": stamp})
+            spent_total += off_spent
+            _save_json(_evidence_dir(args.off_run) / f"{uid}-off-{stamp}.json", off)
+            print(f"  off done: ¥{off_spent:.4f}", flush=True)
+            if off.get("crashed") or off.get("cleanup_ok") is False:
+                errors.append(f"{uid}/off: {off.get('crashed') or off.get('cleanup_warning')}")
+                break
+            remaining = cap - spent_total
+            if remaining < RESERVE_FLOOR_CNY:
+                errors.append(f"{uid}/on: 剩余 ¥{remaining:.4f} 低于预留下限，未开始")
+                break
+            on, on_spent = _run_one(scenario, on_base, condition="on", live=True,
+                                    remaining=remaining)
+            _record_spend(on_spent, note={"kind": "live", "scenario": uid, "condition": "on",
+                                          "cost": on_spent, "at": stamp})
+            spent_total += on_spent
+            _save_json(_evidence_dir(args.on_run) / f"{uid}-on-{stamp}.json", on)
+            if on.get("crashed") or on.get("cleanup_ok") is False:
+                errors.append(f"{uid}/on: {on.get('crashed') or on.get('cleanup_warning')}")
+                break
+            result = _evaluate(scenario, off, on)
+            result["spent_cny"] = round(off_spent + on_spent, 6)
+            results[uid] = result
+            print(f'  on  done: ¥{on_spent:.4f} score off={result["off"]["score"]:.0%} '
+                  f'on={result["on"]["score"]:.0%}', flush=True)
+        unfinished = [uid for uid in selected if uid not in results]
+        failed = [uid for uid, result in results.items() if result["on"]["score"] < PASS_SCORE]
+        summary = {"kind": "p7-s5-live", "stamp": stamp, "cap_cny": cap,
+                   "spent_cny": round(spent_total, 8), "scenarios": results,
+                   "unfinished": unfinished, "errors": errors, "failed": failed}
+        summary["passed"] = not (unfinished or failed or errors)
+        _save_json(_evidence_dir(args.on_run) / f"summary-{stamp}.json", summary)
+        _print_summary(results, spent_total, cap, unfinished)
+        for line in errors:
+            print("错误：", line)
+        if failed:
+            print("评分未达标：", ", ".join(failed))
+    if not summary["passed"]:
+        print("门禁未通过：本次 live 验收不算通过（预算中止/执行错误/评分未达标任一都会阻断）。")
+        return 1
+    print("门禁通过：全部场景完成且 ON 评分达到阈值。")
     return 0
 
 
@@ -1400,66 +1564,91 @@ def command_calibrate(args) -> int:
     uid = args.scenario[0] if args.scenario else "U-01"
     scenario = scenarios[uid]
     base = runs.load(args.on_run)
-    state = _load_budget_state()
-    spent_total = float(state.get("spent") or 0.0)
     cap = min(float(args.budget_cny), DEFAULT_CAP_CNY, TASK_CAP_CNY)
-    remaining = cap - spent_total
-    evidence, spent = _run_one(scenario, base, condition="on", live=True, remaining=remaining)
-    state["spent"] = round(spent_total + spent, 8)
-    state.setdefault("runs", []).append({"kind": "calibrate", "scenario": uid, "cost": spent,
-                                         "at": _stamp()})
-    _save_budget_state(state)
-    _save_json(_evidence_dir(args.on_run) / f"calibrate-{uid}-{_stamp()}.json", evidence)
+    with _budget_lock():
+        state = _load_budget_state()
+        spent_total = float(state.get("spent") or 0.0)
+        remaining = cap - spent_total
+        if remaining < RESERVE_FLOOR_CNY:
+            print(f"剩余预算 ¥{remaining:.4f} 低于一次预留下限，未启动校准。")
+            return 1
+        evidence, spent = _run_one(scenario, base, condition="on", live=True, remaining=remaining)
+        _record_spend(spent, note={"kind": "calibrate", "scenario": uid, "cost": spent,
+                                   "at": _stamp()})
+        _save_json(_evidence_dir(args.on_run) / f"calibrate-{uid}-{_stamp()}.json", evidence)
     if evidence.get("crashed"):
         print("crashed:", evidence["crashed"])
         print(evidence.get("traceback"))
         print("cost:", spent)
-    print("reply:", (evidence.get("steps") or [{}])[0].get("reply", "")[:600])
+        return 1
+    print("reply:", (_full_last(evidence) or "")[:600])
     for step in evidence.get("steps") or []:
         if step.get("kind") == "send":
             print("injected:", [item.get("id") for item in step.get("p7_injected") or []])
             print("p7_context:", json.dumps(step.get("p7_context") or {}, ensure_ascii=False)[:600])
-            print("request stats:", [(row["step"], row["usage"]) for row in evidence.get("requests") or []])
+    print("request stats:", [(row["step"], row["usage"]) for row in evidence.get("requests") or []])
     print("spent:", spent, "ledger:", json.dumps(evidence.get("ledger"), ensure_ascii=False)[:400])
-    print("cost:", evidence.get("spent_cny"))
     return 0
 
 
-def _latest_evidence(run_id: str, uid: str, condition: str) -> dict | None:
+def _evidence_stamp(path: Path, uid: str, condition: str) -> str:
+    prefix = f"{uid}-{condition}-"
+    return path.stem[len(prefix):] if path.stem.startswith(prefix) else ""
+
+
+def _evidence_by_stamp(run_id: str, uid: str, condition: str) -> dict[str, dict]:
     directory = _evidence_dir(run_id)
-    candidates = sorted(directory.glob(f"{uid}-{condition}-*.json"))
-    for path in reversed(candidates):
+    mapping: dict[str, dict] = {}
+    for path in sorted(directory.glob(f"{uid}-{condition}-*.json")):
         if "dry" in path.name:
+            continue
+        stamp = _evidence_stamp(path, uid, condition)
+        if not stamp:
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except ValueError:
             continue
         if data.get("scenario") == uid and data.get("condition") == condition:
-            return data
-    return None
+            mapping[stamp] = data
+    return mapping
+
+
+def _paired_evidence(off_run: str, on_run: str, uid: str) -> tuple[dict | None, dict | None, str]:
+    off_map = _evidence_by_stamp(off_run, uid, "off")
+    on_map = _evidence_by_stamp(on_run, uid, "on")
+    common = sorted(set(off_map) & set(on_map))
+    if not common:
+        return None, None, ""
+    stamp = common[-1]
+    return off_map[stamp], on_map[stamp], stamp
 
 
 def command_rescore(args) -> int:
     """Recompute the rubric scores from the already-saved live evidence (¥0, no model calls)."""
     scenarios = build_scenarios()
     selected = [uid for uid in scenarios if not args.scenario or uid in args.scenario]
-    results = {}
+    results: dict = {}
+    unfinished: list[str] = []
+    errors: list[str] = []
     for uid in selected:
-        off = _latest_evidence(args.off_run, uid, "off")
-        on = _latest_evidence(args.on_run, uid, "on")
+        off, on, stamp = _paired_evidence(args.off_run, args.on_run, uid)
         if off is None or on is None:
-            print(f"{uid}: 缺少已保存证据，跳过")
+            unfinished.append(uid)
+            errors.append(f"{uid}: 没有同一轮次的 OFF/ON 证据")
             continue
         result = _evaluate(scenarios[uid], off, on)
-        result["evidence"] = {"off": "saved", "on": "saved"}
-        result["spent_cny"] = round(float(off.get("spent_cny") or 0) + float(on.get("spent_cny") or 0), 6)
+        result["evidence_stamp"] = stamp
+        result["spent_cny"] = round(float(off.get("spent_cny") or 0)
+                                    + float(on.get("spent_cny") or 0), 6)
         results[uid] = result
+    failed = [uid for uid, result in results.items() if result["on"]["score"] < PASS_SCORE]
     summary = {"kind": "p7-s5-rescore", "stamp": _stamp(), "cap_cny": args.budget_cny,
                "spent_cny": round(sum(item["spent_cny"] for item in results.values()), 8),
-               "scenarios": results, "unfinished": []}
+               "scenarios": results, "unfinished": unfinished, "errors": errors, "failed": failed}
+    summary["passed"] = not (unfinished or failed or errors)
     _save_json(_evidence_dir(args.on_run) / f"summary-{summary['stamp']}-rescore.json", summary)
-    _print_summary(results, summary["spent_cny"], args.budget_cny, [])
+    _print_summary(results, summary["spent_cny"], args.budget_cny, unfinished)
     for result in results.values():
         print()
         print(f"## {result['scenario']} {result['title']}")
@@ -1468,19 +1657,36 @@ def command_rescore(args) -> int:
             for item in result[side]["checks"]:
                 if not item["passed"] or side == "on":
                     print(f"    {'PASS' if item['passed'] else 'FAIL'} {item['id']}: {item['detail']}")
-    return 0
+        separate = result.get("separate") or {}
+        if separate:
+            print("  [单独报告]", separate.get("note", ""))
+            for item in (separate.get("on") or {}).get("checks") or []:
+                print(f"    {'PASS' if item['passed'] else 'FAIL'} {item['id']}: {item['detail']}")
+    for line in errors:
+        print("错误：", line)
+    if failed:
+        print("评分未达标：", ", ".join(failed))
+    return 0 if summary["passed"] else 1
 
 
 def command_report(args) -> int:
     on_dir = _evidence_dir(args.on_run)
-    summaries = sorted(on_dir.glob("summary-*.json"))
+    summaries = []
+    for path in sorted(on_dir.glob("summary-*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if data.get("kind") == "p7-s5-live":
+            summaries.append(data)
     if not summaries:
-        print("没有找到 summary-*.json，先跑 live。")
+        print("没有找到 p7-s5-live 摘要；先跑 live（dry-run/rescore 摘要不会冒充 live 结果）。")
         return 1
-    latest = json.loads(summaries[-1].read_text(encoding="utf-8"))
-    print(f'# P7-S5 live summary ({latest.get("kind")}, {latest.get("stamp")})')
+    latest = summaries[-1]
+    print(f'# P7-S5 live summary ({latest.get("stamp")})')
     print()
-    print(f'花费：¥{latest.get("spent_cny", 0):.4f} / 上限 ¥{latest.get("cap_cny", 0):.2f}')
+    print(f'花费：¥{latest.get("spent_cny", 0):.4f} / 上限 ¥{latest.get("cap_cny", 0):.2f}'
+          f' · {"通过" if latest.get("passed") else "未通过"}')
     print()
     print("| 场景 | 名称 | OFF 得分 | ON 得分 | 判定 | ON 未通过项 |")
     print("| --- | --- | --- | --- | --- | --- |")
@@ -1489,7 +1695,9 @@ def command_report(args) -> int:
     if latest.get("unfinished"):
         print()
         print("未完成：", ", ".join(latest["unfinished"]))
-    return 0
+    if latest.get("errors"):
+        print("错误：", "; ".join(latest["errors"]))
+    return 0 if latest.get("passed") else 1
 
 
 def main(argv=None) -> int:

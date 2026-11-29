@@ -828,10 +828,13 @@ class P7DurabilityAndConcurrency(P7ScenarioTestBase):
         self.assertFalse(errors, errors)
         rows = _feedback_rows(chat_a)
         deliveries = [row for row in rows if row.get("event_type") == "delivery_sent"]
+        self.assertEqual(len(deliveries), 2,
+                         f"both concurrent sends must produce exactly one delivery row each: {deliveries}")
         self.assertEqual(len({row.get("request_id") for row in deliveries}),
                          len(deliveries),
                          "delivery rows must be unique per request")
         keys = [row.get("idem_key") for row in rows if row.get("idem_key")]
+        self.assertGreaterEqual(len(keys), 2, "the ledger must keep idempotency keys for both deliveries")
         self.assertEqual(len(keys), len(set(keys)), "ledger idempotency keys must stay unique")
 
     def test_long_ledger_growth_keeps_injection_bounded(self):
