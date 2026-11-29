@@ -1214,6 +1214,35 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     'period': {'from_date': from_date, 'to_date': to_date} if range_requested else None,
                 })
 
+        # H-8 P7 addendum: nine experience-layer probes (veto revival, stale injection, cross-role,
+        # ledger integrity, pending timeout, negative review, budget, false-trigger rate, backup generation).
+        if not timed_out and checks and checks[-1].get('id') == 'H-8':
+            try:
+                from veil.brain import p7_console
+                p7_health = p7_console.health_checks(rdir)
+            except Exception as exc:
+                p7_health = {'checked': 0, 'items': [], 'warnings': 1,
+                             'error': type(exc).__name__}
+            checks[-1]['p7_checks'] = p7_health
+            items = p7_health.get('items') or []
+            scan_error = str(p7_health.get('error') or '')
+            if scan_error and not items:
+                items = [{'id': 'P7-0', 'title': 'P7 自动体检未完成', 'severity': 'warn',
+                          'status_label': '扫描失败', 'reason': scan_error,
+                          'evidences': [], 'action': '检查经验状态/账本文件格式后重试'}]
+                checks[-1]['p7_checks']['items'] = items
+            errors = sum(1 for item in items if item.get('severity') == 'error')
+            warns = sum(1 for item in items if item.get('severity') == 'warn')
+            if errors:
+                checks[-1]['severity'] = 'error'
+            elif warns and checks[-1].get('severity') == 'good':
+                checks[-1]['severity'] = 'warn'
+            checks[-1]['impact'] = (str(checks[-1].get('impact') or '')
+                                    + f" P7 自动体检 {p7_health.get('checked', 0)} 项：错误 {errors}、提醒 {warns}。")
+            if errors or warns:
+                checks[-1]['status_label'] = (str(checks[-1].get('status_label') or '')
+                                              + f" · P7 {errors} 错误/{warns} 提醒")
+
         # H-9: Background maintenance & freeze status
         if not timed_out:
             frozen = (rdir / 'brain-write-freeze').exists()

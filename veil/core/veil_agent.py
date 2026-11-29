@@ -2952,6 +2952,11 @@ class Chat:
                 'domain': str(row.get('domain') or ''),
                 'experience_type': str(row.get('experience_type') or ''),
                 'match_score': row.get('match_score'),
+                'trigger_condition': trigger,
+                'guidance': guidance,
+                'tier': str(row.get('origin_evidence_tier') or ''),
+                'status': str(row.get('status') or 'confirmed'),
+                'content_source': 'injected',
             })
             debug['used_tokens'] = used
         # Independent single low-risk trial slot for unverified_improvement (never counted as confirmed).
@@ -4390,6 +4395,13 @@ class Chat:
         """Surface (and retain for health diagnostics) a local feedback-ledger write failure."""
         logger.warning('P7 feedback ledger %s failed: %s', action, type(exc).__name__)
         self.p7_feedback_error = f'{action}:{type(exc).__name__}'
+        try:
+            self.store.append(f'{self.cfg.id}/experience-feedback-errors.jsonl', {
+                'at': now(), 'action': str(action or ''), 'error': type(exc).__name__,
+                'request_id': str(getattr(self, '_turn_p7_request_id', '') or ''),
+            })
+        except Exception:
+            pass
 
     def _rollback_undelivered_recall(self, req_id):
         """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""
