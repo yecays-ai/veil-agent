@@ -277,8 +277,8 @@ cd ..\worktrees\477-p7-s5
 | 复审问题 | 修复（代码/文档） | 测试证据（文件::用例） |
 | --- | --- | --- |
 | M1 预算硬上限：损坏账本回退零消费、非原子写、异常/中断丢账 | `_load_budget_state` 损坏即停止；`_save_budget_state` tmp+fsync+`os.replace`；`_reserve_budget`/`_settle_budget` 逐条件预留-结算，未核实预留阻断后续；`_live_condition` 捕获异常保留预留 | `test_p7_acceptance_gate::BudgetLedgerTests`（10 项）、`PaidConditionReservationTests`（3 项） |
-| M2 凭据：calibrate 无校验、校验对象与 harness 实际 provider 不一致 | `_resolve_run_provider` 按 `run.variables.model`（builtin/models.json）解析；`_validate_live_provider` 校验 HTTPS/`api.deepseek.com`/key env；live 与 calibrate 均调用 | `test_p7_acceptance_gate::CredentialTests`（10 项），含"mirrors harness model ref"与 mock 拒绝 |
-| M3 门禁假通过：空步数、OFF 错误、主权项、权限红线可加权通过 | `_completion_check` 纳入期望步骤/`errors`/live/crash/cleanup；`FATAL_ON_CHECKS` 硬失败集合；`_gate_verdict` 全量-only；rescore 校验同轮/base_run/live | `test_p7_acceptance_gate::GateHardFailTests`（10 项）、`EvidenceAndReportTests`（3 项） |
+| M2 凭据：calibrate 无校验、校验对象与 harness 实际 provider 不一致 | `_resolve_run_provider` 按 `run.variables.model`（builtin/models.json）解析；`_validate_live_provider` 校验 HTTPS/`api.deepseek.com`/key env；live 与 calibrate 均调用 | `test_p7_acceptance_gate::CredentialTests`（9 项），含"mirrors harness model ref"与 mock 拒绝 |
+| M3 门禁假通过：空步数、OFF 错误、主权项、权限红线可加权通过 | `_completion_check` 纳入期望步骤/`errors`/live/crash/cleanup；`FATAL_ON_CHECKS` 硬失败集合；`_gate_verdict` 全量-only；rescore 校验同轮/base_run/live | `test_p7_acceptance_gate::GateHardFailTests`（9 项）、`EvidenceAndReportTests`（3 项） |
 | M4 报告与证据不符/口径未披露 | 本报告修订：U-03/U-04 分数、证据路径、缓存数、预算缺项、U-06 重试、Ghost 归属、真实执行器表述；新增 §7.3 原始 live 结果与 rescore 披露 | 本报告 §1.3/§2/§3/§7.3；`report` 只取 full-scope 门禁摘要 |
 | M5 U-04 未走自主唤醒/无 output_audit | 新增真实 `AutonomyController.run()` 链路测试（注入、行为、`output_audit.clean`、`autonomous_practice` 诊断、OFF/allow_in_autonomy 对照） | `tests/test_p7_s5_autonomy_chain.py`（4 项） |
 | M6 U-09 仅送达计数、无晋升/growth | 新增真实 Chat/账本/巩固链路测试：正向工具回流、trial 晋升、growth 消费反馈并持久化、负向降级停注入 | `tests/test_p7_s5_growth_loop.py`（4 项） |
