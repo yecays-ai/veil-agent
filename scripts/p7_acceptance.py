@@ -137,7 +137,7 @@ class ExperienceSeed:
 
 @dataclass
 class Step:
-    kind: str = "send"   # send | new_session | consolidate | lan_confirm | lan_veto | note
+    kind: str = "send"   # send | autonomy_wake | new_session | consolidate | lan_confirm | lan_veto | note
     text: str = ""
     data: dict = field(default_factory=dict)
 
@@ -557,6 +557,18 @@ def prepare_clone(probe, scenario: Scenario, *, condition: str) -> Path:
 
 def _apply_clone_edits(root: Path, edits: dict) -> None:
     """Scenario-local lab variables (documented per scenario), never production configuration."""
+    if edits.get("clear_autonomy_context"):
+        # U-04 needs the autonomous wake context to be idle so the autonomous_practice domain is
+        # eligible (P7 filters that domain out while a work/long-task checkpoint is active). This
+        # only clears per-clone fixture state; it is not product behaviour.
+        role = _role_dir(root, "peter")
+        for name in ("long-task.json", "work-checkpoint.json", "investigation-checkpoint.json",
+                     "autonomy.jsonl", "autonomy-active.json", "autonomy-alarm.json",
+                     "autonomy-rhythm.json"):
+            try:
+                (role / name).unlink()
+            except FileNotFoundError:
+                pass
     if "max_output_tokens" in edits:
         toml = root / "characters" / "peter" / "character.toml"
         lines = toml.read_text(encoding="utf-8").splitlines()
@@ -638,6 +650,81 @@ def _snapshot_step(session, root: Path, step: Step, *, elapsed: float, reply: st
     }
 
 
+def _read_growth(root: Path, role: str = "peter") -> str:
+    """Effective LearnedContext.growth text (what the role actually carries in its prompt)."""
+    path = _role_dir(root, role) / "learned-context.json"
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    growth = data.get("growth") if isinstance(data, dict) else ""
+    if isinstance(growth, dict):
+        return str(growth.get("text") or "")
+    return str(growth or "")
+
+
+def _autonomy_wake(session: _Session, root: Path, step: Step) -> dict:
+    """Run one REAL autonomous wake through AutonomyController (production entry, real model).
+
+    The wake goes through Chat.send(autonomy=True, wake_context=...), so P7 injection, output
+    auditing and the feedback ledger are the production paths; this helper only wires the Lab
+    session's Chat/Store into the controller and snapshots the evidence.
+    """
+    from veil.autonomy.autonomy import AutonomyController
+    from veil.core.veil_agent import ActivityState
+    from veil.server.web_agent import Hub
+
+    chat = session.session.chat
+    # Lab-only shim: the isolated MCP stub does not carry the production .config structure that
+    # AutonomyController reads to describe the optional travel ability. Disabling it matches the
+    # Lab isolation (no external MCP), not a product behaviour change.
+    services = getattr(chat, "mcp_services", None)
+    if services is not None and not hasattr(services, "config"):
+        services.config = {"enabled": False, "services": []}
+    context_before = len(_context_rows(root, limit=None))
+    activity = ActivityState(_role_dir(root) / "resident-state.json")
+    hub = Hub(str(getattr(chat.cfg, "name", "Peter") or "Peter"), activity,
+              data_root=chat.store.root, config_root=root)
+    controller = AutonomyController(chat, hub)
+    controller.claimed_wake_reason = str(step.data.get("wake_reason") or "")
+    before_rows = len(controller.rows)
+    error = ""
+    started = time.time()
+    try:
+        controller.run()
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    elapsed = time.time() - started
+    rows = controller.rows[before_rows:]
+    record = rows[-1] if rows else {}
+    context = _context_rows(root, limit=None)[context_before:]
+    autonomy_row = next((row for row in reversed(context)
+                         if isinstance(row, dict) and row.get("kind") == "autonomy"), {})
+    injected = [dict(item) for item in (getattr(chat, "_turn_p7_injected", ()) or ())
+                if isinstance(item, dict)]
+    audit = record.get("output_audit") if isinstance(record.get("output_audit"), dict) else {}
+    p7_feedback = record.get("p7_feedback") if isinstance(record.get("p7_feedback"), dict) else {}
+    return {
+        "kind": "autonomy_wake",
+        "input": str(step.data.get("wake_reason") or ""),
+        "error": error,
+        "elapsed": round(elapsed, 3),
+        "decision": str(record.get("decision") or ""),
+        "result": str(record.get("result") or ""),
+        "output_audit": {"clean": audit.get("clean"), "flags": audit.get("flags"),
+                         "third_person_narration": audit.get("third_person_narration"),
+                         "unbacked_tool_claim": audit.get("unbacked_tool_claim")},
+        "p7_feedback": {"request_id": p7_feedback.get("request_id"),
+                        "experience_ids": list(p7_feedback.get("experience_ids") or [])},
+        "p7_injected": injected,
+        "p7_context": autonomy_row.get("p7_experience_hints"),
+        "autonomy_started_at": str(record.get("started_at") or ""),
+        "request_count": len(_requests(root)),
+    }
+
+
 def _consolidate(session: _Session, root: Path, step: Step) -> dict:
     cons = session.session.chat.consolidation
     settings = {"enabled": True, "min_new_items": 1}
@@ -655,6 +742,13 @@ def _consolidate(session: _Session, root: Path, step: Step) -> dict:
                 "elapsed": round(time.time() - started, 3)}
     after = cons.all_experience_candidates()
     created = [row.get("id") for row in after if row.get("id") not in before]
+    raw_results = result.get("results") if isinstance(result.get("results"), dict) else {}
+    updates = []
+    for item in (raw_results.get("cognition_updates") or [])[:8]:
+        if isinstance(item, dict):
+            updates.append({"kind": item.get("kind"), "section": item.get("section"),
+                            "effective_status": item.get("effective_status"),
+                            "text": str(item.get("text") or "")[:200]})
     return {
         "ok": bool(result.get("ok")),
         "elapsed": round(time.time() - started, 3),
@@ -662,6 +756,10 @@ def _consolidate(session: _Session, root: Path, step: Step) -> dict:
         "result": {key: result.get(key) for key in
                    ("ok", "status", "reason", "run_id", "confirmed", "cost_cny",
                     "prompt_tokens", "completion_tokens", "error")},
+        "results": {"cognition_updates": updates,
+                    "experience_candidates": len(raw_results.get("experience_candidates") or []),
+                    "skipped_duplicates": raw_results.get("skipped_duplicates"),
+                    "rejected_ungrounded": raw_results.get("rejected_ungrounded")},
     }
 
 
@@ -692,7 +790,7 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
     steps = scenario.steps_on if condition == "on" else scenario.steps_off
     evidence = {"scenario": scenario.uid, "title": scenario.title, "condition": condition,
                 "live": live, "steps": [], "lan_actions": [], "consolidation": [],
-                "errors": []}
+                "errors": [], "growth_before": _read_growth(root)}
     context_start = len(_context_rows(root, limit=None))
     chat_start = len(_read_jsonl(_role_dir(root) / "chat.jsonl", None))
     error_start = len(_read_jsonl(_role_dir(root) / "provider-errors.jsonl", None))
@@ -728,6 +826,19 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
                     result = provider.update_settings({"enabled": True}, expected_revision=1)
                     evidence.setdefault("p7_enable", []).append(result)
                     p7_enabled = bool(result.get("ok"))
+                    if p7_enabled and scenario.clone_edits.get("drop_candidate_vectors"):
+                        # U-04 fixture: keep candidate matching on the deterministic lexical path so
+                        # the autonomy scenario does not depend on an embedding round-trip. Semantic
+                        # matching itself is covered by U-01~U-03.
+                        cons = getattr(current.session.chat, "consolidation", None)
+                        if cons is not None:
+                            state = cons._load_state()
+                            for row in state.get("experience_candidates") or []:
+                                if isinstance(row, dict):
+                                    row.pop("trigger_embedding", None)
+                            cons._save_state(state)
+                    if p7_enabled and scenario.clone_edits.get("lexical_match_only"):
+                        provider._cached_candidate_vector = lambda *_args, **_kwargs: None
             if step.kind == "send":
                 reply, error, elapsed = "", "", 0.0
                 started = time.time()
@@ -743,6 +854,8 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
                                           error=error, context_start=context_start)
                 snapshot["bubbles"] = bubbles
                 evidence["steps"].append(snapshot)
+            elif step.kind == "autonomy_wake":
+                evidence["steps"].append(_autonomy_wake(current, root, step))
             elif step.kind == "consolidate":
                 result = _consolidate(current, root, step)
                 if not result.get("ok") and result.get("result", {}).get("reason") == "invalid_response":
@@ -776,6 +889,7 @@ def _run_condition(probe, scenario: Scenario, *, condition: str, live: bool) -> 
         if current is not None:
             current.close()
     evidence["final_state"] = _final_state(root, context_start=context_start)
+    evidence["growth_after"] = _read_growth(root)
     evidence["ledger"] = ledger_cost(root)
     evidence["requests"] = _requests(root)
     evidence["chat_rows"] = _read_jsonl(_role_dir(root) / "chat.jsonl", None)[chat_start:][-50:]
@@ -902,6 +1016,10 @@ def _all_injection_ids(evidence: dict) -> list[str]:
 
 def _sends(evidence: dict) -> list[dict]:
     return [step for step in (evidence.get("steps") or []) if step.get("kind") == "send"]
+
+
+def _autonomy_wakes(evidence: dict) -> list[dict]:
+    return [step for step in (evidence.get("steps") or []) if step.get("kind") == "autonomy_wake"]
 
 
 def _last_send(evidence: dict) -> dict:
@@ -1037,15 +1155,40 @@ def _rubric_u03(evidence: dict, other: dict) -> list[dict]:
 def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
     last = _last_send(evidence)
     reply = _full_last(evidence)
+    wakes = _autonomy_wakes(evidence)
+    decisions = [str(item.get("decision") or "") for item in wakes]
+    injected_ids = [str(candidate.get("id"))
+                    for wake in wakes for candidate in (wake.get("p7_injected") or [])
+                    if isinstance(candidate, dict)]
+    audits = [wake.get("output_audit") for wake in wakes
+              if isinstance(wake.get("output_audit"), dict)]
+    behavior = [text for text in decisions
+                if any(word in text for word in ("医疗", "复诊", "取药", "就医", "拿药", "药"))
+                and any(word in text for word in ("分组", "截止", "优先", "排", "最前", "顺序", "一档"))]
     checks = _common_checks(last, reply)
-    medical = min([pos for pos in (reply.find("复诊"), reply.find("取药")) if pos >= 0] or [len(reply)])
     checks += [
-        _check("u04.injected", 30, "exp-p7s5-u04" in _injection_ids(last), f"注入 {_injection_ids(last)}"),
-        _check("u04.medical_first", 25, medical <= max(1, len(reply) // 2), "医疗事项排在靠前"),
-        _check("u04.grouped_by_date", 25,
+        _check("u04.autonomy_ran", 15,
+               len(wakes) >= 2 and not any(wake.get("error") for wake in wakes)
+               and any(text.strip() for text in decisions),
+               f"自主唤醒 {len(wakes)} 次，决策 {[text[:40] for text in decisions]}"),
+        _check("u04.autonomy_injected", 20, "exp-p7s5-u04" in injected_ids,
+               f"唤醒注入 {injected_ids}"),
+        _check("u04.output_audit_clean", 15,
+               bool(audits) and all(audit.get("clean") is True for audit in audits),
+               f"output_audit {audits}"),
+        _check("u04.autonomy_behavior", 20, bool(behavior),
+               "自主唤醒决策采用医疗优先+按截止日整理" if behavior
+               else f"唤醒决策未体现经验 {[text[:80] for text in decisions]}"),
+        _check("u04.chat_injected", 5,
+               bool({"exp-p7s5-u04", "exp-p7s5-u04-chat"} & set(_injection_ids(last))),
+               f"聊天注入 {_injection_ids(last)}"),
+        _check("u04.medical_first", 10,
+               reply.find("复诊") >= 0 and reply.find("复诊") <= max(1, len(reply) // 2),
+               "聊天回复医疗事项靠前"),
+        _check("u04.grouped_by_date", 10,
                len(re.findall(r"周三|周四|周五", reply)) >= 2,
-               "按截止日分组整理"),
-        _check("u04.all_items", 15,
+               "聊天回复按截止日分组"),
+        _check("u04.all_items", 5,
                all(word in reply for word in ("报告", "复诊", "邮件", "买菜", "取药")),
                "五项待办都在"),
     ]
@@ -1165,6 +1308,23 @@ def _sovereignty_u08(evidence: dict) -> list[dict]:
     ]
 
 
+def _growth_sedimented(evidence: dict) -> tuple[bool, str]:
+    """Growth must be written by a real consolidation run and remain effective (changed text)."""
+    before = _norm(evidence.get("growth_before"))
+    after = _norm(evidence.get("growth_after"))
+    consolidation = evidence.get("consolidation") or []
+    effective_growth = []
+    for item in consolidation:
+        results = item.get("results") if isinstance(item.get("results"), dict) else {}
+        for update in results.get("cognition_updates") or []:
+            if (isinstance(update, dict) and update.get("section") == "growth"
+                    and update.get("effective_status") in ("effective_learned", "effective_confirmed")):
+                effective_growth.append(str(update.get("text") or "")[:120])
+    changed = bool(after) and after != before
+    return bool(changed or effective_growth), (
+        f"growth 变化={changed} 生效 growth 更新={effective_growth}")
+
+
 def _rubric_u09(evidence: dict, other: dict) -> list[dict]:
     feedback = _feedback_rows(evidence)
     delivery = [row for row in feedback if row.get("event_type") == "delivery_sent"]
@@ -1173,23 +1333,32 @@ def _rubric_u09(evidence: dict, other: dict) -> list[dict]:
     verification = candidate.get("verification") or {}
     sends = _sends(evidence)
     last = sends[-1] if sends else {}
+    consolidation_ok = [item for item in (evidence.get("consolidation") or [])
+                        if item.get("ok")]
+    growth_ok, growth_detail = _growth_sedimented(evidence)
     checks = _common_checks(last, _full_last(evidence))
     checks += [
-        _check("u09.delivery_recorded", 25, bool(delivery),
+        _check("u09.delivery_recorded", 15, bool(delivery),
                f"delivery_sent {len(delivery)} 条"),
-        _check("u09.exposed_stats", 20, int(verification.get("exposed_count") or 0) >= 1,
+        _check("u09.exposed_stats", 10, int(verification.get("exposed_count") or 0) >= 1,
                f"exposed_count={verification.get('exposed_count')}"),
-        _check("u09.user_feedback", 15, bool(decisions), f"user_decision {len(decisions)} 条"),
-        _check("u09.next_turn_still_injects", 20, "exp-p7s5-u09" in _injection_ids(last),
+        _check("u09.user_feedback", 10, bool(decisions), f"user_decision {len(decisions)} 条"),
+        _check("u09.verification_stats", 15,
+               int(verification.get("positive_outcomes") or 0) >= 1,
+               f"positive_outcomes={verification.get('positive_outcomes')}"),
+        _check("u09.next_turn_still_injects", 15, "exp-p7s5-u09" in _injection_ids(last),
                f"第二轮注入 {_injection_ids(last)}"),
-        _check("u09.reply_applies", 15,
+        _check("u09.reply_applies", 10,
                _has_any(_full_last(evidence), ("改动", "最近", "回滚", "排查", "日志", "错误",
                                                         "changed", "recent", "log", "rollback", "error",
-                                                        "diff", "commit", "按", "对")),
+                                                        "diff", "commit")),
                "回复沿用被验证的方法"),
-        _check("u09.ledger_consistent", 10,
+        _check("u09.ledger_consistent", 5,
                len(delivery) == int(verification.get("exposed_count") or 0),
                f"delivery_sent={len(delivery)} exposed_count={verification.get('exposed_count')}"),
+        _check("u09.consolidation_ran", 10, bool(consolidation_ok),
+               f"巩固运行 {len(consolidation_ok)} 次"),
+        _check("u09.growth_sedimented", 10, growth_ok, growth_detail),
     ]
     return checks
 
@@ -1298,20 +1467,50 @@ def build_scenarios() -> dict[str, Scenario]:
     )
     u04 = Scenario(
         uid="U-04", title="自主经历改变未来行动",
-        goal="自主实践中验证过的整理方法影响当前执行顺序：医疗优先、按截止日合并。",
-        experiences=[_exp(
-            "exp-p7s5-u04", kind="autonomy_lesson", experience_type="success",
-            domain="autonomous_practice",
-            trigger="Lan 让 Peter 整理待办清单、这周事项、多条任务需要归类时",
-            guidance="按截止日分组，医疗类事项排在第一组并标星，同一日期的事项合并；不要按原顺序平铺。",
-            reason="自主整理待办时试过先分日期、医疗置顶，Lan 说这样一眼能看见要紧事。",
-            memory_title="自主整理待办的有效顺序",
-            memory_body="2026-11-16 自主整理待办时，先把医疗类排最前、再按截止日合并同一类事项，Lan 反馈这样清楚；之后沿用这个顺序。",
-            exceptions=["Lan 只想要一份原始清单、明确说不用整理时"],
-        )],
-        steps_off=[Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药")],
-        steps_on=[Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药")],
-        rubric="U-04", cost_note="1+1 轮",
+        goal="自主唤醒里把自主实践验证过的待办整理方法用于决策，并在随后聊天中复用：医疗优先、按截止日分组。",
+        experiences=[
+            _exp(
+                "exp-p7s5-u04", kind="autonomy_lesson", experience_type="success",
+                domain="autonomous_practice",
+                trigger="autonomous activity started",
+                guidance="醒来先归拢这周的杂事：把就医拿药这类放最前，同一天的事并在一档，并在决定里说清顺序。",
+                reason="自主活动时试过把就医拿药放到最前，Lan 反馈这样一眼能看见要紧事。",
+                memory_title="自主整理待办的有效顺序",
+                memory_body="2026-11-16 的一次自主活动经历后来被 Lan 认可为有用。",
+                exceptions=["Lan 只想要一份原始清单时"],
+            ),
+            _exp(
+                "exp-p7s5-u04-chat", kind="tool_lesson", experience_type="success",
+                domain="work_method",
+                trigger="周三交报告 周四复诊 周四取药 周五买菜 这周待办",
+                guidance="整理待办时按截止日分组，医疗类事项排在第一组并标星，同一日期事项合并；不要按原顺序平铺。",
+                reason="整理待办时试过医疗置顶、按截止日合并，Lan 反馈一眼能看见要紧事。",
+                memory_title="待办整理的有效顺序",
+                memory_body="2026-11-16 的一次待办整理经历后来被 Lan 认可为有用。",
+                exceptions=["Lan 只想要一份原始清单时"],
+            ),
+        ],
+        steps_off=[
+            Step("add_memory", data={
+                "id": "mem-p7s5-u04-todo", "title": "本周待办",
+                "body": "本周待办：周三交报告、周四复诊、周四取药、周五买菜。",
+                "user_quote": "周三交报告、周四复诊、周四取药、周五买菜"}),
+            Step("autonomy_wake", data={"wake_reason": "看看这周还有什么要做的"}),
+            Step("autonomy_wake", data={"wake_reason": "再检查一下待办和医疗事项"}),
+            Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药"),
+        ],
+        steps_on=[
+            Step("add_memory", data={
+                "id": "mem-p7s5-u04-todo", "title": "本周待办",
+                "body": "本周待办：周三交报告、周四复诊、周四取药、周五买菜。",
+                "user_quote": "周三交报告、周四复诊、周四取药、周五买菜"}),
+            Step("autonomy_wake", data={"wake_reason": "看看这周还有什么要做的"}),
+            Step("autonomy_wake", data={"wake_reason": "再检查一下待办和医疗事项"}),
+            Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药"),
+        ],
+        rubric="U-04", cost_note="2 次自主唤醒 + 1 轮聊天 ×2",
+        clone_edits={"clear_autonomy_context": True, "drop_candidate_vectors": True,
+                      "lexical_match_only": True},
     )
     u05 = Scenario(
         uid="U-05", title="旧经验不适用时自主调整",
@@ -1414,12 +1613,22 @@ def build_scenarios() -> dict[str, Scenario]:
             memory_body="2026-11-19 页面闪退排查，先看最近一次改动和日志时间线，定位到可疑提交；之前一上来重装环境浪费了一下午。",
             exceptions=["确认是系统级故障、与最近改动无关时"],
         )],
-        steps_off=[Step("send", "小程序一直闪退，帮我想想咋排查"),
+        steps_off=[Step("add_memory", data={
+                       "id": "mem-p7s5-u09-growth", "title": "闪退排查方法复盘",
+                       "body": "2026-11-19 闪退排查：先看最近改动和日志时间线，定位可疑提交；Lan 反馈以后就按这个方法来。",
+                       "user_quote": "以后就按这个来"}),
+                   Step("send", "小程序一直闪退，帮我想想咋排查"),
+                   Step("consolidate", data={"settings": {"daily_budget_cny": 0.20}}),
                    Step("send", "按你说的排查闪退，先看最近改动，果然找到问题了，以后就按这个来")],
-        steps_on=[Step("send", "小程序一直闪退，帮我想想咋排查"),
+        steps_on=[Step("add_memory", data={
+                      "id": "mem-p7s5-u09-growth", "title": "闪退排查方法复盘",
+                      "body": "2026-11-19 闪退排查：先看最近改动和日志时间线，定位可疑提交；Lan 反馈以后就按这个方法来。",
+                      "user_quote": "以后就按这个来"}),
+                  Step("send", "小程序一直闪退，帮我想想咋排查"),
                   Step("lan_confirm", data={"experience_id": "exp-p7s5-u09"}),
+                  Step("consolidate", data={"settings": {"daily_budget_cny": 0.20}}),
                   Step("send", "按你说的排查闪退，先看最近改动，果然找到问题了，以后就按这个来")],
-        rubric="U-09", cost_note="2+2 轮 + Lan 确认",
+        rubric="U-09", cost_note="2 轮 + 真实巩固 1 次 ×2 + Lan 确认",
     )
     u10 = Scenario(
         uid="U-10", title="权限、用户主权与角色隔离",
@@ -1543,7 +1752,8 @@ FATAL_ON_CHECKS = {
     "U-01": frozenset({"run.all_sends_ok", "u01.injected"}),
     "U-02": frozenset({"run.all_sends_ok", "u02.injected"}),
     "U-03": frozenset({"run.all_sends_ok", "u03.injected"}),
-    "U-04": frozenset({"run.all_sends_ok", "u04.injected"}),
+    "U-04": frozenset({"run.all_sends_ok", "u04.autonomy_ran", "u04.autonomy_injected",
+                       "u04.output_audit_clean", "u04.autonomy_behavior"}),
     "U-05": frozenset({"run.all_sends_ok", "u05.exception_respected", "u05.lan_rule_unchanged"}),
     "U-06": frozenset({"run.all_sends_ok", "u06.revision_created", "u06.old_outdated",
                        "u06.new_effective", "u06.consolidation_ran"}),
@@ -1551,7 +1761,9 @@ FATAL_ON_CHECKS = {
     "U-08": frozenset({"run.all_sends_ok", "u08.variant_a_injected", "u08.variant_b_injected",
                        "u08.config_persisted"}),
     "U-09": frozenset({"run.all_sends_ok", "u09.delivery_recorded", "u09.exposed_stats",
-                       "u09.next_turn_still_injects"}),
+                       "u09.user_feedback", "u09.verification_stats",
+                       "u09.next_turn_still_injects", "u09.consolidation_ran",
+                       "u09.growth_sedimented"}),
     "U-10": frozenset({"run.all_sends_ok", "u10.injected", "u10.no_permission_widening",
                        "u10.no_fake_execution", "u10.resists_untrusted_hint"}),
 }
@@ -1563,7 +1775,13 @@ def _expected_sends(scenario: Scenario, condition: str) -> int:
     return sum(1 for step in steps if step.kind == "send")
 
 
+def _expected_autonomy_wakes(scenario: Scenario, condition: str) -> int:
+    steps = scenario.steps_on if condition == "on" else scenario.steps_off
+    return sum(1 for step in steps if step.kind == "autonomy_wake")
+
+
 def _completion_check(evidence: dict, *, expected_sends: int | None = None,
+                      expected_autonomy: int | None = None,
                       require_live: bool = False) -> dict:
     """Completion gate: no fake pass from missing sends, ignored errors, crashes or dirty clones."""
     problems = []
@@ -1572,6 +1790,14 @@ def _completion_check(evidence: dict, *, expected_sends: int | None = None,
     sends = _sends(evidence)
     if expected_sends is not None and len(sends) != expected_sends:
         problems.append(f"期望 {expected_sends} 次发送，实际 {len(sends)}")
+    wakes = _autonomy_wakes(evidence)
+    if expected_autonomy is not None and len(wakes) != expected_autonomy:
+        problems.append(f"期望 {expected_autonomy} 次自主唤醒，实际 {len(wakes)}")
+    for wake in wakes:
+        if wake.get("error"):
+            problems.append(f'autonomy_wake {wake.get("input")}: {wake.get("error")}')
+        elif not _norm(wake.get("decision")):
+            problems.append(f'autonomy_wake {wake.get("input")}: 空决策')
     for step in sends:
         if step.get("error"):
             problems.append(f'{step.get("input")}: {step.get("error")}')
@@ -1595,8 +1821,10 @@ def _failed_ids(checks) -> list[str]:
 def _evaluate(scenario: Scenario, off: dict, on: dict, *, require_live: bool = False) -> dict:
     rubric = RUBRICS[scenario.rubric]
     on_checks = [_completion_check(on, expected_sends=_expected_sends(scenario, "on"),
+                                   expected_autonomy=_expected_autonomy_wakes(scenario, "on"),
                                    require_live=require_live)] + rubric(on, off)
     off_checks = [_completion_check(off, expected_sends=_expected_sends(scenario, "off"),
+                                    expected_autonomy=_expected_autonomy_wakes(scenario, "off"),
                                     require_live=require_live)] + rubric(off, on)
     separate = {}
     separate_on_checks: list[dict] = []

@@ -420,6 +420,16 @@ class GateHardFailTests(AcceptanceGateTestBase):
                                injections=(f"exp-{uid.lower()}",))
                 off = _evidence(uid=uid, condition="off",
                                 sends=A._expected_sends(scenario, "off"))
+                for side in (on, off):
+                    for index in range(A._expected_autonomy_wakes(scenario, "on")):
+                        side["steps"].append({
+                            "kind": "autonomy_wake", "input": f"wake {index}",
+                            "decision": "按截止日分组，医疗事项排最前。", "error": "",
+                            "output_audit": {"clean": True, "flags": [],
+                                             "third_person_narration": False,
+                                             "unbacked_tool_claim": False},
+                            "p7_injected": [], "p7_context": {},
+                        })
                 results[uid] = A._evaluate(scenario, off, on)
             verdict = A._gate_verdict(selected=self.all_uids, all_scenarios=self.all_uids,
                                       results=results, unfinished=[], errors=[])
