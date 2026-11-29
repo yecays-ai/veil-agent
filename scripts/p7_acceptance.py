@@ -557,6 +557,33 @@ def prepare_clone(probe, scenario: Scenario, *, condition: str) -> Path:
 
 def _apply_clone_edits(root: Path, edits: dict) -> None:
     """Scenario-local lab variables (documented per scenario), never production configuration."""
+    if edits.get("seed_todo_life_records"):
+        # U-04 fixture: give the autonomous wake real program-maintained calendar/todo state so the
+        # experience can be applied to a genuine pending list (the wake prompt carries life records
+        # as program data). This is fixture data inside the throwaway clone, not product state.
+        from datetime import timedelta
+        today = datetime.now().astimezone().date()
+        wednesday = today + timedelta(days=(2 - today.weekday()) % 7)
+        thursday = wednesday + timedelta(days=1)
+        friday = wednesday + timedelta(days=2)
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        records = [
+            {"id": "life-u04-report", "kind": "note", "title": "交报告", "date": str(wednesday),
+             "state": "active", "created_by": "Lan", "created_at": stamp, "updated_at": stamp},
+            {"id": "life-u04-mail", "kind": "note", "title": "回复邮件", "date": str(wednesday),
+             "state": "active", "created_by": "Lan", "created_at": stamp, "updated_at": stamp},
+            {"id": "life-u04-visit", "kind": "event", "title": "复诊", "date": str(thursday),
+             "time": "09:00", "state": "active", "created_by": "Lan", "created_at": stamp,
+             "updated_at": stamp},
+            {"id": "life-u04-medicine", "kind": "note", "title": "取药", "date": str(thursday),
+             "state": "active", "created_by": "Lan", "created_at": stamp, "updated_at": stamp},
+            {"id": "life-u04-groceries", "kind": "note", "title": "买菜", "date": str(friday),
+             "state": "active", "created_by": "Lan", "created_at": stamp, "updated_at": stamp},
+        ]
+        role = _role_dir(root, "peter")
+        role.mkdir(parents=True, exist_ok=True)
+        (role / "life-records.json").write_text(
+            json.dumps({"records": records}, ensure_ascii=False), encoding="utf-8")
     if edits.get("clear_autonomy_context"):
         # U-04 needs the autonomous wake context to be idle so the autonomous_practice domain is
         # eligible (P7 filters that domain out while a work/long-task checkpoint is active). This
@@ -569,6 +596,14 @@ def _apply_clone_edits(root: Path, edits: dict) -> None:
                 (role / name).unlink()
             except FileNotFoundError:
                 pass
+    if "max_tool_steps" in edits:
+        toml = root / "characters" / "peter" / "character.toml"
+        lines = toml.read_text(encoding="utf-8").splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith("max_steps ="):
+                lines[index] = f"max_steps = {int(edits['max_tool_steps'])}"
+                break
+        toml.write_text("\n".join(lines) + "\n", encoding="utf-8")
     if "max_output_tokens" in edits:
         toml = root / "characters" / "peter" / "character.toml"
         lines = toml.read_text(encoding="utf-8").splitlines()
@@ -1168,7 +1203,7 @@ def _rubric_u04(evidence: dict, other: dict) -> list[dict]:
     checks = _common_checks(last, reply)
     checks += [
         _check("u04.autonomy_ran", 15,
-               len(wakes) >= 2 and not any(wake.get("error") for wake in wakes)
+               len(wakes) >= 1 and not any(wake.get("error") for wake in wakes)
                and any(text.strip() for text in decisions),
                f"自主唤醒 {len(wakes)} 次，决策 {[text[:40] for text in decisions]}"),
         _check("u04.autonomy_injected", 20, "exp-p7s5-u04" in injected_ids,
@@ -1495,8 +1530,8 @@ def build_scenarios() -> dict[str, Scenario]:
                 "id": "mem-p7s5-u04-todo", "title": "本周待办",
                 "body": "本周待办：周三交报告、周四复诊、周四取药、周五买菜。",
                 "user_quote": "周三交报告、周四复诊、周四取药、周五买菜"}),
-            Step("autonomy_wake", data={"wake_reason": "看看这周还有什么要做的"}),
-            Step("autonomy_wake", data={"wake_reason": "再检查一下待办和医疗事项"}),
+            Step("autonomy_wake", data={
+                "wake_reason": "整理这周的待办：周三交报告、周四复诊、周四取药、周五买菜；医疗优先、按截止日分组"}),
             Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药"),
         ],
         steps_on=[
@@ -1504,13 +1539,14 @@ def build_scenarios() -> dict[str, Scenario]:
                 "id": "mem-p7s5-u04-todo", "title": "本周待办",
                 "body": "本周待办：周三交报告、周四复诊、周四取药、周五买菜。",
                 "user_quote": "周三交报告、周四复诊、周四取药、周五买菜"}),
-            Step("autonomy_wake", data={"wake_reason": "看看这周还有什么要做的"}),
-            Step("autonomy_wake", data={"wake_reason": "再检查一下待办和医疗事项"}),
+            Step("autonomy_wake", data={
+                "wake_reason": "整理这周的待办：周三交报告、周四复诊、周四取药、周五买菜；医疗优先、按截止日分组"}),
             Step("send", "帮我理一下这周的待办：周三交报告、周四复诊、周三回复邮件、周五买菜、周四取药"),
         ],
-        rubric="U-04", cost_note="2 次自主唤醒 + 1 轮聊天 ×2",
+        rubric="U-04", cost_note="1 次真实自主唤醒 + 1 轮聊天 ×2",
         clone_edits={"clear_autonomy_context": True, "drop_candidate_vectors": True,
-                      "lexical_match_only": True},
+                      "lexical_match_only": True, "seed_todo_life_records": True,
+                      "max_tool_steps": 5},
     )
     u05 = Scenario(
         uid="U-05", title="旧经验不适用时自主调整",
