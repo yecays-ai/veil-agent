@@ -127,6 +127,10 @@ class TestContextSignalAndAssociation(unittest.TestCase):
         self.assertEqual(sticker['mode'], 'short_ack')
         self.assertFalse(sticker['allow_association'])
 
+        self.assertTrue(context_signal.analyze('复查结果出来后记得提醒我一下')['has_commitment_signal'])
+        self.assertTrue(context_signal.analyze("don't forget to follow up later")['has_commitment_signal'])
+        self.assertFalse(context_signal.analyze('今晚去散步吧')['has_commitment_signal'])
+
     def test_contextual_association_respects_similarity_gate_and_allows_tech_shared_memory(self):
         candidates = [
             ('m_high_irrelevant', '[bucket_id:m_high_irrelevant] 很重要的旧事\n完全无关的话题'),

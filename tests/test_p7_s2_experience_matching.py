@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.experience_provider import ExperienceHintProvider, SituationEnvelope
+from veil.brain.learned_context import _lexical_tokens
 from veil.core.veil_agent import Store
 
 
@@ -139,6 +140,34 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
                                             context_signal={'is_work_task': True}))
         self.assertEqual([row['id'] for row in result], ['rewrite'])
 
+    def test_candidate_embedding_covers_guidance_and_commitment_signal(self):
+        rows = [candidate(
+            'follow-up', 'When a result needs follow-up', domain='commitment_accountability',
+            guidance='Keep watch and remind Lan when the result arrives.',
+        )]
+        provider, _cons, embedder = self.provider(
+            rows, lambda text: (1.0, 0.0) if 'remind Lan' in text else (0.0, 1.0))
+        self.enable(provider)
+        self.assertIn('remind Lan', embedder.calls[0])
+        result = provider(SituationEnvelope(
+            text='复查结果出来后你提醒我一下，别忘了', query_vector=(1.0, 0.0),
+            context_signal={'has_commitment_signal': True},
+        ))
+        self.assertEqual([row['id'] for row in result], ['follow-up'])
+
+    def test_threshold_diagnostic_preserves_match_channels(self):
+        rows = [candidate('miss', 'deployment checkpoint')]
+        provider, _cons, _embedder = self.provider(rows, lambda _text: (0.0, 1.0))
+        self.enable(provider)
+        self.assertEqual(provider(SituationEnvelope(
+            text='completely different request', query_vector=(1.0, 0.0),
+            context_signal={'is_work_task': True},
+        )), [])
+        candidate_debug = provider.diagnostics()['candidates'][0]
+        self.assertEqual(candidate_debug['reasons'], ['threshold'])
+        self.assertIsNotNone(candidate_debug['score'])
+        self.assertEqual(candidate_debug['channels']['semantic'], 0.0)
+
     def test_cross_language_works_in_both_directions(self):
         rows = [candidate('en', 'Record a checkpoint before promising follow-up'),
                 candidate('zh', '答应稍后回来前先记录检查点')]
@@ -233,6 +262,64 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
             text='the user explicitly asks for an immediate retry', query_vector=(1.0, 0.0)))
         self.assertEqual([row['id'] for row in result], ['old'])
 
+    def test_verbose_exception_matches_a_natural_shorter_rephrase(self):
+        row = candidate(
+            'weekly', 'Lan 要写周报、工作汇报或总结时',
+            guidance='周报默认用要点式，先结论后条目，控制在一屏内。',
+            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'],
+        )
+        text = '这次周报麻烦正式一点，写完整段落，别给我列条了'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            row, _lexical_tokens(text), text))
+        unrelated = '这次周报正式一点，但还是列三条重点'
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            row, _lexical_tokens(unrelated), unrelated))
+
+    def test_exception_matching_rejects_negation_and_semantic_inversion(self):
+        follow_up = candidate('follow-up', 'Lan 提到复查或身体情况时', guidance='先问结果，再决定是否提醒。',
+                              exceptions=['Lan 明确说不用跟进、她自己会处理时'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            follow_up, _lexical_tokens('Lan 明确说要跟进，她自己不会处理'),
+            'Lan 明确说要跟进，她自己不会处理'))
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens('这次不要完整段落，随便写写就行'),
+            '这次不要完整段落，随便写写就行'))
+        empathy = candidate('empathy', 'Lan 情绪需要被接住时', guidance='先共情。',
+                             exceptions=['Lan 明确说要先共情、不要讲道理时'])
+        self.assertFalse(ExperienceHintProvider._exception_matches(
+            empathy, _lexical_tokens('先讲道理再共情'), '先讲道理再共情'))
+
+    def test_exception_matching_accepts_short_natural_restatements_with_negation(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        for text in ('这次别列条目，写成完整段落的正式汇报',
+                     '这次周报麻烦正式一点，写完整段落，别给我列条了'):
+            self.assertTrue(ExperienceHintProvider._exception_matches(
+                weekly, _lexical_tokens(text), text))
+        follow_up = candidate('follow-up', 'Lan 提到复查或身体情况时', guidance='先问结果。',
+                              exceptions=['Lan 明确说不用跟进、她自己会处理时'])
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            follow_up, _lexical_tokens('这次我自己会处理，你不用跟进'),
+            '这次我自己会处理，你不用跟进'))
+
+    def test_exception_matching_mixed_language_keeps_shared_concepts(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        mixed = '这次周报 write full paragraphs, 别列条目'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens(mixed), mixed))
+
+    @unittest.skip('cross-language-only exception matching needs the semantic verifier; '
+                   'documented limitation, no paid model call in this ticket')
+    def test_exception_matching_cross_language_only_is_a_known_limitation(self):
+        weekly = candidate('weekly', 'Lan 要写周报、工作汇报或总结时', guidance='要点式。',
+                            exceptions=['Lan 明确说这次要正式完整段落、不要列条目时按她说的写'])
+        text = 'this time write full paragraphs, no bullet points'
+        self.assertTrue(ExperienceHintProvider._exception_matches(
+            weekly, _lexical_tokens(text), text))
+
     def test_confirm_after_enable_warms_candidate_and_stale_save_keeps_vector(self):
         embedder = FakeEmbedder(lambda _text: (1.0, 0.0))
         budget = FakeBudget()
@@ -246,8 +333,8 @@ class P7S2ExperienceMatchingTests(unittest.TestCase):
         state['experience_candidates'] = [row]
         cons._save_state(state)
         stale = cons._load_state()
-        trigger_text = ('Record a checkpoint before promising follow-up'
-                        ' | work_method | success')
+        trigger_text = ('Record a checkpoint before promising follow-up\n'
+                        'Use the proven method.')
         stale['experience_candidates'][0]['trigger_embedding'] = {
             'fingerprint': hashlib.sha256(trigger_text.encode()).hexdigest(),
             'model': 'old-model', 'dimension': 1, 'vector': [1.0],

@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import weakref
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -134,6 +135,10 @@ def core_evidence_refs(candidate):
 
 def _sha(value):
     return hashlib.sha256(str(value).encode('utf-8', 'replace')).hexdigest()
+
+
+def experience_embedding_text(row):
+    return f"{row.get('trigger_condition', '')}\n{row.get('guidance', '')}"
 
 
 def _digest(value):
@@ -879,7 +884,7 @@ class ExperienceHintProvider:
 
     @staticmethod
     def _trigger_text(row):
-        return f"{row.get('trigger_condition', '')} | {row.get('domain', '')} | {row.get('experience_type', '')}"
+        return experience_embedding_text(row)
 
     def vector_space(self):
         memory = getattr(self.cfg, 'memory', None) or {}
@@ -1081,8 +1086,73 @@ class ExperienceHintProvider:
                 return True
         return False
 
+    _NEGATION_RE = re.compile(
+        r"(?:不需要|不要|不用|不必|无需|没有|没|不|未|勿|别"
+        r"|do\s+not|does\s+not|don't|doesn't|won't|isn't|aren't"
+        r"|not|never|no|without)\s*([\u4e00-\u9fffA-Za-z]{1,8})",
+        re.IGNORECASE,
+    )
+
     @staticmethod
-    def _exception_matches(row, text_tokens, text):
+    def _trim_negated_concept(value):
+        text = str(value or '').strip()
+        for prefix in ('给我', '给你', '给他', '给她', '我们', '你们', '他们',
+                       '把', '再', '先', '就', '要', '去', '来', '在'):
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+        return re.sub(r"[了着过吧啊呀呢嘛哦、，。；;,.!?！？\s]+$", '', text).strip()
+
+    @classmethod
+    def _negated_concepts(cls, value):
+        return [cls._trim_negated_concept(match.group(1))
+                for match in cls._NEGATION_RE.finditer(str(value or ''))]
+
+    @staticmethod
+    def _concept_overlap(left, right):
+        left_tokens = _lexical_tokens(left)
+        right_tokens = _lexical_tokens(right)
+        if not left_tokens or not right_tokens:
+            return False
+        overlap = len(left_tokens & right_tokens)
+        return overlap >= 1 and overlap / max(1, min(len(left_tokens), len(right_tokens))) >= 0.34
+
+    @classmethod
+    def _negation_agrees(cls, phrase, text):
+        phrase_negated = cls._negated_concepts(phrase)
+        text_negated = cls._negated_concepts(text)
+        return bool(phrase_negated and text_negated and any(
+            cls._concept_overlap(p, t) for p in phrase_negated for t in text_negated))
+
+    @classmethod
+    def _exception_polarity_ok(cls, phrase, text, phrase_tokens, text_tokens):
+        """Reject negation/semantic inversions while keeping short natural restatements working.
+
+        A flat lexical/SequenceMatcher hit cannot tell "要跟进" from "不用跟进". The guard keeps
+        the existing matching paths but only accepts them when the negation polarity of the matched
+        concepts agrees with the exception phrase; it never rewrites or invents a match.
+        """
+        phrase_negated = cls._negated_concepts(phrase)
+        text_negated = cls._negated_concepts(text)
+        if phrase_negated:
+            if any(cls._concept_overlap(p, t) for p in phrase_negated for t in text_negated):
+                return True
+            # The text negates a concept the exception states positively -> contradiction.
+            if any(cls._concept_overlap(t, phrase) for t in text_negated):
+                return False
+            # The text asserts positively the concept the exception negates -> contradiction.
+            lowered = str(text or '').casefold()
+            for concept in phrase_negated:
+                if concept and concept.casefold() in lowered:
+                    return False
+            return True
+        if text_negated:
+            # A no-negation exception contradicted by a negated text concept is not a match.
+            if any(cls._concept_overlap(t, phrase) for t in text_negated):
+                return False
+        return True
+
+    @classmethod
+    def _exception_matches(cls, row, text_tokens, text):
         lowered = text.casefold()
         for exception in row.get('exceptions') or ():
             phrase = str(exception or '').strip()
@@ -1090,7 +1160,20 @@ class ExperienceHintProvider:
                 continue
             tokens = _lexical_tokens(phrase)
             overlap = len(text_tokens & tokens)
-            if phrase.casefold() in lowered or (overlap >= 2 and overlap / max(1, len(tokens)) >= 0.6):
+            lexical_match = overlap >= 2 and overlap / max(1, len(tokens)) >= 0.6
+            natural_rephrase = (overlap >= 4 and
+                                SequenceMatcher(None, phrase.casefold(), lowered).ratio() >= 0.35)
+            if phrase.casefold() in lowered:
+                return True
+            # A short natural restatement can fall below the flat lexical/SequenceMatcher gates
+            # while still explicitly negating the same concept as the exception (e.g. the verbose
+            # full-paragraph exception restated as "这次别列条目，写成完整段落"). Requiring an
+            # agreeing negated concept keeps this precise and does not accept positive/contradictory text.
+            if overlap >= 2 and cls._negation_agrees(phrase, text):
+                return True
+            if not (lexical_match or natural_rephrase):
+                continue
+            if cls._exception_polarity_ok(phrase, text, tokens, text_tokens):
                 return True
         return False
 
@@ -1348,7 +1431,7 @@ class ExperienceHintProvider:
                 exhausted = True
                 break
         self._candidate_cursor = 0 if exhausted else offset
-        scored, gray, dropped = [], [], []
+        scored, gray, dropped, score_debug = [], [], [], {}
         for row in pool:
             if row.get('experience_type') == 'unverified_improvement':
                 dropped.append((row.get('id'), 'unverified_improvement'))
@@ -1388,8 +1471,16 @@ class ExperienceHintProvider:
                     dropped.append((row.get('id'), 'threshold'))
                     continue
                 total = 0.25 * signal + 0.20 * lexical - recall_penalty
+                score_debug[str(row.get('id') or '')] = {
+                    'match_score': round(total, 6),
+                    'match_channels': {'semantic': semantic, 'signal': signal, 'lexical': lexical},
+                }
             else:
                 total = 0.55 * semantic + 0.25 * signal + 0.20 * lexical - recall_penalty
+                score_debug[str(row.get('id') or '')] = {
+                    'match_score': round(total, 6),
+                    'match_channels': {'semantic': semantic, 'signal': signal, 'lexical': lexical},
+                }
                 if values['semantic_gate_enabled'] and 0.34 <= total < 0.48:
                     gray.append((total, row))
                     continue
@@ -1418,7 +1509,7 @@ class ExperienceHintProvider:
             reasons = {}
             for cid, reason in dropped:
                 reasons.setdefault(str(cid), []).append(str(reason))
-            score_map = {str(row.get('id')): row for _score, row in scored}
+            score_map = {**score_debug, **{str(row.get('id')): row for _score, row in scored}}
             chosen = {str(row.get('id')) for row in selected_rows}
             rows = []
             for row in pool:

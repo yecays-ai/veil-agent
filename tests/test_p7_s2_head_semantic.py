@@ -59,7 +59,7 @@ output_cny_per_million = "8"
         warmed = self.embed.call_count
         self.assertGreaterEqual(warmed, 2)
         without_head = self.provider(SituationEnvelope(
-            text='different words for conflict', query_vector=(0., 1.)))
+            text='different words for conflict', query_vector=(1., 0.)))
         self.assertEqual([item['id'] for item in without_head], ['head'])
 
         chat = object.__new__(Chat)
