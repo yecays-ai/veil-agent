@@ -405,5 +405,85 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertNotIn('历史快照：缺失', text)
 
 
+    def _status(self, *, pending=0, needs_review=0, needs_source=0,
+                recovered=0, covered=0, historical=0, last_kind='checkpoint'):
+        return {
+            'enabled': True, 'available': True, 'failures_kept': 20, 'drafts_kept': 10,
+            'last': {'kind': last_kind, 'time': '2026-11-29T09:10:00+08:00', 'written': 0,
+                     'updated': 0, 'unfixed': 1, 'rejected': 0, 'deferred': 0},
+            'recovery': {'pending': pending, 'needs-review': needs_review,
+                         'needs-source': needs_source, 'recovered': recovered,
+                         'covered': covered, 'historical': historical, 'items': []},
+        }
+
+    def test_h8_reads_degraded_and_marks_legacy_judge_reasons_unattributed(self):
+        rows = [
+            {'time': '2026-11-28T09:00:00+08:00', 'judge': {'status': 'chosen'}},
+            {'time': '2026-11-28T09:01:00+08:00',
+             'judge': {'status': 'failed', 'reason': 'timeout', 'detail': 'model', 'candidates': 5},
+             'degraded': {'stage': 'judge', 'reason': 'timeout', 'detail': 'model'}},
+            {'time': '2026-11-28T09:02:00+08:00', 'judge': {'status': 'failed', 'candidates': 0}},
+            {'time': '2026-11-28T09:03:00+08:00', 'judge': {'status': 'chosen'},
+             'degraded': {'stage': 'judge', 'reason': 'embedding_error', 'detail': 'APITimeoutError'}},
+        ]
+        (self.role / 'recall-diagnostics.jsonl').write_text(
+            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        report = self.run_scan()
+        h8 = self.check(report, 'H-8')
+        self.assertEqual('warn', h8['severity'])
+        self.assertEqual('3 次运行降级/异常', h8['status_label'])
+        self.assertIn('检索降级 2 次', h8['impact'])
+        self.assertIn('判官失败 2 次（可归因 1，原因不可考 1）', h8['impact'])
+        self.assertEqual({'timeout:model': 1, 'unattributed': 1}, h8['breakdown']['judge'])
+        self.assertTrue(h8['runtime']['code_version'])
+        self.assertEqual('unattributed', next(item['group'] for item in h8['evidences']
+                                              if '原因不可考' in item['label']))
+
+    def test_h9_uses_recovery_state_not_the_failure_log_length(self):
+        failures = []
+        for index in range(20):
+            failures.append({'time': f'2026-11-{20 + index % 5:02d}T09:00:00+08:00',
+                             'stage': 'fix', 'what': 'unfixed_draft', 'kind': 'entry',
+                             'title': f'old {index}', 'draft': 'draft ' + str(index),
+                             'problem': 'word for word'})
+        (self.role / 'experience-memory-failures.jsonl').write_text(
+            ''.join(json.dumps(row) + '\n' for row in failures), encoding='utf-8')
+        status = self._status(recovered=16, covered=4)
+        report = self.run_scan(experience_status=status)
+        h9 = self.check(report, 'H-9')
+        self.assertEqual('good', h9['severity'])
+        self.assertIn('当前待处理 0 条', h9['impact'])
+        self.assertIn('失败日志保留 20 行（上限 20，其中草稿 10 条）', h9['impact'])
+        self.assertNotIn('留存失败草稿=20', h9['impact'])
+        self.assertIn('运行代码', h9['impact'])
+        self.assertTrue(h9['runtime']['code_version'])
+        self.assertTrue(h9['runtime']['process_started_at'])
+        h8 = self.check(report, 'H-8')
+        self.assertEqual('good', h8['severity'])
+        self.assertIn('已恢复 16', h8['impact'])
+        self.assertIn('已覆盖 4', h8['impact'])
+
+    def test_h8_and_h9_do_not_double_count_the_same_pending_drafts(self):
+        (self.role / 'experience-memory-failures.jsonl').write_text(
+            json.dumps({'time': '2026-11-28T20:37:00+08:00', 'stage': 'fix',
+                        'what': 'unfixed_draft', 'draft': 'kept', 'problem': 'word for word'}) + '\n',
+            encoding='utf-8')
+        report = self.run_scan(experience_status=self._status(pending=3))
+        h8 = self.check(report, 'H-8')
+        h9 = self.check(report, 'H-9')
+        self.assertEqual('good', h8['severity'])       # quality backlog is H-9's alarm
+        self.assertEqual('warn', h9['severity'])
+        self.assertIn('待处理 3 条（见 H-9）', h8['impact'])
+        self.assertIn('待处理 3 条', h9['status_label'])
+        self.assertIn('当前待处理 3 条', h9['impact'])
+
+    def test_a_last_run_error_still_warns_h9_even_with_no_pending(self):
+        report = self.run_scan(experience_status=self._status(last_kind='error'))
+        h9 = self.check(report, 'H-9')
+        self.assertEqual('warn', h9['severity'])
+        self.assertIn('最近一次整理失败', h9['status_label'])
+        self.assertIn('最近一次整理：error', h9['impact'])
+
+
 if __name__ == '__main__':
     unittest.main()

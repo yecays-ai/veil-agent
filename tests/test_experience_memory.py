@@ -665,17 +665,19 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'waiting')
         self.assertEqual(len(self.requests), 2)
         self.clock[0] = f'{DAY1}T12:31:00+08:00'
-        self.replies.append('no json here')
+        self.replies += ['no json here', 'still no json']
         with self.assertRaises(Exception):
             self.feature.run_if_due()
         self.assertEqual(self.feature.status()['retry_at'], f'{DAY1}T14:31+08:00')
-        self.assertEqual(self.failure_rows()[-1]['what'], 'unreadable')   # not cut off: no second try
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.failure_rows()[-1]['what'], 'unreadable')
+        self.assertEqual(self.failure_rows()[-1]['format_retried'], 1)
+        self.assertEqual(len(self.requests), 4)   # first bad reply + one bounded format repair
         self.clock[0] = f'{DAY1}T14:32:00+08:00'
-        self.replies.append('still nothing')
+        self.replies += ['still nothing', 'still nothing']
         with self.assertRaises(Exception):
             self.feature.run_if_due()
         self.assertEqual(self.feature.status()['retry_at'], '2026-11-13T00:00+08:00')
+        self.assertIn('格式仍不可用', self.feature.status()['last']['detail'])
         self.clock[0] = f'{DAY1}T23:59:00+08:00'
         self.assertEqual(self.feature.run_if_due(), 'waiting')
         self.clock[0] = '2026-11-13T00:01:00+08:00'

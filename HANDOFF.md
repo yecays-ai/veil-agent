@@ -1,38 +1,33 @@
 # HANDOFF
 
-> 更新：2026-11-29 19:30 +08:00 · 基线 `main = e1eb35b` · 分支 `ticket/477-p7-s5` · worktree `worktrees/477-p7-s5` · Issue #477 · P7-S5 已按“程序只提供能力、不保证模型行为”的产品边界完成最终工程收口；PR [#478](https://github.com/yecays-ai/veil-agent/pull/478) 等待合并审查
+> 更新：2026-11-29 23:05 +08:00 · 基线 `main = 9194ed2`（工单 477 · PR #478 已合并）· 分支 `ticket/478-a05-experience-recovery` · worktree `worktrees/478-a05-experience-recovery` · 工单 478 A-05 恢复与 H-8/H-9 口径已完成审查修复，PR #479 待推送后的 CI/复审
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 
-## 当前停点
+## 当前停点（工单 478）
 
-- **P7-S4 已合并**：PR #476 合并为 `e1eb35b`。
-- **S5 产品边界收口完成**：程序只提供完整可用能力，不保证 Peter 每次做出预设行为。U-04 只验收自主唤醒/经验送达/审计可用；U-09 只验收送达/暴露/反馈入账/验证统计/真实巩固运行/容量信息；是否采纳、是否整理成长由 Peter 决定。
-- **必要工程修复**：反馈两端公平切片（初始/裁剪后发送/持久化标记一致）；预算拒绝写入后反馈保留重试资格；巩固 payload 提供完整 facts/growth 与 `section_capacity`，可精确 revision（不扩容、不新增平行成长库）；U-05 例外匹配否定极性守卫与短自然改写，覆盖否定/语义反转/中英混合反例。
-- **回归**：P6/P7 相关 390/390 通过（1 skipped 为跨语言例外匹配已知限制）；`test_p6_s6_3_cognitive_consolidation` 21/21、`test_p7_s2_experience_matching` 30/30（1 skipped）、`test_p7_acceptance_gate` 36/36。本地全量 discover 的 23 项失败/错误均在本机环境依赖的 maintenance/backup/opencode 模块，P6/P7 无失败；以远程 CI 为准。
-- **费用**：无新增付费调用；累计 `spent=¥5.55402392`、`reserved=¥0`。
-- **下一步**：推送 PR #478，等待合并审查；不合并、不部署、不施工 P8，不再发起付费实验。
+- **A-05 结案已撤销**：`docs/ACCEPTANCE.md` B-3 改为“原结案已撤销 · 待恢复授权”；原 `out_len=0` 只统计 `output`，漏掉 7 条 `draft`。
+- **代码修改**：
+  - `veil/brain/experience_memory.py`：事实感知逐字门（`_mask_facts` / `_ascii_word_grams` / `_cjk_prose_windows`）、一次格式修复重试、`manual-review`/`update-pending-review` 的 `recovery-state` 持久账本、`_ensure_recovery_ledger` 旧草稿保全、`_recover_pending`/`_recover_item` 自动消费、覆盖判定与幂等。
+  - `veil/brain/event_memory.py`：`missing_facts()` 供事实修复复用。
+  - `veil/brain/brain_health.py`：H-8 显式保留窗口/上限、判官原因分组、`degraded`、旧 schema 不可考、恢复积压分离；H-9 读最近一次整理、待处理/已恢复/已覆盖、运行代码与进程启动时间。
+  - `veil/prompts/registry.py` + `veil/prompts/defaults/memory.experience.format_repair.md`：格式修复提示词入注册表。
+  - `scripts/p6_s2_recover_history.py`：`audit_recovery()` 读取同一份恢复账本，`--audit` 一并输出。
+- **审查修复**：拒绝草稿不再绕过质量/密钥门；同批条目保留原始稳定序号；更新审核与恢复状态统一键；旧失败日志每轮幂等补账且读取失败不落永久完成标记；格式修复按调用结构返回并受每日预算约束；H-8 补齐嵌套回退/旧 failure/运行失败，H-9 按恢复时间关闭已解决告警，运行版本钉在进程加载时。
+- **验证**：工单原定 8 模块 **175/175**，受影响组合 116/116，备份/Brain/P7 42/42，compileall 通过。修复前 VEIL Lab run `a05-chain2-20261129-20261129T213526`（快照 r5、mock、正式数据 0 改动）保留为旧证据，不作为审查后链路通过声明。
+- **未执行**：正式数据恢复、正式进程重启、部署、合并、结案；等 PR 复审和 Lan 授权。
 
-## 独占文件
+## 下一步（工单 478）
 
-- `tests/test_p7_e2e_scenarios.py`
-- `tests/test_p7_s5_autonomy_chain.py`（新增）
-- `tests/test_p7_s5_growth_loop.py`（新增）
-- `tests/test_p7_acceptance_gate.py`（新增）
-- `scripts/p7_acceptance.py`（新增）
-- `docs/reports/p7-acceptance-20261129.md`（新增）
-- `docs/tickets/477-p7-s5-scenario-acceptance.md`
-- `STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`
+1. 集中修复 PR #479 的实质审查意见，补回归并合入最新 `main`。
+2. 一次推送后跟进 CI 与复审，达到可合并状态后交给 Lan；不自动合并。
+3. 正式数据恢复/重启前单独申请授权；不在未授权时写 `data/peter`。
+4. 判官 timeout 仅列为待验证项，不阻塞本单。
 
-## 下一步
+## 独占文件（工单 478）
 
-1. 推送本轮修复到 PR #478，确认最新 HEAD CI 状态后停止；门禁未通过，不标记可合并。
-2. 等 Lan 指令；**不自动合并**。
-3. 本轮已按授权完成唯一一次完整付费 gate；不再复跑。
-4. 未获明确指示不部署、不灰度、不启停正式 Peter、不施工 P8。
+`veil/brain/experience_memory.py`、`veil/brain/event_memory.py`、`veil/brain/brain_health.py`、`scripts/p6_s2_recover_history.py`、`veil/prompts/registry.py`、`veil/prompts/defaults/memory.experience.format_repair.md`、`tests/test_a05_experience_recovery.py`、`tests/test_experience_memory.py`、`tests/test_p5_health_period_orphans.py`、`tests/test_p6_s2_write_and_recovery.py`、`docs/tickets/478-a05-experience-recovery.md`、`docs/reports/a05-experience-recovery-audit-20261129.md`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
 
-## 已知边界
+## 上一停点（工单 475 · P7-S4）
 
-- P7 默认关闭；正式运行目录仍为 `d7fe9ec`，正式数据与配置 0 改动。
-- VEIL Lab 是本地实验环境（不在本仓库内）：本次为让 live 记录器能保存生产 `CacheUsage`，只在本地 `veil-lab/veil_lab/harness.py` 做了 JSON 安全归一修复（报告 §7.2 留档），不涉及产品代码。
-- 真实 API 验收使用隔离 run 的一次性 clone；真实聊天/记忆与证据只在本地 `veil-lab/`，不提交。
+- PR #478 已合并为 `9194ed2`，未部署、P7 默认关闭；正式运行目录仍为 `d7fe9ec`。详见 `STATUS.md` / `docs/ACCEPTANCE.md` B-19。
