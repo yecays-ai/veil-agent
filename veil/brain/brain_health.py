@@ -1258,20 +1258,39 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 budget_drop_count = sum(1 for row in recall_window if row.get('budget_dropped'))
                 # A judge failure with a degraded marker is one event, not two. Count distinct rows;
                 # the degraded breakdown is explanatory, not an additional alarm.
-                recall_warn_rows = 0
-                for row in recall_window:
-                    judgement = row.get('judge')
-                    retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
-                    if (isinstance(judgement, dict) and judgement.get('status') == 'failed'
-                            or isinstance(row.get('degraded'), dict)
-                            or row.get('failure')
-                            or retrieval.get('degraded') or retrieval.get('fallback')
-                            or row.get('budget_dropped')):
-                        recall_warn_rows += 1
+                def recall_warning_count(rows):
+                    total = 0
+                    for row in rows:
+                        judgement = row.get('judge')
+                        retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
+                        if (isinstance(judgement, dict) and judgement.get('status') == 'failed'
+                                or isinstance(row.get('degraded'), dict)
+                                or row.get('failure')
+                                or retrieval.get('degraded') or retrieval.get('fallback')
+                                or row.get('budget_dropped')):
+                            total += 1
+                    return total
+
+                recall_warn_rows = recall_warning_count(recall_window)
                 degraded_overlap = sum(
                     1 for row in recall_window
                     if isinstance(row.get('degraded'), dict)
                     and isinstance(row.get('judge'), dict) and row['judge'].get('status') == 'failed')
+
+                # A default scan is a current-state check. Retained rows from an older process are
+                # useful history, but must not keep the current health light yellow after a restart.
+                process_started = _parse_dt(_PROCESS_STARTED_AT)
+
+                def current_process_rows(rows):
+                    if range_requested:
+                        return rows
+                    return [row for row in rows if process_started
+                            and (row_time := _parse_dt(row.get('time'))) is not None
+                            and row_time >= process_started]
+
+                active_recall_window = current_process_rows(recall_window)
+                active_exp_window = current_process_rows(exp_window)
+                active_page_window = current_process_rows(page_window)
 
                 exp_groups = Counter()
                 for row in exp_window:
@@ -1288,9 +1307,20 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 historical = int(recovery.get('historical') or 0)
                 # Quality/fact drafts belong to H-9's recovery backlog, not a second H-8 fault.
                 operational_exp_failures = sum(exp_groups[name] for name in ('request', 'cut_off', 'format'))
-                runtime_warns = recall_warn_rows + len(page_window) + operational_exp_failures
+                active_exp_groups = Counter(
+                    {'request_failed': 'request', 'cut_off': 'cut_off', 'unreadable': 'format',
+                     'unfixed_draft': 'quality', 'fact_mismatch': 'fact'}.get(
+                         str(row.get('what') or 'unknown'), str(row.get('what') or 'unknown'))
+                    for row in active_exp_window)
+                active_operational_failures = sum(
+                    active_exp_groups[name] for name in ('request', 'cut_off', 'format'))
+                runtime_warns = (recall_warning_count(active_recall_window)
+                                 + len(active_page_window) + active_operational_failures)
+                retained_warns = recall_warn_rows + len(page_window) + operational_exp_failures
                 attrib = len(judge_fails) - judge_groups.get('unattributed', 0)
-                impact = (
+                current_prefix = ('' if range_requested else
+                                  f"当前进程（{_PROCESS_STARTED_AT} 起）运行降级/异常 {runtime_warns} 次；")
+                impact = (current_prefix +
                     f"窗口内检索样本 {len(recall_window)} 轮：检索降级 {degraded_count} 次"
                     f"（其中判官失败 {degraded_overlap} 次，已包含在判官失败中），"
                     f"判官失败 {len(judge_fails)} 次（可归因 {attrib}，原因不可考 {judge_groups.get('unattributed', 0)}），"
@@ -1320,14 +1350,16 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     'id': 'H-8',
                     'title': '运行期召回、整理与注入异常统计',
                     'severity': 'warn' if runtime_warns else 'good',
-                    'status_label': f"{runtime_warns} 次运行降级/异常" if runtime_warns else '运行平稳',
+                    'status_label': (f"{runtime_warns} 次运行降级/异常" if runtime_warns else
+                                     ('运行平稳' if range_requested or not retained_warns else
+                                      f"当前运行平稳（历史窗口 {retained_warns} 次）")),
                     'impact': impact,
                     'object': 'recall-diagnostics.jsonl / context-log.jsonl / experience-memory-failures.jsonl / peter-page-errors.jsonl',
                     'basis': f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
                     'source': 'role runtime jsonl + experience ledger',
                     'confidence': '高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
                     'evidences': evidences,
-                    'scope': 'range' if range_requested else 'range (all logs)',
+                    'scope': 'range' if range_requested else 'current+retained-history',
                     'period': {'from_date': from_date, 'to_date': to_date} if range_requested else None,
                     'window': {'from': window_from, 'to': window_to,
                                'recall_rows': len(recall_window), 'experience_rows': len(exp_window)},
@@ -1649,7 +1681,9 @@ def export_report(report, fmt='markdown'):
     lines.append('## 全库当前状态检查明细')
     for chk in report.get('checks', []):
         scope_label = {'current': '全库当前', 'current+range': '全库当前 + 指定期间',
-                       'range': '指定期间', 'range (all logs)': '日志当前窗口'}.get(chk.get('scope'), '全库当前')
+                       'range': '指定期间', 'range (all logs)': '日志当前窗口',
+                       'current+retained-history': '当前进程 + 历史日志窗口'}.get(
+                           chk.get('scope'), '全库当前')
         lines.append(f"### [{chk.get('id')}] {chk.get('title')} — {chk.get('status_label')}")
         lines.append(f"- 数据范围：{scope_label}")
         lines.append(f"- 影响范围：{chk.get('impact')}")
