@@ -1,8 +1,18 @@
 # HANDOFF
 
-> 更新：2026-11-30 · PR #482 协作规则维护，基线 `d3516eb` · P8 PR #481 已合并，待真实 API 隔离验收。
->
-> 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
+> 更新：2026-11-30 · PR #483 · 分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521` · 前三轮 PR CI 全绿；快速检查修正待 CI，未合并。
+
+## 当前停点
+
+- 首轮 `Tests`：[46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163)，PR 事件唯一触发；墙钟 16:39、runner 作业 20:23，四个必需矩阵状态全绿，浏览器、桌面与依赖安全扫描通过。
+- 第二轮 `Tests`：[46437787913](https://github.com/yecays-ai/veil-agent/actions/runs/46437787913)，墙钟 14:33、runner 作业 18:21；pip/Chromium 缓存命中，Windows 3.12 14:14，全仓 2514 用例（2483 通过、31 跳过）。
+- 第二轮是 STATUS/HANDOFF 的 Markdown-only 提交，但 PR 总差异仍含 workflow 文件，所以完整回归正确重跑；它不是纯文档 PR 的快速路径实测。未来纯文档 PR 的快速检查是 Windows 3.12 必需状态内的 `git diff --check`。
+- 分支保护原四个矩阵状态与 `audit`、`scanner-report-smoke` 状态名不变；保护设置已读，不需 Lan 修改。
+
+## 下一步
+
+1. 最新 CI 全绿后等待 Lan 确认合并；不再为耗时记录追加提交。
+2. 合并后恢复 P8 隔离真实 API 生活模拟（下方交接）。
 
 ## 当前停点（工单 479）
 
@@ -14,7 +24,7 @@
 
 ## 下一步（工单 479）
 
-1. PR #482 合并后（含凭据读取小修、记忆异常日志及 Ombre 旧估算清理），复用 VEIL Lab 准备 P8 多日真实 API 生活模拟，先确认方式与费用预算，由 lan 授权后运行。
+1. PR #482 已合并；本 CI 优化 PR #483 合并后，复用 VEIL Lab 准备 P8 多日真实 API 生活模拟，先确认方式与费用预算，由 lan 授权后运行。
 2. 正式数据恢复、ACL、正式进程重启/部署与付费 API 仍需单独授权。
 
 ## 上一停点（工单 478）
@@ -41,3 +51,4 @@
 ## 上一停点（工单 475 · P7-S4）
 
 - PR #478 已合并为 `9194ed2`，未部署、P7 默认关闭；正式运行目录仍为 `d7fe9ec`。详见 `STATUS.md` / `docs/ACCEPTANCE.md` B-19。
+
