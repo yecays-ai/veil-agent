@@ -33,7 +33,11 @@ QUERY_CHARS = 600
 CARD_CHARS = 300
 SKIPPED_TYPES = ('feel', 'plan', 'letter')
 
-DEFAULTS = {'enabled': True, 'timeout_seconds': 4.0, 'ombre_candidates': 8, 'vector_candidates': 8,
+# H-8 on 2026-11-30: of 116 judge failures in the local diagnostics log, 90 were
+# timeout/model at the 4.0 s request timeout, and successful calls already reached p99 4.3 s.
+# 6.0 s is the value proposed by the P6-1/P6-4 audits for this exact experiment; it adds no
+# retry or degradation path, only headroom for the same single judge call.
+DEFAULTS = {'enabled': True, 'timeout_seconds': 6.0, 'ombre_candidates': 8, 'vector_candidates': 8,
             'breaker_failures': 3, 'breaker_seconds': 300}
 
 

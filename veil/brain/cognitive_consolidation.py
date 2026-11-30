@@ -57,7 +57,12 @@ PROMPT_ID = 'memory.consolidation.prompt'
 
 TICK_SECONDS = 300
 MAX_INPUT_TOKENS = 16_000
-MAX_OUTPUT_TOKENS = 1_400
+# Background consolidation has its own output ceiling; character.toml's max_output_tokens caps
+# ordinary chat replies. min() with the chat cap used to truncate the consolidation JSON at
+# exactly the chat cap (1024 completion tokens in the 2026-11-30 isolated live run), which was
+# then reported as invalid_response. Reserve and settle both use request_cfg below, so raising
+# this ceiling keeps the budget reservation consistent with the request.
+MAX_OUTPUT_TOKENS = 2_048
 MAX_RESPONSE_CHARS = 32_000
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
@@ -1656,7 +1661,7 @@ class CognitiveConsolidator:
 
         system = prompts.text(PROMPT_ID)
         provider = dict(self.cfg.provider)
-        out_tokens = min(self.cfg.max_output_tokens, MAX_OUTPUT_TOKENS)
+        out_tokens = MAX_OUTPUT_TOKENS
         max_bytes = min(provider['max_input_tokens'], MAX_INPUT_TOKENS)
         in_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0))
         out_rate = Decimal(str(provider.get('output_cny_per_million', 0) or 0))
@@ -1779,7 +1784,7 @@ class CognitiveConsolidator:
         if stop_reason != 'stop':
             return {
                 'ok': False, 'status': 'failed', 'reason': 'invalid_response',
-                'dispatched': True, 'sent_batch': sent_batch,
+                'stop_reason': str(stop_reason), 'dispatched': True, 'sent_batch': sent_batch,
                 'cost_cny': cost_val,
                 'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
                 'cached_tokens': cached_val, 'cache_status': cache_status,

@@ -24,6 +24,7 @@ from decimal import Decimal
 from veil import prompts
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
+from veil.core.agent_types import UserError
 
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
@@ -1155,10 +1156,21 @@ class EventMemory:
                 try:
                     prompt_tokens = int(result[1]) if isinstance(result, tuple) and len(result) > 1 else 0
                     completion_tokens = int(result[2]) if isinstance(result, tuple) and len(result) > 2 else 0
-                    cached_tokens = int(result[3]) if isinstance(result, tuple) and len(result) > 3 else 0
+                    # Budget.settle itself understands CacheUsage and None; turning a valid usage
+                    # object into int() here raised TypeError and left the reservation unsettled
+                    # (observed in the 2026-11-30 isolated live run).
+                    cached_tokens = result[3] if isinstance(result, tuple) and len(result) > 3 else None
                     self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
                                        cached_tokens, accounting='event-group',
                                        category=self.cost_category or 'event-group')
+                except UserError:
+                    if callable(getattr(self.budget, 'settle_estimate', None)):
+                        try:
+                            self.budget.settle_estimate((reservation, amount),
+                                                        accounting='event-group-usage-invalid')
+                        except Exception as exc:
+                            logging.getLogger(__name__).warning(
+                                'event grouping usage-invalid accounting failed (%s)', type(exc).__name__)
                 except Exception as exc:
                     logging.getLogger(__name__).warning('event grouping cost settlement failed (%s)', type(exc).__name__)
         except Exception:
@@ -1404,10 +1416,20 @@ class EventMemory:
                 try:
                     prompt_tokens = int(result[1]) if isinstance(result, tuple) and len(result) > 1 else 0
                     completion_tokens = int(result[2]) if isinstance(result, tuple) and len(result) > 2 else 0
-                    cached_tokens = int(result[3]) if isinstance(result, tuple) and len(result) > 3 else 0
+                    # Same fix as event grouping: pass the provider's CacheUsage / None through;
+                    # Budget.settle normalises both and keeps the reservation consistent.
+                    cached_tokens = result[3] if isinstance(result, tuple) and len(result) > 3 else None
                     self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
                                        cached_tokens, accounting='event-story',
                                        category=self.cost_category or 'event-story')
+                except UserError:
+                    if callable(getattr(self.budget, 'settle_estimate', None)):
+                        try:
+                            self.budget.settle_estimate((reservation, amount),
+                                                        accounting='event-story-usage-invalid')
+                        except Exception as exc:
+                            logging.getLogger(__name__).warning(
+                                'event story usage-invalid accounting failed (%s)', type(exc).__name__)
                 except Exception as exc:
                     logging.getLogger(__name__).warning('event story cost settlement failed (%s)', type(exc).__name__)
             return ((output or '').strip() if isinstance(output, str) else ''), finish

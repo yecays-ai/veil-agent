@@ -1,6 +1,15 @@
 # HANDOFF
 
-> 更新：2026-11-30 · PR #483 · 分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521` · 前三轮 PR CI 全绿；快速检查修正待 CI，未合并。
+> 更新：2026-12-01 · P8 模拟后定向修复 · 分支 `ticket/484-p8-live-fixes` · 基线 `main daaec3e` · PR 待开，不自行合并。
+
+## 当前停点（2026-12-01 · P8 真实 API 模拟后的定向修复）
+
+- **分支/基线**：`ticket/484-p8-live-fixes`，基于 `main daaec3e`；PR 待开、不自行合并。
+- **已完成**：隔离 Lab 真实 API 七天压缩生活模拟（deepseek，记录费用 <¥1，外部工具被 Lab 拦截）跑通；闭环成立，报告/对话/逐日证据/run/r10 快照只留本地作下一阶段对比基线。
+- **本 PR 修复**：① 经历整理 event story/grouping 费用结算 TypeError（CacheUsage/None 被 int() 强转）→ 原样交给 Budget.settle，invalid usage 走 settle_estimate；② 认知巩固输出上限被普通聊天 1024 截断 → 模块独立上限 2048、预留/结算同口径、失败记录 stop_reason，普通聊天额度不变；③ 召回判官 H-8 日志显示 116 次失败中 90 次 timeout/model（4.0s；成功 p99 4.3s）→ 默认超时 6.0s，不加重试/降级，Embedding APITimeoutError 列为观察项。
+- **验证（只针对修复项）**：affected 模块测试 + 定向 live 验证；不重跑七天模拟，不新增报告/工单文档。
+- **下一步**：推送分支开 PR，等 CI 与复审；只有 Lan 明确同意才合并。合并并完成必要体验验收后，结束 P8 记忆系统建设阶段；后续问题按正常使用 Bug 单独处理。
+- **阶段收尾提醒**：本次 Lab 产物含真实记忆/人设/聊天/密钥，只允许本地保存，禁止提交、打包外发或写进 PR/工单正文。
 
 ## 当前停点
 
