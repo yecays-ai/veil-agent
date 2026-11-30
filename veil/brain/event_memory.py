@@ -12,6 +12,7 @@ written to the review ledger. It is never forced into an unrelated event.
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import re
 import threading
@@ -726,8 +727,8 @@ class EventMemory:
                         confirmed = old_projection if locked else projection
                         if confirmed:
                             self.memory.record_native_update(memory_id, confirmed)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event projection cache update failed (%s)', type(exc).__name__)
             except ProjectionConflict:
                 # The committed body changed between the read above and the transaction; nothing new
                 # was overwritten and the stage stays journaled for recovery.
@@ -744,8 +745,8 @@ class EventMemory:
                 try:
                     self.store.append(self.projections_path,
                                       {'stage_id': stage_id, 'event_id': event['event_id'], 'memory_id': memory_id})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event projection receipt failed (%s)', type(exc).__name__)
             if old_story and old_story != story:
                 self.store.append(self.versions_path, {
                     'event_id': event['event_id'], 'memory_id': memory_id,
@@ -859,8 +860,8 @@ class EventMemory:
                 if callable(getattr(self.memory, 'record_native_update', None)):
                     try:
                         self.memory.record_native_update(memory_id, projection)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning('event revision cache update failed (%s)', type(exc).__name__)
             self.last_revise_status = 'ok'
             return True
         if old_story and old_story != text:
@@ -1158,14 +1159,14 @@ class EventMemory:
                     self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
                                        cached_tokens, accounting='event-group',
                                        category=self.cost_category or 'event-group')
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event grouping cost settlement failed (%s)', type(exc).__name__)
         except Exception:
             if reservation is not None and callable(getattr(self.budget, 'settle_estimate', None)):
                 try:
                     self.budget.settle_estimate((reservation, amount), accounting='event-group-failed')
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event grouping failure accounting failed (%s)', type(exc).__name__)
             return None
         if not isinstance(payload, dict):
             return None
@@ -1407,8 +1408,8 @@ class EventMemory:
                     self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
                                        cached_tokens, accounting='event-story',
                                        category=self.cost_category or 'event-story')
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event story cost settlement failed (%s)', type(exc).__name__)
             return ((output or '').strip() if isinstance(output, str) else ''), finish
         except Exception:
             return '', None

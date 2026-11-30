@@ -15,6 +15,7 @@ daily cost cap in the shared Budget ledger, crash recovery, idempotency, and red
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import math
 import re
@@ -1713,8 +1714,8 @@ class CognitiveConsolidator:
         def retain_upper(reason):
             try:
                 self.budget.settle_estimate(reservation, accounting=COST_ACCOUNTING + '-unknown-usage')
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning('consolidation cost settlement failed (%s)', type(exc).__name__)
             return {
                 'ok': False, 'status': 'failed', 'reason': reason,
                 'dispatched': True, 'sent_batch': sent_batch,
@@ -3172,8 +3173,8 @@ class CognitiveConsolidator:
                 self.feedback_ledger.record_user_decision(
                     exp_id=cid, action=action, decided_at=now_stamp, note=note,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning('experience decision feedback failed (%s)', type(exc).__name__)
         if action in ('confirm', 'restore'):
             callback = getattr(self, 'experience_confirmed_callback', None)
             if callable(callback):

@@ -227,29 +227,6 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('没有这个记忆编号', self.memory.command('/delete nope 确认'))
         self.assertEqual(self.backend.calls[-1][0], 'breath')
 
-    def test_ombre_model_calls_are_estimated_into_the_shared_ledger(self):
-        from veil.brain.memory_agent import ombre_model_tokens
-        content = '下周有安排。' * 40
-        normal_in, normal_out = ombre_model_tokens(content)
-        expected = (Decimal(normal_in) * Decimal('2')
-                    + Decimal(normal_out) * Decimal('8')) / 1_000_000
-        self.memory.call('hold', {'content': content})
-        costs = self.store.read('costs.jsonl')
-        modelled = [c for c in costs if c.get('accounting') == 'ombre-model-estimate']
-        self.assertEqual(len(modelled), 2)  # reserve + settle
-        self.assertGreater(Decimal(modelled[0]['amount']), Decimal(modelled[1]['amount']))
-        self.assertEqual(Decimal(modelled[1]['amount']), expected)
-        self.assertGreater(Decimal(modelled[1]['amount']), 0)
-        self.assertGreater(Decimal(modelled[0]['amount'])-Decimal(modelled[1]['amount']), 0)
-        self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_ombre_model_budget_blocks_before_the_backend(self):
-        self.budget.daily = Decimal('0.0000001')
-        before = len(self.backend.calls)
-        with self.assertRaises(UserError):
-            self.memory.call('hold', {'content': 'x'})
-        self.assertEqual(len(self.backend.calls), before)
-
     def test_every_visible_hit_is_provenanced_and_nohit(self):
         empty = self.memory.context('something new')
         self.assertIn('do not claim to remember', empty[-1]['content'])
@@ -366,42 +343,7 @@ class MemoryTests(unittest.TestCase):
             t.join()
         self.assertEqual(sorted(results), [False, True])
 
-    def test_ombre_model_estimate_covers_pinned_output_caps_and_retries(self):
-        from veil.brain.memory_agent import ombre_model_tokens
-        tokens_in, tokens_out = ombre_model_tokens('fictional memory', worst_case=True)
-        normal_in, normal_out = ombre_model_tokens('fictional memory')
-        self.assertGreaterEqual(tokens_in, 3 * ((3200 + 16 + 1000 + 16 + 5400) // 2))
-        self.assertEqual(tokens_out, 3 * (4096 + 1024))
-        self.assertEqual(normal_in, (3200 + 16 + 1000 + 16 + 5400) // 2)
-        self.assertEqual(normal_out, 800)
-
-    def test_three_fake_child_retries_are_inside_the_shared_reservation(self):
-        from veil.brain.memory_agent import ombre_model_tokens
-        tokens_in, tokens_out = ombre_model_tokens('fictional memory', worst_case=True)
-        normal_in, normal_out = ombre_model_tokens('fictional memory')
-        maximum = (Decimal(tokens_in) * Decimal('2') + Decimal(tokens_out) * Decimal('8')) / 1_000_000
-        normal = (Decimal(normal_in) * Decimal('2') + Decimal(normal_out) * Decimal('8')) / 1_000_000
-        attempts = []
-
-        def fake_child_call(name, args):
-            reserve = next(row for row in self.store.read('costs.jsonl')
-                           if row.get('type') == 'reserve'
-                           and row.get('accounting') == 'ombre-model-estimate')
-            self.assertGreaterEqual(Decimal(reserve['amount']), maximum)
-            attempts.extend([1, 2, 3])
-            return 'fictional success after retries'
-
-        self.backend.call = Mock(side_effect=fake_child_call)
-        self.memory.call('hold', {'content': 'fictional memory'})
-        self.assertEqual(attempts, [1, 2, 3])
-        rows = self.store.read('costs.jsonl')
-        model_reserve = next(r for r in rows if r['type'] == 'reserve' and r.get('accounting') == 'ombre-model-estimate')
-        model_settle = next(r for r in rows if r['type'] == 'settle' and r.get('id') == model_reserve['id'])
-        self.assertEqual(Decimal(model_settle['amount']), normal)
-        self.assertEqual(Decimal(model_settle['released_amount']), Decimal(model_reserve['amount'])-normal)
-        self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_failed_ombre_call_settles_conservative_reservations(self):
+    def test_failed_embedding_call_settles_conservative_reservation(self):
         original = self.backend.call
         self.backend.call = Mock(side_effect=RuntimeError('fictional timeout'))
         with self.assertRaises(RuntimeError):
@@ -410,7 +352,8 @@ class MemoryTests(unittest.TestCase):
         rows = self.store.read('costs.jsonl')
         reservations = [row for row in rows if row['type'] == 'reserve']
         settlements = [row for row in rows if row['type'] == 'settle']
-        self.assertEqual(len(reservations), 2)
+        self.assertEqual(len(reservations), 1)
+        self.assertEqual(reservations[0]['accounting'], 'embedding-estimate')
         by_id = {row['id']: row for row in reservations}
         self.assertEqual(set(by_id), {row['id'] for row in settlements})
         for settlement in settlements:
@@ -432,21 +375,6 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(Decimal(settle['amount']), normal_amount)
         self.assertEqual(Decimal(settle['released_amount']),
                          Decimal(reserve['amount']) - normal_amount)
-        self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_later_preflight_rejection_releases_only_unsent_reservation(self):
-        original = self.backend.call
-        self.budget.estimate_model = Mock(side_effect=UserError('fictional budget limit'))
-        with self.assertRaises(UserError):
-            self.memory.call('hold', {'content': 'fictional memory'})
-        self.backend.call = original
-        self.assertEqual(self.backend.calls, [('breath', {})])
-        rows = self.store.read('costs.jsonl')
-        reserves = [row for row in rows if row['type'] == 'reserve']
-        settlements = [row for row in rows if row['type'] == 'settle']
-        self.assertEqual(len(reserves), 1)
-        self.assertEqual(len(settlements), 1)
-        self.assertEqual(settlements[0]['amount'], '0')
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_recovered_ombre_reservation_is_settled_once_after_restart(self):

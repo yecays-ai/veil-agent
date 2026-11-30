@@ -127,6 +127,21 @@ class GitHubBoundaryTests(unittest.TestCase):
                 **self.args, 'resource': 'search_code', 'query': query})[1], '被拒绝')
         self.assertEqual(MCP_URL, 'https://api.githubcopilot.com/mcp/readonly')
 
+    def test_readonly_token_uses_instance_env_without_inheriting_host_token(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = config()
+            cfg.root = temp
+            tools = GitHubReadTools(cfg, get=self.get, mcp_search=self.mcp)
+            args = {'repository': 'example/companion', 'resource': 'search_code', 'query': 'wake'}
+            with patch.dict(os.environ, {TOKEN_ENV: 'fictional-host-token'}):
+                self.assertEqual(tools.invoke('github_read', args)[1], '成功')
+                self.mcp.assert_not_called()
+                (Path(temp) / '.env').write_text(TOKEN_ENV + '=fictional-instance-token\n', encoding='utf-8')
+                result, state, _ = tools.invoke('github_read', args)
+                self.assertEqual(state, '成功', result)
+                self.mcp.assert_called_once_with('"wake" repo:example/companion', 1, 'fictional-instance-token')
+                self.assertNotIn('fictional-instance-token', result)
+
     def test_pinned_search_uses_anonymous_scan_even_if_token_exists(self):
         with patch.dict(os.environ, {TOKEN_ENV: 'fictional-readonly-secret'}):
             result, state, _ = self.tools.invoke('github_read', {

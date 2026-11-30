@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unicodedata
 import inspect
 import json
+import logging
 from datetime import datetime, timezone
 import hashlib
 import re
@@ -283,8 +284,8 @@ class NativeMemoryTools:
             # feature is not configured at all. Lock checks must already be bound.
             try:
                 self.events.dream_pass('startup')
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
         self.tools = [HOLD, SEARCH, *model_tools, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
                       *([MEMORY_TIMELINE] if self.events is not None else [])]
 
@@ -987,8 +988,8 @@ class NativeMemoryTools:
                 self.sidecar.lan_edited(memory_id)
             elif any(args.get(key) not in (None, '') for key in ('content', 'title', 'old_str', 'new_str')):
                 self.sidecar.peter_changed(memory_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('memory edit metadata failed (%s)', type(exc).__name__)
         feedback = (f'{result}{version_warning}\nComplete memory before the change (including metadata) has been saved. '
                     f'Reason for this operation: {edit_reason.strip() or "not provided"}. '
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
@@ -1321,8 +1322,8 @@ class NativeMemoryTools:
                 if link_to is not None and link_to != memory_id:
                     self.sidecar.link(memory_id, link_to)
                     linked = f'，接着「{self.memory.title_for(link_to) or link_to}」'
-        except Exception:
-            pass  # The memory itself is saved; a missing note about it must not turn this into a failure.
+        except Exception as exc:
+            logging.getLogger(__name__).warning('memory hold metadata failed (%s)', type(exc).__name__)
         related_hint = ((' Related visible memories: ' + ', '.join(key for key, _ in related) +
                          '; use target_id or link_to on a later save if they belong together.')
                         if related else '')
@@ -1396,8 +1397,8 @@ class NativeMemoryTools:
         try:
             self.sidecar.source(target_id, 'rewrite')
             self.sidecar.peter_changed(target_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('memory merge metadata failed (%s)', type(exc).__name__)
         archived, failed = [], []
         for source_id in source_ids:
             if self._archive(source_id, target_id, f'并进 {target_id}'):

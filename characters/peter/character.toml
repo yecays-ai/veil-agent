@@ -39,7 +39,6 @@ enabled = true
 mode = "native"
 model = "BAAI/bge-m3"
 base_url = "https://api.siliconflow.cn/v1"
-dimensions = 1024
 # Official price checked 2026-10-19: https://siliconflow.cn/pricing
 # This is the free model, NOT Pro/BAAI/bge-m3. Update together when switching.
 input_cny_per_million = "0"
