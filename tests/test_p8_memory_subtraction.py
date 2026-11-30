@@ -1,7 +1,9 @@
 import importlib.util
 import json
+import logging
 import unittest
 
+from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
 from veil.brain.experience_provider import SituationEnvelope
 from veil.brain.json_response import parse_json_object
@@ -9,6 +11,24 @@ from veil.brain.recall.recall_rotation import Cooldown
 
 
 class P8MemorySubtractionTests(unittest.TestCase):
+    def test_background_tick_reports_callback_failure_and_keeps_running(self):
+        class StopAfterOneTick:
+            def __init__(self):
+                self.calls = 0
+
+            def wait(self, _seconds):
+                self.calls += 1
+                return self.calls > 1
+
+            def is_set(self):
+                return False
+
+        tick = PeriodicBackgroundTick('p8-test', 1, lambda _stopped: 1 / 0)
+        tick._stop = StopAfterOneTick()
+        with self.assertLogs('veil.brain.background_tick', logging.ERROR) as logged:
+            tick._run()
+        self.assertIn('p8-test background tick failed', logged.output[0])
+
     def test_consolidation_accepts_legacy_importance_key_but_does_not_emit_governance(self):
         parsed = parse_consolidation_output(json.dumps({
             'cognition_updates': [],

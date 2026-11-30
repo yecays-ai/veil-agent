@@ -1,5 +1,8 @@
 """Shared stop-aware scheduler for optional memory maintenance."""
+import logging
 import threading
+
+logger = logging.getLogger(__name__)
 
 
 class PeriodicBackgroundTick:
@@ -27,4 +30,4 @@ class PeriodicBackgroundTick:
             try:
                 self.callback(self._stop.is_set)
             except Exception:
-                pass
+                logger.exception('%s background tick failed', self.name)

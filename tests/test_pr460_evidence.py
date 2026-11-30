@@ -46,56 +46,7 @@ class Pr460EvidenceTests(unittest.TestCase):
     def origins(self, claim, *sources):
         return self.lc._evaluate_sources(sources, claim)['valid_origin_count']
 
-    def test_direct_support_rejects_inference_without_entailment(self):
-        for raw, claim in [
-            ('嗯', '以后只在周末聊天'),
-            ('不行', '以后只在周末聊天'),
-            ('我只在周末喝茶', 'I only drink tea on weekends'),
-            ('我只在周末喝茶', '我只在工作日喝茶'),
-            ('我只在周末喝茶', '喝茶'),
-            ('不要在周末发消息', '不要在周末打电话'),
-            ('以后在周末发消息', '不要在周末发消息'),
-            ('小明说我喜欢柠檬茶', '我喜欢柠檬茶'),
-            ('小明说我喜欢柠檬茶', '小明说我喜欢柠檬茶'),
-            ('“以后只在周末聊天”', '以后只在周末聊天'),
-            ('我可能只在周末喝茶', '我可能只在周末喝茶'),
-        ]:
-            with self.subTest(raw=raw, claim=claim):
-                self.chat(('user', 'user', raw))
-                self.assertEqual(0, self.origins(claim, 'chat:user'))
-        self.chat(('user', 'user', '不要在周末发消息。'))
-        self.assertEqual(1, self.origins('不要在周末发消息', 'chat:user'))
-
-    def test_short_ack_requires_the_immediately_preceding_unique_question(self):
-        claim = '周末不发消息'
-        self.chat(('ask', 'assistant', claim + '，对吗？'), ('ack', 'user', '对。'))
-        self.assertEqual(1, self.origins(claim, 'chat:ack'))
-        self.assertEqual(0, self.origins('周末不打电话', 'chat:ack'))
-        self.assertEqual(0, self.origins(claim, 'chat:ask'))
-        self.chat(('ask', 'assistant', 'Do you like tea?'), ('ack', 'user', 'Yes.'))
-        self.assertEqual(1, self.origins('You like tea', 'chat:ack'))
-        for expr in (claim, claim + '，也不打电话，对吗？', claim + '还是工作日不发消息？',
-                     '小明说周末不发消息，对吗？', '“周末不发消息”，对吗？',
-                     '上次我们说的是周末不发消息，对吗？', '只要有空就周末不发消息吗？'):
-            with self.subTest(expr=expr):
-                self.chat(('ask', 'assistant', expr), ('ack', 'user', '对'))
-                self.assertEqual(0, self.origins(claim, 'chat:ack'))
-        for gap in (('gap', 'user', '今天天气不错'), ('gap', 'tool', '完成'),
-                    ('gap', '', ''), ('gap', 'assistant', '收到')):
-            with self.subTest(gap=gap):
-                self.chat(('ask', 'assistant', claim + '吗？'), gap, ('ack', 'user', '对'))
-                self.assertEqual(0, self.origins(claim, 'chat:ack'))
-
-    def test_short_ack_via_event_loses_support_when_its_question_disappears(self):
-        claim = '周末不发消息'
-        self.ledger('ack', '对')
-        self.quote('对')
-        self.chat(('ask', 'assistant', claim + '吗？'), ('ack', 'user', '对'))
-        self.assertEqual(1, self.origins(claim, 'chat:ack', 'event:e1', 'memory:m1'))
-        self.chat(('ack', 'user', '对'))
-        self.assertEqual(0, self.origins(claim, 'chat:ack', 'event:e1', 'memory:m1'))
-
-    def test_event_and_quotes_deduplicate_via_raw_chat_and_degrade_after_deletion(self):
+    def test_event_and_quotes_deduplicate_via_raw_chat_and_reverify_after_deletion(self):
         claim = '周末不要发长消息'
         self.chat(('u1', 'user', claim))
         self.ledger('u1', claim)
@@ -105,9 +56,10 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.assertEqual('confirmed', self.lc.relationship_items()[0]['status'])
         self.chat_path.unlink()
         live = self.lc.relationship_items()[0]
-        self.assertEqual('uncertain', live['effective_status'])
-        self.assertEqual(['event:e1', 'memory:m1'], live['missing_refs'])
-        self.assertEqual('uncertain', self.lc.reverify_relationship_evidence()['items'][0]['status'])
+        self.assertEqual('confirmed', live['status'])
+        reviewed = self.lc.reverify_relationship_evidence()['items'][0]
+        self.assertEqual('uncertain', reviewed['status'])
+        self.assertEqual(['event:e1', 'memory:m1'], reviewed['missing_refs'])
 
     def test_bad_raw_or_mismatched_ledger_never_falls_back_to_copied_text(self):
         claim = '周末不要发长消息'

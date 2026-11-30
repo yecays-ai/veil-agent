@@ -162,14 +162,14 @@ class CacheOrderTests(unittest.TestCase):
         self.assertEqual(row['amount'], str((100 * 2 + 20 * 8) / 1_000_000))
 
     def test_cache_display_includes_all_direct_model_categories(self):
-        for category in ('chat', 'autonomy', 'glance', 'short_term_notes', 'delegate'):
+        for category in ('chat', 'autonomy', 'glance', 'delegate'):
             request_id, _ = self.budget.reserve(self.cfg, category=category)
             self.budget.settle(request_id, self.cfg, 100, 20, 50, category=category)
 
         text = self.budget.cache_display()
         self.assertIn('50%', text)
-        self.assertIn('250 / 已报告输入 500 tokens', text)
-        self.assertIn('聊天、自主、瞄一眼、短期便签和委派', text)
+        self.assertIn('200 / 已报告输入 400 tokens', text)
+        self.assertIn('聊天、自主、瞄一眼和委派', text)
 
 
 if __name__ == '__main__':

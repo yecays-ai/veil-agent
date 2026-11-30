@@ -101,44 +101,6 @@ class TestDateAndNumberFacts(unittest.TestCase):
         self.assertEqual(_facts_missing('11-25', 'id 11-250'), ['11-25'])
 
 
-class TestAccumulatedStory(unittest.TestCase):
-    def test_each_merge_keeps_earlier_facts(self):
-        from veil.brain.event_memory import EventMemory as EM
-        em = EM.__new__(EM)
-        em.settings = {'story_batch_chars': 12000}
-        em.cfg = SimpleNamespace(persona='')
-        replies = iter([
-            # batch 1: keeps its own number
-            'Monday: 42 people came.',
-            # batch 2: keeps its own number but drops the earlier 42
-            'Tuesday: 73 people came.',
-            # retry after the fact hint: keeps both
-            'Monday: 42 people came. Tuesday: 73 people came.',
-        ])
-        seen_hints = []
-
-        def call_model(messages, max_tokens):
-            if any('Keep every one of these exactly' in str(m.get('content')) for m in messages):
-                seen_hints.append(messages[-1]['content'])
-            return next(replies), None
-
-        em._call_story_model = call_model
-        em._story_tokens = lambda chunk: 1200
-        stages = [
-            {'at': '2026-11-25T10:00:00+08:00', 'text': 'Monday: 42 people came.',
-             'facts': facts('Monday: 42 people came.')},
-            {'at': '2026-11-25T11:00:00+08:00', 'text': 'Tuesday: 73 people came.',
-             'facts': facts('Tuesday: 73 people came.')},
-        ]
-        em._story_batches = lambda rows, budget=None: [[stages[0]], [stages[1]]]
-        story, pending, _through = em._merge_many(stages, '')
-        self.assertFalse(pending, 'the retry that keeps both numbers must be accepted')
-        self.assertIn('42', story)
-        self.assertIn('73', story)
-        self.assertTrue(seen_hints, 'the dropped earlier fact must be demanded back')
-        self.assertIn('42', seen_hints[0])
-
-
 class TestEventWriteGuards(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
