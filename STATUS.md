@@ -1,6 +1,6 @@
 # 当前状态
 
-> 更新：2026-11-30 · CI 运行效率优化，分支 `ticket/ci-efficiency-20261130` · 基线 `2954521` · PR 与新流程实测待完成；正式运行目录未变。
+> 更新：2026-11-30 · CI 运行效率优化 PR #483，分支 `ticket/ci-efficiency-20261130` · 基线 `2954521` · 首轮 CI 全绿，Markdown-only 快路径待实测；未合并。
 > **待你验收的事项与唯一验收状态统一在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。** 本文只写进度，不另存验收状态。
 
 ## CI 运行效率优化（2026-11-30）
@@ -8,8 +8,10 @@
 - `Tests` 去掉 push 触发，PR 日常完整回归保留 Windows 3.12 与 Ubuntu 3.11；每日定时和手动运行四环境矩阵。Markdown-only PR 由既有必需的 Windows 3.12 检查执行 `git diff --check`，其余完整回归跳过并成功返回；真实浏览器回归仍在 Windows 3.12。
 - 测试、桌面和依赖安全工作流按 PR 并发组自动取消同一 PR 的旧运行。桌面只保留 PR 触发；依赖安全与现有扫描仍按 PR 运行。
 - Python pip 与 Playwright Chromium 启用缓存。分支保护现有六个必需状态名均保留，无需 Lan 调整。
-- 修改前实测：PR #481 合并提交 `630630b` 同时启动两次完整 `Tests`，最长分别 **16 分 13 秒**、**14 分 54 秒**；两次合计约 **72 分钟 runner 作业时间**。来源：[run 46416090189](https://github.com/yecays-ai/veil-agent/actions/runs/46416090189)、[run 46416099020](https://github.com/yecays-ai/veil-agent/actions/runs/46416099020)。修改后耗时待本 PR 首轮 CI 记录。
-- 后续：记录首轮完整 PR CI 墙钟与作业用时，再以 Markdown-only 更新记录结果并验证快速路径。
+- 修改前：同一提交 `630630b` 同时跑两次完整 `Tests`，墙钟 **16:13** 与 **14:54**，runner 作业合计 **71:29**。来源：[run 46416090189](https://github.com/yecays-ai/veil-agent/actions/runs/46416090189)、[run 46416099020](https://github.com/yecays-ai/veil-agent/actions/runs/46416099020)。
+- 修改后首轮：[PR #483 Tests run 46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163) 仅由 `pull_request` 触发，墙钟 **16:39**；runner 作业合计 **20:23**，减少 **51:06（约 71%）**。Windows 3.12 用时 16:20，Ubuntu 3.11 用时 3:48，另两个必需矩阵状态成功返回。全仓 **2514 个用例，其中 2483 通过、31 跳过**；真实浏览器、桌面、`audit` 和 `scanner-report-smoke` 均通过。
+- 该首轮 pip/Chromium 缓存未命中并完成写入；新墙钟比原最长单次多 26 秒，缓存后的墙钟改善尚未实测。当前已确认节省重复运行与 runner 时间，不把后续缓存收益写成实测结果。
+- 后续：用本次 Markdown-only 文档提交验证快路径与必需状态结果；不合并，等待 Lan 确认。
 
 ## 一句话现状
 

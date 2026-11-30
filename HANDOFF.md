@@ -1,16 +1,15 @@
 # HANDOFF
 
-> 更新：2026-11-30 · CI 效率分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521`。PR 与首轮实测待完成。
+> 更新：2026-11-30 · PR #483 · 分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521` · 首轮 CI 全绿，等待 Markdown-only 快路径验证后交 Lan 确认；未合并。
 
 ## 当前停点
 
-- 改动范围：`.github/workflows/tests.yml`、`desktop.yml`、`dependency-security.yml`，以及 `STATUS.md` / 本文件。
-- PR 检查保留原四个 `offline-chat (OS, Python)` 和两个安全扫描状态名；保护规则通过 GitHub ruleset 读取确认，不需 Lan 改设置。
-- 修改前基准：同一提交 `630630b` 触发两次完整 `Tests`，墙钟分别 16:13、14:54；完整作业合计约 72 runner 分钟。链接与来源见 `STATUS.md`。
-- 本地验证及修改后 CI 耗时尚未记录；不合并，等待 Lan 确认。
+- 首轮 `Tests` 仅有一次 `pull_request` 运行：[46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163)。Windows 3.12 与 Ubuntu 3.11 完整通过；另外两项必需矩阵状态成功返回；真实浏览器全绿、全仓 2514 用例（2483 通过、31 跳过）。
+- `audit`、`scanner-report-smoke`、Windows desktop 均通过。原四个 `offline-chat` 与两个安全必需状态名保持原样。
+- 修改前两次 `Tests` 合计 71:29 runner 时间；改后首轮 20:23，少 51:06。墙钟 16:39，比原最长单次多 26 秒；这是缓存冷启动，pip 与 Chromium 缓存已写入，后续墙钟收益未实测。详细记录见 `STATUS.md`。
+- 当前待推送的变更仅是更新后的 `STATUS.md` / `HANDOFF.md`，用于验证 Markdown-only 快路径。
 
 ## 下一步
 
-1. 完成 workflow 静态检查，提交并推送一次，创建 PR。
-2. 等首轮完整 CI 结束，记录墙钟和作业时间；再以 Markdown-only 提交补充实际对比并验证快速路径。
-3. 检查 PR 必需状态全绿后停止，交 Lan 确认合并。
+1. 检查文档差异后提交并推送；确认 PR 测试只运行 Markdown 差异检查，四个必需状态都正常返回，且安全扫描照常运行。
+2. 更新 PR 描述和状态文档的最终数据；必需检查全绿后停止，等待 Lan 确认合并。
