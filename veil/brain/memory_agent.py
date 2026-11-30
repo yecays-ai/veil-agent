@@ -1,5 +1,6 @@
 """Brain memory facade: recall, pages, events and the legacy fake-backend test seam."""
 import asyncio
+import logging
 import ast
 from concurrent.futures import Future
 from contextlib import contextmanager, asynccontextmanager
@@ -169,8 +170,8 @@ class Memory:
         try:
             self.weights.drain_retries(limit=5)
             self.weights.drain_pending_reeval(limit=5)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('memory weight recovery failed (%s)', type(exc).__name__)
         vault_path(store.root, cfg.id)
         self.path = f'{cfg.id}/memory/_agent/state.jsonl'
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'

@@ -79,6 +79,7 @@ def official_code_search(query, page, token):
 
 class GitHubReadTools:
     def __init__(self, cfg, *, get=public_get, mcp_search=official_code_search):
+        self.cfg = cfg
         self.get, self.mcp_search = get, mcp_search
         self.max_bytes = (cfg.tools or {}).get('max_result_bytes', 8192)
         settings = getattr(cfg, 'web', None) or {}
@@ -285,9 +286,17 @@ class GitHubReadTools:
                 **params, 'q': f'"{query}" repo:{repo}' + qualifier})
             return {'page': page, 'next_page': page + 1 if len(value.get('items', [])) == 10 else None,
                     'data': value}, source
-        if resource == 'search_code' and os.environ.get(TOKEN_ENV) and not (ref or path):
-            check_stop()
-            return self.mcp_search(f'"{query}" repo:{repo}', page, os.environ[TOKEN_ENV]), source
+        if resource == 'search_code' and not (ref or path):
+            from dotenv import dotenv_values
+            from veil.core.runtime_env import env_file
+            path_env = env_file(self.cfg)
+            token = (dotenv_values(path_env, interpolate=False, encoding='utf-8-sig').get(TOKEN_ENV) or '').strip()
+            # Preserve the existing process-env option only for the normal instance.
+            if not token and path_env == env_file():
+                token = (os.environ.get(TOKEN_ENV) or '').strip()
+            if token:
+                check_stop()
+                return self.mcp_search(f'"{query}" repo:{repo}', page, token), source
         check_stop()
         commit = self.get(prefix + '/commits/' + quote(ref or metadata['default_branch'], safe=''))
         sha = commit['sha']

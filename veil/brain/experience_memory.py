@@ -15,6 +15,7 @@ a summary the model keeps regenerating drifts; Lan chose rewriting anyway (2026-
 keeps the old version and she can lock a memory.
 """
 import json
+import logging
 import hashlib
 import re
 import threading
@@ -802,8 +803,8 @@ class ExperienceMemory:
             return 'off'
         try:
             self._apply_deferred()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('deferred experience update failed (%s)', type(exc).__name__)
         with self._lock:
             if not self.enabled():
                 return 'off'
@@ -1292,8 +1293,8 @@ class ExperienceMemory:
             if continues and not target_event and memory_id:
                 try:
                     self.sidecar.link(memory_id, continues)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
             stored = next((row for row in self.events.stages(saved.get('event_id'))
                            if row.get('source_key') == event_source_key), None)
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id,
@@ -1316,8 +1317,8 @@ class ExperienceMemory:
                 self.sidecar.source(memory_id, 'experience')
                 if continues and continues != memory_id:
                     self.sidecar.link(memory_id, continues)   # a later stage: the same link Peter's link_to makes
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('experience source and link failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'title': entry['title'],
                                       'text': entry['text'], 'merged': kind == '合并', 'covers': span,
                                       'continues': continues, 'source_key': source_key,
@@ -1397,8 +1398,8 @@ class ExperienceMemory:
         try:
             self.sidecar.source(memory_id, 'experience-rewrite')
             self.sidecar.peter_changed(memory_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning('experience rewrite metadata failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': text,
                                       'time': self.budget.clock(),
                                       **({'source_key': source_key} if source_key else {})})

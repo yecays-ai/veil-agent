@@ -134,11 +134,15 @@ class ConfigTests(Base):
         self.assertIn('budget-always-on-near', [item['id'] for item in findings])
 
     def test_a_missing_model_key_is_reported_without_reading_it(self):
-        cfg = SimpleNamespace(provider={'model': 'fake', 'base_url': 'https://example.invalid',
+        cfg = SimpleNamespace(root=str(self.root), provider={'model': 'fake', 'base_url': 'https://example.invalid',
                                         'api_key_env': 'VEIL_TEST_KEY_THAT_IS_NOT_SET'})
         chat = SimpleNamespace(cfg=cfg)
         findings = config_findings(self.inventory([], []), chat=chat)
         self.assertIn('model-key-missing', [item['id'] for item in findings])
+        (self.root / '.env').write_text('VEIL_TEST_KEY_THAT_IS_NOT_SET=fictional-key\n', encoding='utf-8')
+        findings = config_findings(self.inventory([], []), chat=chat)
+        self.assertNotIn('model-key-missing', [item['id'] for item in findings])
+        self.assertNotIn('fictional-key', str(findings))
 
 
 class IssueTests(Base):

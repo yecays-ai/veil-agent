@@ -412,12 +412,15 @@ def config_findings(inventory, chat=None, mcp_errors=None):
     provider = getattr(cfg, 'provider', None) if cfg is not None else None
     if isinstance(provider, dict):
         env_name = provider.get('api_key_env')
-        if isinstance(env_name, str) and env_name and not os.environ.get(env_name):
+        from dotenv import dotenv_values
+        from veil.core.runtime_env import env_file
+        values = _safe(lambda: dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')) or {}
+        if isinstance(env_name, str) and env_name and not (values.get(env_name) or '').strip():
             findings.append({
                 'id': 'model-key-missing', 'level': 'error',
                 'title': '模型接口的钥匙没有配好',
-                'detail': f"环境变量 {env_name} 是空的（模型 {provider.get('model')}）",
-                'evidence': '进程环境变量（不读取、不显示钥匙内容）',
+                'detail': f".env 中 {env_name} 未配置（模型 {provider.get('model')}）",
+                'evidence': '当前实例 .env（仅检查是否配置，不显示钥匙内容）',
                 'hint': '在 .env 里补上后重启服务。',
             })
         if not provider.get('model') or not provider.get('base_url'):
