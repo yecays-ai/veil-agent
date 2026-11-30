@@ -1,5 +1,5 @@
-"""Ticket 363: no more silent gluing. Related memories are offered before a new save, an update rewrites the
-whole memory, merged copies are archived (not deleted), Lan can lock, restore and see what changed."""
+"""Ticket 363: every explicit save remains distinct, updates rewrite the whole memory,
+merged copies are archived (not deleted), and Lan can lock, restore and see what changed."""
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,10 +59,8 @@ class Fixture(unittest.TestCase):
         return self.tools.invoke('hold', args, None)
 
     def saved(self, title, content):
-        """Save a memory, confirming once if related memories are offered."""
+        """Save one explicit memory."""
         result, state, _ = self.hold(title=title, content=content)
-        if state == '待选择':
-            result, state, _ = self.hold(title=title, content=content)
         self.assertEqual(state, '成功', result)
         return result.split('memory_id: ')[1].split()[0]
 
@@ -76,22 +74,19 @@ class NewSaveTests(Fixture):
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(self.holds()), 1)
 
-    def test_related_memories_are_offered_first_and_sending_it_again_saves_it_new(self):
-        old = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
+    def test_related_memories_do_not_block_a_new_explicit_save(self):
+        self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
         result, state, summary = self.hold(title='Lamp again', content='we talked about the lamp again.')
-        self.assertEqual(state, '待选择')
-        self.assertIn(old, result)
-        self.assertIn('Not saved yet', result)
-        self.assertIn('先看相关记忆', summary)
-        self.assertEqual(len(self.holds()), 1)            # nothing written yet
-        result, state, _ = self.hold(title='Lamp again', content='we talked about the lamp again.')
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(self.holds()), 2)
+        self.assertNotIn('Not saved yet', result)
+        self.assertNotIn('先看相关记忆', summary)
 
-    def test_changing_the_text_is_a_new_save_that_is_checked_again(self):
+    def test_changing_the_text_is_an_independent_explicit_save(self):
         self.saved('Lamp', 'she showed me the blue lamp.')
-        self.assertEqual(self.hold(title='x', content='one')[1], '待选择')
-        self.assertEqual(self.hold(title='x', content='two')[1], '待选择')
+        self.assertEqual(self.hold(title='x', content='one')[1], '成功')
+        self.assertEqual(self.hold(title='x', content='two')[1], '成功')
+        self.assertEqual(len(self.holds()), 3)
 
     def test_link_to_saves_a_later_stage_and_records_the_link(self):
         old = self.saved('Fight', 'we fought at 5am on 11-04 about my stiff apology lines.')

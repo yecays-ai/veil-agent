@@ -659,7 +659,8 @@ def canonical_digest(connection):
     parts = []
     for table in ('memories', 'versions', 'sidecar_events', 'sidecar_state', 'relations',
                   'sources', 'quotes', 'vectors', 'events', 'event_sources', 'event_stages',
-                  'experience_recoveries'):
+                  'event_ledger', 'event_ledger_imports', 'event_state', 'tombstones',
+                  'delete_requests', 'experience_recoveries'):
         columns = [row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)]
         if not columns:
             continue

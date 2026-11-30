@@ -406,7 +406,7 @@ class Hub(ScreenPopMixin):
         return result
 
     def live_context(self, tools, limit=10):
-        """Ticket 125: the newest context-log rows with their tool calls, plus short-term notes."""
+        """Ticket 125: the newest context-log rows with their tool calls."""
         chat = self.chat
         if chat is None:
             return {'turns': [], 'notes': None}
@@ -456,7 +456,6 @@ class Hub(ScreenPopMixin):
                         'relationship_base': item.get('relationship_base')
                         if isinstance(item.get('relationship_base'), dict) else {},
                         'relevant_recall': list(item.get('relevant_recall') or []),
-                        'natural_association': list(item.get('natural_association') or []),
                         'association': item.get('association')
                         if isinstance(item.get('association'), dict) else {},
                         'final_trim': item.get('final_trim') or '',
@@ -474,7 +473,6 @@ class Hub(ScreenPopMixin):
             if not isinstance(row, dict):
                 continue
             background = row.get('background') if isinstance(row.get('background'), dict) else {}
-            notes = row.get('short_term_notes') if isinstance(row.get('short_term_notes'), dict) else {}
             turns.append({
                 'time': row.get('time'), 'kind': row.get('kind'),
                 'history_rounds': row.get('history_rounds'),
@@ -484,7 +482,6 @@ class Hub(ScreenPopMixin):
                 'trim_note': row.get('trim_note') or '',
                 'memory_count': len(row.get('memory_ids') or []),
                 'background_count': len(background.get('paragraphs') or []) + len(background.get('core') or []),
-                'notes_count': notes.get('count', 0),
                 'estimated_input_tokens': row.get('estimated_input_tokens'),
                 'actual_input_tokens': row.get('actual_input_tokens'),
                 'completion_tokens': row.get('completion_tokens'),
@@ -494,20 +491,13 @@ class Hub(ScreenPopMixin):
                 'tools': by_request.get(row.get('request_id'), []),
                 'recall': diagnostics.get(row.get('request_id')),
             })
-        notes = None
-        short_term = getattr(chat, 'short_term_notes', None)
-        if short_term is not None:
-            try:
-                notes = short_term.snapshot()
-            except (OSError, UserError, ValueError, TypeError):
-                notes = None
         voice_style = getattr(chat, 'voice_style', None)
         checkpoint = getattr(chat, 'work_checkpoint', None)
         try:
             checkpoint_view = checkpoint.view() if checkpoint is not None else None
         except UserError:
             checkpoint_view = None
-        return {'turns': turns, 'notes': notes, 'tool_inventory': self.tool_inventory(key),
+        return {'turns': turns, 'tool_inventory': self.tool_inventory(key),
                 'voice_style': voice_style.status(with_text=True) if voice_style is not None else None,
                 'work_checkpoint': checkpoint_view}
 
@@ -2468,13 +2458,6 @@ def make_handler(hub, token):
             cfg = getattr(hub.chat, 'cfg', None)
             role_id = getattr(cfg, 'id', None)
             settings = getattr(cfg, 'models', None)
-            semantic = None
-            read_semantic = getattr(settings, 'semantic_verification', None)
-            if role_id and read_semantic is not None:
-                try:
-                    semantic = read_semantic()
-                except SettingsError:
-                    pass  # Don't hide working totals if the configuration transaction is blocked.
             try:
                 with budget.mutex:
                     stamp = budget.clock()
@@ -2482,31 +2465,17 @@ def make_handler(hub, token):
                     daily_cap, monthly_cap = budget.daily_limit(), budget.monthly_limit()
                     categories = []
                     caps = {'autonomy': budget.autonomy_daily, 'glance': budget.glance_daily}
-                    for key in ('autonomy', 'glance', 'short_term_notes', 'delegate',
+                    for key in ('autonomy', 'glance', 'delegate',
                                 'experience_memory', 'recall_judge', 'calendar_agreements',
                                 'cognitive_consolidation'):
                         used, reserved = budget.category_totals(stamp=stamp, category=key)
                         categories.append({'id': key, 'spent_cny': str(used), 'pending_cny': str(reserved),
                                            'limit_cny': str(caps[key]) if key in caps else None})
-                    if semantic is not None:
-                        used, reserved = budget.category_totals(role_id, stamp=stamp, category='relationship_semantic')
-                        cap = Decimal(semantic['daily_cap_cny'])
-                        semantic.update(spent_cny=str(used), pending_cny=str(reserved),
-                                        remaining_cny=str(max(Decimal(0), cap - used - reserved)))
                     models = budget.model_display(stamp)
                     unverified = is_unverified(budget.store.root)
             except (UserError, OSError, UnicodeError):
                 self._send(503, {'error': '暂时无法核对费用账本。'})
                 return
-            # Profile storage has its own lock; never hold the budget mutex while accessing it.
-            if semantic is not None:
-                summary = getattr(getattr(hub.chat, 'profile', None), 'relationship_semantic_summary', None)
-                semantic['verification'] = None
-                if summary is not None:
-                    try:
-                        semantic['verification'] = summary()
-                    except (UserError, OSError, UnicodeError):
-                        pass  # Unknown, not a fabricated zero.
             consolidation_budget = None
             try:
                 from veil.brain.brain_p4_api import consolidation_status
@@ -2530,7 +2499,6 @@ def make_handler(hub, token):
                         'effective_code': str(cs_eff.get('code', '')),
                         'cognition_written': int(cs_tot.get('cognition_written', 0)),
                         'cognition_revised': int(cs_tot.get('cognition_revised', 0)),
-                        'importance_proposed': int(cs_tot.get('importance_proposed', 0)),
                         'settings_revision': int(cs.get('settings_revision', 1)),
                     }
             except Exception:
@@ -2546,7 +2514,7 @@ def make_handler(hub, token):
                             'base_limit_cny': str(budget.monthly), 'raise_cny': str(monthly_cap - budget.monthly),
                             'remaining_cny': str(monthly_cap - month - pending)},
                 'pending_cny': str(pending), 'ledger_unverified': unverified,
-                'categories': categories, 'model_summary': models, 'relationship_semantic': semantic,
+                'categories': categories, 'model_summary': models,
                 'cognitive_consolidation': consolidation_budget,
             })
 
@@ -2867,7 +2835,6 @@ def make_handler(hub, token):
                     consolidation_config_overview,
                     experience_injection_config_overview,
                     model_config_overview,
-                    semantic_config_overview,
                 )
                 models = getattr(cfg, 'models', None)
                 try:
@@ -2876,13 +2843,6 @@ def make_handler(hub, token):
                     settings = None
                 view = model_config_overview(role_id=cfg.id, settings=settings,
                                              background_model=hub.background_running)
-                observe = getattr(models, 'semantic_verification_observation', None)
-                if observe is not None:
-                    try:
-                        observation = observe()
-                    except SettingsError:
-                        observation = None
-                    view['entries'].extend(semantic_config_overview(role_id=cfg.id, observation=observation))
                 cons = getattr(hub.chat, 'consolidation', None)
                 if cons is not None:
                     try:
@@ -3852,24 +3812,6 @@ def make_handler(hub, token):
                 except (ValueError,UserError) as exc:
                     self._send(400,{'error':str(exc)})
                 return
-            if isinstance(source_id,str) and source_id.startswith('short-note:'):
-                try:
-                    if set(body)-{'id','content','state'} or body.get('state','active') not in ('active','completed'):
-                        raise ValueError('invalid short note edit')
-                    note_id=source_id.split(':',1)[1]
-                    notes=hub.chat.short_term_notes
-                    current=notes._latest_notes().get(note_id)
-                    if not current: raise ValueError('short note not found')
-                    note=notes.edit_from_desktop(note_id,body.get('content',current['text']),
-                                                 body.get('state')=='completed')
-                    self._send(200,{'ok':True,'record':{'id':source_id,'kind':'note','title':note['text'][:120],
-                        'content':note['text'],'owner':'Peter','date':str(note.get('occurred_at',''))[:10],
-                        'state':'completed' if note['status']=='已完成' else 'active','created_by':'Peter',
-                        'created_at':note['created_at'],'updated_by':'Lan','updated_at':note['time'],
-                        'source':'short_term_notes'}})
-                except (ValueError,AttributeError) as exc:
-                    self._send(400,{'error':str(exc)})
-                return
             if body.get('delete') is True:
                 try:
                     if set(body)!={'id','delete'} or not isinstance(source_id,str): raise ValueError('invalid delete')
@@ -4074,16 +4016,6 @@ def make_handler(hub, token):
                 from veil.brain.brain_p4_api import decide_consolidation_experience
                 res = decide_consolidation_experience(
                     hub, str(body.get('id') or body.get('candidate_id') or ''),
-                    str(body.get('action') or ''), note=str(body.get('note') or ''),
-                )
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/consolidation/cognition':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import decide_consolidation_cognition
-                res = decide_consolidation_cognition(
-                    hub, str(body.get('id') or body.get('pending_id') or ''),
                     str(body.get('action') or ''), note=str(body.get('note') or ''),
                 )
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)

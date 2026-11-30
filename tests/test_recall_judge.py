@@ -173,16 +173,14 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual({'json_output': True, 'max_tokens': 200, 'thinking': 'disabled', 'request_timeout': 0.4},
                          {key: value for key, value in self.model.calls[0][1].items()})
 
-    def test_an_immediate_follow_up_keeps_what_the_judge_just_picked_and_a_gap_still_cools_it(self):
-        """Ticket 419 review: the second turn is a real follow-up and the judge returns none; the
-        previous pick is carried. One turn later the cooldown applies again."""
+    def test_an_immediate_follow_up_is_judged_again(self):
         memory = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
         self.assertEqual(['cactus'], self.recall(memory)[0])
         self.model.answer = '{"ids": []}'
-        self.assertEqual(['cactus'], self.recall(memory, '那我当时是什么反应？')[0])
+        self.assertEqual([], self.recall(memory, '那我当时是什么反应？')[0])
         memory.rotation.turn += 1
         self.model.answer = None
-        self.assertEqual([], self.recall(memory)[0])
+        self.assertEqual(['cactus'], self.recall(memory)[0])
 
     # --- failures keep ticket 381's recall, quickly ---------------------------------------------------------------
     def assert_falls_back(self, memory, reason, limit=1.5):
@@ -343,53 +341,46 @@ class RecallJudgeTests(unittest.TestCase):
         reserve = next(event for event in events if event['type'] == 'reserve' and event.get('category') == 'recall_judge')
         self.assertIn({'type': 'dispatch', 'id': reserve['id']}, [{'type': e['type'], 'id': e.get('id')} for e in events])
 
-    def test_the_judge_answering_none_does_not_switch_off_natural_association(self):
-        """Ticket 422 review: the related-recall judge says "nothing bears on her sentence"; that is a
-        verdict about related recall, not about a memory surfacing on its own. The old random path is
-        gone; a scored association may still enter, and it never duplicates what the judge picked."""
+    def test_the_judge_decides_over_the_expanded_association_pool(self):
         rows = {key: ROWS[key] for key in ('cactus', 'junk', 'quake', 'second')}
         rows['wander'] = {'content': 'an old wandering memory about our first rainy evening outside',
                           'title': 'Wander', 'importance': 9}
         recall = {'cooldown_turns': 0}
         empty = self.memory(rows, model=FakeJudgeModel(pick=[]), recall=recall)
         refs, text = self.recall(empty)
-        self.assertEqual(['wander'], refs)                     # "none relevant" did not veto the association
+        self.assertEqual([], refs)
         self.assertEqual('empty', empty.last_recall_debug['judge'].get('status'))  # judge answered: nothing fits
         self.assertEqual([], empty.last_recall_debug['relevant_recall'])
-        self.assertEqual(['wander'], empty.last_recall_debug['natural_association'])
         self.setUp()
         picked = self.memory(rows, recall=recall)
         refs, text = self.recall(picked)
         self.assertEqual('cactus', refs[0])                    # the judged memory still comes first
         self.assertEqual(1, refs.count('cactus'))              # and is not injected twice
         self.assertEqual(['cactus'], picked.last_recall_debug['relevant_recall'])
-        self.assertEqual(['wander'], picked.last_recall_debug['natural_association'])
         self.setUp()
         failed = self.memory(rows, model=FakeJudgeModel(error=ConnectionError('down')), recall=recall)
-        self.assertIn('wander', self.recall(failed)[1])        # a technical failure keeps recall working
+        self.assertIn('wander', self.recall(failed)[1])        # technical failure keeps the expanded pool
 
-    def test_a_memory_the_judge_picked_is_not_added_a_second_time_as_an_association(self):
+    def test_a_memory_the_judge_picked_is_not_added_twice(self):
         rows = {'cactus': ROWS['cactus']}
         recall = {'cooldown_turns': 0}
         memory = self.memory(rows, recall=recall)
         refs, text = self.recall(memory)
         self.assertEqual(['cactus'], refs)
-        self.assertEqual([], memory.last_recall_debug['natural_association'])
-        self.assertIn({'id': 'cactus', 'reason': 'duplicate'}, memory.last_recall_debug['association']['dropped'])
+        self.assertEqual(['cactus'], memory.last_recall_debug['association']['picked'])
 
     def test_a_wake_with_three_or_fewer_candidates_does_not_use_the_judge_either(self):
         memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 3})
         memory.context('a wake text that names a topic', include_opening=False, rotate=True)
         self.assertEqual([], self.model.calls)
 
-    def test_wakes_and_the_short_context_path_do_not_use_the_judge(self):
+    def test_wakes_skip_but_short_context_still_uses_the_judge(self):
         memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 8})
         memory.context('', include_opening=False, rotate=True)
         self.assertEqual([], self.model.calls)
         memory.assisted_settings = lambda query, recent: {'threshold': 0.99, 'rounds': 2}
-        memory.assisted_recall = lambda *args, **kwargs: []
         memory.context('ok', include_opening=False, recent=[{'role': 'user', 'content': 'x'}])
-        self.assertEqual([], self.model.calls)
+        self.assertEqual(1, len(self.model.calls))
 
     def test_a_blank_sentence_is_not_judged(self):
         memory = self.memory()

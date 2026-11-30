@@ -97,7 +97,7 @@ daily_budget_cny = "2"
         self.assertIn('Next step:', protocol)
         self.assertNotIn('Next step:', rules)
 
-    def test_autonomy_production_entry_passes_work_and_leisure_states_to_p7(self):
+    def test_autonomy_production_entry_passes_objective_wake_state_to_p7(self):
         captured = []
         provider = Mock()
         provider.settings.return_value = {'enabled': True, 'max_items': 4, 'max_tokens': 600}

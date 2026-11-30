@@ -188,7 +188,7 @@ def _seed(chat, candidates, *, role: str = P7_ROLE):
 
 
 def _enable(chat, **values):
-    settings = {"enabled": True, "session_cooldown_turns": 0}
+    settings = {"enabled": True}
     settings.update(values)
     result = chat.experience_hint_provider.update_settings(settings, expected_revision=1)
     if not result.get("ok"):
@@ -409,16 +409,6 @@ class _FakeConsolidationModel:
         return json.dumps(self.payload, ensure_ascii=False), 100, 80, 0, "stop"
 
 
-class _FakeSemanticVerifier:
-    def __init__(self, verdict="supported"):
-        self.verdict = verdict
-        self.calls = []
-
-    def verify_claim(self, payload, **_kwargs):
-        self.calls.append(payload)
-        return {"ok": True, "verdict": self.verdict, "reason": ""}
-
-
 # --------------------------------------------------------------------------- test base
 
 
@@ -474,8 +464,8 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIn("pending_delivery", events)
         self.assertIn("delivery_sent", events)
 
-    def test_u02_relationship_consensus_injected_but_head_covered_not_duplicated(self):
-        """U-02: relationship consensus is injected; guidance already covered by the head is deduped."""
+    def test_u02_relationship_consensus_is_available_even_when_head_has_related_text(self):
+        """U-02: related head text does not programmatically suppress a valid experience."""
         model = _ReplyModel("先不急着讲道理，我在。想吐槽还是想让我陪你安静一会儿？")
         chat, _store, _cfg = self.chat(model=model, tools_enabled=False)
         ref = self.memory("mem-u02")
@@ -485,17 +475,9 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                              refs=[ref])
         _seed(chat, [covered])
         _enable(chat)
-        # The direct provider call is the dedup unit probe: `head_covered` is produced by production
-        # recall and cannot be staged through a bare Chat.send here. U-01 and U-03 prove the real-send
-        # injection path; this scenario only proves the head-coverage filter.
         debug = {}
         env = SituationEnvelope(text="烦死了，今天又被那个同事甩锅，真的不想说话了",
                                 head_covered=frozenset({covered["guidance"]}))
-        self.assertIsNone(chat.p7_experience_hints_context(env, debug=debug))
-        self.assertIn(("exp-u02", "covered_by_head"), debug.get("filter_reasons") or [])
-        # Without the head claim the same lesson is injected.
-        debug = {}
-        env = SituationEnvelope(text="烦死了，今天又被那个同事甩锅，真的不想说话了")
         rendered = chat.p7_experience_hints_context(env, debug=debug)
         self.assertIsNotNone(rendered)
         self.assertIn("exp-u02", rendered["content"])
@@ -551,8 +533,8 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertFalse(_has_hint_block(model.calls[-1]),
                          "allow_in_autonomy=false must keep autonomy turns clean")
 
-    def test_u05_exception_is_not_forced_and_lan_rule_is_not_mutated(self):
-        """U-05: an explicit exception drops the old rule for this turn and never rewrites it."""
+    def test_u05_exception_is_visible_to_the_model_and_lan_rule_is_not_mutated(self):
+        """U-05: the model receives both the experience and its exception and decides for this turn."""
         model = _ReplyModel("收到，这次按完整段落写，不列条目。")
         chat, _store, _cfg = self.chat(model=model, tools_enabled=False)
         ref = self.memory("mem-u05")
@@ -562,16 +544,14 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                                 refs=[ref], exceptions=["这次要正式完整段落不要列条目"])])
         _enable(chat)
         chat.send("这次周报要正式完整段落，不要列条目")
-        self.assertFalse(_has_hint_block(model.calls[-1]),
-                         "an explicit current exception must not force the old lesson")
+        self.assertTrue(_has_hint_block(model.calls[-1]))
+        self.assertIn("这次要正式完整段落不要列条目", _system_text(model.calls[-1]))
         row = _candidate_row(chat, "exp-u05")
         self.assertEqual(row["status"], "confirmed")
         self.assertEqual(row["guidance"], "周报默认用要点式，先结论后条目")
 
-    def test_u06_full_production_chain_failure_demotion_revision_and_reinjection(self):
-        """U-06 + S3 leftover: real Chat._send -> real production tool executor -> objective failure
-        -> automatic demotion -> real consolidation revision -> Lan decision -> the next real
-        Chat._send injects the revised guidance *and* its exceptions."""
+    def test_u06_full_production_chain_feedback_revision_and_reinjection(self):
+        """U-06: real tool feedback stays visible while the model forms a revised experience."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db", memories=[
             {"id": "mem-v1", "title": "Old lesson", "body": "read broken.txt directly first"},
         ])
@@ -594,11 +574,12 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                          guidance="read broken.txt directly first",
                          domain="work_method", refs=["memory:mem-v1"],
                          promoted_by="objective_corroboration")
+        old["decided_by"] = ""
         old["evidence_fingerprints"] = validator.current_fingerprints(["memory:mem-v1"], milliseconds=2000)
         state = chat.consolidation._load_state()
         state["experience_candidates"] = [old]
         chat.consolidation._save_state(state)
-        _enable(chat, auto_promote_objective=True)
+        _enable(chat)
 
         # The scenario starts *after* a promotion: two earlier independent objective successes are
         # the recorded basis of `promoted_by=objective_corroboration`. They are written through the
@@ -621,14 +602,14 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIn("exp-v1", [item.get("id") for item in (chat._turn_p7_injected or [])])
 
         # Two more real turns: the hint is injected, the scripted model adopts it, and the real
-        # `read_text_file` on a nonexistent workspace file fails, which must demote the experience.
+        # `read_text_file` on a nonexistent workspace file fails and becomes feedback for the model.
         chat.model = _ToolLoopModel(experience_id="exp-v1", tool_args={"path": "broken.txt"})
         for _ in range(2):
             chat.send("导出文件读不出来，帮我看看 broken.txt")
         v1 = _candidate_row(chat, "exp-v1")
         self.assertGreaterEqual(int(v1["verification"].get("exposed_count") or 0), 1)
         self.assertGreaterEqual(int(v1["verification"].get("negative_outcomes") or 0), 2)
-        self.assertEqual(v1["status"], "uncertain", "two consecutive objective failures must demote")
+        self.assertEqual(v1["status"], "confirmed")
         self.assertTrue(v1["verification"].get("review_flag"))
         events = [item.get("event_type") for item in _feedback_rows(chat)]
         self.assertIn("tool_outcome", events)
@@ -660,7 +641,6 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
             "supersedes_id": "exp-v1",
         }]}
         chat.consolidation.model = _FakeConsolidationModel(payload)
-        chat.consolidation.semantic_verifier = _FakeSemanticVerifier("supported")
         chat.consolidation.update_settings({"enabled": True, "min_new_items": 1,
                                             "daily_budget_cny": 0.20})
         result = chat.consolidation.run_once(trigger="manual", force=True)
@@ -856,18 +836,18 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
 
 
 class P7HealthAndSafety(P7ScenarioTestBase):
-    def test_h8_scan_reports_nine_p7_probes_and_escalates_scan_failure(self):
-        """H-8 carries the nine P7 probes; a P7 scan failure becomes a visible P7-0 error, not silence."""
+    def test_h8_scan_reports_active_p7_probes_and_escalates_scan_failure(self):
+        """H-8 carries active integrity probes; a scan failure becomes a visible P7-0 error."""
         chat, store, _cfg = self.chat(model=_ReplyModel("ok"), tools_enabled=False)
         role = store.root / P7_ROLE
         clean = p7_console.health_checks(role)
-        self.assertEqual(int(clean.get("checked") or 0), 9)
+        self.assertEqual(int(clean.get("checked") or 0), 7)
         self.assertEqual({item["id"] for item in clean["items"]},
-                         {f"P7-{index}" for index in range(1, 10)})
+                         {"P7-1", "P7-2", "P7-3", "P7-4", "P7-5", "P7-6", "P7-9"})
         report = brain_health.run_health_scan(store.root, P7_ROLE, role / "brain.db",
                                               persist=False)
         h8 = next(item for item in report["checks"] if item.get("id") == "H-8")
-        self.assertEqual(int((h8.get("p7_checks") or {}).get("checked") or 0), 9)
+        self.assertEqual(int((h8.get("p7_checks") or {}).get("checked") or 0), 7)
         with patch.object(p7_console, "health_checks", side_effect=ValueError("broken verification")):
             clean_report = brain_health.run_health_scan(store.root, P7_ROLE, role / "brain.db",
                                                         persist=False)

@@ -173,31 +173,6 @@ _MODEL_DEFINITIONS = ConfigRegistry(
 )
 
 
-_SEMANTIC_TYPES = {
-    'daily_cap_cny': ('关系语义核验日额度（元）', ValueType.NUMBER),
-    'timeout_seconds': ('关系语义核验超时（秒）', ValueType.INTEGER),
-}
-_SEMANTIC_DEFINITIONS = ConfigRegistry(
-    ConfigDefinition(f'budget.relationship_semantic.{key}', label, Scope.ROLE,
-                     value_type, ApplyMode.NEXT_TASK, sensitive=False)
-    for key, (label, value_type) in _SEMANTIC_TYPES.items()
-)
-
-
-def semantic_config_overview(*, role_id: str, observation: tuple[dict, bool] | None) -> list:
-    evidence = {}
-    if observation is not None:
-        settings, explicit = observation
-        source = Source.SAVED if explicit else Source.SETTINGS_DEFAULT
-        for name in _SEMANTIC_TYPES:
-            value = settings[name]
-            if name == 'daily_cap_cny':
-                value = float(value)
-            evidence[f'budget.relationship_semantic.{name}'] = ConfigEvidence(
-                role_id, Observation(source, value), Observation(Source.RUNTIME, value))
-    return _SEMANTIC_DEFINITIONS.overview(role_id=role_id, evidence=evidence)['entries']
-
-
 def model_config_registry() -> ConfigRegistry:
     return _MODEL_DEFINITIONS
 
@@ -271,22 +246,6 @@ _RECALL_DEFINITIONS = ConfigRegistry((
                      Scope.ROLE, ValueType.NUMBER, ApplyMode.RESTART, sensitive=False),
     ConfigDefinition('memory.recall.association_enabled', '自然联想总开关',
                      Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.association_contextual_enabled', '情境相关自然联想（候选开关）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.association_min_similarity', '情境自然联想最低余弦相似度',
-                     Scope.ROLE, ValueType.NUMBER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.association_pool_size', '情境自然联想候选池上限',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.leisure_association_enabled', '自主闲暇自然联想（候选开关）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.leisure_association_min_similarity', '自主闲暇联想最低余弦相似度',
-                     Scope.ROLE, ValueType.NUMBER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.leisure_association_min_importance', '自主闲暇联想最低长期重要度',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.leisure_association_cooldown_turns', '自主闲暇联想冷却轮数',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall.leisure_association_pool_size', '自主闲暇联想候选池上限',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
 ))
 
 
@@ -333,30 +292,6 @@ def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
         'memory.recall.association_enabled': ConfigEvidence(
             role_id, _obs(rot_raw, 'association_enabled', bool(rot_cfg['association_enabled'])),
             Observation(Source.RUNTIME, bool(rot_eff.get('association_enabled', True)))),
-        'memory.recall.association_contextual_enabled': ConfigEvidence(
-            role_id, _obs(rot_raw, 'association_contextual_enabled', bool(rot_cfg['association_contextual_enabled'])),
-            Observation(Source.RUNTIME, bool(rot_eff.get('association_contextual_enabled', False)))),
-        'memory.recall.association_min_similarity': ConfigEvidence(
-            role_id, _obs(rot_raw, 'association_min_similarity', float(rot_cfg['association_min_similarity'])),
-            Observation(Source.RUNTIME, float(rot_eff.get('association_min_similarity', 0.52)))),
-        'memory.recall.association_pool_size': ConfigEvidence(
-            role_id, _obs(rot_raw, 'association_pool_size', int(rot_cfg['association_pool_size'])),
-            Observation(Source.RUNTIME, int(rot_eff.get('association_pool_size', 32)))),
-        'memory.recall.leisure_association_enabled': ConfigEvidence(
-            role_id, _obs(rot_raw, 'leisure_association_enabled', bool(rot_cfg['leisure_association_enabled'])),
-            Observation(Source.RUNTIME, bool(rot_eff.get('leisure_association_enabled', False)))),
-        'memory.recall.leisure_association_min_similarity': ConfigEvidence(
-            role_id, _obs(rot_raw, 'leisure_association_min_similarity', float(rot_cfg['leisure_association_min_similarity'])),
-            Observation(Source.RUNTIME, float(rot_eff.get('leisure_association_min_similarity', 0.38)))),
-        'memory.recall.leisure_association_min_importance': ConfigEvidence(
-            role_id, _obs(rot_raw, 'leisure_association_min_importance', int(rot_cfg['leisure_association_min_importance'])),
-            Observation(Source.RUNTIME, int(rot_eff.get('leisure_association_min_importance', 5)))),
-        'memory.recall.leisure_association_cooldown_turns': ConfigEvidence(
-            role_id, _obs(rot_raw, 'leisure_association_cooldown_turns', int(rot_cfg['leisure_association_cooldown_turns'])),
-            Observation(Source.RUNTIME, int(rot_eff.get('leisure_association_cooldown_turns', 12)))),
-        'memory.recall.leisure_association_pool_size': ConfigEvidence(
-            role_id, _obs(rot_raw, 'leisure_association_pool_size', int(rot_cfg['leisure_association_pool_size'])),
-            Observation(Source.RUNTIME, int(rot_eff.get('leisure_association_pool_size', 36)))),
     }
     return recall_config_registry().overview(role_id=role_id, evidence=evidence)
 
@@ -373,8 +308,6 @@ _CONSOLIDATION_DEFINITIONS = ConfigRegistry((
                      Scope.ROLE, ValueType.NUMBER, ApplyMode.NEXT_TASK, sensitive=False),
     ConfigDefinition('memory.consolidation.timeout_seconds', '认知巩固单次超时（秒）',
                      Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.consolidation.auto_apply_importance', '巩固重要度建议自动应用安全增量',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_TASK, sensitive=False),
 ))
 
 
@@ -391,7 +324,7 @@ def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = N
     eff_vals = settings_from(runtime) if isinstance(runtime, Mapping) else cfg_vals
     evidence = {}
     for key in ('enabled', 'interval_hours', 'max_runs_per_day', 'daily_budget_cny',
-                'timeout_seconds', 'auto_apply_importance'):
+                'timeout_seconds'):
         src = Source.SAVED if key in saved else Source.SETTINGS_DEFAULT
         evidence[f'memory.consolidation.{key}'] = ConfigEvidence(
             role_id,
@@ -409,19 +342,9 @@ _EXPERIENCE_INJECTION_DEFINITIONS = ConfigRegistry((
                      Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_TASK, sensitive=False),
     ConfigDefinition('memory.p7.allow_tool_step_recheck', '允许工具步骤补检工作经验',
                      Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.p7.auto_promote_objective', '客观工具实证自动晋升（默认关闭）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.p7.auto_promote_commitment', '承诺客观实证自动晋升（默认关闭）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.p7.semantic_gate_enabled', '灰区语义复核（默认关闭）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.p7.semantic_gate_daily_budget_cny', '灰区语义复核每日上限（元）',
-                     Scope.ROLE, ValueType.NUMBER, ApplyMode.NEXT_REQUEST, sensitive=False),
     ConfigDefinition('memory.p7.max_items', '单轮经验注入条数上限',
                      Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
     ConfigDefinition('memory.p7.max_tokens', '单轮经验注入 Token 上限',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.p7.session_cooldown_turns', '同会话经验冷却轮数',
                      Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
 ))
 

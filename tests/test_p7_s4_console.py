@@ -180,12 +180,12 @@ class P7S4ConsoleTests(unittest.TestCase):
             self.hub, {'enabled': True}, expected_revision=99)
         self.assertEqual(stale['status_code'], 409)
         ok = p7_console.set_experience_injection_settings(
-            self.hub, {'enabled': True, 'auto_promote_objective': True}, expected_revision=1)
+            self.hub, {'enabled': True}, expected_revision=1)
         self.assertTrue(ok['ok'])
         self.assertEqual(ok['settings_revision'], 2)
         status = p7_console.experience_injection_status(self.hub)
         self.assertEqual(status['effective']['code'], 'enabled_no_candidates')
-        self.assertTrue(status['settings']['auto_promote_objective'])
+        self.assertTrue(status['settings']['enabled'])
 
     def test_feedback_removal_demotes_objective_and_stays_dead_after_backup_restore(self):
         self._seed([self._candidate('exp-1')])
@@ -205,10 +205,10 @@ class P7S4ConsoleTests(unittest.TestCase):
         brain_backup.backup_bundle(self.root / 'peter', bundle)
         res = p7_console.remove_feedback(self.hub, ids, action='remove', note='Lan 删除测试')
         self.assertTrue(res['changed'])
-        self.assertEqual(res['demoted'], ['exp-1'])
+        self.assertEqual(res['demoted'], [])
         cand = next(item for item in self.cons.list_experience_candidates() if item['id'] == 'exp-1')
-        self.assertEqual(cand['status'], 'uncertain')
-        self.assertTrue(cand['verification']['review_flag'])
+        self.assertEqual(cand['status'], 'confirmed')
+        self.assertFalse(cand['verification']['review_flag'])
         view = p7_console.feedback_view(self.hub, exp_id='exp-1')
         self.assertEqual(view['counts']['removed'], 2)
         self.assertTrue(all(item['removal'].get('actor') == 'lan'
@@ -251,9 +251,9 @@ class P7S4ConsoleTests(unittest.TestCase):
         state['experience_candidates'][0]['promoted_by'] = 'objective_corroboration'
         self.cons._save_state(state)
         sync = self.cons.sync_feedback_stats(reconcile=False, force_save=True)
-        self.assertIn('exp-proj', sync['demoted'])
+        self.assertNotIn('exp-proj', sync['demoted'])
         cand = next(c for c in self.cons.list_experience_candidates() if c['id'] == 'exp-proj')
-        self.assertEqual(cand['status'], 'uncertain')
+        self.assertEqual(cand['status'], 'confirmed')
 
     def test_experience_detail_history_diff_trial_and_recall_diagnostics(self):
         self._seed([
@@ -345,7 +345,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         (role / 'cognitive-consolidation-state.json').write_text(
             json.dumps(state, ensure_ascii=False), encoding='utf-8')
         (role / 'experience-injection.json').write_text(
-            json.dumps({'enabled': True, 'semantic_gate_daily_budget_cny': 0.01}), encoding='utf-8')
+            json.dumps({'enabled': True}), encoding='utf-8')
         rows = [
             {'event_id': 'dup', 'idem_key': 'a', 'event_type': 'tool_outcome',
              'role': 'ghost', 'request_id': 'r1', 'exp_id': 'exp-veto', 'outcome': 'positive'},
@@ -371,13 +371,13 @@ class P7S4ConsoleTests(unittest.TestCase):
         (role / 'experience-feedback-errors.jsonl').write_text(
             json.dumps({'action': 'finalize', 'error': 'OSError'}) + '\n', encoding='utf-8')
         health = p7_console.health_checks(role)
-        self.assertEqual(health['checked'], 9)
+        self.assertEqual(health['checked'], 7)
         ids = {item['id'] for item in health['items']}
-        self.assertEqual(ids, {f'P7-{i}' for i in range(1, 10)})
+        self.assertEqual(ids, {'P7-1', 'P7-2', 'P7-3', 'P7-4', 'P7-5', 'P7-6', 'P7-9'})
         severities = {item['id']: item['severity'] for item in health['items']}
-        for check_id in ('P7-1', 'P7-2', 'P7-3', 'P7-4', 'P7-7'):
+        for check_id in ('P7-1', 'P7-2', 'P7-3', 'P7-4'):
             self.assertEqual(severities[check_id], 'error', check_id)
-        for check_id in ('P7-5', 'P7-6', 'P7-8', 'P7-9'):
+        for check_id in ('P7-5', 'P7-6', 'P7-9'):
             self.assertIn(severities[check_id], ('warn', 'error'), check_id)
         self.assertTrue(all(item['action'] for item in health['items']
                             if item['severity'] in ('warn', 'error')))

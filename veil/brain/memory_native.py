@@ -62,10 +62,8 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
         'experiences, decisions and why, the relationship, your own changes of mind, and talk about your memory, '
         'abilities or upgrades. Not memories: small talk, game ledgers, to-dos (use life_record), status reports, '
         'transcripts. Write it as you would recall it: first person, what happened and what you thought of it. '
-        'Before a new memory is saved the program shows related ones; then choose: the same event or more of it '
-        '(new details, or a part of it not yet written) -> target_id, rewriting that memory whole; what happened '
-        'afterwards because of it, on a later occasion -> link_to; unrelated -> send the '
-        'same hold again. Only say you remembered it if this tool succeeded.'))
+        'A successful save may also show related memories; use target_id later to rewrite the same event whole, '
+        'or link_to for a later occasion caused by it. Only say you remembered it if this tool succeeded.'))
 SEARCH = SimpleNamespace(name='breath_search', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
     'properties': {'query': {'type': 'string', 'description': 'What to look for.'},
@@ -1288,20 +1286,7 @@ class NativeMemoryTools:
         if link_to is not None and (not isinstance(link_to, str) or not self._editable(link_to)):
             return ('link_to must be a memory you were shown: an automatic recall, a breath_search result or one the '
                     'program offered. Search again and use its ID.'), '被拒绝', summary
-        if link_to is None and not self._confirmed('new', args):
-            related = self._related(title.strip(), content.strip())
-            if related:
-                lines = []
-                for key, body in related:
-                    shown = body.strip()
-                    shown = shown if len(shown) <= 300 else shown[:300] + '...'
-                    lines.append(f'[Memory ID: {key} | Title: {self.memory.title_for(key) or key}]\n{shown}')
-                return ('Not saved yet. These memories may be about the same thing:\n\n' + '\n---\n'.join(lines) +
-                        '\n\nChoose one: the same event -> hold with target_id=<ID> and the whole memory rewritten '
-                        '(it replaces the old text; merge_ids archives other copies of it). A later stage of one of '
-                        'them -> hold with link_to=<ID>. None of these -> send this same hold again unchanged and '
-                        'it is saved as a new memory.'), '待选择', f'先看相关记忆：{summary}'
-            self.pending_confirm = [item for item in self.pending_confirm if item != self._signature('new', args)]
+        related = self._related(title.strip(), content.strip()) if link_to is None else []
         ombre_args = {'content': content.strip(), 'title': title.strip()}
         if why.strip():
             ombre_args['why_remembered'] = why.strip()
@@ -1338,8 +1323,11 @@ class NativeMemoryTools:
                     linked = f'，接着「{self.memory.title_for(link_to) or link_to}」'
         except Exception:
             pass  # The memory itself is saved; a missing note about it must not turn this into a failure.
+        related_hint = ((' Related visible memories: ' + ', '.join(key for key, _ in related) +
+                         '; use target_id or link_to on a later save if they belong together.')
+                        if related else '')
         return (('Merged into an existing memory.' if kind == '合并' else 'Memory saved.') + f' memory_id: {memory_id}'
-                + (f' It continues {link_to}.' if linked else ''),
+                + (f' It continues {link_to}.' if linked else '') + related_hint,
                 '成功', f'{kind}：{summary}{linked}')
 
     def _rewrite(self, args, summary):

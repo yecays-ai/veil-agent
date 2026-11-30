@@ -92,6 +92,8 @@ class RepoLayoutGuardTests(unittest.TestCase):
                 continue
             if rel in ('scripts/dev/migrate_layout.py', 'tests/test_repo_layout.py'):
                 continue
+            if not (ROOT / rel).is_file():
+                continue
             tree = ast.parse((ROOT / rel).read_text(encoding='utf-8'), filename=rel)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):

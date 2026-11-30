@@ -927,7 +927,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                     'budget_dropped', 'failure', 'query_chars',
                     'retrieval', 'degraded',
                     'association', 'opening', 'relevant_recall',
-                    'natural_association', 'carried', 'relationship_base',
+                    'relationship_base',
                     'vector', 'budget', 'items', 'final_trim', 'reused',
                     'retrieval_mode')
             chain['recall'] = {key: row.get(key) for key in keep if key in row}

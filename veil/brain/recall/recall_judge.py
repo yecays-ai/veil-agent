@@ -37,6 +37,25 @@ DEFAULTS = {'enabled': True, 'timeout_seconds': 4.0, 'ombre_candidates': 8, 'vec
             'breaker_failures': 3, 'breaker_seconds': 300}
 
 
+def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=100):
+    rows, users = [], 0
+    for item in reversed(list(recent or [])):
+        if not isinstance(item, dict) or item.get('role') not in ('user', 'assistant'):
+            continue
+        cleaned = ' '.join(str(item.get('content') or '').split())
+        if not cleaned:
+            continue
+        if item['role'] == 'user':
+            rows.append(('Lan', cleaned[:user_clip]))
+            users += 1
+            if users >= max_turns:
+                break
+        else:
+            rows.append(('Peter', cleaned[:assistant_clip]))
+    rows.reverse()
+    return '\n'.join(f'{speaker}: {line}' for speaker, line in rows)
+
+
 
 
 def load_settings(raw):
@@ -400,9 +419,8 @@ class RecallJudge:
         return output
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
-               recent=None, context_signal=None):
+               recent=None):
         """(key, body) pairs the judge picked, best first; [] when it says none. Raises JudgeFailed on a technical failure."""
-        from veil.brain.recall.context_signal import analyze as analyze_context, format_recent_context
         started = self.clock()
         # P6-S1 G-A12: the embedding request and the judge model request are separate calls with
         # separate failure modes; one shared deadline let a slow embedding consume the model's whole
@@ -412,10 +430,8 @@ class RecallJudge:
         timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
         candidates, picked = [], []
         self._last_usage = {}
-        signal = context_signal if isinstance(context_signal, dict) else (
-            None if wake else analyze_context(query, recent))
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
-                            'context_mode': (signal or {}).get('mode', 'wake' if wake else ''),
+                            'context_mode': 'wake' if wake else 'chat',
                             'hybrid_limit': (self.settings['ombre_candidates']
                                              if candidate_limit is None else candidate_limit),
                             'vector_limit': self.settings['vector_candidates'],
@@ -462,11 +478,6 @@ class RecallJudge:
                 user_parts.append('Recent conversation (context only; judge relevance to the latest message):\n'
                                   + recent_block)
             user_parts.append('%s: "%s"' % (context_label, query[:QUERY_CHARS]))
-            if not wake and isinstance(signal, dict) and signal.get('mode') in ('technical_task', 'work_emotion'):
-                cue = ('Current turn looks like a pure technical/work task.'
-                       if signal['mode'] == 'technical_task'
-                       else 'Current turn is emotional/relational sharing triggered by work.')
-                user_parts.append('Context note: ' + cue)
             user_parts.append('Saved memories:\n' + '\n'.join(lines))
             messages = [{'role': 'system', 'content': prompt},
                         {'role': 'user', 'content': '\n\n'.join(user_parts)}]

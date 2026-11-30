@@ -10,10 +10,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from veil.brain.experience_feedback import (
-    ExperienceFeedbackLedger,
-    is_low_risk_trial,
-)
+from veil.brain.experience_feedback import ExperienceFeedbackLedger
 from veil.brain.experience_provider import DEFAULTS as P7_DEFAULTS
 
 
@@ -112,12 +109,9 @@ def experience_injection_status(hub):
         'uncertain': sum(1 for item in candidates if item.get('status') == 'uncertain'),
         'outdated': sum(1 for item in candidates if item.get('status') == 'outdated'),
         'vetoed': sum(1 for item in candidates if item.get('status') == 'vetoed'),
-        'trials': sum(1 for item in candidates if item.get('experience_type') == 'unverified_improvement'
-                      and item.get('status') == 'uncertain'),
     }
     injectable_all = [item for item in candidates
-                      if item.get('status') == 'confirmed'
-                      and item.get('experience_type') != 'unverified_improvement']
+                      if item.get('status') in ('confirmed', 'uncertain')]
     injectable = injectable_all
     try:
         states = provider.validator.validate_many(injectable_all)
@@ -133,12 +127,12 @@ def experience_injection_status(hub):
     elif not injectable:
         if injectable_all:
             effective = {'code': 'enabled_evidence_filtered',
-                         'status_text': '已开启 · 已确认经验暂无有效证据',
-                         'reason': f'{len(injectable_all)} 条已确认经验因证据失效/未验证被拦截'}
+                         'status_text': '已开启 · 当前经验暂无有效证据',
+                         'reason': f'{len(injectable_all)} 条经验因证据失效被拦截'}
         else:
             effective = {'code': 'enabled_no_candidates',
-                         'status_text': '已开启 · 尚无已确认经验',
-                         'reason': '没有可触发的已确认经验；候选确认后下一轮自动生效'}
+                         'status_text': '已开启 · 尚无经验',
+                         'reason': '没有可触发的经验'}
     else:
         reasons = []
         if not settings.get('allow_in_autonomy', True):
@@ -148,12 +142,6 @@ def experience_injection_status(hub):
         effective = {'code': 'enabled_ready',
                      'status_text': f"已开启 · {len(injectable)} 条可触发",
                      'reason': '；'.join(reasons) if reasons else '下一轮对话按情境匹配注入'}
-    gate_day = str(getattr(provider, '_gate_day', '') or '')
-    gate_spent = getattr(provider, '_gate_spent', 0.0)
-    try:
-        gate_spent = round(float(gate_spent or 0.0), 6)
-    except (TypeError, ValueError):
-        gate_spent = 0.0
     return {
         'available': True,
         'settings': settings,
@@ -162,12 +150,6 @@ def experience_injection_status(hub):
         'effective': effective,
         'counts': counts,
         'candidates': injectable[:8],
-        'budget': {
-            'gate_day': gate_day,
-            'gate_spent_cny': gate_spent,
-            'gate_daily_cap_cny': settings.get('semantic_gate_daily_budget_cny', 0.02),
-            'gate_enabled': bool(settings.get('semantic_gate_enabled')),
-        },
         'persistence_path': provider.settings_path(),
     }
 
@@ -236,12 +218,6 @@ def experience_detail(hub, exp_id):
     if target is None:
         return {'ok': False, 'error': '经验不存在'}
     ledger = _ledger(hub)
-    trial_id = ''
-    if ledger is not None:
-        try:
-            trial_id = ledger.trial_for_exp(exp_id)
-        except Exception:
-            trial_id = ''
     feedback = [row for row in _active_feedback(hub) if str(row.get('exp_id') or '') == exp_id]
     verification = target.get('verification') if isinstance(target.get('verification'), dict) else {}
     return {
@@ -249,12 +225,6 @@ def experience_detail(hub, exp_id):
         'experience': target,
         'verification': verification,
         'history': _history(cons, target),
-        'trial': {
-            'trial_id': trial_id,
-            'eligible': is_low_risk_trial(target),
-            'state': 'graduated' if target.get('experience_type') == 'success' and target.get('origin') == 'trial_graduation'
-            else ('active' if trial_id else 'none'),
-        },
         'feedback_summary': {
             'active': len(feedback),
             'positive': sum(1 for row in feedback if row.get('outcome') == 'positive'),
@@ -681,11 +651,11 @@ def health_checks(role_dir):
                        and removal_state.get(str(row.get('event_id') or ''), 'active') != 'removed']
     pending = []
     for row in active_feedback:
-        if row.get('event_type') not in ('pending_delivery', 'trial_started'):
+        if row.get('event_type') != 'pending_delivery':
             continue
         key = (row.get('request_id'), row.get('exp_id'))
         done = any(item.get('request_id') == key[0] and item.get('exp_id') == key[1]
-                   and item.get('event_type') in ('delivery_sent', 'delivery_cancelled', 'trial_delivered', 'trial_cancelled')
+                   and item.get('event_type') in ('delivery_sent', 'delivery_cancelled')
                    for item in active_feedback)
         if done:
             continue
@@ -701,7 +671,7 @@ def health_checks(role_dir):
     checks.append(_check(
         'P7-5', 'pending 状态异常超时', 'warn' if pending else 'good',
         f'{len(pending)} 条 pending 超过 10 分钟' if pending else 'pending 状态正常',
-        '超过送达协调阈值的 pending_delivery/trial_started。' if pending else '没有超时未结算的 pending。',
+        '超过送达协调阈值的 pending_delivery。' if pending else '没有超时未结算的 pending。',
         pending, '运行一次巩固/协调，或打开对应请求核对送达事实' if pending else '',
     ))
 
@@ -719,63 +689,6 @@ def health_checks(role_dir):
         f'{len(review)} 条经验待复核' if review else '无待复核经验',
         '连续负面或已标记复核的经验。' if review else '没有连续负面或待复核标记。',
         review, '关系与成长 → 查看该经验的负反馈与修订记录' if review else '',
-    ))
-
-    spent = 0.0
-    today = datetime.now().astimezone().strftime('%Y-%m-%d')
-    seen_cost_ids = set()
-    for row in _read_jsonl(role_dir.parent / 'costs.jsonl', 5000):
-        if str(row.get('type') or '').lower() != 'settle':
-            continue
-        if row.get('character') and str(row.get('character')) != role_dir.name:
-            continue
-        if not str(row.get('time') or '').startswith(today):
-            continue
-        label = ' '.join(str(row.get(key) or '') for key in ('category', 'accounting', 'purpose', 'kind'))
-        if not ('p7' in label.lower() or 'experience' in label.lower() or '经验' in label):
-            continue
-        cost_id = str(row.get('id') or '')
-        if cost_id and cost_id in seen_cost_ids:
-            continue
-        if cost_id:
-            seen_cost_ids.add(cost_id)
-        try:
-            spent += float(row.get('amount') if row.get('amount') is not None else row.get('cost_cny') or 0)
-        except (TypeError, ValueError):
-            pass
-    cap = 0.0
-    try:
-        cap = float(settings.get('semantic_gate_daily_budget_cny') or 0.0)
-    except (TypeError, ValueError):
-        cap = 0.0
-    over = spent > cap + 1e-9 if cap > 0 else False
-    checks.append(_check(
-        'P7-7', '费用与预算越界', 'error' if over else 'good',
-        f'P7 费用 ¥{spent:.4f} 超过日额度 ¥{cap:.4f}' if over else 'P7 费用在边界内',
-        '按成本账本中 P7/经验灰区复核分类汇总。' if over else f'当前 P7 费用 ¥{spent:.4f} / 日额度 ¥{cap:.4f}。',
-        [f'spent={spent:.6f}', f'cap={cap:.6f}'], '费用管理 → 调低/关闭灰区复核' if over else '',
-    ))
-
-    sent = [row for row in context if row.get('sent') is not False]
-    injected_turns = 0
-    weak_matches = 0
-    for row in sent:
-        debug = row.get('p7_experience_hints') or {}
-        if debug.get('status') not in ('injected', 'trial_only'):
-            continue
-        injected_turns += 1
-        scores = [item.get('match_score') for item in (debug.get('injected_items') or ())
-                  if isinstance(item, dict) and isinstance(item.get('match_score'), (int, float))]
-        if scores and max(scores) < 0.3:
-            weak_matches += 1
-    rate = (injected_turns / len(sent)) if sent else 0.0
-    false_trigger = len(sent) >= 20 and rate > 0.9 and weak_matches > injected_turns / 2
-    checks.append(_check(
-        'P7-8', '异常误触率', 'warn' if false_trigger else 'good',
-        f'{rate * 100:.0f}% 请求触发且多数匹配偏弱' if false_trigger else '触发率正常',
-        '仅当高触发率同时伴随多数弱匹配（<0.30）时提示误触；单纯频繁注入不算异常。' if sent else '尚无可统计的真实请求。',
-        [f'{injected_turns}/{len(sent)}', f'weak={weak_matches}'],
-        '记忆监控 → 关闭/收窄 P7 或检查匹配阈值' if false_trigger else '',
     ))
 
     revisions = set()

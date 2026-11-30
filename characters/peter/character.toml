@@ -46,20 +46,14 @@ input_cny_per_million = "0"
 # Ticket 353 / 419: automatic recall. On by default with these values; to change one, add the table
 # right here, after the [memory] keys and before the next section. enabled = false restores the old behaviour.
 # [memory.recall]
-# cooldown_turns = 3        # a memory shown automatically skips the next 3 turns unless Lan asks about the past or follows up on it (0 = off); kept across restarts
 # dedup = true              # one memory per event: Ombre same_event/continuation links or stored vectors >= dedup_similarity
 # dedup_similarity = 0.88
 # excerpt_chars = 0         # 0 = whole story; the request budget decides how many fit. An old positive value still limits each memory, cut at a paragraph/sentence boundary
 # random_chance = 0.1       # legacy: still parsed, never used as a probability by ticket 422; 0 keeps association off for old configs
 # rotation_candidates = 8   # candidate pool for autonomous wakes; there is no fixed number shown
-# Ticket 422 weak natural association. It is scored, not drawn: importance, turns since it last
-# surfaced, cooldown, and whether this moment is light enough. There is no every-N-turns rule;
-# "nothing suitable" is a normal result. Put these keys inside the [memory.recall] table above
-# (one table only), for example by adding these lines after rotation_candidates:
+# Optional candidate expansion for the recall judge. The program only widens the pool; the model
+# decides whether anything belongs in this turn. Put this key inside the [memory.recall] table above:
 # association_enabled = true
-# association_min_importance = 4   # below this stored importance a memory is not personal enough to surface unasked
-# association_cooldown_turns = 8    # a memory that just surfaced stays out this many turns
-# association_light_chars = 40      # longer messages (or work/bug/log topics) get no association
 # Ticket 382 / 419: a small relevance judge for automatic recall. ON by default. Lan's switch on the memory page ("想起判官")
 # overrides `enabled` and acts at once; turning it off restores ticket 381's recall and changes no memory.
 # The judge looks at Ombre's hits plus the nearest memories by vector and may pick every candidate that bears directly on her
@@ -76,16 +70,6 @@ input_cny_per_million = "0"
 # Ticket 354: the program's fallback memory. When enough new chat has piled up and you two have gone quiet,
 # the chat model (as Peter) reads only the messages you sent each other and writes down what he would remember,
 # or nothing. Lan's switch on the memory page overrides `enabled`. This table must stay below the [memory] keys.
-# Ticket 187: for a short message that needs the last rounds ("try again"), search again with those rounds
-# and keep only memories whose stored vector is close to that text; none may remain. OFF until
-# min_similarity is calibrated on real memory text. To turn it on, add this table right here, after the
-# [memory] keys and before the next section:
-# [memory.recall_context]
-# enabled = true
-# min_similarity = <fill in the calibrated value; the table is ignored without a number>
-# short_chars = 12
-# rounds = 2
-
 [memory.experience]
 enabled = true
 min_chars = 3000            # new visible chat needed before he tidies it (then he waits until you are quiet)
@@ -230,11 +214,6 @@ idle_seconds = 3
 [desktop_file_read]
 # Ticket 151: independent, read-only access to visible text files on the Windows Desktop.
 enabled = true
-
-[short_term_notes]
-# Ticket 123: temporary conversation notes; never written to Ombre or Plan.
-# Ticket 208: off by default (Lan 2026-11-02: no visible benefit, only cost). Set true to resume background extraction.
-enabled = false
 
 [tool_aliases]
 windows_foreground = "peek_screen"

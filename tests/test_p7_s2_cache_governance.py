@@ -2,15 +2,11 @@ import hashlib
 import math
 import tempfile
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from unittest.mock import Mock
-
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, _normalise_experience
 from veil.brain.experience_provider import experience_embedding_text
-from veil.core.agent_types import BudgetExceeded
 from veil.core.veil_agent import Store
 
 
@@ -48,28 +44,5 @@ class P7S2CacheGovernanceTests(unittest.TestCase):
             self.assertFalse(self.cons.cache_experience_embedding(
                 'bad', fingerprint='fingerprint', model='fake', vector=[1.0, bad]))
         self.assertNotIn('trigger_embedding', self.cons._load_state()['experience_candidates'][0])
-    def test_gray_review_uses_dedicated_cap_and_stops_after_exhaustion(self):
-        @dataclass
-        class ReviewConfig:
-            id: str
-            memory: dict
-            provider: dict
-            max_output_tokens: int
-
-        cfg = ReviewConfig(id='peter', memory={'model': 'fake'},
-                           provider={'max_input_tokens': 4096}, max_output_tokens=256)
-        budget = Mock()
-        budget.reserve.side_effect = BudgetExceeded('daily cap reached')
-        cons = CognitiveConsolidator(cfg, self.store, budget, Mock())
-        result = cons.review_experience_matches(
-            SimpleNamespace(text='synthetic request', entry_mode='chat'),
-            [{'id': 'fake', 'trigger_condition': 'synthetic', 'guidance': 'fake guidance'}],
-            daily_cap=0.02)
-        self.assertEqual(result, ([], 0.0))
-        self.assertEqual(budget.reserve.call_args.kwargs['category'], 'p7_experience_gate')
-        self.assertEqual(str(budget.reserve.call_args.kwargs['category_daily']), '0.02')
-        cons.model.assert_not_called()
-
-
 if __name__ == '__main__':
     unittest.main()

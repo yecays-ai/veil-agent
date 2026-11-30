@@ -44,11 +44,9 @@ test('Brain Home renders the live P7 card with effective state and revision save
     if (target.includes('/api/brain/experience-injection')) return {
       ok: true, status: 200, json: async () => ({
         available: true, settings_revision: 2,
-        settings: { enabled: true, allow_in_autonomy: true, allow_tool_step_recheck: true,
-          auto_promote_objective: false, auto_promote_commitment: false, semantic_gate_enabled: false },
+        settings: { enabled: true, allow_in_autonomy: true, allow_tool_step_recheck: true },
         effective: { code: 'enabled_ready', status_text: '已开启 · 1 条可触发', reason: '下一轮对话按情境匹配注入' },
-        counts: { total: 1, confirmed: 1, uncertain: 0, outdated: 0, vetoed: 0, trials: 0 },
-        budget: { gate_enabled: false, gate_spent_cny: 0, gate_daily_cap_cny: 0.02 },
+        counts: { total: 1, confirmed: 1, uncertain: 0, outdated: 0, vetoed: 0 },
       }),
     };
     if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({ available: false }) };
@@ -67,7 +65,7 @@ test('Brain Home renders the live P7 card with effective state and revision save
   assert.match(out, /情境经验注入（P7）/);
   assert.match(out, /已开启 · 1 条可触发/);
   assert.match(out, /总开关（默认关闭）/);
-  assert.match(out, /客观实证晋升（≥2 次独立成功）/);
+  assert.match(out, /已确认 1 · 自主形成 0/);
   assert.match(out, /配置版本 2/);
 });
 
@@ -95,7 +93,7 @@ test('Brain Cognition renders the P7 provenance controls for a returned candidat
     if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({
       available: true, effective: { code: 'active', status_text: '已启用' }, budget: {},
       settings: { enabled: true }, experience_candidates: [candidate],
-      pending_cognition_updates: [], recent_runs: [], totals: {}, p7_interface: { counts: {} },
+      recent_runs: [], totals: {}, p7_interface: { counts: {} },
     }) };
     return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
   };

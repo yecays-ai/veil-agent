@@ -236,8 +236,6 @@ class Memory:
         self.last_context_kinds = {}
         self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
-        # Ticket 422 review: the association streak is only committed once this turn really delivers.
-        self.last_association_marks = None
         # Ticket 419: the memories the previous turn actually injected (for an immediate follow-up)
         # and the budget report of the last finished recall.
         self.last_injected_refs = []
@@ -1004,7 +1002,7 @@ class Memory:
         return f'{self.cfg.id}/recall-association.json'
 
     def _load_association_switches(self):
-        """Read persisted UI/API overrides for natural association switches (survives restart)."""
+        """Read the persisted candidate-expansion switch."""
         store = getattr(self, 'store', None)
         cfg = getattr(self, 'cfg', None)
         if store is None or cfg is None:
@@ -1017,10 +1015,6 @@ class Memory:
             out = {}
             if type(data.get('association_enabled')) is bool:
                 out['association_enabled'] = data['association_enabled']
-            if type(data.get('association_contextual_enabled')) is bool:
-                out['association_contextual_enabled'] = data['association_contextual_enabled']
-            if type(data.get('leisure_association_enabled')) is bool:
-                out['leisure_association_enabled'] = data['leisure_association_enabled']
             return out
         except (OSError, ValueError):
             return {}
@@ -1039,24 +1033,11 @@ class Memory:
         raw_recall = mem_cfg.get('recall') if isinstance(mem_cfg.get('recall'), dict) else {}
         recall_enabled = bool(mem_cfg.get('enabled', True)) and raw_recall.get('enabled') is not False and eff.get('enabled') is not False
         enabled = bool(recall_enabled and eff.get('association_enabled', True))
-        contextual = bool(eff.get('association_contextual_enabled', False))
-        leisure = bool(eff.get('leisure_association_enabled', False))
-        mode = 'disabled' if not enabled else ('contextual' if contextual else 'legacy')
-        leisure_effective = bool(recall_enabled and enabled and leisure)
         return {
             'available': True,
             'recall_enabled': recall_enabled,
             'enabled': bool(eff.get('association_enabled', True)),
-            'contextual_enabled': contextual,
-            'leisure_enabled': leisure,
-            'leisure_effective': leisure_effective,
-            'effective_mode': mode,
-            'min_similarity': float(eff.get('association_min_similarity', 0.52)),
-            'pool_size': int(eff.get('association_pool_size', 32)),
-            'leisure_min_similarity': float(eff.get('leisure_association_min_similarity', 0.38)),
-            'leisure_min_importance': int(eff.get('leisure_association_min_importance', 5)),
-            'leisure_cooldown_turns': int(eff.get('leisure_association_cooldown_turns', 12)),
-            'leisure_pool_size': int(eff.get('leisure_association_pool_size', 36)),
+            'effective_mode': 'judge' if enabled else 'disabled',
             'persistence_path': self._association_switch_path(),
         }
 
@@ -1064,9 +1045,7 @@ class Memory:
         with self.mutex:
             current = self._load_association_switches()
             for key, value in updates.items():
-                if (key in ('association_enabled', 'association_contextual_enabled',
-                            'leisure_association_enabled')
-                        and type(value) is bool):
+                if key == 'association_enabled' and type(value) is bool:
                     current[key] = value
             self.store.replace(self._association_switch_path(), current)
             if isinstance(getattr(self, 'recall_settings', None), dict):
@@ -1075,12 +1054,6 @@ class Memory:
 
     def set_association_enabled(self, enabled):
         return self._save_association_switches(association_enabled=bool(enabled))
-
-    def set_association_contextual_enabled(self, enabled):
-        return self._save_association_switches(association_contextual_enabled=bool(enabled))
-
-    def set_leisure_association_enabled(self, enabled):
-        return self._save_association_switches(leisure_association_enabled=bool(enabled))
 
     def bind_recall_request(self, request_id):
         """P6-S5: bind the active turn's pending delivery/rollback state to an explicit request_id."""
@@ -1185,20 +1158,6 @@ class Memory:
             self.persist()
             self.bucket_details_cache[memory_id] = (entry['title'], content)
 
-    def assisted_settings(self, query, recent):
-        """Ticket 187: settings when this turn's recall may use the last rounds, else None (today's recall)."""
-        raw = (self.cfg.memory or {}).get('recall_context')
-        if not isinstance(raw, dict) or raw.get('enabled') is not True or not recent:
-            return None
-        threshold = raw.get('min_similarity')
-        if type(threshold) not in (int, float) or not 0 < threshold <= 1:
-            return None  # not calibrated yet: keep today's recall
-        short = raw.get('short_chars', 12)
-        if type(short) is not int or short < 1 or len(query.strip()) > short:
-            return None
-        rounds = raw.get('rounds', 2)
-        return {'threshold': float(threshold), 'rounds': rounds if type(rounds) is int and 1 <= rounds <= 4 else 2}
-
     def embedder(self):
         if getattr(self, '_embedder', None) is None:
             from dotenv import dotenv_values
@@ -1267,9 +1226,7 @@ class Memory:
                             'embedding_wait_ms': embedding_wait_ms, **meta}
                         return text
                 embedder = self.embedder()
-                # P6-S6-2: keep the query vector from the non-prefetched Brain search path
-                # so leisure association can reuse it when the judge is off or breaker-open,
-                # without a second embedding call. The proxy must still look like an embedder.
+                # Keep the query vector for other consumers without a second embedding call.
                 capturing = _QueryVectorCapture(
                     embedder, lambda vector: setattr(self, '_turn_query_vector', vector))
                 tokens = max(512, len(query.encode('utf-8')))
@@ -1289,7 +1246,7 @@ class Memory:
                             usage_tokens, settled_amount = reported, amount
                             accounting = 'embedding-usage'
                 finally:
-                    # Same lifecycle as assisted_recall: a real embedding call is charged even when
+                    # A real embedding call is charged even when
                     # the retrieval behind it fails, and a missing key never reserves anything.
                     if reservation is not None:
                         self.budget.settle_estimate(
@@ -1351,55 +1308,6 @@ class Memory:
             judge.last_choice['embedding_wait_ms'] = wait_ms
         except Exception:
             pass
-
-    def assisted_recall(self, query, recent, settings, normal):
-        """Search again with the last rounds, keep only candidates close to that text; may keep none."""
-        from veil.brain.recall.recall_relevance import context_text, cosine, load_vectors
-        text = context_text(recent, query, settings['rounds'])
-        embedder = self.embedder()  # a missing key fails here, before any extra search, reservation or request
-        extra = self.context_visible(ordinary_hits(
-            self.search_candidates(text, 3 + SEARCH_SPARE_HITS), limit=3 + SEARCH_SPARE_HITS))[:3]
-        candidates = dict(normal + extra)
-        tokens = max(512, len(text.encode('utf-8')))
-        rate = Decimal(str(self.cfg.memory['input_cny_per_million']))
-        reservation = self.budget.estimate(self.cfg.id, self.cfg.memory['model'], tokens, rate)
-        settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
-        usage_tokens = None
-        accounting = 'embedding-estimate'
-        try:
-            query_vector = embedder.embed(text)
-            reported_tokens = getattr(embedder, 'usage_tokens', None)
-            if type(reported_tokens) is int and reported_tokens > 0:
-                reported_amount = Decimal(reported_tokens) * rate / Decimal(1_000_000)
-                # The reservation is the hard cap. A zero or above-cap report cannot be settled as
-                # the real cost: keep the estimate, which charges the reserved upper bound.
-                if reported_amount <= reservation[1]:
-                    usage_tokens = reported_tokens
-                    settled_amount = reported_amount
-                    accounting = 'embedding-usage'
-        finally:
-            self.budget.settle_estimate(reservation, accounting=accounting,
-                                        settled_amount=settled_amount, usage_tokens=usage_tokens)
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            with BrainRead(self.brain_authority.db_path) as reader:
-                all_vectors = reader.all_vectors()
-            vectors = {key: all_vectors[key] for key in candidates if key in all_vectors}
-        else:
-            vectors = load_vectors(vault_path(self.store.root, self.cfg.id) / 'embeddings.db', list(candidates))
-        scored = sorted(((cosine(query_vector, vectors[key]), key) for key in candidates if key in vectors),
-                        reverse=True)
-        kept = [(key, candidates[key]) for sim, key in scored if sim >= settings['threshold']][:3]
-        self.last_assisted = {'candidates': [(key, round(sim, 4)) for sim, key in scored],
-                              'kept': [key for key, _ in kept], 'threshold': settings['threshold']}
-        try:
-            self.store.append(self.diagnostics, {
-                'time': self.budget.clock(), 'code': 'assisted_recall', 'candidates': len(candidates),
-                'kept': len(kept), 'scores': [round(sim, 3) for sim, _ in scored[:6]],
-                'threshold': settings['threshold']})
-        except Exception:
-            pass
-        return kept
 
     def _recall_meta(self, keys):
         """Business metadata of the candidates. Under Brain authority it comes from brain.db
@@ -1509,8 +1417,6 @@ class Memory:
 
             if isinstance(pending_entry, dict):
                 marks = pending_entry.get('recall_marks')
-                has_assoc_rollback = bool(pending_entry.get('has_association_rollback', False))
-                association = pending_entry.get('association_marks')
                 newly_surfaced = list(pending_entry.get('newly_surfaced') or [])
                 prev_injected = list(pending_entry.get('previous_injected_refs') or [])
                 was_persisted = bool(pending_entry.get('persisted', False))
@@ -1519,17 +1425,11 @@ class Memory:
                 if str(getattr(self, '_pending_recall_request_id', '') or '').strip() == req_id:
                     self._pending_recall_request_id = ''
                 self.last_recall_marks = None
-                self._has_association_rollback = False
-                self.last_association_marks = None
             else:
                 marks, self.last_recall_marks = self.last_recall_marks, None
-                has_assoc_rollback = bool(getattr(self, '_has_association_rollback', False))
-                association = getattr(self, 'last_association_marks', None)
                 newly_surfaced = list(getattr(self, '_last_newly_surfaced', []) or [])
                 prev_injected = list(getattr(self, '_previous_injected_refs', []) or [])
                 was_persisted = True
-                self._has_association_rollback = False
-                self.last_association_marks = None
                 self._pending_delivery = None
                 self._pending_recall_request_id = ''
             self._last_newly_surfaced = []
@@ -1549,22 +1449,6 @@ class Memory:
                 if isinstance(lifecycle, dict):
                     lifecycle['delivered'] = False
                     lifecycle['rolled_back'] = True
-            restored_assoc = False
-            assoc_is_leisure = bool(
-                pending_entry.get('association_is_leisure', False)
-                if isinstance(pending_entry, dict)
-                else getattr(self, '_last_association_is_leisure', False)
-            )
-            if has_assoc_rollback or association is not None:
-                if assoc_is_leisure and hasattr(self.rotation, 'restore_leisure_association'):
-                    self.rotation.restore_leisure_association(association if isinstance(association, dict) else {})
-                    restored_assoc = True
-                elif hasattr(self.rotation, 'restore_association'):
-                    # The association never reached her (error, stop, empty answer), so its cooldown
-                    # streak must not grow as if it had been shown — even on the very first association.
-                    self.rotation.restore_association(association if isinstance(association, dict) else {})
-                    restored_assoc = True
-                restored_assoc = True
             self.last_injected_refs = prev_injected
             if marks:
                 for key, previous in marks.items():
@@ -1573,7 +1457,7 @@ class Memory:
                     else:
                         self.rotation.last.pop(key, None)
                         self.rotation.last[key] = previous
-            need_save = bool(was_persisted and (marks or restored_assoc))
+            need_save = bool(was_persisted and marks)
         if need_save:
             self._save_rotation()
         return True
@@ -1581,7 +1465,7 @@ class Memory:
     def confirm_delivery(self, request_id='', session_key='', regenerated=False, activation=True):
         """P6-S5: mark the matching finish_recall() payload as actually delivered to the user.
 
-        Verifies request_id ownership per concurrent request, persists rotation/association state
+        Verifies request_id ownership per concurrent request, persists rotation state
         only after confirmed delivery, and separates retrieved / judged / injected / delivered /
         effective_used (S6 activity reinforcement) so budget drops, cancellations, failures,
         crashes, and mismatched requests never persist state or fire delivery consumers.
@@ -1629,8 +1513,6 @@ class Memory:
             pending['persisted'] = True
             # Keep last-turn rollback marks for explicit post-delivery regenerate/undo compatibility.
             self.last_recall_marks = pending.get('recall_marks')
-            self.last_association_marks = pending.get('association_marks')
-            self._has_association_rollback = bool(pending.get('has_association_rollback', False))
             self._last_newly_surfaced = list(pending.get('newly_surfaced') or [])
             event = {
                 'request_id': req_id or bound_req,
@@ -1641,7 +1523,6 @@ class Memory:
                 'relevant_ids': list(pending.get('relevant_ids') or []),
                 'association_ids': list(pending.get('association_ids') or []),
                 'carried_ids': list(pending.get('carried_ids') or []),
-                'wake_mode': str(pending.get('wake_mode') or ''),
                 'delivered': True,
                 'effective_used': None,
                 'session_key': str(session_key or ''),
@@ -1688,7 +1569,7 @@ class Memory:
                             'proposals': len(activity.get('proposals') or []),
                             'reason': activity.get('reason') or '',
                         }
-        # Persist rotation & association cooldown only after confirmed delivery.
+        # Persist rotation only after confirmed delivery.
         self._save_rotation()
         for listener in listeners:
             try:
@@ -1696,145 +1577,6 @@ class Memory:
             except Exception:
                 pass
         return event
-
-    def _association_pool(self, limit=32):
-        """P6-S5: bounded multi-source candidate pool for contextual natural association.
-
-        Caches lightweight metadata only (never scans or caches full-library bodies), invalidated
-        automatically whenever brain.db changes. Combines three balanced slices up to ``limit``:
-        - pinned / imp>=7 long-tail memories (ordered by longest silence),
-        - recent memories (created DESC, imp>=4),
-        - ordinary daily-life memories (4 <= imp <= 6, ordered by longest silence),
-        then fetches bodies in a single bounded ``WHERE id IN (...)`` query for the selected IDs only.
-        """
-        authority = getattr(self, 'brain_authority', None)
-        brain_db = (authority.db_path if authority is not None
-                    else self.store.root / self.cfg.id / 'brain.db')
-        if not brain_db.is_file():
-            return [], {'source': 'opening_fallback', 'refreshed': False,
-                        'long_tail': 0, 'recent': 0, 'ordinary': 0}
-        try:
-            stat = brain_db.stat()
-            wal_path = Path(str(brain_db) + '-wal')
-            shm_path = Path(str(brain_db) + '-shm')
-            wal_sig = (wal_path.stat().st_mtime_ns, wal_path.stat().st_size) if wal_path.is_file() else (0, 0)
-            shm_sig = (shm_path.stat().st_mtime_ns, shm_path.stat().st_size) if shm_path.is_file() else (0, 0)
-            sig = (stat.st_mtime_ns, stat.st_size, wal_sig, shm_sig)
-        except OSError:
-            return [], {'source': 'unavailable', 'refreshed': False,
-                        'long_tail': 0, 'recent': 0, 'ordinary': 0}
-        cache = getattr(self, '_assoc_pool_cache', None)
-        refreshed = False
-        import sqlite3
-        from veil.brain.recall.brain_retrieval import HIDDEN_TYPES, VISIBLE_BUCKETS
-        if not isinstance(cache, dict) or cache.get('sig') != sig:
-            rows = []
-            try:
-                conn = sqlite3.connect('file:%s?mode=ro' % brain_db, uri=True)
-                try:
-                    base_sql = (
-                        'SELECT id, title, created, importance, pinned, type '
-                        'FROM memories WHERE bucket IN (?,?) AND is_tombstone=0 AND is_deleted=0'
-                    )
-                    try:
-                        raw_rows = conn.execute(
-                            base_sql + " AND id NOT IN (SELECT memory_id FROM delete_requests "
-                                       "WHERE status='pending')", VISIBLE_BUCKETS).fetchall()
-                    except sqlite3.OperationalError:
-                        raw_rows = conn.execute(base_sql, VISIBLE_BUCKETS).fetchall()
-                    for row in raw_rows:
-                        if (row[5] or '') in HIDDEN_TYPES:
-                            continue
-                        rows.append({
-                            'id': row[0], 'title': row[1] or '',
-                            'created': row[2] or '', 'importance': int(row[3] or 5),
-                            'pinned': bool(row[4]),
-                        })
-                finally:
-                    conn.close()
-            except sqlite3.Error as exc:
-                self.retrieval_failure('association_pool', exc)
-                return [], {'source': 'db_error_fallback', 'refreshed': False,
-                            'error': type(exc).__name__,
-                            'long_tail': 0, 'recent': 0, 'ordinary': 0}
-            self._assoc_pool_cache = {'sig': sig, 'rows': rows}
-            refreshed = True
-        rows = list(self._assoc_pool_cache.get('rows') or [])
-        last_shown = self.rotation.last
-        high_rows = [r for r in rows if r['pinned'] or r['importance'] >= 7]
-        high_rows.sort(key=lambda r: (0 if r['pinned'] else 1,
-                                      last_shown.get(r['id'], -1),
-                                      -r['importance'], r['id']))
-        recent_rows = [r for r in rows if r['importance'] >= 4]
-        recent_rows.sort(key=lambda r: (r['created'] or '', r['importance'], r['id']), reverse=True)
-        ordinary_rows = [r for r in rows if not (r['pinned'] or r['importance'] >= 7)
-                         and r['importance'] >= 4]
-        ordinary_rows.sort(key=lambda r: (last_shown.get(r['id'], -1), r['created'] or '', r['id']))
-
-        cap = max(8, int(limit))
-        high_quota = max(4, cap // 2)
-        recent_quota = max(2, cap // 4)
-        ord_quota = max(2, cap - high_quota - recent_quota)
-        picked_rows = []
-        seen = set()
-
-        def _take(source_rows, quota):
-            taken = 0
-            for item in source_rows:
-                if taken >= quota or len(picked_rows) >= cap:
-                    break
-                if item['id'] in seen:
-                    continue
-                seen.add(item['id'])
-                picked_rows.append(item)
-                taken += 1
-            return taken
-
-        n_high = _take(high_rows, high_quota)
-        n_recent = _take(recent_rows, recent_quota)
-        n_ord = _take(ordinary_rows, ord_quota)
-        if len(picked_rows) < cap:
-            _take(high_rows + recent_rows + ordinary_rows, cap - len(picked_rows))
-
-        bodies = {}
-        if picked_rows:
-            try:
-                conn = sqlite3.connect('file:%s?mode=ro' % brain_db, uri=True)
-                try:
-                    for row_item in picked_rows:
-                        mid = row_item['id']
-                        rec = conn.execute('SELECT body FROM memories WHERE id = ?', (mid,)).fetchone()
-                        if rec is not None:
-                            bodies[mid] = rec[0] or ''
-                finally:
-                    conn.close()
-            except sqlite3.Error as exc:
-                self.retrieval_failure('association_pool_bodies', exc)
-                return [], {'source': 'db_error_fallback', 'refreshed': refreshed,
-                            'error': type(exc).__name__,
-                            'long_tail': 0, 'recent': 0, 'ordinary': 0}
-        blocks_list = [(r['id'], f"[bucket_id:{r['id']}] {r['title']}\n{bodies.get(r['id'], '')}")
-                       for r in picked_rows]
-        meta = {'source': 'bounded_multi_source', 'refreshed': refreshed,
-                'long_tail': n_high, 'recent': n_recent, 'ordinary': n_ord,
-                'total_visible': len(rows)}
-        return blocks_list, meta
-
-    def _association_similarities(self, query_vector, candidate_ids):
-        """Reuse BrainIndex's in-memory vectors with the turn's shared query_vector (zero extra API cost)."""
-        if not query_vector or not candidate_ids:
-            return {}
-        brain_db = self.store.root / self.cfg.id / 'brain.db'
-        if not brain_db.is_file():
-            return {}
-        from veil.brain.recall.brain_retrieval import get_index
-        settings = getattr(self, 'retrieval_settings', None) or {'weight_vector': 0.65, 'weight_keyword': 0.35}
-        model = str(((getattr(getattr(self, 'cfg', None), 'memory', None) or {}).get('model')) or '').strip()
-        try:
-            index = get_index(brain_db, settings)
-            return index.vector_similarities(query_vector, candidate_ids, model=model)
-        except Exception:
-            return {}
 
     def _save_rotation(self):
         try:
@@ -2023,17 +1765,13 @@ class Memory:
         which is what tests and the readiness probe want.
         """
         from veil.brain.recall.recall_relevance import cosine
-        from veil.brain.recall.recall_rotation import (EVENT_LINKS, asks_about_past, excerpt, experience_chain,
-                                     front_matter, is_followup, rotate as rotated, same_event)
+        from veil.brain.recall.recall_rotation import (EVENT_LINKS, excerpt, experience_chain,
+                                     front_matter, rotate as rotated, same_event)
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
         self.last_context_kinds = {}
-        self.last_assisted = None
         self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
-        # Ticket 422 review: the association streak is only committed once this turn really delivers.
-        self.last_association_marks = None
-        self._has_association_rollback = False
         self.last_memory_budget = None
         self._pending_recall = None
         self._pending_delivery = None
@@ -2044,32 +1782,12 @@ class Memory:
             (query or '').encode('utf-8')).hexdigest()[:12], 'ombre': [], 'hidden': [], 'vector': [],
             'judge': {'status': 'skipped', 'candidates': 0, 'picked': []}, 'dropped': [],
             'injected': [], 'opening': [], 'budget_dropped': [], 'failure': '',
-            'followup': False, 'reused': [], 'items': [], 'budget': {},
-            # Ticket 422: three separate paths plus the base that is always carried, and the reason
-            # each natural-association candidate was passed over.
-            'relationship_base': {}, 'relevant_recall': [], 'natural_association': [],
+            'reused': [], 'items': [], 'budget': {},
+            'relationship_base': {}, 'relevant_recall': [],
             'association': {}, 'carried': [], 'retrieval': {}, 'degraded': '',
-            # P6-S5: situational classification and explicit lifecycle separation for S6.
-            'context_signal': {}, 'lifecycle': {}, 'followup_released_reason': '',
-            # P6-S6-2: autonomous leisure association diagnostics (IDs/reasons only).
-            'leisure_association': {}, 'wake_mode': ''}
+            'lifecycle': {}}
         recall_cfg = self.effective_recall_settings()
         ret_cfg = getattr(self, 'retrieval_settings', None) or {}
-        explicit = asks_about_past(query) and not (rotate or wake)
-        cooldown = 0 if explicit else recall_cfg['cooldown_turns']
-        followup = bool(not (rotate or wake) and is_followup(query, recent))
-        from veil.brain.recall.context_signal import analyze as analyze_context
-        # Evaluate task/topic intent BEFORE followup priority so a sudden switch to a technical
-        # task releases stale followup carryover instead of being masked by followup=True.
-        raw_signal = analyze_context(query, recent, explicit_past=explicit, followup=False)
-        if followup and raw_signal.get('is_work_task') and not explicit:
-            followup = False
-            self.last_recall_debug['followup_released_reason'] = 'topic_shift_work_task'
-            signal = raw_signal
-        else:
-            signal = analyze_context(query, recent, explicit_past=explicit, followup=followup)
-        self.last_recall_debug['followup'] = followup
-        self.last_recall_debug['context_signal'] = signal
         widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
         with self.mutex:
             self.rotation.turn += 1
@@ -2077,7 +1795,6 @@ class Memory:
         opening = []
         normal = []
         pool = []
-        judged = False
         # Ticket 422 review: weak association needs a candidate pool that is not only Ombre's random
         # "忽然想起来". Ombre's `breath` (its own importance-ordered list, already fetched for the
         # opening and cached for this conversation) is that pool. No extra model call, no
@@ -2089,8 +1806,7 @@ class Memory:
         except Exception as exc:
             self.retrieval_failure('association_pool', exc)
             breath_blocks = []
-        settings = self.assisted_settings(query, recent) if not (rotate or wake) else None
-        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen and not settings)
+        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
                  and query.strip() else None)
         prefetched = None
         prefetched_timeout = None
@@ -2123,6 +1839,13 @@ class Memory:
             self.last_recall_debug['degraded'] = {'stage': 'retrieval',
                                                   'error': type(exc).__name__}
             self.retrieval_failure('breath_search', exc)
+        # Association is candidate expansion, not a second semantic governor. The same judge sees
+        # search hits and the bounded importance/opening pool and may choose any or none.
+        if recall_cfg.get('association_enabled') and breath_blocks and prefetched is not None:
+            seen = {key for key, _body in pool}
+            pool.extend((key, body) for key, body in self.context_visible(
+                breath_blocks, failure_stage='recall_visibility') if key not in seen)
+            normal = list(pool)
         # Ticket 427: Ombre's feel channel is gone. Every memory Peter writes is already first person and
         # carries its feeling, so a second emotional index no longer adds anything (and it bypassed the judge).
         if prefetched is not None:
@@ -2142,17 +1865,14 @@ class Memory:
                 except (TypeError, ValueError):
                     params, var_kw = {}, False
                 choose_kwargs = {'wake': wake}
-                modern = var_kw or 'recent' in params or 'context_signal' in params
+                modern = var_kw or 'recent' in params
                 if var_kw or 'candidate_limit' in params:
                     choose_kwargs['candidate_limit'] = judge_limit if modern else legacy_limit
                 if modern and (var_kw or 'recent' in params):
                     choose_kwargs['recent'] = recent
-                if modern and (var_kw or 'context_signal' in params):
-                    choose_kwargs['context_signal'] = signal
                 if not var_kw and not params:
                     choose_kwargs['candidate_limit'] = legacy_limit
                 normal = judge.choose(query, pool, prefetched, **choose_kwargs)
-                judged = True
                 self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
                 self._merge_embedding_wait(self.last_recall_debug, judge)
                 self.last_recall_debug['vector'] = list(self.last_recall_debug['judge'].get('vector') or [])
@@ -2186,13 +1906,6 @@ class Memory:
                 if wake:
                     normal = list(pool)
         kinds = {key: 'search' for key, _ in normal}
-        if settings:
-            try:
-                normal = self.assisted_recall(query, recent, settings, normal)
-                kinds.update({key: 'context' for key, _ in normal})
-            except Exception as exc:
-                # Any failure keeps today's recall for this turn.
-                self.retrieval_failure('assisted_recall', exc)
         combined = self.context_visible(normal, failure_stage='recall_visibility')
         try:
             opening_candidates = breath_blocks if include_opening else []
@@ -2207,16 +1920,6 @@ class Memory:
             candidates = rotated(list(dict(combined).items()), metas, self.rotation.last)
         else:
             candidates = list(dict(combined).items())
-        # Ticket 419: a follow-up keeps the memories the previous turn judged relevant. She is still
-        # on the same subject ("那我当时是什么反应？"), so neither a fresh keyword search nor the
-        # cooldown may hide what the last turn already decided mattered.
-        carry = []
-        if followup and not (rotate or wake):
-            seen = {key for key, _ in candidates}
-            carry = [(key, self._block_body(key)) for key in (self.last_injected_refs or [])
-                     if key not in seen]
-            carry = [(key, body) for key, body in self.context_visible(carry, failure_stage='followup_visibility')
-                     if body.strip()]
         vectors = (self._recall_vectors([key for key, _ in combined])
                    if recall_cfg['dedup'] else {})
         threshold = recall_cfg['dedup_similarity']
@@ -2274,31 +1977,9 @@ class Memory:
                 return 'same_event'
             return None
 
-        carry_keys = {key for key, _ in carry}
-
-        def cooled(key):
-            if not cooldown:
-                return False
-            if key in carry_keys:
-                return False
-            # Ticket 419: the judge just said this memory bears directly on what she said, and the
-            # previous turn already showed it. Immediately following up on the same thing is the one
-            # case the cooldown must not win.
-            if judged and self.rotation.last.get(key) == self.rotation.turn - 1:
-                return False
-            return self.rotation.cooled(key, cooldown)
-
         kept = []
         sources = {}
-        for key, body in carry:
-            kept.append((key, body))
-            sources[key] = 'followup'
-            kinds[key] = 'followup'
         for key, body in candidates:
-            if cooled(key):
-                self.last_recall_skipped['cooldown'] += 1
-                self.last_recall_debug['dropped'].append({'id': key, 'reason': 'cooldown'})
-                continue
             reason = duplicate(key, kept)
             if reason:
                 self.last_recall_skipped[reason] += 1
@@ -2310,181 +1991,12 @@ class Memory:
                 kinds[key] = 'relevant'
             elif widen:
                 kinds[key] = 'rotation'
-        pending_association_key = ''
-        pending_association_is_leisure = False
-        if not wake and not widen and not explicit and not followup:
-            # Ticket 422 + P6-S5: natural association. When association_contextual_enabled is False
-            # (default), preserves the Ticket 422 baseline over breath_blocks. When enabled, draws
-            # from a bounded multi-source pool (pinned/imp>=7 long-tail + ordinary daily memories)
-            # and gates strictly on situational context and shared-embedding similarity.
-            from veil.brain.recall.natural_association import choose as choose_association
-            shown = {other for other, _ in kept}
-            origin = {}
-            pool_rows = []
-            contextual_mode = bool(recall_cfg.get('association_contextual_enabled'))
-            pool_meta = {'source': 'opening_cache', 'refreshed': False, 'long_tail': 0, 'ordinary': 0}
-            if contextual_mode:
-                pool_rows, pool_meta = self._association_pool(
-                    limit=int(recall_cfg.get('association_pool_size', 32) or 32))
-                for key, _ in pool_rows:
-                    origin.setdefault(key, 'multi_source')
-                if not pool_rows and breath_blocks:
-                    pool_meta['source'] = 'opening_fallback'
-                    for key, body in breath_blocks:
-                        origin.setdefault(key, 'importance')
-                        pool_rows.append((key, body))
-            else:
-                for key, body in breath_blocks:
-                    origin.setdefault(key, 'importance')
-                    pool_rows.append((key, body))
-            visible_pool = self.context_visible(pool_rows, failure_stage='recall_visibility')
-            # Ensure metadata is loaded for all multi-source candidates before scoring.
-            missing_meta = [key for key, _ in visible_pool if key not in metas]
-            if missing_meta:
-                metas.update(self._recall_meta(missing_meta))
-            considered = []
-            association_dropped = []
-            for key, body in visible_pool:
-                if key in shown:
-                    association_dropped.append({'id': key, 'reason': 'duplicate'})
-                elif cooled(key):
-                    association_dropped.append({'id': key, 'reason': 'cooldown'})
-                elif duplicate(key, kept):
-                    association_dropped.append({'id': key, 'reason': 'same_event'})
-                else:
-                    considered.append((key, body))
-            similarities = None
-            if contextual_mode and considered:
-                qvec = getattr(self, '_turn_query_vector', None)
-                if qvec is None and prefetched is not None:
-                    try:
-                        qvec = prefetched.result(timeout=0.05)
-                    except Exception:
-                        qvec = None
-                if qvec is not None:
-                    similarities = self._association_similarities(qvec, [key for key, _ in considered])
-            previous = (self.rotation.previous_association()
-                        if hasattr(self.rotation, 'previous_association') else None)
-            choice = choose_association(query, considered, metas, self.rotation.last,
-                                        self.rotation.turn, shown, recall_cfg, origin=origin,
-                                        previous=previous, similarities=similarities,
-                                        recent=recent, context_signal=signal)
-            association_dropped.extend(choice['dropped'])
-            listed = association_dropped[:40]
-            self.last_recall_debug['association'] = {
-                'mode': choice.get('mode', 'legacy'),
-                'pool_source': pool_meta.get('source', 'opening_cache'),
-                'pool_refreshed': bool(pool_meta.get('refreshed')),
-                'context_mode': choice.get('context_mode') or signal.get('mode', ''),
-                'similarity': choice.get('similarity'),
-                'candidates': len(visible_pool),
-                'from_importance': (pool_meta.get('long_tail', 0) if contextual_mode
-                                    else len({key for key, _ in breath_blocks})),
-                'from_ordinary': pool_meta.get('ordinary', 0) if contextual_mode else 0,
-                'from_drift': 0,   # P6-S1: the dead random-drift branch was removed
-                'picked': [choice['key']] if choice['key'] else [],
-                'dropped': listed,
-                'dropped_more': (max(0, len(association_dropped) - len(listed))
-                                 + int(choice.get('dropped_more') or 0)),
-                'reason': choice['reason'] or ''}
-            if choice['key']:
-                kept.append((choice['key'],
-                             prompts.text('memory.association.label') + '\n' + choice['body']))
-                sources[choice['key']] = 'association'
-                kinds[choice['key']] = 'association'
-                # P6-S5: defer rotation.mark_association() to finish_recall() so a budget-dropped
-                # association never pollutes cooldown or streak state.
-                pending_association_key = choice['key']
-        elif wake:
-            # P6-S6-2: autonomous leisure natural association.
-            # Strict leisure gate blocks all work/task wakes (0 interference); idle leisure wakes
-            # reuse the multi-source long-tail pool, shared turn embedding similarity, personal
-            # meaning (`why_remembered`), long-term importance, and cooldown/dedup.
-            from veil.brain.recall.leisure_association import (
-                choose_leisure, classify_wake_mode, settings as leisure_settings,
-            )
-            lcfg = leisure_settings(recall_cfg)
-            gate = classify_wake_mode(wake_context, query=query, recent=recent)
-            self.last_recall_debug['wake_mode'] = gate['mode']
-            shown = {other for other, _ in kept}
-            association_dropped = []
-            pool_meta = {'source': 'skipped', 'refreshed': False, 'long_tail': 0, 'ordinary': 0}
-            visible_pool = []
-            considered = []
-            similarities = None
-            if lcfg['master_enabled'] and lcfg['enabled'] and gate['is_leisure']:
-                pool_rows, pool_meta = self._association_pool(limit=int(lcfg['pool_size']))
-                if not pool_rows and breath_blocks:
-                    pool_meta['source'] = 'opening_fallback'
-                    pool_rows = list(breath_blocks)
-                visible_pool = self.context_visible(pool_rows, failure_stage='recall_visibility')
-                missing_meta = [key for key, _ in visible_pool if key not in metas]
-                if missing_meta:
-                    metas.update(self._recall_meta(missing_meta))
-                for key, body in visible_pool:
-                    if key in shown:
-                        association_dropped.append({'id': key, 'reason': 'duplicate'})
-                    elif cooled(key):
-                        association_dropped.append({'id': key, 'reason': 'cooldown'})
-                    elif duplicate(key, kept):
-                        association_dropped.append({'id': key, 'reason': 'same_event'})
-                    else:
-                        considered.append((key, body))
-                if considered:
-                    qvec = getattr(self, '_turn_query_vector', None)
-                    if qvec is None and prefetched is not None:
-                        try:
-                            qvec = prefetched.result(timeout=0.05)
-                        except Exception:
-                            qvec = None
-                    if qvec is not None:
-                        similarities = self._association_similarities(qvec, [key for key, _ in considered])
-            previous = (self.rotation.previous_leisure_association()
-                        if hasattr(self.rotation, 'previous_leisure_association')
-                        else (self.rotation.previous_association()
-                              if hasattr(self.rotation, 'previous_association') else None))
-            choice = choose_leisure(
-                query, considered, metas, self.rotation.last, self.rotation.turn, shown,
-                recall_cfg, wake_context=wake_context, similarities=similarities,
-                recent=recent, previous=previous,
-            )
-            association_dropped.extend(choice['dropped'])
-            listed = association_dropped[:40]
-            leisure_diag = {
-                'mode': 'leisure',
-                'enabled': bool(lcfg['enabled']),
-                'master_enabled': bool(lcfg['master_enabled']),
-                'effective': bool(lcfg['master_enabled'] and lcfg['enabled']),
-                'wake_gate': choice['wake_gate'],
-                'pool_source': pool_meta.get('source', 'skipped'),
-                'pool_refreshed': bool(pool_meta.get('refreshed')),
-                'context_mode': choice.get('context_mode') or gate['mode'],
-                'similarity': choice.get('similarity'),
-                'meaning_bonus': choice.get('meaning_bonus', 0.0),
-                'candidates': len(visible_pool),
-                'from_importance': pool_meta.get('long_tail', 0),
-                'from_ordinary': pool_meta.get('ordinary', 0),
-                'from_drift': 0,
-                'picked': [choice['key']] if choice['key'] else [],
-                'dropped': listed,
-                'dropped_more': (max(0, len(association_dropped) - len(listed))
-                                 + int(choice.get('dropped_more') or 0)),
-                'reason': choice['reason'] or '',
-            }
-            self.last_recall_debug['association'] = dict(leisure_diag)
-            self.last_recall_debug['leisure_association'] = dict(leisure_diag)
-            if choice['key']:
-                delimited_body = (
-                    prompts.text('memory.association.leisure.label')
-                    + '\n<recalled_leisure_memory_data>\n'
-                    + choice['body']
-                    + '\n</recalled_leisure_memory_data>'
-                )
-                kept.append((choice['key'], delimited_body))
-                sources[choice['key']] = 'association'
-                kinds[choice['key']] = 'association'
-                pending_association_key = choice['key']
-                pending_association_is_leisure = True
+        self.last_recall_debug['association'] = {
+            'mode': 'judge', 'candidates': len(pool),
+            'picked': [key for key, _body in normal],
+            'reason': 'judge_selected' if normal else 'judge_selected_none',
+        }
+
         if not self.last_recall_debug.get('association'):
             self.last_recall_debug['association'] = {
                 'candidates': 0, 'from_importance': len({key for key, _ in breath_blocks}),
@@ -2557,9 +2069,7 @@ class Memory:
                                'source': 'opening', 'event_id': event_id, 'pointer': pointer_text,
                                'kind': 'opening'})
         self.last_recall_debug['reused'] = []   # ticket 419 review: no prefix-only reuse claims
-        self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening,
-                                'association_key': pending_association_key,
-                                'association_is_leisure': pending_association_is_leisure}
+        self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:
             return []
         return self.finish_recall()
@@ -2686,45 +2196,12 @@ class Memory:
         newly_surfaced = [k for k in self.last_context_refs
                           if isinstance(k, str) and k and k not in existing_surfaced]
         self.mark_surfaced(self.last_context_refs)
-        injected_assoc = [item['id'] for item in recall_items if item.get('kind') == 'association']
-        pending_assoc_key = pending.get('association_key') or ''
-        pending_assoc_is_leisure = bool(pending.get('association_is_leisure', False))
-        # P6-S6-2: reconcile leisure_association diagnostics with post-budget injected IDs so a
-        # budget-dropped memory is never reported as a hit.
-        if pending_assoc_is_leisure and isinstance(debug.get('leisure_association'), dict):
-            if pending_assoc_key and pending_assoc_key not in injected_assoc:
-                debug['leisure_association']['picked'] = []
-                debug['leisure_association']['reason'] = 'budget_dropped'
-                debug['leisure_association']['budget_dropped'] = True
-                if isinstance(debug.get('association'), dict):
-                    debug['association']['picked'] = []
-                    debug['association']['reason'] = 'budget_dropped'
         req_id = str(request_id or getattr(self, '_pending_recall_request_id', '') or '').strip()
         with self.mutex:
             # Ticket 379: remember what each mark replaced, so a turn that delivers nothing can take it back.
             recall_marks = {key: self.rotation.last.get(key) for key in self.last_context_refs}
             self.last_recall_marks = recall_marks
             self.rotation.mark(self.last_context_refs)
-            # P6-S5 / P6-S6-2: commit association streak in memory only when the association actually
-            # survived budget fitting; keep leisure streak isolated from ordinary chat association.
-            has_assoc_rollback = False
-            assoc_marks = None
-            if pending_assoc_key and pending_assoc_key in injected_assoc:
-                if pending_assoc_is_leisure and hasattr(self.rotation, 'mark_leisure_association'):
-                    assoc_marks = (
-                        self.rotation.previous_leisure_association()
-                        if hasattr(self.rotation, 'previous_leisure_association') else None)
-                    has_assoc_rollback = True
-                    self.rotation.mark_leisure_association(pending_assoc_key, self.rotation.turn)
-                elif hasattr(self.rotation, 'mark_association'):
-                    assoc_marks = (
-                        self.rotation.previous_association()
-                        if hasattr(self.rotation, 'previous_association') else None)
-                    has_assoc_rollback = True
-                    self.rotation.mark_association(pending_assoc_key, self.rotation.turn)
-            self._has_association_rollback = has_assoc_rollback
-            self.last_association_marks = assoc_marks
-            self._last_association_is_leisure = pending_assoc_is_leisure
             self._last_newly_surfaced = list(newly_surfaced)
             self._pending_recall_request_id = req_id
             pending_entry = {
@@ -2734,13 +2211,9 @@ class Memory:
                 'opening_ids': [item['id'] for item in opening_items],
                 'relevant_ids': [item['id'] for item in recall_items
                                  if item.get('kind') in ('search', 'context', 'relevant', 'rotation')],
-                'association_ids': list(injected_assoc),
+                'association_ids': [],
                 'carried_ids': [item['id'] for item in recall_items if item.get('source') == 'followup'],
-                'wake_mode': str(debug.get('wake_mode') or ''),
                 'recall_marks': recall_marks,
-                'association_marks': assoc_marks,
-                'association_is_leisure': pending_assoc_is_leisure,
-                'has_association_rollback': has_assoc_rollback,
                 'newly_surfaced': list(newly_surfaced),
                 'previous_injected_refs': list(self._previous_injected_refs),
                 'persisted': False,
@@ -2765,12 +2238,8 @@ class Memory:
                            'read_id': item['id'], 'event': item.get('event_id') or '',
                            'story': bool(item.get('story'))}
                           for item in opening_items + recall_items]
-        # Ticket 422: the four things a recall summary has to keep apart, so one "recall = 0" can never
-        # again read as "he has no relationship background this turn".
         debug['relevant_recall'] = [item['id'] for item in recall_items
                                     if item.get('kind') in ('search', 'context', 'relevant', 'rotation')]
-        debug['natural_association'] = [item['id'] for item in recall_items
-                                        if item.get('kind') == 'association']
         debug['carried'] = [item['id'] for item in recall_items
                             if item.get('source') == 'followup']
         debug['lifecycle'] = {

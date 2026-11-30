@@ -1397,7 +1397,6 @@ class AutonomyController:
                 answer = self.chat.send(self._context(wake_reason), **send_kwargs)
                 self._mark_missed_reported()
                 self.chat.apply_pending_recall()
-            from veil.brain.recall.leisure_association import audit_autonomy_output
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
             if isinstance(run_snap, dict):
@@ -1405,23 +1404,6 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
-            record['output_audit'] = audit_autonomy_output(answer, snap_tools)
-            if isinstance(run_snap, dict) and isinstance(run_snap.get('leisure_association'), dict):
-                record['leisure_association'] = dict(run_snap['leisure_association'])
-            else:
-                mem_debug = getattr(getattr(self.chat, 'memory', None), 'last_recall_debug', None)
-                if isinstance(mem_debug, dict) and isinstance(mem_debug.get('leisure_association'), dict):
-                    la = mem_debug['leisure_association']
-                    record['leisure_association'] = {
-                        'effective': bool(la.get('effective', False)),
-                        'wake_mode': str((la.get('wake_gate') or {}).get('mode') or la.get('context_mode') or ''),
-                        'is_leisure': bool((la.get('wake_gate') or {}).get('is_leisure', False)),
-                        'picked': list(la.get('picked') or []),
-                        'reason': str(la.get('reason') or ''),
-                        'similarity': la.get('similarity'),
-                        'meaning_bonus': la.get('meaning_bonus', 0.0),
-                        'budget_dropped': bool(la.get('budget_dropped', False)),
-                    }
             record['decision'] = answer.strip()[:1000]
             record['reason'] = answer.strip()[:1000]
             for line in answer.splitlines():

@@ -310,7 +310,8 @@ class MaintenanceTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         if not (root / '.git').exists() and not (root / '.git').is_file():
             self.skipTest('not a git checkout')
-        result = subprocess.run(['git', '-C', str(root), 'check-ignore', 'persona/instructions/chat.send_message.md'],
+        result = subprocess.run(['git', '-c', f'safe.directory={root}', '-C', str(root),
+                                 'check-ignore', 'persona/instructions/chat.send_message.md'],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 

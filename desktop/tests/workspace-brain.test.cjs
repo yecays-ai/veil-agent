@@ -33,9 +33,7 @@ test('4 visual themes, detached pin controls, and 3-tier custom CSS hooks are wi
   }
 });
 
-test('P6-S6-2 autonomous leisure association status and diagnostics are wired in Brain UI', () => {
-  assert.match(brainSrc, /leisure_status_text/);
-  assert.match(brainSrc, /leisure_diagnostics/);
-  assert.match(brainSrc, /自主闲暇诊断/);
-  assert.match(brainSrc, /自主门控/);
+test('candidate expansion is exposed without a separate leisure semantic gate', () => {
+  assert.match(brainSrc, /联想候选/);
+  assert.doesNotMatch(brainSrc, /leisure_diagnostics|自主闲暇诊断|自主门控/);
 });

@@ -82,14 +82,12 @@ class P4P5BrainRoutesTest(TestCase):
                 'time': '2026-11-25T16:00:00+08:00',
                 'ombre': ['m1'],
                 'judge': {'status': 'chosen', 'candidates': 1, 'picked': ['m1']},
-                'natural_association': {'picked': [], 'reason': 'skipped_work'},
                 'relationship_base': {'items': ['r1'], 'chars': 10},
                 'budget': {'space': 8000, 'memory_used': 200},
-                'carried': ['u1'],
             }, ensure_ascii=False) + '\n')
 
         store = SimpleNamespace(root=self.data_root, read_tail=lambda *_a: [])
-        cfg = SimpleNamespace(id='peter', short_term_notes=SimpleNamespace(enabled=False))
+        cfg = SimpleNamespace(id='peter')
         auth = SimpleNamespace(db_path=self.db_path)
         memory = SimpleNamespace(brain_authority=auth, judge=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'breaker_open': False, 'spent_today': '0.02'}))
         chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda **_kw: {'available': True, 'bytes': 200, 'max_bytes': 3000}))
@@ -109,7 +107,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(1, overview['counts']['pinned'])
         self.assertEqual(1, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
-        self.assertEqual(6, len(overview['layers']))
+        self.assertEqual(5, len(overview['layers']))
 
         self.req.path = '/api/memory/library?q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked'
         self.req.do_GET()
@@ -222,10 +220,9 @@ class P4P5BrainRoutesTest(TestCase):
     def test_diagnostics_trace_and_snapshot_titles_expose_full_recall_pipeline(self):
         self.assertEqual('关系底座', request_snapshots.title_of('relationship_base'))
         trace = diagnostics.trace(self.data_root, 'peter', request_id='req_1')
-        self.assertIn('natural_association', trace['recall'])
+        self.assertNotIn('natural_association', trace['recall'])
         self.assertIn('relationship_base', trace['recall'])
         self.assertIn('budget', trace['recall'])
-        self.assertEqual(['u1'], trace['recall']['carried'])
 
     def test_growth_analysis_lifecycle_and_invalid_tx_filtering(self):
         from datetime import datetime, timedelta
@@ -353,13 +350,12 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):
         from veil.brain import brain_p4_api
-        # short_notes persists to brain-layer-switches.json and survives reload
-        res = brain_p4_api.toggle_layer(self.hub, 'short_notes', True)
+        # The one remaining association switch persists and survives reload.
+        res = brain_p4_api.toggle_layer(self.hub, 'association', True)
         self.assertTrue(res['ok'])
         self.assertTrue(res['persisted'])
         ov = brain_p4_api.overview(self.hub)
-        sn = next(l for l in ov['layers'] if l['id'] == 'short_notes')
-        self.assertTrue(sn['enabled'])
+        self.assertTrue(ov['recall_association']['enabled'])
 
         # Unready experience module without set_enabled returns real error
         res_err = brain_p4_api.toggle_layer(self.hub, 'experience', False)
@@ -383,7 +379,7 @@ class P4P5BrainRoutesTest(TestCase):
         # Strictly read-only DB invariant still holds
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
-    def test_pr459_review_threads_validation_events_and_short_notes_runtime_sync(self):
+    def test_pr459_review_threads_validation_events_and_removed_short_notes_layer(self):
         from veil.brain import brain_p4_api
         # 1. Invalid pagination params return 400 instead of raising ValueError
         self.req.path = '/api/brain/recall-turns?page=abc&limit=xyz'
@@ -405,12 +401,5 @@ class P4P5BrainRoutesTest(TestCase):
         dc = brain_p4_api.day_changes(self.hub, '2026-11-25')
         self.assertTrue(any(c.get('event_id') == 'ev1' for c in dc['changes']))
 
-        # 4. short_notes toggle syncs live chat.short_term_notes start()/stop()
-        events_called = []
-        self.hub.chat.short_term_notes = SimpleNamespace(
-            start=lambda: events_called.append('start'),
-            stop=lambda: events_called.append('stop'),
-        )
-        brain_p4_api.toggle_layer(self.hub, 'short_notes', True)
-        brain_p4_api.toggle_layer(self.hub, 'short_notes', False)
-        self.assertEqual(['start', 'stop'], events_called)
+        # 4. Removed legacy layer can no longer be re-enabled through the API.
+        self.assertEqual(404, brain_p4_api.toggle_layer(self.hub, 'short_notes', True)['status_code'])

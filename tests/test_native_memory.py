@@ -875,9 +875,6 @@ class SearchThenSaveTests(unittest.TestCase):
             self.message([self.call('breath_search', {'query': '重复 记忆'}, 's2')]),
             self.message([self.call('hold', {'title': '关于记忆的讨论', 'content': self.talk}, 'h1'),
                           self.call('hold', {'title': '记忆长度', 'content': self.limit_text}, 'h2')]),
-            # Ticket 363: the program showed related memories; sending the same save again keeps it as new.
-            self.message([self.call('hold', {'title': '关于记忆的讨论', 'content': self.talk}, 'h3')]),
-            self.message([self.call('hold', {'title': '记忆长度', 'content': self.limit_text}, 'h4')]),
             self.message(content='好，我都记下了。'),
         ]
         requests = []
@@ -890,7 +887,7 @@ class SearchThenSaveTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, self.memory, self.tools, output=output.append)
         self.assertEqual(chat.send('你能删除、编辑、合并重复的记忆吗？每条有长度限制吗？'), '好，我都记下了。')
-        self.assertEqual(len(requests), 6)
+        self.assertEqual(len(requests), 4)
         self.assertEqual(len([n for n, _ in self.backend.calls if n == 'hold']), 2)
         self.assertFalse(any('被拒绝' in line for line in output))
         request_bytes = len(json.dumps(requests[2], ensure_ascii=False).encode('utf-8'))

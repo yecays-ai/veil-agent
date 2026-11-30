@@ -3,20 +3,12 @@
   const categoryNames = {
     autonomy: '自主活动',
     glance: '瞄一眼',
-    short_term_notes: '短期便签',
     delegate: '委派任务',
     experience_memory: '经历整理',
     recall_judge: '想起判官',
     calendar_agreements: '日历约定',
     cognitive_consolidation: '认知巩固',
   };
-  const verificationReasons = new Map(Object.entries({
-    budget: '额度不足', budget_exhausted: '额度不足', timeout: '核验超时', contradicted: '原话反驳',
-    insufficient: '证据不足', invalid_response: '核验返回无效', provider_error: '模型请求失败',
-    sensitive_payload: '材料含疑似凭据，未发送', invalid_payload: '核验材料无效', payload_too_large: '核验材料超长', invalid_usage: '模型用量无法核对',
-    request_not_sent: '请求未发送', stale: '原始证据已变化', stale_ref: '证据引用失效',
-    unavailable: '核验暂不可用', interrupted: '核验中断', accounting: '费用尚未核对',
-  }));
   const currency = value => (value == null ? '—' : `¥${value}`);
 
   function create(tag, className, text) {
@@ -88,28 +80,6 @@
     const catBody = create('div', 'workspace-content');
     catCard.append(catHead, catBody);
 
-    const semanticCard = create('article', 'veil-card');
-    semanticCard.hidden = true;
-    const semanticTitle = create('h3', '', '关系语义核验 · 当前角色');
-    const semanticCost = create('p');
-    const semanticCounts = create('p');
-    const semanticReasons = create('ul');
-    const semanticForm = create('form', 'filter-bar');
-    const capLabel = create('label', '', '语义日额度 ¥（0 暂停）');
-    const capInput = create('input');
-    Object.assign(capInput, { type: 'number', min: '0', max: '1000', step: '0.00000001', required: true });
-    capLabel.append(capInput);
-    const timeoutLabel = create('label', '', '单次超时（秒）');
-    const timeoutInput = create('input');
-    Object.assign(timeoutInput, { type: 'number', min: '1', max: '60', step: '1', required: true });
-    timeoutLabel.append(timeoutInput);
-    const semanticSave = create('button', 'veil-btn primary sm', '保存语义核验设置');
-    semanticSave.type = 'submit';
-    const semanticNote = create('small');
-    semanticNote.setAttribute('role', 'status');
-    semanticForm.append(capLabel, timeoutLabel, semanticSave, semanticNote);
-    semanticCard.append(semanticTitle, semanticCost, semanticCounts, semanticReasons, semanticForm);
-
     const consCard = create('article', 'veil-card');
     consCard.hidden = true;
     let consLoaded = null;
@@ -141,7 +111,7 @@
     consForm.append(consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
     consCard.append(consTitle, consCost, consCounts, consForm);
 
-    root.append(summaryCard, semanticCard, consCard, catCard);
+    root.append(summaryCard, consCard, catCard);
     host.replaceChildren(root);
 
     async function load() {
@@ -188,30 +158,6 @@
           kpiGrid.append(card);
         }
 
-        const semantic = data.relationship_semantic;
-        semanticCard.hidden = !semantic;
-        if (semantic) {
-          capInput.value = semantic.daily_cap_cny;
-          timeoutInput.value = String(semantic.timeout_seconds);
-          const paused = Number(semantic.daily_cap_cny) === 0 ? ' · 核验已暂停' : '';
-          semanticCost.textContent = '今日已用 ' + currency(semantic.spent_cny)
-            + ' · 预留 ' + currency(semantic.pending_cny) + ' · 额度余额 '
-            + currency(semantic.remaining_cny) + paused;
-          const counts = semantic.verification;
-          semanticCounts.textContent = counts
-            ? '待核验 ' + counts.pending + ' 条 · 已晋升 ' + counts.promoted + ' 条'
-            : '当前角色的核验状态暂不可读。';
-          semanticReasons.replaceChildren();
-          if (counts) {
-            const reasons = Object.entries(counts.reasons || {})
-              .filter(([key]) => !['pending', 'dispatched', 'supported'].includes(key));
-            for (const [key, count] of reasons) {
-              semanticReasons.append(create('li', '', (verificationReasons.get(key) || key) + '：' + count + ' 条'));
-            }
-            if (!reasons.length) semanticReasons.append(create('li', '', '暂无失败或未通过原因。'));
-          }
-        }
-
         const cons = data.cognitive_consolidation;
         consCard.hidden = !cons;
         if (cons) {
@@ -231,8 +177,7 @@
             + currency(cons.remaining_cny) + ' · ' + (cons.status_text || (cons.enabled ? '已启用' : '已关闭'));
           consCounts.textContent = '今日运行 ' + (cons.runs_today ?? 0) + '/' + (cons.max_runs_per_day ?? 2)
             + ' 次 · 累计认知新增 ' + (cons.cognition_written ?? 0)
-            + ' / 修订 ' + (cons.cognition_revised ?? 0)
-            + ' · 重要度建议 ' + (cons.importance_proposed ?? 0);
+            + ' / 修订 ' + (cons.cognition_revised ?? 0);
         }
 
         catBody.replaceChildren();
@@ -281,31 +226,6 @@
         saveNote.textContent = err.message || '保存失败';
       } finally {
         saveBtn.disabled = false;
-      }
-    });
-
-    semanticForm.addEventListener('submit', async event => {
-      event.preventDefault();
-      semanticSave.disabled = true;
-      semanticNote.textContent = '正在保存…';
-      try {
-        const res = await request('/api/models', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ semantic_verification: {
-            daily_cap_cny: capInput.value, timeout_seconds: Number(timeoutInput.value),
-          } }),
-        });
-        if (!res.ok) {
-          const error = await res.json().catch(() => null);
-          throw new Error(error?.message || '保存失败');
-        }
-        semanticNote.textContent = '已保存，下次核验生效，无需重启。';
-        await load();
-      } catch (err) {
-        semanticNote.textContent = err.message || '保存失败';
-      } finally {
-        semanticSave.disabled = false;
       }
     });
 

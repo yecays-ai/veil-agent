@@ -10,7 +10,7 @@ old version stays in the version record for Lan.
 
 Borrowed, not copied: the first-person recollection prompt and "the model decides create / update /
 nothing" from the old veil phone (lib/memory/summary-input.ts, maintenance), the cursor / attempt /
-checkpoint ledger and budget handling from short_term_notes.py. SillyTavern's MessageSummarize warns that
+checkpoint ledger and budget handling from the shared memory background runner. SillyTavern's MessageSummarize warns that
 a summary the model keeps regenerating drifts; Lan chose rewriting anyway (2026-11-15), so every rewrite
 keeps the old version and she can lock a memory.
 """
@@ -27,7 +27,7 @@ from veil import prompts
 from veil import prompts
 
 from veil.core.agent_types import RequestFailed, UserError
-from veil.brain.short_term_notes import _parse_json_object
+from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.memory_sidecar import Sidecar
 
@@ -1053,7 +1053,7 @@ class ExperienceMemory:
         def usable(text):
             # Only the whole answer counts: a reply cut off inside its outer object can still hold a complete inner
             # one ({"title":..,"text":..}), which must not pass for an answer with nothing to keep (review of 386).
-            payload = _parse_json_object(text)
+            payload = parse_json_object(text)
             return isinstance(payload, dict) and any(key in payload for key in expect)
 
         if self._retried:
@@ -1146,7 +1146,7 @@ class ExperienceMemory:
         messages = [{'role': 'system', 'content': self.cfg.persona},
                     {'role': 'system', 'content': prompts.text('memory.experience.fix')},
                     {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
-        payload = _parse_json_object(self._call_model(messages, stage='fix', expect=('fixes',)))
+        payload = parse_json_object(self._call_model(messages, stage='fix', expect=('fixes',)))
         fixes = payload.get('fixes') if isinstance(payload, dict) else None
         if not isinstance(fixes, list):
             raise UserError('经历整理的修改没有返回可用的结果。')
@@ -1156,7 +1156,7 @@ class ExperienceMemory:
         """(entries, updates, dropped, flagged). A text that is too long or copies the chat is not silently lost:
         when `final` is false it comes back in `flagged` (with its text and its `continues`) so the model can be
         shown it once and fix it, instead of starting over and losing what was right in it (ticket 368)."""
-        payload = _parse_json_object(output)
+        payload = parse_json_object(output)
         if not isinstance(payload, dict) or not ({'entries', 'updates'} & set(payload)):
             raise UserError('经历整理没有返回可用的结果；聊天记录不受影响，稍后重试。')
         entries, updates, dropped, flagged = [], [], 0, []
