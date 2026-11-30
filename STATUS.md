@@ -1,7 +1,16 @@
 # 当前状态
 
-> 更新：2026-12-01 · P8 真实 API 模拟后的定向修复，分支 `ticket/484-p8-live-fixes` · 基线 `main daaec3e` · 待 CI/复审；本 PR 合并与 Lan 验收后结束 P8 阶段。
+> 更新：2026-12-01 · 记忆审计 TD 修复，分支 `ticket/485-memory-td-fixes` · 基线 `main 0edb9dd` · 待 CI/复审；不自行合并。
 > **待你验收的事项与唯一验收状态统一在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。** 本文只写进度，不另存验收状态。
+
+## 记忆审计 TD 修复（2026-12-01 · P8 减法外科手术）
+
+- **TD-03/04 送达重试队列**：`_queue_delivery_retry` 原先先截 100 条再保存，`_save_retries` 的溢出记录永远为空，且保留方向与注释相反。改为传完整队列、由 `_save_retries` 保留最新 100 条并记录最旧溢出；重试队列保存与送达记账失败改为 logger 记录（不含记忆正文）。
+- **TD-07 聊天证据缓存**：`LearnedContext.invalidate_evidence_cache()` 原先全仓 0 调用；`delete_messages` / `edit_message` / `recall_message` 修改成功后补调用（对象存在且实现该接口时），不再让 learned-context 证据缓存继续返回已删除/已编辑消息。TD-08（重启后重建耗时）登记为性能观察项，不改代码。
+- **TD-09 账本增长**：送达事件裁剪已存在（`_prune`，保留最近 N 条）；删除记忆时同一事务已同步清理 `memory_activation` / `memory_delivery_events` / `memory_delivery_receipts` / `memory_importance_proposals`。确认无增长隐患，登记为长期维护观察项，不改代码。
+- **TD-10 自动重要度重评残留**：按 #481 减法，`reeval_enabled` / `reeval_auto_apply` 默认关闭；移除送达后的后台自动提案/自动应用触发点与启动时的 pending 重评触发；送达记账、活跃度排序与手工重要度保留；桌面记忆页仍在用的手工「重新评估」入口保留可用（只停后台自动路径）。
+- **TD-11 跨模块数据生命周期**：备份恢复已携带 `tombstones` 并按 tombstone 排除导入；经验候选/认知巩固/权威查询读取时排除 `delete_requests(pending)`；删除记忆的派生表由 `hard_delete` 同一事务清理。现有测试含“恢复不复活已否决/已删除”用例，确认无缺陷，引用证据结案，不新增流程。
+- **验证**：只跑受影响模块；不重跑七天模拟；本 PR 不含任何真实记忆/人设/聊天/密钥。
 
 ## P8 隔离真实 API 生活模拟与定向修复（2026-12-01）
 
