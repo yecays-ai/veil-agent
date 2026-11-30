@@ -1,11 +1,15 @@
 # 当前状态
 
-> 更新：2026-11-30 · 协作规则维护 PR #482，分支 `docs/simplify-agent-rules-20261130` · 基线 `d3516eb` · P8 PR #481 已合并，待隔离 Lab 真实 API 验收；正式运行目录未变。
+> 更新：2026-11-30 · CI 运行效率优化，分支 `ticket/ci-efficiency-20261130` · 基线 `2954521` · PR 与新流程实测待完成；正式运行目录未变。
 > **待你验收的事项与唯一验收状态统一在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。** 本文只写进度，不另存验收状态。
 
-## 协作规则维护（2026-11-30）
+## CI 运行效率优化（2026-11-30）
 
-按 lan 新版 AGENTS.md 精简 Skill 与 PR 模板；同一 PR 顺手修复诊断页 API Key 与 GitHub 只读 Token 的 .env 读取，清理未使用的 dimensions 配置，并为记忆关键路径补异常类型日志。删除废弃的 Ombre 模型费用估算及专属测试，保留向量费用保护和历史账本结算。待 CI 与合并；随后隔离 Lab 真实 API 模拟检查诊断、日志和记忆闭环。
+- `Tests` 去掉 push 触发，PR 日常完整回归保留 Windows 3.12 与 Ubuntu 3.11；每日定时和手动运行四环境矩阵。Markdown-only PR 由既有必需的 Windows 3.12 检查执行 `git diff --check`，其余完整回归跳过并成功返回；真实浏览器回归仍在 Windows 3.12。
+- 测试、桌面和依赖安全工作流按 PR 并发组自动取消同一 PR 的旧运行。桌面只保留 PR 触发；依赖安全与现有扫描仍按 PR 运行。
+- Python pip 与 Playwright Chromium 启用缓存。分支保护现有六个必需状态名均保留，无需 Lan 调整。
+- 修改前实测：PR #481 合并提交 `630630b` 同时启动两次完整 `Tests`，最长分别 **16 分 13 秒**、**14 分 54 秒**；两次合计约 **72 分钟 runner 作业时间**。来源：[run 46416090189](https://github.com/yecays-ai/veil-agent/actions/runs/46416090189)、[run 46416099020](https://github.com/yecays-ai/veil-agent/actions/runs/46416099020)。修改后耗时待本 PR 首轮 CI 记录。
+- 后续：记录首轮完整 PR CI 墙钟与作业用时，再以 Markdown-only 更新记录结果并验证快速路径。
 
 ## 一句话现状
 

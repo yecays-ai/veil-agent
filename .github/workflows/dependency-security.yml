@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 7 * * 1'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -14,7 +17,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install --no-cache-dir -r requirements.lock.txt
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - run: python -m pip install -r requirements.lock.txt
       - name: Audit main application lock
         id: project-audit
         continue-on-error: true
@@ -41,7 +46,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install --no-cache-dir pip-audit==2.10.1
+          cache: pip
+          cache-dependency-path: tests/fixtures/vulnerable-requirements.txt
+      - run: python -m pip install pip-audit==2.10.1
       - name: Confirm a vulnerable sample produces an actionable report
         shell: bash
         run: |

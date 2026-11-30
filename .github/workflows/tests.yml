@@ -1,33 +1,89 @@
 name: Tests
-on: [push, pull_request]
+on:
+  pull_request:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files="$(git diff --name-only "$BASE" "$HEAD")"
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qviE '\.md$'; then
+            echo 'docs_only=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'docs_only=false' >> "$GITHUB_OUTPUT"
+          fi
   offline-chat:
+    needs: changes
+    if: always() && (needs.changes.result == 'success' || needs.changes.result == 'skipped')
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest]
         python: ['3.11', '3.12']
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Return successful check for unselected matrix entry
+        if: (needs.changes.outputs.docs_only == 'true' && !(matrix.os == 'windows-latest' && matrix.python == '3.12')) || (github.event_name == 'pull_request' && !((matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11')))
+        run: echo 'Full regression runs on Windows 3.12 and Ubuntu 3.11 for daily PRs; all four environments run nightly and on demand.'
       - uses: actions/checkout@v4
+        if: (needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))) || (needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12')
+      - name: Check Markdown diff
+        if: needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git diff --check "$env:BASE" "$env:HEAD"
       - uses: actions/setup-python@v5
+        if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --no-cache-dir -r requirements.lock.txt
-      - name: Install isolated Chromium for Lab preview regression
-        if: matrix.os == 'windows-latest' && matrix.python == '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+      - name: Cache isolated Chromium for Lab preview regression
+        if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.lock.txt') }}
+      - name: Install dependencies
+        if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
+        run: |
+          python -m pip install -r requirements.lock.txt
+      - name: Install isolated Chromium
+        if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         run: python -m playwright install chromium
       - name: Verify real Lab browser rendering and isolation
-        if: matrix.os == 'windows-latest' && matrix.python == '3.12'
+        if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         env:
           VEIL_LAB_PREVIEW_BROWSER_TEST: '1'
         run: python -m unittest tests.test_lab_preview.LabPreviewChromiumTests -v
       - name: Verify public browser navigation, cancellation and fresh context
-        if: matrix.os == 'windows-latest' && matrix.python == '3.12'
+        if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         env:
           VEIL_BROWSER_TEST: '1'
         run: python -m unittest tests.test_browser_tools -v
-      - run: python -m veil --help
-      - run: python veil_agent.py --help
-      - run: python -m unittest discover -s tests -v
+      - name: Verify command entrypoints
+        if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
+        run: |
+          python -m veil --help
+          python veil_agent.py --help
+      - name: Run complete regression
+        if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
+        run: python -m unittest discover -s tests -v
