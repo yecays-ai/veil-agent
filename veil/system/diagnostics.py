@@ -414,7 +414,7 @@ def config_findings(inventory, chat=None, mcp_errors=None):
         env_name = provider.get('api_key_env')
         from dotenv import dotenv_values
         from veil.core.runtime_env import env_file
-        values = _safe(lambda: dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')) or {}
+        values = _guard(lambda: dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')) or {}
         if isinstance(env_name, str) and env_name and not (values.get(env_name) or '').strip():
             findings.append({
                 'id': 'model-key-missing', 'level': 'error',
