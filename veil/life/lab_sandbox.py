@@ -151,34 +151,33 @@ class LabPythonSandbox:
             SimpleNamespace(
                 name="run_lab_python",
                 description=(
-                    "Execute a Python script in Peter's Lab inside an isolated, network-disabled container sandbox. "
-                    "Captures stdout, stderr, exit code, duration, and generated files. "
-                    "The execution has no network access and cannot access files outside Lab or host credentials. "
-                    "Files created in the experiment workspace are verified and saved back to Lab."
+                    "在隔离且断网的容器里运行 Python 脚本，捕获标准输出、标准错误、退出码、耗时和生成的"
+                    "文件。它没有网络，也碰不到 Lab 之外的文件或主机凭据；实验工作区里生成的文件会"
+                    "校验后写回 Lab。"
                 ),
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Relative path to the Python script in Lab (e.g. 'lab/experiment.py' or 'experiment.py').",
+                            "description": "Lab 里 Python 脚本的相对路径（例如 'lab/experiment.py' 或 'experiment.py'）。",
                         },
                         "args": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Optional command-line arguments to pass to the script.",
+                            "description": "可选，传给脚本的命令行参数。",
                         },
                         "project_files": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "Optional list of additional Lab file paths needed by the experiment "
-                                "(e.g. helper modules or data files). If omitted, sibling files in the script's folder are staged."
+                                "可选，实验需要的其他 Lab 文件路径（辅助模块或数据文件）；"
+                                "不填时会把脚本同目录的文件一起放进去。"
                             ),
                         },
                         "timeout": {
                             "type": "integer",
-                            "description": f"Execution timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, maximum {MAX_TIMEOUT_SECONDS}).",
+                            "description": f"执行超时秒数（默认 {DEFAULT_TIMEOUT_SECONDS}，最大 {MAX_TIMEOUT_SECONDS}）。",
                         },
                     },
                     "required": ["path"],

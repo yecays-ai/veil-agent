@@ -673,7 +673,7 @@ class OmbreToolGuardTests(unittest.TestCase):
             self.assertNotIn(removed, names)
         self.assertNotIn('grow', names)
         trace = next(t for t in self.tools.native.tools if t.name == 'trace')
-        # Ticket 145: short English description instead of Ombre's docstring; same parameters.
+        # Ticket 145 + 第二阶段: our own natural-language description instead of Ombre's docstring; same parameters.
         self.assertNotIn('upstream trace', trace.description)
         self.assertLess(len(trace.description.encode('utf-8')), 2200)
         self.assertIn('edit_reason', trace.description)
@@ -690,7 +690,8 @@ class OmbreToolGuardTests(unittest.TestCase):
         self.assertNotIn('hard_delete', stripped.inputSchema['properties'])
         self.assertNotIn('title', stripped.inputSchema)
         for tool in self.tools.native.tools:
-            self.assertFalse(re.search(r'[\u4e00-\u9fff]', tool.description), tool.name)
+            # 第二阶段: our own natural-language wording must replace the upstream docstring, whatever its language.
+            self.assertNotEqual(tool.description, f'upstream {tool.name}', tool.name)
 
     def test_hold_target_archives_complete_markdown_before_append(self):
         original = ('---\nid: mem001\ntitle: Old title\ntags: [keep]\n'

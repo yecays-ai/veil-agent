@@ -79,7 +79,7 @@ tool_groups = ["web", "github"]
         expand = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0]
         self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
                          ['web', 'github'])
-        self.assertIn('web (', expand['function']['description'])
+        self.assertIn('web（', expand['function']['description'])
 
     def test_delegate_guidance_lists_only_tools_offered_after_group_collapsing(self):
         provider = {'model': 'fixture-delegate', 'label': 'Fixture Delegate',

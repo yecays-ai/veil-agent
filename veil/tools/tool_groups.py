@@ -54,22 +54,22 @@ GROUP_TOOL_PREFIXES = {
     'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
-    'web': 'web search, reading pages, browsing',
-    'github': 'reading the GitHub project',
-    'desktop_control': 'launching apps, clicking, drawing, managing windows, arranging desktop icons',
-    'memory_admin': 'editing or removing a memory (trace), browsing the memory catalog and history, or reflecting on experience hints (experience_reflect)',
-    'build': 'the workbench for running code and commands, maintaining your own code, delegating research',
-    'desktop_files': 'finding, reading, creating and trashing files on the Windows desktop',
-    'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
-    'garden_play': 'the Nostos game in the garden',
-    'garden_more': 'the rest of the garden: drift bottles, other games, profile and avatar',
-    'nowhere': 'Nowhere travel',
-    'xiaohongshu': 'Xiaohongshu',
-    'other': 'newer abilities that have not been sorted into a group yet',
+    'web': '上网：搜一搜、读网页、逛浏览器',
+    'github': '看 GitHub 上的项目',
+    'desktop_control': '操作电脑：打开应用、点按、在画布上画、管理窗口、整理桌面图标',
+    'memory_admin': '管理记忆：改或删一条记忆、翻记忆目录和历史、回看经验',
+    'build': '干活的工作台：跑代码和命令、维护你自己的代码、委派研究',
+    'desktop_files': 'Windows 桌面上的文件：找、读、新建、移到回收站',
+    'garden_forum': 'Galatea 花园论坛：看帖、回帖、通知',
+    'garden_play': '花园里的 Nostos 游戏',
+    'garden_more': '花园的其他部分：漂流瓶、其他游戏、个人资料和头像',
+    'nowhere': 'Nowhere 旅行',
+    'xiaohongshu': '小红书',
+    'other': '还没归类的较新能力',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu')
-LEGACY_SUMMARIES = {'social': 'Xiaohongshu, the Galatea garden forum and drift bottle, Nowhere travel'}
+LEGACY_SUMMARIES = {'social': '小红书、Galatea 花园论坛和漂流瓶、Nowhere 旅行'}
 TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
@@ -139,27 +139,26 @@ def summary_of(group):
         return GROUP_SUMMARIES[group]
     if group in LEGACY_SUMMARIES:
         return LEGACY_SUMMARIES[group]
-    return f'tools from the {group[len(SERVICE_GROUP_PREFIX):]} service'
+    return f'{group[len(SERVICE_GROUP_PREFIX):]} 服务里的工具'
 
 
 def expand_schema(hidden):
-    listing = '; '.join(f'{group} ({summary_of(group)})' for group in hidden)
+    listing = '；'.join(f'{group}（{summary_of(group)}）' for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools can be used '
-                        'from your next step. Permissions and approvals stay the same.'),
+        'description': ('现在能多打开一些能力。可以打开的组：' + listing + '。打开后从下一步就能用；'
+                        '权限和审批都不变。'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
+            'reason': {'type': 'string', 'description': '可选，写给你自己看。'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
 def announce_text(groups):
-    listing = ', '.join(groups)
-    return ('Capability update: your tools are now grouped. Some abilities (' + listing + ') are not in your tool '
-            'list until you open them with expand_capability, which lists the groups. Nothing was removed and '
-            'permissions are unchanged. An opened group stays available for the rest of an autonomous wake, or for '
-            'a few more chat turns.')
+    listing = '、'.join(groups)
+    return ('能力更新：你的工具现在分组了。有些能力（' + listing + '）不在你的工具列表里，要先用 '
+            'expand_capability 打开，它会列出有哪些组。没有移除任何能力，权限也不变。打开的组会一直可用到'
+            '这次自主活动结束，或者接下来几轮聊天。')
 
 
 def regroup_text(groups):
@@ -170,13 +169,12 @@ def regroup_text(groups):
         return None
     parts = []
     if moved:
-        parts.append('some abilities you rarely use moved out of your everyday tool list into groups you open with '
-                     'expand_capability: ' + '; '.join(f'{group} ({summary_of(group)})' for group in moved))
+        parts.append('一些你很少用的能力从日常工具列表里移到了用 expand_capability 打开的组：'
+                     + '；'.join(f'{group}（{summary_of(group)}）' for group in moved))
     if split:
-        parts.append('the old social group is now ' + ', '.join(split) + ', so you open only the part you want')
-    return ('Capability update: ' + '. Also, '.join(parts) + '. Nothing was removed and permissions are unchanged. '
-            'Saving, searching and reading memories, your lab files, messages and screen viewing stay in your '
-            'list as before.')
+        parts.append('原来的 social 组拆成了 ' + '、'.join(split) + '，你可以只打开需要的那部分')
+    return ('能力更新：' + '。另外，'.join(parts) + '。没有移除任何能力，权限也不变。'
+            '保存、搜索、读取记忆，你的 lab 文件，发消息和看屏幕，都照旧在你的列表里。')
 
 
 def inventory(schemas, configured, aliases=None):

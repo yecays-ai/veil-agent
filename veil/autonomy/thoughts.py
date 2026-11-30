@@ -26,17 +26,15 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
-        'Your own small index of thoughts that might carry on: a passing idea, something you are curious '
-        'about, a thing you might make. One short line each; the experience and the reason belong in '
-        'Ombre (hold), and memory_id links them. A thought you come back to three times, or keep, '
-        'stays; passing ones fade on their own after a few days. You can change a line, finish it, '
-        'or let it go. It is not a to-do list and nothing here has to be done. '
-        'Actions: note (new), touch (came back to it; optional new text), keep, done, drop, list.'),
+        '你自己的想法小索引：一个闪过的念头、你好奇的事、你也许想做的东西。每条只写一行；其中的经历和原因'
+        '放进记忆库（用 hold），memory_id 用来关联。回来碰过三次、或你选择 keep 的会留下，passing 的过几天'
+        '自己淡掉。你可以改一行、做完它，或放掉它。这不是待办清单，这里没有哪件事必须做。'
+        '动作：note（新记）、touch（又想起来，可换新文本）、keep、done、drop、list。'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['note', 'touch', 'keep', 'done', 'drop', 'list']},
-        'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'thought_id': {'type': 'string', 'description': 'ID from note or list.'},
-        'memory_id': {'type': 'string', 'description': 'Optional Ombre memory ID this thought came from.'},
+        'text': {'type': 'string', 'description': f'一行，最多 {MAX_TEXT_CHARACTERS} 字。'},
+        'thought_id': {'type': 'string', 'description': 'note 或 list 返回的 ID。'},
+        'memory_id': {'type': 'string', 'description': '可选：这个念头来自的记忆 ID。'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
 

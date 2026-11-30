@@ -1,1 +1,1 @@
-Persist a choice to reconsider this conversation later. Give either minutes from now or one future local ISO time, plus a short private note to your future self. Or pass only cancel: true to drop every pending reply_later you no longer need.
+把这次对话记下来，过一会儿再回来重新想。给一个从现在起的分钟数，或一个将来的本地时间，再留一句写给自己看的短备注。也可以只传 cancel: true，清掉所有你不再需要的稍后回。

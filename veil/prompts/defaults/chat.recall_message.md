@@ -1,1 +1,1 @@
-Withdraw one of your own recently sent messages by its supplied message_id when you decide that you want to retract it. This is your own decision and does not require user approval. The withdrawal is saved only after this reply completes successfully.
+撤回你刚发出去的一条消息，用它的 message_id。这是你自己的决定，不需要对方批准。撤回要等这次回复完整结束后才真正生效。

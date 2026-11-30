@@ -67,81 +67,79 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     SimpleNamespace(
         name='windows_discover_apps',
         description=(
-            'Discover installed Windows desktop applications from the Start Menu, App Paths and WindowsApps. '
-            'Returns a list of applications with app_id, name, can_launch, can_observe, can_interact. '
-            'Optional query filters applications by name or app_id. Read-only.'
+            '从开始菜单、App Paths 和 WindowsApps 找出已安装的 Windows 桌面应用，返回应用列表，'
+            '每项含 app_id、name、can_launch、can_observe、can_interact。'
+            '可选的 query 按名称或 app_id 过滤。只读。'
         ),
         inputSchema={'type': 'object', 'properties': {
-            'query': {'type': 'string', 'description': 'Optional search term to filter applications by name or app_id.'},
+            'query': {'type': 'string', 'description': '可选，按名称或 app_id 过滤应用。'},
         }, 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_launch',
         description=(
-            'Open one allowlisted app by app_id, or reuse its open window. An app configured for public_web must '
-            'receive a public HTTP(S) URL; the browser opens it in a Guest window. If several windows are open, '
-            'the result includes their window_ids.'
+            '按 app_id 打开一个白名单里的应用，或复用它已打开的窗口。配置为 public_web 的应用必须传入'
+            '公开 HTTP(S) 网址，由浏览器在访客窗口打开。如果开了多个窗口，结果会带上它们的 window_id。'
         ),
         inputSchema={'type': 'object', 'properties': {
-            'app_id': {'type': 'string', 'description': 'Exact id from the Windows application allowlist.'},
-            'url': {'type': 'string', 'description': 'Optional public HTTP(S) page URL; only apps explicitly configured for public_web can use it.'},
+            'app_id': {'type': 'string', 'description': 'Windows 应用白名单里的精确 id。'},
+            'url': {'type': 'string', 'description': '可选，公开的 HTTP(S) 网址；只有明确配置了 public_web 的应用能用。'},
         }, 'required': ['app_id'], 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_manage',
         description=(
-            'Activate, minimize or restore one allowlisted app window by window_id. restore also brings a maximized window back to its normal size.'
+            '按 window_id 激活、最小化或还原白名单里的应用窗口。restore 也把最大化的窗口恢复成普通大小。'
         ),
         inputSchema={'type': 'object', 'properties': {
             'app_id': {'type': 'string'},
-            'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
+            'window_id': {'type': 'string', 'description': '当前精确的 window_id。'},
             'action': {'type': 'string', 'enum': ['activate', 'minimize', 'restore']},
         }, 'required': ['app_id', 'window_id', 'action'], 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_control_action',
         description=(
-            'Do one action (invoke, select, toggle, expand, collapse, set_text) on a control_id from a fresh '
-            'windows_observe of the same window, only when allowed for that app. Clicks, navigation, selection and typing run directly. Saving, '
-            'sending, submitting, publishing or overwriting asks Lan first (in VEIL or on QQ); delete, install, '
-            'purchase and administrator actions are refused. It stops if Lan is using the computer. Observe '
-            'again before the next action.'
+            '对同一个窗口最新一次 windows_observe 得到的 control_id 执行一个动作'
+            '（invoke、select、toggle、expand、collapse、set_text），前提是该应用允许这个动作。'
+            '点击、跳转、选择和输入会直接执行。保存、发送、提交、发布或覆盖会先问用户'
+            '（在 VEIL 或 QQ 上）；删除、安装、购买和管理员操作会被拒绝。'
+            '用户在操作电脑时它会停下。下次动作前要重新观察。'
         ),
         inputSchema={'type': 'object', 'properties': {
             'app_id': {'type': 'string'},
-            'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
-            'control_id': {'type': 'string', 'description': 'Exact control_id from a fresh windows_observe result.'},
+            'window_id': {'type': 'string', 'description': '当前精确的 window_id。'},
+            'control_id': {'type': 'string', 'description': '最新 windows_observe 结果里的精确 control_id。'},
             'action': {'type': 'string', 'enum': [
                 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text',
             ]},
-            'text': {'type': 'string', 'description': 'Required only for set_text; replaces the complete value.'},
+            'text': {'type': 'string', 'description': '仅 set_text 时需要；替换整个值。'},
         }, 'required': ['app_id', 'window_id', 'control_id', 'action'],
             'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_canvas_action',
         description=(
-            'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), '
-            'or save the canvas creation directly to your Lab. '
-            'Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] '
-            'or strokes [[[x, y], ...], ...]; save_to_lab to save the canvas creation as PNG into Lab (e.g. lab_path="drawings/sun.png"). '
-            'All coordinates are strictly verified to stay within window client area. '
-            'Stops immediately if Lan moves mouse or hits keyboard.'
+            '在活动中的白名单窗口画布上画或点击（比如画图），或直接把画布作品保存进你的 Lab。'
+            '动作：在 (x, y) 点击；从 (x, y) 拖到 (to_x, to_y)；沿点列表 [[x1, y1], [x2, y2], ...] '
+            '或笔画列表 [[[x, y], ...], ...] 画线；save_to_lab 把画布作品存成 PNG 放进 Lab'
+            '（例如 lab_path="drawings/sun.png"）。所有坐标都会严格校验，保证落在窗口客户区内。'
+            '用户动鼠标或敲键盘时立即停下。'
         ),
         inputSchema={
             'type': 'object',
             'properties': {
-                'app_id': {'type': 'string', 'description': 'Exact id from allowlisted or discovered apps (e.g. mspaint).'},
-                'window_id': {'type': 'string', 'description': 'Exact current window_id.'},
+                'app_id': {'type': 'string', 'description': '白名单或已发现应用里的精确 id（例如 mspaint）。'},
+                'window_id': {'type': 'string', 'description': '当前精确的 window_id。'},
                 'action': {
                     'type': 'string',
                     'enum': ['click', 'drag', 'stroke', 'save_to_lab'],
-                    'description': 'Canvas action to perform: click, drag, stroke, or save_to_lab.',
+                    'description': '要执行的画布动作：click、drag、stroke 或 save_to_lab。',
                 },
-                'x': {'type': 'integer', 'description': 'Starting X pixel inside window client bounds.'},
-                'y': {'type': 'integer', 'description': 'Starting Y pixel inside window client bounds.'},
-                'to_x': {'type': 'integer', 'description': 'Ending X pixel for drag inside window client bounds.'},
-                'to_y': {'type': 'integer', 'description': 'Ending Y pixel for drag inside window client bounds.'},
+                'x': {'type': 'integer', 'description': '窗口客户区内的起始 X 像素。'},
+                'y': {'type': 'integer', 'description': '窗口客户区内的起始 Y 像素。'},
+                'to_x': {'type': 'integer', 'description': '拖动终点的 X 像素，须在窗口客户区内。'},
+                'to_y': {'type': 'integer', 'description': '拖动终点的 Y 像素，须在窗口客户区内。'},
                 'points': {
                     'type': 'array',
                     'items': {
@@ -150,7 +148,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                         'minItems': 2,
                         'maxItems': 2,
                     },
-                    'description': 'List of [x, y] coordinates inside window client bounds for stroke drawing.',
+                    'description': '画线用的 [x, y] 坐标列表，须在窗口客户区内。',
                 },
                 'strokes': {
                     'type': 'array',
@@ -164,11 +162,11 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                         },
                         'minItems': 2,
                     },
-                    'description': 'List of strokes (each stroke is a list of [x, y] coordinates).',
+                    'description': '笔画列表，每个笔画是一组 [x, y] 坐标。',
                 },
                 'lab_path': {
                     'type': 'string',
-                    'description': 'Destination relative path in Lab for save_to_lab (e.g. drawings/sun.png).',
+                    'description': 'save_to_lab 的目标相对路径，例如 drawings/sun.png。',
                 },
             },
             'required': ['app_id', 'window_id', 'action'],
@@ -178,21 +176,19 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     SimpleNamespace(
         name='desktop_icons_read',
         description=(
-            'Read the current Windows desktop icons layout: names, icon_ids, item_types '
-            '(shortcut, file, folder, system), coordinates (x, y), screen resolution, monitors, '
-            'and auto-arrange status. Read-only. Does not move, rename or modify any files.'
+            '查看当前 Windows 桌面图标的布局：名称、icon_id、类型（shortcut/file/folder/system）、'
+            '坐标 (x, y)、屏幕分辨率、显示器和自动排列状态。只读，不移动、不改名、不修改任何文件。'
         ),
         inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='desktop_icons_arrange',
         description=(
-            'Safely adjust visual display coordinates of desktop icons. Takes a list of moves '
-            '[{"icon_id": "...", "x": 100, "y": 100}]. Automatically takes a layout snapshot '
-            'before moving. Validates coordinates to prevent off-screen placement and overlaps. '
-            'NEVER modifies, moves, copies, renames, or deletes files or folders on disk. '
-            'Stops immediately if Lan moves mouse or hits keyboard. Returns the coordinates read back from the Windows desktop; '
-            'if a desktop organizer is covering the desktop the result says so and the move may not be visible to Lan.'
+            '安全地调整桌面图标的显示坐标。接收一组移动，每项含 icon_id 和目标坐标。'
+            '移动前自动保存布局快照，并校验坐标，避免图标落到屏幕外或互相重叠。'
+            '绝不会修改、移动、复制、重命名或删除磁盘上的文件或文件夹。'
+            '用户动鼠标或敲键盘时立即停下。返回从 Windows 桌面读回的坐标；'
+            '如果桌面被整理软件挡住，结果会说明，这次移动可能对用户不可见。'
         ),
         inputSchema={
             'type': 'object',
@@ -202,16 +198,16 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                     'items': {
                         'type': 'object',
                         'properties': {
-                            'icon_id': {'type': 'string', 'description': 'Exact icon_id from desktop_icons_read.'},
-                            'x': {'type': 'integer', 'description': 'Target X pixel coordinate on visible screen.'},
-                            'y': {'type': 'integer', 'description': 'Target Y pixel coordinate on visible screen.'},
+                            'icon_id': {'type': 'string', 'description': 'desktop_icons_read 返回的精确 icon_id。'},
+                            'x': {'type': 'integer', 'description': '可见屏幕上的目标 X 像素坐标。'},
+                            'y': {'type': 'integer', 'description': '可见屏幕上的目标 Y 像素坐标。'},
                         },
                         'required': ['icon_id', 'x', 'y'],
                         'additionalProperties': False,
                     },
-                    'description': 'List of icon moves with target display coordinates.',
+                    'description': '一组图标移动，每项带目标显示坐标。',
                 },
-                'reason': {'type': 'string', 'description': 'Optional short note on why this layout was chosen.'},
+                'reason': {'type': 'string', 'description': '可选，简单说明为什么这样布局。'},
             },
             'required': ['moves'],
             'additionalProperties': False,
@@ -220,13 +216,13 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     SimpleNamespace(
         name='desktop_icons_restore',
         description=(
-            'Restore desktop icon positions from a previously saved snapshot. By default restores the '
-            'latest snapshot taken before the last arrangement. Does not touch or change actual files on disk.'
+            '用之前保存的快照恢复桌面图标位置。默认恢复上一次排列前的最新快照。'
+            '不会碰磁盘上的实际文件，也不会改动它们。'
         ),
         inputSchema={
             'type': 'object',
             'properties': {
-                'snapshot_id': {'type': 'string', 'description': 'Optional snapshot_id. If omitted, restores the latest layout snapshot.'},
+                'snapshot_id': {'type': 'string', 'description': '可选 snapshot_id；省略时恢复最新布局快照。'},
             },
             'additionalProperties': False,
         },

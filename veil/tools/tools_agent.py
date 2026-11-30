@@ -58,17 +58,16 @@ AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm'}
 
 # Ticket 145: the filesystem server's own descriptions are long and generic; these say the same briefly.
 FILESYSTEM_DESCRIPTIONS = {
-    'read_text_file': 'Read a text file. head or tail returns only the first or last N lines.',
-    'read_multiple_files': 'Read several text files at once; one failed file does not stop the others.',
-    'write_file': ('Create a text file, or overwrite one, anywhere in your workspace. It runs directly and keeps '
-                   'the old version of a file you overwrite. (Only the growth journal is append-only.)'),
-    'edit_file': ('Edit a text file in your workspace in place: edits is a list of {oldText, newText}. Runs '
-                  'directly; the old version is kept. dryRun: true previews the diff.'),
-    'list_directory': 'List a folder; entries are marked [FILE] or [DIR].',
-    'list_directory_with_sizes': 'List a folder with file sizes, sorted by name or size.',
-    'directory_tree': 'Show a folder and everything under it as a JSON tree.',
-    'search_files': 'Find files and folders under path by glob pattern, e.g. "*.md" or "**/*.html".',
-    'get_file_info': 'Show size, times, permissions and type of a file or folder without reading it.',
+    'read_text_file': '读取文本文件；head/tail 可只取前/后 N 行。',
+    'read_multiple_files': '一次读多个文本文件；有的读不了，不影响其他文件。',
+    'write_file': '在工作区任何位置创建或覆盖文本文件。直接执行，覆盖前的旧版本会保留；成长日记例外，只能追加。',
+    'edit_file': ('就地修改工作区里的文本文件：edits 每项是 {oldText, newText}。直接执行，旧版本保留；'
+                  'dryRun 为 true 时只预览改动。'),
+    'list_directory': '列出文件夹，并标出文件和文件夹。',
+    'list_directory_with_sizes': '列出文件夹和大小，按名称或大小排序。',
+    'directory_tree': '把文件夹下所有内容按层级列出来。',
+    'search_files': '按通配符找文件和文件夹，例如 "*.md" 或 "**/*.html"。',
+    'get_file_info': '查看文件或文件夹的大小、时间、权限和类型，不读内容。',
 }
 
 
@@ -365,57 +364,54 @@ class FilesystemTools:
             self.tools.extend(self.lab_sandbox.tools)
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
-                description=('Open a playable HTML game from your workspace in Lan\'s browser and return its link. '
-                             'Place each game in its own folder. At game end, call '
-                             'window.veilGame.saveResult with a stable round_id, score, duration_ms, '
-                             'ending and ended_at ISO time. The page displays a durable save receipt or error. '
-                             'Peter can later read scores.jsonl from the same game folder.'),
+                description=('打开工作区里的一个网页游戏，在对方浏览器里打开并返回链接。每个游戏单独放一个文件夹。'
+                             '游戏结束时调用 window.veilGame.saveResult，传入固定 round_id、score、duration_ms、'
+                             'ending 和 ISO 格式的 ended_at；页面会显示保存凭据或错误。之后可以从同一游戏文件夹读 '
+                             'scores.jsonl。'),
                 inputSchema={'type': 'object', 'properties': {
-                    'path': {'type': 'string', 'description': 'Workspace-relative HTML entry path, e.g. lab/game/index.html.'}},
+                    'path': {'type': 'string',
+                             'description': '工作区里的 HTML 入口，如 lab/game/index.html。'}},
                     'required': ['path'], 'additionalProperties': False})
         self.tools.append(SimpleNamespace(name='create_directory',
-            description='Create a folder anywhere in your workspace, e.g. lab/research or projects/game. '
-                        'No confirmation needed.',
+            description='在工作区里新建文件夹（可多层），如 lab/research；直接执行，不用确认。',
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path']}))
         self.tools.append(SimpleNamespace(name='move_lab_file',
-            description=('Move or rename one regular file inside your workspace. The destination must not exist '
-                         '(nothing is overwritten); missing folders are created. No confirmation needed.'),
+            description=('在工作区里移动或重命名普通文件。目标不能已存在（不会覆盖任何文件），'
+                         '缺的文件夹会自动建好；直接执行，不用确认。'),
             inputSchema={'type': 'object', 'properties': {
-                'source': {'type': 'string', 'description': 'Existing file path in your workspace.'},
-                'destination': {'type': 'string', 'description': 'New file path in your workspace.'}},
+                'source': {'type': 'string', 'description': '工作区里现有的文件路径。'},
+                'destination': {'type': 'string', 'description': '移动后的新文件路径。'}},
                 'required': ['source', 'destination'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='edit_file',
             description=FILESYSTEM_DESCRIPTIONS['edit_file'],
             inputSchema={'type': 'object', 'properties': {
                 'path': {'type': 'string'},
                 'edits': {'type': 'array', 'items': {'type': 'object', 'properties': {
-                    'oldText': {'type': 'string', 'description': 'Text to find; must match exactly one place.'},
+                    'oldText': {'type': 'string', 'description': '要查找的文本；必须只在一处匹配。'},
                     'newText': {'type': 'string'}}, 'required': ['oldText', 'newText'],
                     'additionalProperties': False}, 'minItems': 1},
                 'dryRun': {'type': 'boolean'}},
                 'required': ['path', 'edits'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='delete_file',
-            description=('Delete one file of yours inside your workspace. No confirmation needed; the program '
-                         'keeps its last content as a previous version, so it can be recovered.'),
+            description=('删掉工作区里你自己的一个文件。直接执行，不用确认；程序会保留最后的内容作为旧版本，'
+                         '还能找回来。'),
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='lab_file_digest',
-            description=('Return the byte length and SHA-256 digest of one regular, unlinked file inside your '
-                         'workspace. This reads bytes in bounded chunks and returns metadata only.'),
+            description=('返回一个普通文件的字节数和内容指纹，用来确认文件没变；只返回这些信息，不读文件内容，'
+                         '链接和特殊文件不行。'),
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='append_file',
-            description='Append text to an existing workspace file without changing old content. '
-                        'No confirmation needed, except the growth journal (it needs consent unless it has '
-                        'a persistent grant).',
+            description=('在已有文件末尾追加内容，原有内容不变。一般直接执行；只有成长日记例外：要先征得同意，'
+                         '除非已有长期授权。'),
             inputSchema={'type': 'object', 'properties': {
                 'path': {'type': 'string'}, 'content': {'type': 'string'}},
                 'required': ['path', 'content']}))
         if settings.get('persistent_append_file'):
             self.tools.append(SimpleNamespace(name='grant_append',
-                description='Ask lan at the terminal to authorize future append_file calls '
-                            'for the configured journal file across restarts.',
+                description='请用户在终端授权：以后给成长日记追加内容不用再问，重启后也有效。',
                 inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                              'required': ['path']}))
         names = sorted(tool.name for tool in self.tools if tool_policy(tool.name) != 'deny')

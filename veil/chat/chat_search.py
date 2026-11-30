@@ -17,16 +17,15 @@ NEIGHBOUR_WINDOW = 3  # keywords found within this many messages of each other c
 TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
-    'description': ('Search the saved chat log with lan by clue words when you cannot recall something she '
-                    'mentions; returns the matching messages with time and the messages around them. '
-                    'For "yesterday" etc. work out the date yourself; since/until alone gives an overview. '
-                    'Saved user messages show citeable chat:<id> references. Read-only.'),
+    'description': ('想不起来时，用线索词搜索保存的聊天记录，返回带时间的匹配消息及前后几条原文。'
+                    '“昨天”这类日期自己推算；只填 since/until 时会给一段时间内的概览。保存的用户消息'
+                    '会带可引用的 chat:<id>。只读。'),
     'parameters': {'type': 'object', 'properties': {
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40},
                      'maxItems': MAX_KEYWORDS,
-                     'description': 'One to a few clue words; add synonyms or variants as extra words.'},
-        'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional, YYYY-MM-DD, local date.'},
-        'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional, YYYY-MM-DD, local date.'},
+                     'description': '一到几个线索词；可以再加同义词或变体。'},
+        'since': {'type': 'string', 'maxLength': 32, 'description': '可选，YYYY-MM-DD，本地日期。'},
+        'until': {'type': 'string', 'maxLength': 32, 'description': '可选，YYYY-MM-DD，本地日期。'},
     }, 'additionalProperties': False},
 }}
 

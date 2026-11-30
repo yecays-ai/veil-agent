@@ -90,7 +90,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_regroup_notice_names_what_moved(self):
         text = regroup_text(PETER_GROUPS)
-        for word in ('memory_admin', 'build', 'desktop_files', 'garden_forum', 'nowhere', 'Nothing was removed'):
+        for word in ('memory_admin', 'build', 'desktop_files', 'garden_forum', 'nowhere', '没有移除任何能力'):
             self.assertIn(word, text)
 
 
@@ -171,8 +171,8 @@ tool_groups = [{groups}]
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'desktop_files', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
-        self.assertIn('editing or removing a memory', expand['function']['description'])
-        self.assertIn('tools from the weather service', expand['function']['description'])
+        self.assertIn('管理记忆', expand['function']['description'])
+        self.assertIn('weather 服务里的工具', expand['function']['description'])
 
     def test_opening_the_forum_does_not_bring_nowhere_along(self):
         result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['garden_forum']}))

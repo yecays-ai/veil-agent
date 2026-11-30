@@ -264,7 +264,7 @@ SEND_MESSAGE = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'text': {'type': 'string'},
         # Ticket 138: some models never end a step with empty text; this lets Peter end his own turn.
-        'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'}},
+        'done': {'type': 'boolean', 'description': 'true 表示这是你这轮最后一条，之后没有别的事要你做。'}},
                    'required': ['text'], 'additionalProperties': False},
 }}
 
@@ -287,10 +287,10 @@ REPLY_LATER = {'type': 'function', 'function': {
 
 
 AWAY_CHANNEL_PARAMETERS = {
-    'email': ('true also sends this message to Lan by email, for when she is away from the computer. '
-              'Messages in the same turn are sent together as one email.'),
-    'qq': ('true also sends this message to Lan on QQ from your own QQ account, for when she is away '
-           'from the computer; it goes out once she has not used the computer for a little while.'),
+    'email': ('true 时同时用邮件发给对方，适合对方不在电脑前的时候。'
+              '同一轮里的消息会合成一封邮件发出。'),
+    'qq': ('true 时同时用你自己的 QQ 发给对方，适合对方不在电脑前的时候；'
+           '等对方有一会儿没用电脑了才发出。'),
 }
 
 
@@ -312,9 +312,9 @@ def send_message_schema(voice=False, channels=(), files=False, stickers=False):
     if stickers:
         schema['function']['parameters']['properties']['sticker'] = {
             'type': 'string', 'maxLength': 80,
-            'description': 'Optional sticker to send as this message, written "pack/name" (see the stickers tool). '
-                           'A sticker always shows as its own bubble; any text sent with it appears as a '
-                           'separate bubble right after. You may reply with just a sticker.'}
+            'description': '可选：随这条消息发一个表情包，写成 "pack/name"（见 stickers 工具）。'
+                           '表情包总是单独显示成一条；和它一起发的文字会紧跟着单独显示。'
+                           '也可以只回一个表情包。'}
         schema['function']['parameters']['required'] = []
     for name in channels:
         schema['function']['parameters']['properties'][name] = {
@@ -322,14 +322,13 @@ def send_message_schema(voice=False, channels=(), files=False, stickers=False):
     if files:
         schema['function']['parameters']['properties']['file'] = {
             'type': 'string', 'minLength': 1, 'maxLength': 240,
-            'description': ('Optional path to one ordinary file inside your own workspace, e.g. '
-                            '"lab/game.html". The program rejects paths outside it, links, unsupported '
-                            'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot. '
-                            'If replying to email, attach at most three files in the whole response.')}
+            'description': ('可选：你自己工作区里一个普通文件的路径，例如 "lab/game.html"。'
+                            '程序会拒绝工作区外的路径、链接、不支持的类型、非 UTF-8 文本和超过 5 MB 的文件；'
+                            '发出去的是一份拷贝。回邮件时，整封最多附三个文件。')}
     if voice:
         schema['function']['parameters']['properties']['voice'] = {
             'type': 'boolean',
-            'description': 'true sends this message as a voice message in your own voice; the text is also kept.',
+            'description': 'true 时这条消息同时用你自己的声音发一条语音；文字也会保留。',
         }
     return schema
 
@@ -345,53 +344,50 @@ RECALL_MESSAGE = {'type': 'function', 'function': {
 
 CAPABILITY_HISTORY = {'type': 'function', 'function': {
     'name': 'capability_history',
-    'description': ('Look up the dated record of when your abilities were added or changed. '
-                    'Read-only; it grants nothing.'),
+    'description': '按时间查你的能力是什么时候加上的、改过什么。只读，不授予任何权限。',
     'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
 }}
 
 AUTONOMY_HISTORY = {'type': 'function', 'function': {
     'name': 'autonomy_history',
-    'description': ('Look up what you did during your recent autonomous activity (when you were awake on your '
-                    'own), newest first. Read-only.'),
+    'description': '查你最近自己醒着时做过什么，最近的在前。只读。',
     'parameters': {'type': 'object', 'properties': {
         'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                  'description': 'How many recent activities to return; default 3.'},
+                  'description': '要返回几条最近的自主活动，默认 3 条。'},
     }, 'additionalProperties': False},
 }}
 
 AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
     'name': 'set_next_wake',
-    'description': ('Set an alarm to wake yourself at an exact local time, with a short note to your future self '
-                    'about why (what you want to continue, or that you want to come back to Lan). You can keep '
-                    'several alarms; each rings once. It must be at least 15 minutes from now and no more than '
-                    '7 days away. Alarms ring even when your natural rhythm is quiet or off, but count toward '
-                    "Lan's daily wake limit and never ring in her night quiet hours. To cancel, pass an empty at "
-                    'and cancel set to the alarm id, or "all". Saved across restarts.'),
+    'description': ('给自己定一个闹钟，在某个本地时间醒来；写一句给未来自己的话，说明到时候想接着做什么，'
+                    '或者想回来看看对方。可以定好几个，每个只响一次。时间至少距现在 15 分钟、最多 7 天后。'
+                    '闹钟在你自己的自然节奏安静或关闭时也会响，但算进每天的醒来次数上限，'
+                    '也不会在对方夜里安静的时间响。要取消，把 at 传空字符串、cancel 传闹钟 id 或 "all"。'
+                    '重启后仍然有效。'),
     'parameters': {'type': 'object', 'properties': {
         'at': {'type': 'string', 'maxLength': 64,
-               'description': 'Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'},
+               'description': '本地 ISO 时间，例如 2026-10-26T08:00:00；空字符串表示取消。'},
         'reason': {'type': 'string', 'maxLength': 300,
-                   'description': 'One short note to your future self: why you want to wake then.'},
+                   'description': '一句给未来自己的短话：为什么想在那个时间醒来。'},
         'cancel': {'type': 'string', 'maxLength': 32,
-                   'description': 'Only with an empty at: the alarm id to cancel, or "all".'},
+                   'description': '只在 at 为空时用：要取消的闹钟 id，或 "all"。'},
     }, 'required': ['at', 'reason'], 'additionalProperties': False},
 }}
 
 AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
     'name': 'set_wake_rhythm',
-    'description': ('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer '
-                    'natural wakes. silent: no natural wakes at all (alarms you set still ring). custom: about '
-                    'every interval_minutes. The choice lasts minutes, then goes back to normal by itself; '
-                    'mode normal ends it early. Setting it again replaces the current choice.'),
+    'description': ('决定接下来一段时间你自己醒来的频率。normal：照常。quieter：自然醒少一些。'
+                    'silent：不再自然醒（你定的闹钟照样会响）。custom：大约每 interval_minutes 分钟醒一次。'
+                    '这个选择持续 minutes 这么久，之后自动恢复 normal；mode 传 normal 可以提前结束。'
+                    '再设置一次会替换当前的选择。'),
     'parameters': {'type': 'object', 'properties': {
         'mode': {'type': 'string', 'enum': ['normal', 'quieter', 'silent', 'custom']},
         'minutes': {'type': 'integer', 'minimum': 15, 'maximum': 4320,
-                    'description': 'How long the choice lasts (not needed for normal).'},
+                    'description': '这个选择持续多久（normal 时不用传）。'},
         'interval_minutes': {'type': 'integer', 'minimum': 30, 'maximum': 360,
-                             'description': 'Only for custom: average minutes between natural wakes.'},
+                             'description': '只在 custom 时用：自然醒之间的平均分钟数。'},
         'reason': {'type': 'string', 'maxLength': 300,
-                   'description': 'One short sentence on why, for your future self.'},
+                   'description': '一句写给自己看的原因。'},
     }, 'required': ['mode'], 'additionalProperties': False},
 }}
 
@@ -2556,9 +2552,9 @@ class Chat:
             if function['name'] in ('write_file', 'append_file', 'long_task_update', 'hold', 'trace', 'letter_write'):
                 function = dict(function)
                 function['description'] += (
-                    f' Up to 1500 new characters per call (output budget '
-                    f'{(self.cfg.tools or {}).get("max_output_tokens", self.cfg.max_output_tokens)} tokens); '
-                    'write long work in slices, never whole files.')
+                    f' 每次最多新增 1500 字（本轮输出预算 '
+                    f'{(self.cfg.tools or {}).get("max_output_tokens", self.cfg.max_output_tokens)} tokens）；'
+                    '长内容分几次写，不要一次写整个文件。')
                 schema['function'] = function
         if inventory:
             from veil.tools.tool_groups import inventory as tool_inventory
@@ -4617,8 +4613,7 @@ class Chat:
                                       self.voice is not None and self.tools is not None,
                                       tuple(sorted(self.away_channels)),
                                       self.maintenance.active_summary() if self.maintenance else '')
-        if self.autonomy_controller is not None and not autonomy:
-            changing += '\n' + self.autonomy_controller.wake_count_text()
+        # 第二阶段：唤醒次数与预算明细是给自主活动用的程序账本，普通聊天不再每轮朗读。
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
@@ -4783,7 +4778,9 @@ class Chat:
         runtime_required = []
         tools_enabled = isinstance(self.cfg.tools, dict) and self.cfg.tools.get('enabled', True)
         if tool_schema or self.tools is not None or tools_enabled:
-            capability_state = {'role': 'system', 'content': self.current_capability_snapshot(tool_schema)}
+            # 第二阶段：工具名已由本轮工具定义携带，这里只保留权限分组与数量，不再重复念一遍名字。
+            capability_state = {'role': 'system',
+                                'content': self.current_capability_snapshot(tool_schema, include_names=False)}
             runtime_required.append(capability_state)
             labels[id(capability_state)] = 'capability_state'
         if not autonomy and persist_user and getattr(self, 'profile', None) and self.tool_mode:
@@ -6271,8 +6268,8 @@ class Chat:
                 break
             offered = (None if step == max_steps - 1 or autonomy_limit_reached or continuation_prefix
                        else self.tool_schemas())
-            self._refresh_request_capabilities(loop_messages, offered,
-                                               include_names=not capability_compact)
+            # 第二阶段：与首步一致，工具名由工具定义携带；工具循环内只刷新权限分组与数量。
+            self._refresh_request_capabilities(loop_messages, offered, include_names=False)
             step_cfg = replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)) if offered is not None else self.cfg
             fit_old_tool_results(offered)
             fit_history(offered)
@@ -6305,7 +6302,7 @@ class Chat:
                 break
             reservation = request_id if step == 0 else next_reservation
             sent_bytes = request_bytes(offered)
-            model_messages = alias_system_messages(loop_messages, self.tool_aliases)
+            model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
             self.budget.mark_dispatched(reservation)
             call_started = time.monotonic()
@@ -6383,7 +6380,7 @@ class Chat:
                                     'never claim visual verification.'),
                     })
                     sent_bytes = request_bytes(offered)
-                    model_messages = alias_system_messages(loop_messages, self.tool_aliases)
+                    model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
                     take_snapshot(model_messages, offered)
                     self.budget.mark_dispatched(reservation)
                     try:

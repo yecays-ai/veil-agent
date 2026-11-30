@@ -15,28 +15,27 @@ MAX_TEXT_CHARS = 500
 SCREEN_POP_TOOL = SimpleNamespace(
     name='screen_pop',
     description=(
-        'Show a short message on Lan’s screen. Choose popup for a window with an OK button or danmaku '
-        'for animated text that crosses or appears on the screen. Popup count may be 1–10. Optional danmaku '
-        'settings are color (#RRGGBB), animation (scroll/fade/bounce), position (top/center/bottom), and '
-        'duration (1–20 seconds); defaults are white, scroll, top, and 12 seconds. '
-        'The result reports only whether it was shown; later dismissal or completion appears in the activity record.'
+        '在用户屏幕上显示一条短消息：popup 是带 OK 按钮的弹窗，danmaku 是横穿或出现在屏幕上的动画文字。'
+        '弹窗数量可为 1–10 个。danmaku 可选颜色（#RRGGBB）、动画（scroll/fade/bounce）、'
+        '位置（top/center/bottom）和时长（1–20 秒），默认白色、scroll、top、12 秒。'
+        '结果只报告是否已显示；之后是否关闭或播完会记在活动记录里。'
     ),
     inputSchema={
         'type': 'object',
         'properties': {
             'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
             'style': {'type': 'string', 'enum': ['popup', 'danmaku'],
-                      'description': 'Choose the presentation style for this message.'},
+                      'description': '这条消息的展示方式。'},
             'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                      'description': 'Number of layered popups; applies only to popup.'},
+                      'description': '叠放的弹窗数量，仅对 popup 有效。'},
             'color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$',
-                      'description': 'Optional danmaku text color in #RRGGBB format; defaults to white.'},
+                      'description': '#RRGGBB 格式的 danmaku 文字颜色，可选，默认白色。'},
             'animation': {'type': 'string', 'enum': ['scroll', 'fade', 'bounce'],
-                          'description': 'Optional danmaku animation: scroll across, fade in/out, or bounce in; defaults to scroll.'},
+                          'description': 'danmaku 动画，可选：scroll 横穿、fade 淡入淡出、bounce 弹入；默认 scroll。'},
             'position': {'type': 'string', 'enum': ['top', 'center', 'bottom'],
-                         'description': 'Optional vertical danmaku position; defaults to top.'},
+                         'description': 'danmaku 的垂直位置，可选；默认 top。'},
             'duration': {'type': 'integer', 'minimum': 1, 'maximum': MAX_DANMAKU_DURATION,
-                         'description': 'Optional danmaku lifetime in seconds, defaults to 12, maximum 20.'},
+                         'description': 'danmaku 的持续秒数，可选，默认 12，最大 20。'},
         },
         'required': ['text', 'style'],
         'additionalProperties': False,

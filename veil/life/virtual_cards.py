@@ -236,7 +236,7 @@ def card_context(events, character_name):
 
 CARD_ACTION = {'type': 'function', 'function': {
     'name': 'card_action',
-    'description': 'receive, decline, return, or accept a virtual card addressed to you.',
+    'description': '收下、拒绝、退回或接受发给你的虚拟卡。',
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100},
         'action': {'type': 'string', 'enum': ['receive', 'decline', 'return', 'accept']},

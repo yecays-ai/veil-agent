@@ -110,7 +110,7 @@ class VoiceOutputTests(unittest.TestCase):
         enabled = Chat(self.cfg, self.store, self.budget, Mock(), voice=voice)
         schema = next(s for s in enabled.tool_schemas() if s['function']['name'] == 'send_message')
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
-                         'true sends this message as a voice message in your own voice; the text is also kept.')
+                         'true 时这条消息同时用你自己的声音发一条语音；文字也会保留。')
         capabilities = SimpleNamespace(description='Messaging is available.')
         self.assertIn('send_message voice: true', self_facts(
             self.cfg, self.budget, capabilities=capabilities, voice=True)[0])
