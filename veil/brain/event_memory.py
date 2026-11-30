@@ -1371,11 +1371,7 @@ class EventMemory:
         return max(1200, min(8000, material // 2))
 
     def _merge_story_chunk(self, previous, chunk, carried=None):
-        """One model call over one batch. None when the answer is unusable or drops a fact.
-
-        `carried` holds pseudo-stages for facts already accepted in `previous`, so a later merge may
-        not silently rewrite the earlier narrative without them (P6-S2 review).
-        """
+        """Let the model narrate one bounded batch; stored stages remain the factual authority."""
         prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
             'existing_story': previous,
@@ -1386,22 +1382,14 @@ class EventMemory:
                          'valid_from': stage.get('at'), 'invalid_at': stage.get('invalid_at')}
                         for stage in chunk if stage.get('interpretation')],
         }
-        check_stages = list(chunk) + list(carried or [])
         persona = str(getattr(self.cfg, 'persona', '') or '')
         messages = [{'role': 'system', 'content': prompts.text(prompt_id)}]
         if persona:
             messages.append({'role': 'system', 'content': persona})
         messages.append({'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)})
         max_tokens = self._story_tokens(chunk)
-        for _ in range(2):
-            story, finish = self._call_story_model(messages, max_tokens)
-            if not story or finish == 'length':
-                continue
-            missing = self._missing_facts(check_stages, story)
-            if not missing:
-                return story
-            messages.append({'role': 'user', 'content': 'Keep every one of these exactly: ' + ', '.join(missing[:20])})
-        return None
+        story, finish = self._call_story_model(messages, max_tokens)
+        return story if story and finish != 'length' else None
 
     def _call_story_model(self, messages, max_tokens):
         try:

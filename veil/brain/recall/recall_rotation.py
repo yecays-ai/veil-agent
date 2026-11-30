@@ -1,10 +1,8 @@
-"""Ticket 353: keep automatic recall from circling the same few memories.
+"""Automatic recall ordering, event deduplication and bounded rendering.
 
 Pure helpers used by `memory_agent.Memory.context()`. Nothing here rewrites a memory: it only
 decides which of the candidates Ombre already returned are shown this turn, and how much of each.
 
-- Cooldown: a memory shown automatically is not shown automatically again for `cooldown_turns`
-  turns. A cooled candidate is dropped, not replaced by a weaker one, so a turn may show none.
 - Same event: two candidates count as one event (a repeat) when Ombre linked them as `same_event` or their
   stored content vectors are at least `dedup_similarity` apart; only the first is shown.
 - Stages (ticket 369): memories joined by `continuation_of`, `continues` or Peter's own link_to notes are
@@ -22,7 +20,6 @@ import re
 from datetime import datetime, timezone
 
 DEFAULTS = {
-    'cooldown_turns': 3,
     'dedup': True,
     'dedup_similarity': 0.88,
     'excerpt_chars': 0,
@@ -31,22 +28,7 @@ DEFAULTS = {
     'directory': True,
     'directory_members': 6,
     'stage_slots': 2,
-    # Ticket 422: weak natural association. It is scored (importance, time since it last surfaced,
-    # cooldown, room in this moment), not drawn: no fixed frequency and no per-turn probability.
     'association_enabled': True,
-    'association_min_importance': 4,
-    'association_cooldown_turns': 8,
-    'association_light_chars': 40,
-    # P6-S5: independent candidate switch for context-aware natural association (default off).
-    'association_contextual_enabled': False,
-    'association_min_similarity': 0.52,
-    'association_pool_size': 32,
-    # P6-S6-2: independent candidate switch for autonomous leisure natural association (default off).
-    'leisure_association_enabled': False,
-    'leisure_association_min_similarity': 0.38,
-    'leisure_association_min_importance': 5,
-    'leisure_association_cooldown_turns': 12,
-    'leisure_association_pool_size': 36,
 }
 EVENT_LINKS = frozenset({'same_event', 'continuation_of', 'continues'})   # everything that joins an experience
 REPEAT_LINKS = frozenset({'same_event'})                                # the same thing twice: shown once
@@ -66,10 +48,10 @@ def settings(memory_cfg):
     raw = raw if isinstance(raw, dict) else {}
     result = dict(DEFAULTS)
     if raw.get('enabled') is False:
-        return {**result, 'cooldown_turns': 0, 'dedup': False, 'excerpt_chars': 0,
+        return {**result, 'dedup': False, 'excerpt_chars': 0,
                 'random_chance': 0.0, 'rotation_candidates': 0, 'directory': False,
-                'association_enabled': False, 'leisure_association_enabled': False}
-    for key in ('cooldown_turns', 'excerpt_chars', 'rotation_candidates'):
+                'association_enabled': False}
+    for key in ('excerpt_chars', 'rotation_candidates'):
         value = raw.get(key)
         if type(value) is int and 0 <= value <= 10_000:
             result[key] = value
@@ -88,26 +70,6 @@ def settings(memory_cfg):
             result[key] = float(value)
     if type(raw.get('association_enabled')) is bool:
         result['association_enabled'] = raw['association_enabled']
-    if type(raw.get('association_contextual_enabled')) is bool:
-        result['association_contextual_enabled'] = raw['association_contextual_enabled']
-    if type(raw.get('leisure_association_enabled')) is bool:
-        result['leisure_association_enabled'] = raw['leisure_association_enabled']
-    sim = raw.get('association_min_similarity')
-    if type(sim) in (int, float) and 0.05 <= float(sim) <= 0.95:
-        result['association_min_similarity'] = float(sim)
-    leisure_sim = raw.get('leisure_association_min_similarity')
-    if type(leisure_sim) in (int, float) and 0.05 <= float(leisure_sim) <= 0.95:
-        result['leisure_association_min_similarity'] = float(leisure_sim)
-    for key, low, high in (('association_min_importance', 0, 10),
-                           ('association_cooldown_turns', 0, 200),
-                           ('association_light_chars', 8, 400),
-                           ('association_pool_size', 8, 128),
-                           ('leisure_association_min_importance', 0, 10),
-                           ('leisure_association_cooldown_turns', 0, 200),
-                           ('leisure_association_pool_size', 8, 128)):
-        value = raw.get(key)
-        if type(value) is int and low <= value <= high:
-            result[key] = value
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
@@ -382,27 +344,7 @@ class Cooldown:
         last = state.get('last')
         self.last = {key: value for key, value in (last.items() if isinstance(last, dict) else [])
                      if isinstance(key, str) and type(value) is int and 0 <= value <= self.turn}
-        # Ticket 422 review: the last weak association and how many times in a row it was the one that
-        # surfaced. A memory that keeps being the only candidate gets a growing gap instead of a cadence.
-        association = state.get('association')
-        association = association if isinstance(association, dict) else {}
-        self.association = {
-            'key': association.get('key') if isinstance(association.get('key'), str) else '',
-            'turn': association.get('turn') if type(association.get('turn')) is int else -1,
-            'repeat': association.get('repeat')
-            if type(association.get('repeat')) is int and 0 <= association.get('repeat') <= 8 else 0}
-        # P6-S6-2: independent streak state for autonomous leisure association so ordinary chat
-        # associations never overwrite or reset leisure backoff.
-        leisure = state.get('leisure_association')
-        leisure = leisure if isinstance(leisure, dict) else {}
-        self.leisure_association = {
-            'key': leisure.get('key') if isinstance(leisure.get('key'), str) else '',
-            'turn': leisure.get('turn') if type(leisure.get('turn')) is int else -1,
-            'repeat': leisure.get('repeat')
-            if type(leisure.get('repeat')) is int and 0 <= leisure.get('repeat') <= 8 else 0}
-
-    def cooled(self, key, turns):
-        return bool(turns) and key in self.last and self.turn - self.last[key] <= turns
+        # Old association fields are intentionally ignored; `last` remains readable across upgrades.
 
     def mark(self, keys):
         for key in keys:
@@ -414,50 +356,5 @@ class Cooldown:
     def forget(self, key):
         self.last.pop(key, None)
 
-    def previous_association(self):
-        return dict(self.association)
-
-    def restore_association(self, state):
-        """Put the association streak back after a turn that delivered nothing."""
-        state = state if isinstance(state, dict) else {}
-        self.association = {
-            'key': state.get('key') if isinstance(state.get('key'), str) else '',
-            'turn': state.get('turn') if type(state.get('turn')) is int else -1,
-            'repeat': state.get('repeat')
-            if type(state.get('repeat')) is int and 0 <= state.get('repeat') <= 8 else 0}
-
-    def mark_association(self, key, turn):
-        """Remember which memory surfaced by itself, and for how many turns in a row."""
-        if key and key == self.association.get('key'):
-            self.association['repeat'] = min(self.association['repeat'] + 1, 8)
-        else:
-            self.association['repeat'] = 1 if key else 0
-        self.association['key'] = key or ''
-        self.association['turn'] = turn
-
-    def previous_leisure_association(self):
-        return dict(self.leisure_association)
-
-    def restore_leisure_association(self, state):
-        state = state if isinstance(state, dict) else {}
-        self.leisure_association = {
-            'key': state.get('key') if isinstance(state.get('key'), str) else '',
-            'turn': state.get('turn') if type(state.get('turn')) is int else -1,
-            'repeat': state.get('repeat')
-            if type(state.get('repeat')) is int and 0 <= state.get('repeat') <= 8 else 0}
-
-    def mark_leisure_association(self, key, turn):
-        if key and key == self.leisure_association.get('key'):
-            self.leisure_association['repeat'] = min(self.leisure_association['repeat'] + 1, 8)
-        else:
-            self.leisure_association['repeat'] = 1 if key else 0
-        self.leisure_association['key'] = key or ''
-        self.leisure_association['turn'] = turn
-
     def snapshot(self):
-        return {
-            'turn': self.turn,
-            'last': dict(self.last),
-            'association': dict(self.association),
-            'leisure_association': dict(self.leisure_association),
-        }
+        return {'turn': self.turn, 'last': dict(self.last)}

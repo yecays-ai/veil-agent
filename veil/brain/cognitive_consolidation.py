@@ -4,11 +4,9 @@ Periodically synthesizes cognitively valuable new experiences (shared chat memor
 and audited autonomous activities) together with relevant past anchors and current Learned
 Context, producing:
   1. New or revised cognition submitted strictly through S3 LearnedContext.submit_candidate()
-     (enforcing 4-section budgets, evidence provenance, semantic verification queueing,
+     (enforcing 4-section budgets, evidence provenance,
      version history, and Lan lock/correction/veto sovereignty — never a parallel store).
-  2. Evidence-backed importance re-evaluation suggestions submitted through S6-1
-     MemoryWeights.propose() (enforcing lock/pin protection, version history, and bounds).
-  3. Structured, versioned situational experience candidates reserved for P7's experience-driven
+  2. Structured, versioned situational experience candidates reserved for P7's experience-driven
      behavior layer (status machine: uncertain/confirmed/outdated/vetoed, never injected into HEAD).
 
 Default disabled (`enabled=False`) for safe gray-scale rollout, with independent scheduling,
@@ -46,14 +44,12 @@ from veil.brain.learned_context import (
     _matches_governed_claim,
     _norm_text,
 )
-from veil.brain.relationship_semantic import _contains_secret
+from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, UserError
 
 COST_CATEGORY = 'cognitive_consolidation'
 COST_ACCOUNTING = 'cognitive_consolidation'
-P7_GATE_COST_CATEGORY = 'p7_experience_gate'
-P7_GATE_COST_ACCOUNTING = 'p7_experience_gate'
 POLICY_VERSION = 's6-3.v1'
 EXPERIENCE_SCHEMA_VERSION = 'p7.experience.v1'
 PROMPT_ID = 'memory.consolidation.prompt'
@@ -69,9 +65,7 @@ MAX_ANALYZED_FEEDBACK = 4000
 MAX_REFLECTION_OPERATIONS = 2000
 MAX_PROCESSED_BATCHES = 500
 MAX_EXPERIENCE_CANDIDATES = 200
-MAX_IMPORTANCE_LEDGER = 2000
 MAX_COGNITION_UPDATES = 4
-MAX_IMPORTANCE_PROPOSALS = 4
 MAX_EXPERIENCE_PER_RUN = 4
 MAX_COMMIT_ATTEMPTS = 3
 MAX_PENDING_COGNITION = 60
@@ -110,10 +104,9 @@ DEFAULTS = {
     'max_anchor_memories': 6,
     'max_autonomy_items': 6,
     'min_new_items': 2,
-    'auto_apply_importance': False,
 }
 
-_BOOL_KEYS = ('enabled', 'auto_apply_importance')
+_BOOL_KEYS = ('enabled',)
 _INT_RANGES = {
     'interval_hours': (1, 168),
     'max_runs_per_day': (1, 12),
@@ -266,8 +259,8 @@ def parse_consolidation_output(raw_text):
     parsed = json.loads(text, object_pairs_hook=_unique_object)
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
-    allowed = {'cognition_updates', 'importance_proposals', 'experience_candidates'}
-    if set(parsed.keys()) != allowed:
+    allowed = {'cognition_updates', 'experience_candidates'}
+    if set(parsed.keys()) - {'importance_proposals'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
     updates = []
@@ -298,34 +291,6 @@ def parse_consolidation_output(raw_text):
             'reason': reason[:400],
             'evidence_refs': [r.strip() for r in refs[:12]],
             'claim_status': claim_status,
-        })
-
-    proposals = []
-    raw_props = parsed.get('importance_proposals', [])
-    if not isinstance(raw_props, list):
-        raise ValueError('invalid_importance_proposals')
-    for row in raw_props[:MAX_IMPORTANCE_PROPOSALS]:
-        if not isinstance(row, dict):
-            continue
-        mid = str(row.get('memory_id') or '').strip()
-        prop_imp = row.get('proposed_importance')
-        reason = str(row.get('reason') or '').strip()
-        refs = row.get('evidence_refs')
-        if not mid or type(prop_imp) is bool or not isinstance(prop_imp, int) or not (1 <= prop_imp <= 10):
-            continue
-        if not reason or not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
-            continue
-        try:
-            conf = float(row.get('confidence', 0.65))
-        except (TypeError, ValueError):
-            conf = 0.65
-        conf = max(0.1, min(0.95, conf))
-        proposals.append({
-            'memory_id': mid,
-            'proposed_importance': prop_imp,
-            'confidence': round(conf, 3),
-            'reason': reason[:400],
-            'evidence_refs': [r.strip() for r in refs[:12]],
         })
 
     experiences = []
@@ -361,12 +326,10 @@ def parse_consolidation_output(raw_text):
             'exceptions': [str(item).strip()[:120] for item in exceptions[:4]
                            if isinstance(item, str) and item.strip()] if isinstance(exceptions, list) else [],
             'origin_evidence_tier': tier if tier in _VALID_EVIDENCE_TIERS else 'L4_self_eval',
-            'trial_tool': str(row.get('trial_tool') or '').strip()[:80],
         })
 
     return {
         'cognition_updates': updates,
-        'importance_proposals': proposals,
         'experience_candidates': experiences,
     }
 
@@ -380,7 +343,6 @@ def _empty_state():
         'analyzed_feedback_ids': {},
         'reflection_operations': {},
         'processed_batches': {},
-        'importance_proposed': {},
         'in_flight': None,
         'pending_commit': None,
         'last_run_at': '',
@@ -402,8 +364,6 @@ def _empty_state():
             'cognition_revised': 0,
             'cognition_blocked': 0,
             'semantic_queued': 0,
-            'importance_proposed': 0,
-            'importance_applied': 0,
             'experience_created': 0,
             'experience_revised': 0,
         },
@@ -688,19 +648,6 @@ def _redact_run_for_log(record):
                 }
                 for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
             ],
-            'importance_proposals': [
-                {
-                    'memory_id': p.get('memory_id', ''),
-                    'current_importance': p.get('current_importance'),
-                    'proposed_importance': p.get('proposed_importance'),
-                    'evidence_refs': list(p.get('evidence_refs') or []),
-                    'outcome': p.get('outcome', ''),
-                    'proposal_id': p.get('proposal_id', ''),
-                    'applied': bool(p.get('applied')),
-                    'version_seq': p.get('version_seq'),
-                }
-                for p in (res.get('importance_proposals') or []) if isinstance(p, dict)
-            ],
             'experience_candidates': [
                 {
                     'id': e.get('id', ''),
@@ -736,14 +683,13 @@ def _redact_run_for_log(record):
 class CognitiveConsolidator:
     """Role-scoped background cognitive consolidation with S3/S6-1/S6-2 collaboration and P7 contract."""
 
-    def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, semantic_verifier=None, now_fn=None):
+    def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg = cfg
         self.store = store
         self.budget = budget
         self.model = model
         self.memory = memory
         self.profile = profile
-        self.semantic_verifier = semantic_verifier
         self._now = now_fn or _now
         self.mutex = threading.RLock()
         self._run_lock = threading.Lock()
@@ -886,7 +832,6 @@ class CognitiveConsolidator:
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
         for key, cap in (
             ('processed_batches', MAX_PROCESSED_BATCHES),
-            ('importance_proposed', MAX_IMPORTANCE_LEDGER),
             ('processed_feedback_ids', MAX_PROCESSED_FEEDBACK),
             ('analyzed_feedback_ids', MAX_ANALYZED_FEEDBACK),
             ('reflection_operations', MAX_REFLECTION_OPERATIONS),
@@ -1026,7 +971,7 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ scheduler lifecycle
     def start(self):
-        from veil.brain.short_term_notes import PeriodicBackgroundTick
+        from veil.brain.background_tick import PeriodicBackgroundTick
         with self.mutex:
             if self._scheduler is None:
                 self._scheduler = PeriodicBackgroundTick(
@@ -1251,12 +1196,10 @@ class CognitiveConsolidator:
             ]
             ok_tools = [t for t in tools if t['state'] == '成功']
             lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
-            la = row.get('leisure_association') if isinstance(row.get('leisure_association'), dict) else {}
-            picked_mems = [str(m) for m in (la.get('picked') or []) if isinstance(m, str) and m]
-            if not (ok_tools or lab_changed or picked_mems or decision or focus):
+            if not (ok_tools or lab_changed or decision or focus):
                 continue
             aid = 'autonomy:' + started
-            fp = _sha([started, result, decision[:120], len(ok_tools), lab_changed, picked_mems])[:16]
+            fp = _sha([started, result, decision[:120], len(ok_tools), lab_changed])[:16]
             out.append({
                 'id': aid,
                 'started_at': started,
@@ -1267,8 +1210,6 @@ class CognitiveConsolidator:
                 'next_step': _clip(next_step, 140),
                 'ok_tools': ok_tools,
                 'lab_files_changed': lab_changed,
-                'leisure_picked': picked_mems,
-                'wake_mode': str(la.get('wake_mode') or ''),
                 'fingerprint': fp,
             })
         return out, stats
@@ -1388,7 +1329,6 @@ class CognitiveConsolidator:
             linked_ids.update(relations_by_mem.get(mem['id']) or ())
         for auto in chosen_auto:
             new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
-            linked_ids.update(auto['leisure_picked'])
 
         def anchor_score(mem):
             score = 0.0
@@ -1571,7 +1511,6 @@ class CognitiveConsolidator:
                     'focus': _clip(a['focus'], 120),
                     'ok_tools': a['ok_tools'][:4],
                     'lab_files_changed': a['lab_files_changed'][:4],
-                    'leisure_memories': ['memory:' + m for m in a['leisure_picked'][:4]],
                 }
                 for a in auto_slice
             ],
@@ -1875,17 +1814,15 @@ class CognitiveConsolidator:
         for old in existing_texts:
             if not old:
                 continue
-            if _norm_text(old) == norm or _matches_governed_claim(candidate_text, old) or _jaccard_similar(candidate_text, old):
+            if _norm_text(old) == norm:
                 return False
         return True
 
     def _expand_s3_sources(self, refs, mem_by_id, *, section='relationship'):
         """Keep only verifiable S3 SOURCE_REF pointers (chat/event/memory), never forge autonomy as user chat.
 
-        For `relationship`, passing a memory/event pointer that carries no user-chat origin causes S3
-        `_evaluate_sources` to flag `partial_stale` and stall semantic verification even when another
-        cited reference is verified user speech. Keep only user-origin-backed pointers for S3
-        relationship admission while preserving the full `evidence_refs` in the consolidation log.
+        For `relationship`, keep only user-origin-backed pointers while preserving the full
+        `evidence_refs` in the consolidation log.
         """
         s3_sources = []
         seen = set()
@@ -1966,183 +1903,6 @@ class CognitiveConsolidator:
                 except sqlite3.Error:
                     pass
         return ev_list[:8]
-
-    @staticmethod
-    def _verify_content_evidence(section, text, valid_refs, mem_by_id, auto_by_id):
-        """Content-level grounding check for facts/growth against cited batch evidence.
-
-        Guards against indirect prompt injection inside a memory body poisoning facts/growth
-        with claims unsupported by the actual non-directive content of cited sources.
-        """
-        if _INJECTION_RE.search(text or ''):
-            return False
-        cand_tokens = _lexical_tokens(text)
-        if not cand_tokens:
-            return False
-
-        cited_mems = []
-        seen_mids = set()
-        ev_texts = []
-        has_user_chat_origin = False
-
-        for ref in valid_refs:
-            if ref.startswith('memory:'):
-                mid = ref.split(':', 1)[1]
-                mem = mem_by_id.get(mid)
-                if mem and mid not in seen_mids:
-                    seen_mids.add(mid)
-                    cited_mems.append(mem)
-                    if mem.get('chat_refs'):
-                        has_user_chat_origin = True
-                    ev_texts.append(_strip_injection_lines(
-                        f"{mem.get('title', '')}\n{mem.get('body', '')}\n"
-                        f"{mem.get('event_story', '')}\n{mem.get('meaning', '')}\n{mem.get('why_remembered', '')}"
-                    ))
-            elif ref.startswith('event:'):
-                ev_id = ref.split(':', 1)[1]
-                for mem in mem_by_id.values():
-                    if mem.get('event_id') == ev_id and mem['id'] not in seen_mids:
-                        seen_mids.add(mem['id'])
-                        cited_mems.append(mem)
-                        if mem.get('chat_refs'):
-                            has_user_chat_origin = True
-                        ev_texts.append(_strip_injection_lines(
-                            f"{mem.get('title', '')}\n{mem.get('event_story', '')}\n{mem.get('body', '')}"
-                        ))
-            elif ref.startswith('chat:'):
-                has_user_chat_origin = True
-            elif ref.startswith('autonomy:') and section == 'growth':
-                auto = auto_by_id.get(ref)
-                if auto:
-                    ev_texts.append(_strip_injection_lines(
-                        f"{auto.get('decision', '')}\n{auto.get('focus', '')}\n{auto.get('next_step', '')}"
-                    ))
-
-        if section == 'facts':
-            # High-trust facts require non-autonomy memory grounding AND either verified user-chat
-            # origin or corroboration across >=2 distinct cited memories.
-            if not cited_mems:
-                return False
-            if not has_user_chat_origin and len(cited_mems) < 2:
-                return False
-
-        ev_tokens = _lexical_tokens('\n'.join(ev_texts))
-        if not ev_tokens:
-            return False
-        overlap = len(cand_tokens & ev_tokens)
-        min_overlap = 1 if len(cand_tokens) <= 3 else 2
-        return overlap >= min_overlap
-
-    @staticmethod
-    def _is_related_experience(old_item, new_exp):
-        if old_item.get('kind') == new_exp.get('kind'):
-            return True
-        old_toks = _lexical_tokens(f"{old_item.get('trigger_condition', '')} {old_item.get('guidance', '')}")
-        new_toks = _lexical_tokens(f"{new_exp.get('trigger_condition', '')} {new_exp.get('guidance', '')}")
-        return bool(old_toks & new_toks)
-
-    @staticmethod
-    def _cognition_update_key(upd):
-        section = upd.get('section', '')
-        kind = upd.get('kind', '')
-        text = upd.get('text', '')
-        replace_old = upd.get('replace_old_text', '') if kind == 'revision' else ''
-        return _sha([section, kind, _norm_text(text), _norm_text(replace_old)])[:16]
-
-    def _build_semantic_verify_payload(self, upd, valid_refs, mem_by_id, auto_by_id, profile_data):
-        """Construct an S3-compatible semantic verification payload for facts/growth."""
-        section = upd['section']
-        evidence = []
-        seen_ev = set()
-        for ref in valid_refs:
-            if ref in seen_ev:
-                continue
-            txt = ''
-            if ref.startswith('memory:'):
-                mem = mem_by_id.get(ref.split(':', 1)[1])
-                if mem:
-                    txt = _strip_injection_lines(
-                        f"{mem.get('title', '')}\n{mem.get('event_story') or mem.get('body', '')}"
-                    )
-            elif ref.startswith('event:'):
-                ev_id = ref.split(':', 1)[1]
-                for mem in mem_by_id.values():
-                    if mem.get('event_id') == ev_id:
-                        txt = _strip_injection_lines(
-                            f"{mem.get('title', '')}\n{mem.get('event_story') or mem.get('body', '')}"
-                        )
-                        break
-            elif ref.startswith('autonomy:') and section == 'growth':
-                auto = auto_by_id.get(ref)
-                if auto:
-                    txt = _strip_injection_lines(f"{auto.get('decision', '')} {auto.get('focus', '')}")
-            txt = _clip(txt, 500)
-            if txt:
-                seen_ev.add(ref)
-                evidence.append({'id': ref, 'text': txt})
-
-        counterevidence = []
-        if isinstance(profile_data, dict):
-            rel = profile_data.get('relationship') or {}
-            for idx, v in enumerate((rel.get('vetoed') or [])[-12:]):
-                vtxt = str(v.get('text') if isinstance(v, dict) else v or '').strip()
-                if vtxt:
-                    counterevidence.append({'id': f'veto:{idx}', 'text': _clip(vtxt, 240)})
-            for item in (rel.get('items') or [])[:12]:
-                if isinstance(item, dict) and item.get('locked') and item.get('text'):
-                    counterevidence.append({'id': f"lock:{item.get('id', '')}", 'text': _clip(item['text'], 240)})
-        return {
-            'candidate': {'section': section, 'kind': upd['kind'], 'text': upd['text']},
-            'evidence': evidence[:8],
-            'counterevidence': counterevidence[:24],
-        }
-
-    def _preverify_facts_and_growth(self, parsed, batch, cached_verdicts, *, stopped=lambda: False):
-        """Run S3 semantic verification for facts/growth OUTSIDE self.mutex.
-
-        Lexical overlap is strictly a cheap pre-filter; only S3 semantic verification returning
-        `supported` authorizes automatic admission into effective Learned Context.
-        """
-        verdicts = dict(cached_verdicts or {})
-        batch_refs = batch['batch_refs']
-        mem_by_id = batch['mem_by_id']
-        auto_by_id = batch.get('auto_by_id') or {}
-        profile_data = self._read_profile_raw()
-
-        for upd in parsed.get('cognition_updates') or []:
-            if upd.get('section') not in ('facts', 'growth'):
-                continue
-            key = self._cognition_update_key(upd)
-            if key in verdicts:
-                continue
-            valid_refs = [r for r in upd.get('evidence_refs') or [] if r in batch_refs]
-            if not valid_refs:
-                continue
-            # Cheap lexical pre-filter only (never sufficient for admission).
-            if not self._verify_content_evidence(upd['section'], upd['text'], valid_refs, mem_by_id, auto_by_id):
-                verdicts[key] = {'verdict': 'prefilter_rejected', 'reason': 'lexical_prefilter_failed'}
-                continue
-            verifier = self.semantic_verifier
-            if verifier is None or not callable(getattr(verifier, 'verify_claim', None)):
-                verdicts[key] = {'verdict': 'pending_review', 'reason': 'semantic_verifier_unavailable'}
-                continue
-            payload = self._build_semantic_verify_payload(upd, valid_refs, mem_by_id, auto_by_id, profile_data)
-            if not payload['evidence']:
-                verdicts[key] = {'verdict': 'pending_review', 'reason': 'missing_evidence_text'}
-                continue
-            try:
-                res = verifier.verify_claim(payload, stopped=stopped)
-            except Exception as exc:
-                res = {'ok': False, 'verdict': 'failed', 'reason': type(exc).__name__}
-            v = str((res or {}).get('verdict') or 'failed')
-            reason = str((res or {}).get('reason') or v)
-            if v == 'supported':
-                verdicts[key] = {'verdict': 'supported', 'reason': ''}
-            elif v == 'contradicted':
-                verdicts[key] = {'verdict': 'contradicted', 'reason': reason or 'semantic_contradicted'}
-            else:
-                verdicts[key] = {'verdict': 'pending_review', 'reason': reason or 'semantic_unverified'}
-        return verdicts
 
     # ------------------------------------------------------------------ P7-S3 L1-L4 evidence & promotion
     def _p7_settings(self):
@@ -2274,169 +2034,8 @@ class CognitiveConsolidator:
             'evidence_items': evidence_items[:8],
         }
 
-    def _build_experience_verify_payload(self, exp, evidence_items, profile_data, vetoed_ledger):
-        counterevidence = []
-        for idx, text in enumerate((vetoed_ledger or [])[-16:]):
-            if isinstance(text, str) and text.strip():
-                counterevidence.append({'id': f'exp_veto:{idx}', 'text': _clip(text, 240)})
-        if isinstance(profile_data, dict):
-            rel = profile_data.get('relationship') or {}
-            for idx, v in enumerate((rel.get('vetoed') or [])[-12:]):
-                vtxt = str(v.get('text') if isinstance(v, dict) else v or '').strip()
-                if vtxt:
-                    counterevidence.append({'id': f'rel_veto:{idx}', 'text': _clip(vtxt, 240)})
-            for item in (rel.get('items') or [])[:12]:
-                if isinstance(item, dict) and item.get('locked') and item.get('text'):
-                    counterevidence.append({'id': f"lock:{item.get('id', '')}", 'text': _clip(item['text'], 240)})
-        claim = (f"When: {exp.get('trigger_condition', '')} | "
-                 f"Guidance: {exp.get('guidance', '')} | "
-                 f"Domain: {exp.get('domain', '')} | Type: {exp.get('experience_type', '')}")
-        return {
-            'candidate': {'section': 'experience', 'kind': exp.get('kind', ''), 'text': _clip(claim, 600)},
-            'evidence': list(evidence_items or ())[:8],
-            'counterevidence': counterevidence[:24],
-        }
-
-    def _promotion_eligible_before_s3(self, exp, ev_info, p7_settings):
-        """Return target promoter ('s3_user_evidence' | 'objective_corroboration' | '') before S3 check."""
-        if not p7_settings.get('enabled'):
-            return ''
-        exp_type = str(exp.get('experience_type') or 'unknown_legacy')
-        if exp_type == 'unverified_improvement':
-            return ''
-        tier = ev_info.get('tier', 'L4_self_eval')
-        if tier in ('L3_autonomy_reflection', 'L4_self_eval'):
-            return ''
-        domain = str(exp.get('domain') or _KIND_DOMAINS.get(str(exp.get('kind') or ''), ''))
-        if domain == 'relationship_consensus':
-            # Strictly L1 only — L2 objective action can NEVER auto-promote relationship consensus.
-            return 's3_user_evidence' if tier == 'L1_user_feedback' else ''
-        if domain == 'commitment_accountability':
-            if tier == 'L1_user_feedback':
-                return 's3_user_evidence'
-            if p7_settings.get('auto_promote_commitment') is True and ev_info.get('l2_commitment_refs'):
-                return 'objective_corroboration'
-            return ''
-        if domain in ('work_method', 'autonomous_practice'):
-            if tier == 'L1_user_feedback':
-                return 's3_user_evidence'
-            if (p7_settings.get('auto_promote_objective') is True
-                    and len(ev_info.get('l2_tool_runs') or {}) >= 2
-                    and int(ev_info.get('l2_tool_failures') or 0) == 0):
-                return 'objective_corroboration'
-            return ''
-        return ''
-
-    def _preverify_experience_candidates(self, parsed, batch, cached_verdicts, *, stopped=lambda: False):
-        """Run S3 semantic verification OUTSIDE self.mutex for promotion-eligible experience candidates."""
-        verdicts = dict(cached_verdicts or {})
-        batch_refs = batch['batch_refs']
-        mem_by_id = batch['mem_by_id']
-        auto_by_id = batch.get('auto_by_id') or {}
-        feedback_items = batch.get('feedback_items') or ()
-        profile_data = self._read_profile_raw()
-        p7_settings = self._p7_settings()
-        with self.mutex:
-            state = self._load_state()
-            vetoed_ledger = list(state.get('vetoed_experiences') or [])
-            exp_list = list(state.get('experience_candidates') or [])
-
-        verifier = self.semantic_verifier
-        for exp in parsed.get('experience_candidates') or []:
-            valid_refs = [r for r in exp.get('evidence_refs') or [] if r in batch_refs]
-            if not valid_refs:
-                continue
-            key = self._experience_key(exp)
-            if key in verdicts:
-                continue
-            if self._is_vetoed_experience(exp.get('guidance', ''), exp_list, profile_data, vetoed_ledger):
-                verdicts[key] = {'verdict': 'contradicted', 'reason': 'vetoed'}
-                continue
-            ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
-            # If this duplicates an existing candidate, combine refs so corroboration across runs can qualify.
-            dup = next((e for e in exp_list if isinstance(e, dict)
-                        and e.get('status') in ('confirmed', 'uncertain')
-                        and e.get('content_key') == key), None)
-            if dup is not None:
-                merged_refs = list(dict.fromkeys([*(dup.get('evidence_refs') or ()), *valid_refs]))
-                ev_info = self._classify_experience_evidence(merged_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
-            promoter = self._promotion_eligible_before_s3(exp, ev_info, p7_settings)
-            if not promoter:
-                continue
-            if verifier is None or not callable(getattr(verifier, 'verify_claim', None)):
-                verdicts[key] = {'verdict': 'unavailable', 'reason': 'semantic_verifier_unavailable'}
-                continue
-            if not ev_info['evidence_items']:
-                verdicts[key] = {'verdict': 'insufficient', 'reason': 'missing_evidence_text'}
-                continue
-            payload = self._build_experience_verify_payload(exp, ev_info['evidence_items'], profile_data, vetoed_ledger)
-            try:
-                res = verifier.verify_claim(payload, stopped=stopped)
-            except Exception as exc:
-                res = {'ok': False, 'verdict': 'failed', 'reason': type(exc).__name__}
-            verdicts[key] = {
-                'verdict': str((res or {}).get('verdict') or 'failed'),
-                'reason': str((res or {}).get('reason') or ''),
-            }
-        return verdicts
-
-    def _evaluate_experience_promotion(self, record, ev_info, s3_res, p7_settings):
-        """Return (new_status, promoted_by) enforcing L1-L4 tiers, domain switches, and S3 support."""
-        promoter = self._promotion_eligible_before_s3(record, ev_info, p7_settings)
-        if not promoter:
-            return 'uncertain', ''
-        verdict = str((s3_res or {}).get('verdict') or '')
-        if verdict != 'supported':
-            return 'uncertain', ''
-        return 'confirmed', promoter
-
-    def _revalidate_objective_promotions(self, state, rows):
-        """Demote objective promotions whose remaining active evidence no longer clears the bar.
-
-        Runs on every feedback projection (including startup/consolidation), so a crash between
-        a tombstone and the next UI action cannot leave a confirmed item injectable.
-        """
-        demoted = []
-        now_stamp = self._now()
-        for target in state.get('experience_candidates') or ():
-            if not isinstance(target, dict) or target.get('status') != 'confirmed':
-                continue
-            if target.get('promoted_by') != 'objective_corroboration' or target.get('locked') is True:
-                continue
-            exp_id = str(target.get('id') or '')
-            related = [row for row in rows if str(row.get('exp_id') or '') == exp_id]
-            domain = str(target.get('domain') or '')
-            verification = target.get('verification') if isinstance(target.get('verification'), dict) else {}
-            if domain == 'commitment_accountability':
-                keep = any(row.get('event_type') == 'commitment_outcome'
-                           and row.get('outcome') == 'positive' for row in related)
-            else:
-                positive_runs = set()
-                for row in related:
-                    if (row.get('event_type') in ('tool_outcome', 'autonomy_outcome', 'trial_outcome')
-                            and row.get('outcome') == 'positive'):
-                        run_key = str(row.get('run_key') or row.get('autonomy_run_id')
-                                      or row.get('request_id') or row.get('event_id') or '')
-                        if run_key:
-                            positive_runs.add(run_key)
-                try:
-                    consecutive = int(verification.get('consecutive_negatives') or 0)
-                except (TypeError, ValueError):
-                    consecutive = 0
-                keep = len(positive_runs) >= 2 and consecutive < 2
-            if keep:
-                continue
-            target['status'] = 'uncertain'
-            target['promoted_by'] = ''
-            target['updated_at'] = now_stamp
-            verification['review_flag'] = True
-            verification['demoted_reason'] = 'feedback_removed'
-            demoted.append(exp_id)
-        return demoted
-
-    def _settle_feedback_into_state(self, state, *, p7_settings=None, verifier=None,
-                                    profile_data=None, stopped=lambda: False):
-        """Settle unprocessed experience-feedback.jsonl events into candidate verification & trial graduation."""
+    def _settle_feedback_into_state(self, state):
+        """Project delivered experience feedback without changing semantic eligibility tiers."""
         if self.feedback_ledger is None:
             return {'settled': 0, 'demoted': [], 'graduated': []}
         rows = self.feedback_ledger.read_active_rows()
@@ -2447,7 +2046,6 @@ class CognitiveConsolidator:
         by_id = {e.get('id'): e for e in exp_list if isinstance(e, dict) and e.get('id')}
         settled = 0
         demoted = []
-        graduated = []
         now_stamp = self._now()
 
         # First pass: apply every unprocessed event exactly once to observable verification counters.
@@ -2496,12 +2094,6 @@ class CognitiveConsolidator:
                     ver['consecutive_negatives'] = int(ver.get('consecutive_negatives') or 0) + 1
                     if ver['consecutive_negatives'] >= 2:
                         ver['review_flag'] = True
-                        if (target.get('status') == 'confirmed'
-                                and target.get('promoted_by') == 'objective_corroboration'
-                                and target.get('locked') is not True):
-                            target['status'] = 'uncertain'
-                            target['updated_at'] = now_stamp
-                            demoted.append(exp_id)
 
         # Counters are ledger projections, not mergeable snapshots. Recompute them so concurrent
         # settlements cannot consume two event IDs while retaining only one process's increment.
@@ -2537,127 +2129,8 @@ class CognitiveConsolidator:
                 ver['projection_seq'] = 1
             if consecutive >= 2:
                 ver['review_flag'] = True
-                if (target.get('status') == 'confirmed'
-                        and target.get('promoted_by') == 'objective_corroboration'
-                        and target.get('locked') is not True):
-                    target['status'] = 'uncertain'
-                    target['updated_at'] = now_stamp
-                    if exp_id not in demoted:
-                        demoted.append(exp_id)
 
-        # Second pass: graduate unverified_improvement trials once 1 L1 positive or 2 independent L2 positives exist        # and no negative trial counterevidence exists.
-        trial_stats = {}
-        for fb in rows:
-            if fb.get('event_type') != 'trial_outcome':
-                continue
-            eid = str(fb.get('exp_id') or '')
-            if not eid:
-                continue
-            bucket = trial_stats.setdefault(eid, {'l1_pos': 0, 'l2_runs': set(), 'neg': 0, 'refs': []})
-            outcome = str(fb.get('outcome') or '')
-            tier = str(fb.get('evidence_tier') or '')
-            if outcome == 'negative':
-                bucket['neg'] += 1
-            elif outcome == 'positive':
-                if tier == 'L1_user_feedback':
-                    bucket['l1_pos'] += 1
-                elif tier == 'L2_objective_action':
-                    rk = str(fb.get('run_key') or fb.get('request_id') or fb.get('event_id') or '')
-                    if rk:
-                        bucket['l2_runs'].add(rk)
-            for ref in fb.get('evidence_refs') or ():
-                if isinstance(ref, str) and ref and ref not in bucket['refs']:
-                    bucket['refs'].append(ref)
-
-        p7_cfg = p7_settings if isinstance(p7_settings, dict) else self._p7_settings()
-        vetoed_ledger = state.get('vetoed_experiences') or []
-        demoted.extend(self._revalidate_objective_promotions(state, rows))
-        for eid, stats in trial_stats.items():
-            old = by_id.get(eid)
-            if (old is None or old.get('experience_type') != 'unverified_improvement'
-                    or old.get('status') != 'uncertain' or old.get('superseded_by')):
-                continue
-            if stats['neg'] > 0:
-                ver = old.setdefault('verification', {})
-                ver['review_flag'] = True
-                continue
-            if not (stats['l1_pos'] >= 1 or len(stats['l2_runs']) >= 2):
-                continue
-            if self._is_vetoed_experience(old.get('guidance', ''), exp_list, profile_data, vetoed_ledger):
-                continue
-            merged_refs = list(dict.fromkeys([*(old.get('evidence_refs') or ()), *stats['refs']]))
-            new_id = 'exp-' + uuid.uuid4().hex[:10]
-            new_tier = 'L1_user_feedback' if stats['l1_pos'] >= 1 else 'L2_objective_action'
-            new_rec = {
-                'id': new_id,
-                'schema_version': EXPERIENCE_SCHEMA_VERSION,
-                'content_key': _sha([old.get('kind', ''), _norm_text(old.get('trigger_condition', '')),
-                                     _norm_text(old.get('guidance', '')), 'success'])[:16],
-                'kind': old.get('kind', 'tool_lesson'),
-                'trigger_condition': old.get('trigger_condition', ''),
-                'guidance': old.get('guidance', ''),
-                'reason': old.get('reason', ''),
-                'evidence_refs': merged_refs,
-                'status': 'uncertain',
-                'origin': 'trial_graduation',
-                'run_id': '',
-                'batch_key': '',
-                'created_at': now_stamp,
-                'updated_at': now_stamp,
-                'supersedes': eid,
-                'superseded_by': '',
-                'effective_in': 'p7_reserved',
-                'experience_type': 'success',
-                'domain': old.get('domain') or _KIND_DOMAINS.get(str(old.get('kind') or ''), ''),
-                'exceptions': list(old.get('exceptions') or []),
-                'origin_evidence_tier': new_tier,
-                'promoted_by': '',
-                'locked': False,
-                'evidence_state': 'unavailable',
-                'trigger_embedding': None,
-                'verification': {
-                    'exposed_count': 0, 'explicit_rebutted_count': 0, 'explicit_suspended_count': 0,
-                    'positive_outcomes': stats['l1_pos'] + len(stats['l2_runs']),
-                    'negative_outcomes': 0, 'consecutive_negatives': 0,
-                    'last_exposed_at': '', 'last_verified_at': now_stamp,
-                    'suspension_until': '', 'review_flag': False,
-                },
-            }
-            try:
-                from veil.brain.experience_provider import EvidenceValidator, core_evidence_refs
-                ev_val = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
-                new_rec['evidence_fingerprints'] = ev_val.current_fingerprints(merged_refs, milliseconds=2000)
-                new_rec['core_evidence_refs'] = core_evidence_refs(new_rec)
-            except Exception:
-                new_rec['evidence_fingerprints'] = {}
-                new_rec['core_evidence_refs'] = []
-            # Trial graduation produces a new `success` candidate; promote only if domain switch + S3 approve.
-            ev_info = self._classify_experience_evidence(merged_refs, {}, {}, rows, claim_text=f"{new_rec.get('trigger_condition', '')} {new_rec.get('guidance', '')} {new_rec.get('reason', '')}")
-            if stats['l1_pos'] >= 1:
-                ev_info['tier'] = 'L1_user_feedback'
-            elif len(stats['l2_runs']) >= 2:
-                ev_info['tier'] = 'L2_objective_action'
-                for rk in stats['l2_runs']:
-                    ev_info['l2_tool_runs'].setdefault(rk, f'trial:{eid}:{rk}')
-            promoter = self._promotion_eligible_before_s3(new_rec, ev_info, p7_cfg)
-            if (promoter and ev_info['evidence_items'] and verifier is not None
-                    and callable(getattr(verifier, 'verify_claim', None))):
-                ev_items = ev_info['evidence_items']
-                payload = self._build_experience_verify_payload(new_rec, ev_items, profile_data, vetoed_ledger)
-                try:
-                    s3_res = verifier.verify_claim(payload, stopped=stopped)
-                except Exception:
-                    s3_res = {'verdict': 'failed'}
-                st, by = self._evaluate_experience_promotion(new_rec, ev_info, s3_res, p7_cfg)
-                new_rec['status'] = st
-                new_rec['promoted_by'] = by
-            old['status'] = 'outdated'
-            old['superseded_by'] = new_id
-            old['updated_at'] = now_stamp
-            exp_list.append(new_rec)
-            by_id[new_id] = new_rec
-            graduated.append({'from_id': eid, 'to_id': new_id, 'status': new_rec['status']})
-        return {'settled': settled, 'demoted': list(dict.fromkeys(demoted)), 'graduated': graduated}
+        return {'settled': settled, 'demoted': list(dict.fromkeys(demoted)), 'graduated': []}
 
     def sync_feedback_stats(self, *, reconcile=True, active_request_ids=(), force_stale=False,
                             force_save=False):
@@ -2668,29 +2141,14 @@ class CognitiveConsolidator:
             self.feedback_ledger.reconcile_pending_deliveries(
                 active_request_ids=active_request_ids, force_stale=force_stale,
             )
-        p7_cfg = self._p7_settings()
-        # Read profile BEFORE acquiring write_lock: LearnedContext.read() acquires the same per-role lock.
-        profile_data = self._read_profile_raw()
-        newly_confirmed = []
         with self.mutex:
             state = self._load_state()
-            result = self._settle_feedback_into_state(
-                state, p7_settings=p7_cfg, verifier=self.semantic_verifier, profile_data=profile_data,
-            )
+            result = self._settle_feedback_into_state(state)
             if force_save or result['settled'] or result['graduated'] or result['demoted']:
                 self._save_state(state)
-            newly_confirmed = [g['to_id'] for g in result['graduated'] if g.get('status') == 'confirmed']
-        if newly_confirmed:
-            callback = getattr(self, 'experience_confirmed_callback', None)
-            if callable(callback):
-                try:
-                    callback(newly_confirmed)
-                except Exception:
-                    pass
         return result
 
-    def _apply_outputs(self, parsed, batch, state, values, run_id, *, semantic_verdicts=None,
-                       experience_verdicts=None):
+    def _apply_outputs(self, parsed, batch, state, values, run_id):
         batch_refs = batch['batch_refs']
         mem_by_id = batch['mem_by_id']
         auto_by_id = batch.get('auto_by_id') or {}
@@ -2707,7 +2165,6 @@ class CognitiveConsolidator:
 
         summary = {
             'cognition_updates': [],
-            'importance_proposals': [],
             'experience_candidates': [],
             'reverify': {'checked': False, 'changed': False},
             'rejected_ungrounded': 0,
@@ -2740,99 +2197,6 @@ class CognitiveConsolidator:
             if kind == 'revision' and not replace_old:
                 summary['rejected_ungrounded'] += 1
                 continue
-
-            if section in ('facts', 'growth'):
-                upd_key = self._cognition_update_key(upd)
-                sem_res = (semantic_verdicts or {}).get(upd_key)
-                if sem_res is None:
-                    # Fallback when _apply_outputs is invoked directly without preverification:
-                    # lexical check can only reject; without S3 semantic confirmation hold for review.
-                    if not self._verify_content_evidence(section, text, valid_refs, mem_by_id, auto_by_id):
-                        sem_res = {'verdict': 'prefilter_rejected', 'reason': 'lexical_prefilter_failed'}
-                    else:
-                        sem_res = {'verdict': 'pending_review', 'reason': 'semantic_verifier_unavailable'}
-                verdict = sem_res.get('verdict', 'pending_review')
-                v_reason = sem_res.get('reason', '')
-                if verdict == 'prefilter_rejected':
-                    summary['rejected_ungrounded'] += 1
-                    summary['cognition_updates'].append({
-                        'kind': kind, 'section': section, 'text': text,
-                        'replace_old_text': replace_old, 'reason': upd['reason'],
-                        'evidence_refs': valid_refs, 's3_sources': [],
-                        'requested_status': 'uncertain',
-                        'governance_outcome': 'rejected_ungrounded_content',
-                        'effective_status': 'rejected_ungrounded_content',
-                        'message': v_reason or 'content failed lexical prefilter',
-                        'item_id': '',
-                    })
-                    continue
-                if verdict == 'contradicted':
-                    summary['rejected_ungrounded'] += 1
-                    summary['cognition_updates'].append({
-                        'kind': kind, 'section': section, 'text': text,
-                        'replace_old_text': replace_old, 'reason': upd['reason'],
-                        'evidence_refs': valid_refs, 's3_sources': [],
-                        'requested_status': 'uncertain',
-                        'governance_outcome': 'rejected_semantic_contradicted',
-                        'effective_status': 'rejected_semantic_contradicted',
-                        'message': v_reason or 'contradicted by S3 semantic verification',
-                        'item_id': '',
-                    })
-                    continue
-                if verdict != 'supported':
-                    # Never write unverified facts/growth into effective Learned Context; hold pending review.
-                    pend_list = state.setdefault('pending_cognition_updates', [])
-                    vetoed_ledger = state.get('vetoed_experiences') or []
-                    if any(isinstance(v, str) and _matches_governed_claim(text, v) for v in vetoed_ledger):
-                        summary['cognition_updates'].append({
-                            'kind': kind, 'section': section, 'text': text,
-                            'replace_old_text': replace_old, 'reason': upd['reason'],
-                            'evidence_refs': valid_refs, 's3_sources': [],
-                            'requested_status': 'uncertain',
-                            'governance_outcome': 'blocked_sovereignty',
-                            'effective_status': 'blocked_sovereignty',
-                            'message': 'previously rejected by Lan',
-                            'item_id': '',
-                        })
-                        state['totals']['cognition_blocked'] += 1
-                        continue
-                    existing_pend = next(
-                        (p for p in pend_list if isinstance(p, dict)
-                         and p.get('content_key') == upd_key and p.get('status') == 'pending'),
-                        None,
-                    )
-                    if existing_pend is None:
-                        pend_id = 'cog-' + uuid.uuid4().hex[:10]
-                        now_stamp = self._now()
-                        pend_list.append({
-                            'id': pend_id,
-                            'content_key': upd_key,
-                            'kind': kind,
-                            'section': section,
-                            'text': text,
-                            'replace_old_text': replace_old,
-                            'reason': upd['reason'],
-                            'evidence_refs': valid_refs,
-                            's3_sources': self._expand_s3_sources(valid_refs, mem_by_id, section=section),
-                            'status': 'pending',
-                            'verify_reason': v_reason or 'semantic_unverified',
-                            'run_id': run_id,
-                            'created_at': now_stamp,
-                            'updated_at': now_stamp,
-                        })
-                    else:
-                        pend_id = existing_pend['id']
-                    summary['cognition_updates'].append({
-                        'kind': kind, 'section': section, 'text': text,
-                        'replace_old_text': replace_old, 'reason': upd['reason'],
-                        'evidence_refs': valid_refs, 's3_sources': [],
-                        'requested_status': 'uncertain',
-                        'governance_outcome': 'pending_review',
-                        'effective_status': 'pending_review',
-                        'message': v_reason or 'held pending S3 verification or Lan approval',
-                        'item_id': pend_id,
-                    })
-                    continue
 
             s3_sources = self._expand_s3_sources(valid_refs, mem_by_id, section=section)
             has_non_autonomy = bool(s3_sources)
@@ -2879,13 +2243,9 @@ class CognitiveConsolidator:
                     if section == 'relationship':
                         rel_state = self._find_relationship_state(text)
                         entry['item_id'] = rel_state.get('id', '')
-                        sem = rel_state.get('semantic_state', '')
                         eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
                         if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
                             entry['effective_status'] = 'effective_confirmed'
-                        elif sem in ('pending', 'dispatched', 'budget'):
-                            entry['effective_status'] = 'queued_semantic_verify'
-                            state['totals']['semantic_queued'] += 1
                         else:
                             entry['effective_status'] = 'effective_uncertain'
                     else:
@@ -2910,115 +2270,11 @@ class CognitiveConsolidator:
         # Refresh relationship items after S3 writes so S6-1 can see newly confirmed refs.
         refreshed_rel = self._existing_cognition_snapshot()['relationship_items']
 
-        # 2. Importance proposals -> S6-1 MemoryWeights.propose() (no bypass, crash-idempotent).
-        weights = self._weights()
-        imp_ledger = state.setdefault('importance_proposed', {})
-        for prop in parsed['importance_proposals']:
-            mid = prop['memory_id']
-            mem = mem_by_id.get(mid)
-            valid_refs = [r for r in prop['evidence_refs'] if r in batch_refs]
-            if mem is None or not valid_refs:
-                summary['rejected_ungrounded'] += 1
-                continue
-            if prop['proposed_importance'] == mem['importance']:
-                summary['skipped_duplicates'] += 1
-                continue
-
-            evidence = self._build_s6_1_evidence(mid, valid_refs, mem_by_id, refreshed_rel)
-            if not evidence:
-                summary['rejected_ungrounded'] += 1
-                continue
-
-            ev_fp = _sha([mid, prop['proposed_importance'], [(e['kind'], e['ref']) for e in evidence]])[:16]
-            prior = imp_ledger.get(mid)
-            if isinstance(prior, dict) and prior.get('evidence_fp') == ev_fp:
-                summary['skipped_duplicates'] += 1
-                continue
-
-            item_rec = {
-                'memory_id': mid,
-                'memory_title': mem['title'],
-                'current_importance': mem['importance'],
-                'proposed_importance': prop['proposed_importance'],
-                'confidence': prop['confidence'],
-                'reason': prop['reason'],
-                'evidence_refs': valid_refs,
-                'outcome': 'weights_unavailable',
-                'proposal_id': '',
-                'applied': False,
-                'version_seq': None,
-            }
-            if weights is not None:
-                recent_hist = weights.history(mid, limit=10)
-                if any(
-                    h.get('status') == 'rejected'
-                    and h.get('proposed_importance') == prop['proposed_importance']
-                    for h in recent_hist
-                ):
-                    item_rec['outcome'] = 'skipped_previously_rejected'
-                    summary['skipped_duplicates'] += 1
-                    summary['importance_proposals'].append(item_rec)
-                    continue
-                if any(
-                    h.get('trigger') == 'consolidation'
-                    and h.get('status') in ('pending', 'applied')
-                    and h.get('proposed_importance') == prop['proposed_importance']
-                    for h in recent_hist
-                ):
-                    item_rec['outcome'] = 'skipped_already_proposed'
-                    imp_ledger[mid] = {
-                        'evidence_fp': ev_fp,
-                        'proposed_at': self._now(),
-                        'proposal_id': '',
-                        'proposed_importance': prop['proposed_importance'],
-                    }
-                    summary['skipped_duplicates'] += 1
-                    summary['importance_proposals'].append(item_rec)
-                    continue
-
-                reasons = [{
-                    'code': 'external',
-                    'label': '认知巩固建议',
-                    'detail': prop['reason'],
-                    'weight': 0.0,
-                }]
-                res = weights.propose(
-                    mid,
-                    trigger='consolidation',
-                    proposed_importance=prop['proposed_importance'],
-                    confidence=prop['confidence'],
-                    reasons=reasons,
-                    evidence=evidence,
-                    auto_apply=bool(values['auto_apply_importance']),
-                    note=f"认知巩固({run_id}): {_clip(prop['reason'], 120)}",
-                )
-                if res.get('ok'):
-                    proposal = res.get('proposal') or {}
-                    item_rec['proposal_id'] = str(proposal.get('proposal_id') or '')
-                    item_rec['applied'] = bool(res.get('applied'))
-                    item_rec['version_seq'] = proposal.get('version_seq')
-                    item_rec['outcome'] = 'applied' if item_rec['applied'] else 'pending_review'
-                    imp_ledger[mid] = {
-                        'evidence_fp': ev_fp,
-                        'proposed_at': self._now(),
-                        'proposal_id': item_rec['proposal_id'],
-                        'proposed_importance': prop['proposed_importance'],
-                    }
-                    state['totals']['importance_proposed'] += 1
-                    if item_rec['applied']:
-                        state['totals']['importance_applied'] += 1
-                else:
-                    item_rec['outcome'] = 'skipped:' + str(res.get('reason') or 'declined')
-            summary['importance_proposals'].append(item_rec)
-
-        # 3. P7 unified experience candidates (structured, versioned, L1-L4 verified, veto-aware, never in HEAD).
-        p7_settings = self._p7_settings()
+        # Experience candidates remain source-labelled, veto-aware advice outside HEAD.
         profile_data = self._read_profile_raw()
-        fb_settled = self._settle_feedback_into_state(
-            state, p7_settings=p7_settings, verifier=self.semantic_verifier, profile_data=profile_data,
-        )
+        fb_settled = self._settle_feedback_into_state(state)
         summary['feedback_settled'] = fb_settled
-        newly_confirmed_ids = [g['to_id'] for g in fb_settled.get('graduated') or () if g.get('status') == 'confirmed']
+        newly_confirmed_ids = []
 
         exp_list = state.setdefault('experience_candidates', [])
         vetoed_ledger = state.setdefault('vetoed_experiences', [])
@@ -3076,14 +2332,6 @@ class CognitiveConsolidator:
                         dup['core_evidence_refs'] = core_evidence_refs(dup)
                     except Exception:
                         pass
-                    if dup.get('status') == 'uncertain':
-                        s3_res = ((experience_verdicts or {}).get(content_key)
-                                  if dup.get('content_key') == content_key else None)
-                        new_status, promoted_by = self._evaluate_experience_promotion(dup, ev_info, s3_res, p7_settings)
-                        if new_status == 'confirmed':
-                            dup['status'] = 'confirmed'
-                            dup['promoted_by'] = promoted_by
-                            newly_confirmed_ids.append(dup['id'])
                 summary['skipped_duplicates'] += 1
                 continue
 
@@ -3099,7 +2347,7 @@ class CognitiveConsolidator:
                     ),
                     None,
                 )
-                if cand_target is not None and self._is_related_experience(cand_target, exp):
+                if cand_target is not None:
                     superseded_target = cand_target
 
             ev_info = self._classify_experience_evidence(valid_refs, mem_by_id, auto_by_id, feedback_items, claim_text=f"{exp.get('trigger_condition', '')} {exp.get('guidance', '')} {exp.get('reason', '')}")
@@ -3122,10 +2370,9 @@ class CognitiveConsolidator:
                 'superseded_by': '',
                 'effective_in': 'p7_reserved',
                 'experience_type': exp.get('experience_type', 'unknown_legacy'),
-                'trial_tool': exp.get('trial_tool', ''),
                 'domain': exp.get('domain') or _KIND_DOMAINS.get(exp['kind'], ''),
                 'exceptions': list(exp.get('exceptions') or []),
-                # Programmatically verified L1-L4 tier; model self-report is ignored.
+                # Source tier is context for the model and Lan, never an eligibility decision.
                 'origin_evidence_tier': ev_info['tier'],
                 'promoted_by': '',
                 'locked': False,
@@ -3146,9 +2393,6 @@ class CognitiveConsolidator:
                 record['evidence_fingerprints'] = {}
                 record['core_evidence_refs'] = []
 
-            s3_res = (experience_verdicts or {}).get(content_key)
-            promo_status, promo_by = self._evaluate_experience_promotion(record, ev_info, s3_res, p7_settings)
-
             if superseded_target is not None:
                 old_lan_protected = bool(
                     superseded_target.get('locked') is True
@@ -3157,38 +2401,24 @@ class CognitiveConsolidator:
                     or (superseded_target.get('status') == 'confirmed' and not superseded_target.get('promoted_by'))
                 )
                 if superseded_target.get('status') == 'confirmed':
-                    if old_lan_protected or promo_status != 'confirmed':
+                    if old_lan_protected:
                         # Never retire a Lan-confirmed or locked experience until Lan approves the revision!
                         state['totals']['experience_revised'] += 1
                         outcome = 'pending_revision'
                     else:
-                        # Program-promoted old experience superseded by a verified stronger revision.
-                        record['status'] = 'confirmed'
-                        record['promoted_by'] = promo_by
                         superseded_target['status'] = 'outdated'
                         superseded_target['superseded_by'] = new_id
                         superseded_target['updated_at'] = now_stamp
                         state['totals']['experience_revised'] += 1
-                        newly_confirmed_ids.append(new_id)
-                        outcome = 'revised_confirmed'
+                        outcome = 'revised'
                 else:
-                    if promo_status == 'confirmed':
-                        record['status'] = 'confirmed'
-                        record['promoted_by'] = promo_by
-                        newly_confirmed_ids.append(new_id)
                     superseded_target['status'] = 'outdated'
                     superseded_target['superseded_by'] = new_id
                     superseded_target['updated_at'] = now_stamp
                     state['totals']['experience_revised'] += 1
-                    outcome = 'revised_confirmed' if promo_status == 'confirmed' else 'revised'
+                    outcome = 'revised'
             else:
-                if promo_status == 'confirmed':
-                    record['status'] = 'confirmed'
-                    record['promoted_by'] = promo_by
-                    newly_confirmed_ids.append(new_id)
-                    outcome = 'created_confirmed'
-                else:
-                    outcome = 'created'
+                outcome = 'created'
                 state['totals']['experience_created'] += 1
             exp_list.append(record)
             summary['experience_candidates'].append({
@@ -3369,7 +2599,7 @@ class CognitiveConsolidator:
             pending['attempts'] = attempts + 1
             state['pending_commit'] = pending
             self._save_state(state)
-            parsed = pending.get('parsed') or {'cognition_updates': [], 'importance_proposals': [], 'experience_candidates': []}
+            parsed = pending.get('parsed') or {'cognition_updates': [], 'experience_candidates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
             if self.feedback_ledger is not None:
                 # A tombstone may land after the batch was checkpointed but before resume.
@@ -3380,8 +2610,6 @@ class CognitiveConsolidator:
                     row for row in (sent_batch.get('feedback_items') or ())
                     if str(row.get('event_id') or '') in active_feedback
                 ]
-            cached_verdicts = dict(pending.get('semantic_verdicts') or {})
-            cached_exp_verdicts = dict(pending.get('experience_verdicts') or {})
             run_id = str(pending.get('run_id') or 'cons-resume')
             started_at = str(pending.get('started_at') or self._now())
             trigger = str(pending.get('trigger') or 'manual')
@@ -3392,24 +2620,13 @@ class CognitiveConsolidator:
             cached_tok = pending.get('cached_tokens')
             cache_status = pending.get('cache_status')
 
-        # Run S3 semantic verification for facts/growth and promotion-eligible experience candidates
-        # OUTSIDE self.mutex and persist verdicts into pending_commit so crash recovery never re-bills S3.
-        verdicts = self._preverify_facts_and_growth(parsed, sent_batch, cached_verdicts, stopped=stopped)
-        exp_verdicts = self._preverify_experience_candidates(parsed, sent_batch, cached_exp_verdicts, stopped=stopped)
-        newly_confirmed_ids = []
         with self.mutex:
             state = self._load_state()
-            if isinstance(state.get('pending_commit'), dict):
-                state['pending_commit']['semantic_verdicts'] = verdicts
-                state['pending_commit']['experience_verdicts'] = exp_verdicts
-                self._save_state(state)
-
             finished_at = self._now()
             duration_ms = int((time.monotonic() - start_mono) * 1000)
             try:
                 applied, retryable_refs = self._apply_outputs(
                     parsed, sent_batch, state, values, run_id,
-                    semantic_verdicts=verdicts, experience_verdicts=exp_verdicts,
                 )
                 # Mark only feedback that the model actually received AND that was successfully
                 # applied. A section-budget rejection is not consumption: keeping the feedback
@@ -3423,7 +2640,7 @@ class CognitiveConsolidator:
                     for item in sent_batch.get('feedback_items') or ():
                         if item.get('event_id'):
                             analyzed[item['event_id']] = self._now()
-                newly_confirmed_ids = list(applied.pop('newly_confirmed_ids', []) or [])
+                applied.pop('newly_confirmed_ids', None)
             except Exception as exc:
                 # Preserve pending_commit so the next run resumes committing at ¥0!
                 if isinstance(state.get('pending_commit'), dict):
@@ -3508,13 +2725,6 @@ class CognitiveConsolidator:
                 active_autonomy_ids=sent_batch.get('active_autonomy_ids'),
             )
             self._append_run(run_record)
-        if newly_confirmed_ids:
-            callback = getattr(self, 'experience_confirmed_callback', None)
-            if callable(callback):
-                try:
-                    callback(newly_confirmed_ids)
-                except Exception:
-                    pass
         return {'ok': True, **run_record}
 
     def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
@@ -3652,7 +2862,6 @@ class CognitiveConsolidator:
                     'batch_key': sent_batch['batch_key'],
                     'parsed': model_res['parsed'],
                     'sent_batch': self._serialize_sent_batch(sent_batch),
-                    'semantic_verdicts': {},
                     'cost_cny': round(float(model_res.get('cost_cny') or 0.0), 6),
                     'prompt_tokens': model_res.get('prompt_tokens'),
                     'completion_tokens': model_res.get('completion_tokens'),
@@ -3678,11 +2887,10 @@ class CognitiveConsolidator:
             'schema_version': EXPERIENCE_SCHEMA_VERSION,
             'slot_reserved': 'p7.experience_hints',
             'layer': 'AUXILIARY',
-            'order_after': 'memory.short_notes',
             'order_before': 'recall_candidates',
             'budget_tokens': 600,
             'max_items': 4,
-            'injectable_statuses': ['confirmed'],
+            'injectable_statuses': ['confirmed', 'uncertain'],
             'permission': 'advice_only; VEIL tool permissions and approvals remain authoritative',
             'diagnostics': ['status', 'selected', 'dropped', 'used_tokens', 'budget_tokens'],
             'statuses': sorted(_VALID_EXP_STATUSES),
@@ -3744,7 +2952,11 @@ class CognitiveConsolidator:
             return None
 
     def confirm_experience_candidates(self, candidate_ids):
-        """Return the IDs still confirmed and not vetoed, read under the commit boundary."""
+        """Return the IDs still usable and not vetoed, read under the commit boundary.
+
+        Confidence is context for the model, not a program eligibility tier. User vetoes and
+        suspended/replaced rows remain hard boundaries.
+        """
         wanted = [str(item) for item in (candidate_ids or ()) if item]
         if not wanted:
             return []
@@ -3761,9 +2973,7 @@ class CognitiveConsolidator:
             allowed = []
             for candidate_id in wanted:
                 row = by_id.get(candidate_id)
-                if row is None or row.get('status') != 'confirmed':
-                    continue
-                if row.get('experience_type') == 'unverified_improvement':
+                if row is None or row.get('status') not in ('confirmed', 'uncertain'):
                     continue
                 if self._is_vetoed_experience(row.get('guidance', ''), rows, profile_data, vetoed_ledger):
                     continue
@@ -3796,8 +3006,6 @@ class CognitiveConsolidator:
             if not isinstance(row, dict):
                 continue
             if row.get('status') not in allowed_statuses:
-                continue
-            if allowed_statuses == {'confirmed'} and row.get('experience_type') == 'unverified_improvement':
                 continue
             if allowed_kinds is not None and row.get('kind') not in allowed_kinds:
                 continue
@@ -3865,71 +3073,6 @@ class CognitiveConsolidator:
             }
             self._save_state(state, lock=False)
         return True
-
-    def review_experience_matches(self, envelope, candidates, *, timeout=2.0, daily_cap=0.02):
-        """Optional fail-closed gray-zone review under its own hard daily budget."""
-        from veil.core.veil_agent import RequestNotSent
-
-        if self.model is None or self.budget is None or not candidates:
-            return [], 0.0
-        allowed = {str(row.get('id') or '') for row in candidates if row.get('id')}
-        payload = {
-            'situation': str(getattr(envelope, 'text', '') or '')[:1200],
-            'entry_mode': str(getattr(envelope, 'entry_mode', '') or ''),
-            'candidates': [{
-                'id': row.get('id'), 'trigger': row.get('trigger_condition'),
-                'guidance': row.get('guidance'), 'exceptions': row.get('exceptions') or [],
-            } for row in candidates[:3]],
-        }
-        messages = [
-            {'role': 'system', 'content': prompts.text('memory.experience.match_review')},
-            {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)},
-        ]
-        provider = dict(self.cfg.provider)
-        provider['max_input_tokens'] = min(provider.get('max_input_tokens', 4096), 4096)
-        request_cfg = replace(self.cfg, provider=provider, max_output_tokens=256)
-        cap = max(Decimal('0'), min(Decimal('1.0'), Decimal(str(daily_cap))))
-        try:
-            reservation = self.budget.reserve(
-                request_cfg, category=P7_GATE_COST_CATEGORY,
-                accounting=P7_GATE_COST_ACCOUNTING, category_daily=cap)
-        except (BudgetExceeded, UserError):
-            return [], 0.0
-        request_id, reserved_amount = reservation
-        try:
-            self.budget.mark_dispatched(request_id)
-            output, prompt_tok, completion_tok, cached_tok, _stop = self.model(
-                messages, json_output=True, max_tokens=256, thinking='disabled',
-                detail=True, request_timeout=min(2.0, max(0.1, float(timeout))),
-            )
-        except RequestNotSent:
-            self.budget.release_not_sent(request_id)
-            return [], 0.0
-        except Exception:
-            try:
-                self.budget.settle_estimate(reservation, accounting=P7_GATE_COST_ACCOUNTING + '-unknown-usage')
-            except Exception:
-                pass
-            return [], float(reserved_amount)
-        try:
-            settled = self.budget.settle(
-                request_id, request_cfg, prompt_tok, completion_tok, cached_tok,
-                input_bytes=len(json.dumps(messages, ensure_ascii=False).encode('utf-8')),
-                category=P7_GATE_COST_CATEGORY, accounting=P7_GATE_COST_ACCOUNTING,
-            )
-            if settled is False:
-                return [], float(reserved_amount)
-            parsed = json.loads(output) if isinstance(output, str) else output
-            ids = parsed.get('applicable_ids') if isinstance(parsed, dict) else None
-            accepted = [str(item) for item in ids if str(item) in allowed] if isinstance(ids, list) else []
-            cached = cached_tok if type(cached_tok) is int else 0
-            rates = request_cfg.provider
-            cost = (Decimal(max(0, prompt_tok - cached)) * Decimal(str(rates.get('input_cny_per_million', 0)))
-                    + Decimal(cached) * Decimal(str(rates.get('cached_input_cny_per_million', 0)))
-                    + Decimal(completion_tok) * Decimal(str(rates.get('output_cny_per_million', 0)))) / Decimal(1_000_000)
-            return accepted, float(cost)
-        except Exception:
-            return [], float(reserved_amount)
 
     def _existing_memory_ids(self):
         db = self._db_path()
@@ -4156,26 +3299,6 @@ class CognitiveConsolidator:
             if stance in ('rebut', 'suspend', 'propose_revision') or op_key:
                 self._save_state(state, lock=False)
 
-        if self.feedback_ledger is not None:
-            if stance == 'adopt' and clean_refs:
-                try:
-                    from veil.brain.experience_provider import EvidenceValidator
-                    validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
-                    l1_refs = [ref for ref in clean_refs
-                               if validator.inspect_ref_tier(
-                                   ref,
-                                   claim_text=f"{target.get('trigger_condition', '')} {target.get('guidance', '')}",
-                               ).get('tier') == 'L1_user_feedback']
-                    trial_id = self.feedback_ledger.trial_for_exp(cid)
-                    if trial_id and l1_refs:
-                        self.feedback_ledger.record_trial_outcome(
-                            trial_id=trial_id, exp_id=cid, outcome='positive',
-                            evidence_tier='L1_user_feedback', request_id=request_id,
-                            evidence_refs=l1_refs, run_key=str(request_id or trial_id),
-                            detail=clean_basis, result_suffix=str(operation_id or request_id),
-                        )
-                except Exception:
-                    pass
         return {
             'ok': True,
             'experience_id': cid,
@@ -4183,80 +3306,6 @@ class CognitiveConsolidator:
             'revision_draft_id': draft_id,
             'status_preserved': True,
         }
-
-    def list_pending_cognition(self, *, status='pending', limit=60):
-        with self.mutex:
-            state = self._load_state()
-            rows = list(state.get('pending_cognition_updates') or [])
-        out = []
-        for row in reversed(rows):
-            if not isinstance(row, dict):
-                continue
-            if status and row.get('status') != status:
-                continue
-            out.append(dict(row))
-            if len(out) >= max(1, min(MAX_PENDING_COGNITION, int(limit or 60))):
-                break
-        return out
-
-    def decide_pending_cognition(self, pending_id, action, note=''):
-        """Lan decision for held facts/growth candidates that lacked S3 semantic confirmation."""
-        action = str(action or '').strip()
-        if action not in ('approve', 'reject'):
-            return {'ok': False, 'error': 'unknown_action', 'status_code': 400}
-        pid = str(pending_id or '').strip()
-        if not pid:
-            return {'ok': False, 'error': 'missing_id', 'status_code': 400}
-        with self.mutex:
-            state = self._load_state()
-            rows = state.get('pending_cognition_updates') or []
-            target = next((r for r in rows if isinstance(r, dict) and r.get('id') == pid), None)
-            if target is None:
-                return {'ok': False, 'error': 'pending_cognition_not_found', 'status_code': 404}
-            if target.get('status') != 'pending':
-                return {'ok': False, 'error': 'already_decided', 'status_code': 409}
-            now_stamp = self._now()
-            if action == 'reject':
-                target['status'] = 'rejected'
-                target['decided_by'] = 'lan'
-                target['decided_at'] = now_stamp
-                target['updated_at'] = now_stamp
-                if note:
-                    target['note'] = _clip(note, 200)
-                vetoed_ledger = state.setdefault('vetoed_experiences', [])
-                txt = str(target.get('text') or '').strip()
-                if txt and not any(_matches_governed_claim(txt, v) for v in vetoed_ledger if isinstance(v, str)):
-                    vetoed_ledger.append(txt)
-                self._save_state(state)
-                return {'ok': True, 'item': dict(target)}
-
-            # action == 'approve': submit through S3 LearnedContext.submit_candidate()!
-            if self.profile is None or not hasattr(self.profile, 'submit_candidate'):
-                return {'ok': False, 'error': 'profile_unavailable', 'status_code': 503}
-            idem_key = f"cons:approved:{target.get('content_key') or pid}"
-            msg, st_label, _ = self.profile.submit_candidate(
-                target['section'],
-                target['text'],
-                status='uncertain',
-                sources=list(target.get('s3_sources') or []),
-                replace_old_text=target.get('replace_old_text') or None,
-                origin='consolidation_lan_approved',
-                idempotency_key=idem_key,
-            )
-            if st_label != '成功':
-                return {'ok': False, 'error': str(msg or 'submit_rejected'), 'status_code': 409}
-            target['status'] = 'approved'
-            target['decided_by'] = 'lan'
-            target['decided_at'] = now_stamp
-            target['updated_at'] = now_stamp
-            if note:
-                target['note'] = _clip(note, 200)
-            if target.get('kind') == 'revision':
-                state['totals']['cognition_revised'] += 1
-            else:
-                state['totals']['cognition_written'] += 1
-            self._save_state(state)
-            return {'ok': True, 'item': dict(target), 'message': str(msg or '')}
 
     # ------------------------------------------------------------------ status projection
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
@@ -4328,7 +3377,6 @@ class CognitiveConsolidator:
                 **self.experience_interface_contract(),
                 'counts': exp_counts,
             },
-            'pending_cognition_updates': self.list_pending_cognition(status='pending'),
             'experience_candidates': exp_page['items'],
             'experience_paging': {
                 'page': exp_page['page'], 'limit': exp_page['limit'],
@@ -4338,7 +3386,6 @@ class CognitiveConsolidator:
             'guards': {
                 'default_disabled': True,
                 'reuses_s3_governance': True,
-                'reuses_s3_semantic_verify': True,
                 'reuses_s6_1_weights': True,
                 'filters_unclean_and_unaudited_autonomy': True,
                 'respects_lan_locks_and_vetoes': True,

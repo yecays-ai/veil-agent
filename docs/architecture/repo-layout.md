@@ -87,8 +87,10 @@ veil-agent/
 | `veil/prompts/`（1 + 原 `prompts/`） | `instructions` + 原 `prompts/` 全部文件与 `defaults/` |
 | `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
 | `veil/brain/storage/`（13） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `event_migration`, `tag_governance` |
-| `veil/brain/recall/`（6） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation`, `natural_association` |
-| `veil/brain/`（11） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `short_term_notes`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
+| `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation` |
+| `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
+
+P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码拆成 `background_tick`、`json_response`、`content_safety`；短期便签、关系二次语义核验和独立自然/闲暇联想分类器已删除，不再是运行路径。
 | `veil/autonomy/`（7） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint`, `delegate_agent`, `codex_watch` |
 | `veil/life/`（8） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `lab_sandbox`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |

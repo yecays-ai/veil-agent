@@ -35,7 +35,7 @@ test('P7-S4 Brain console routes are whitelisted', () => {
 test('Brain memory tab renders the P7 toggle group with revision 409 handling', () => {
   for (const marker of [
     '情境经验注入（P7）', '总开关（默认关闭）', '自主活动可注入',
-    '客观实证晋升（≥2 次独立成功）', '承诺履约晋升（独立授权）',
+    '工具步骤可按需补检',
     '配置已在其他窗口被更新，请刷新后再保存。',
     'expected_revision: data.settings_revision',
   ]) {
@@ -43,9 +43,9 @@ test('Brain memory tab renders the P7 toggle group with revision 409 handling', 
   }
 });
 
-test('Brain relationship tab renders provenance, diff, trial and feedback management', () => {
+test('Brain relationship tab renders provenance, diff and feedback management', () => {
   for (const marker of [
-    '来源、演化与反馈', '实践资格', 'diff_from_previous', '反馈账本',
+    '来源、演化与反馈', '来源与演化', 'diff_from_previous', '反馈账本',
     '删除并停止参与统计', '恢复参与统计', '永久删除', '加载更早经验', '已被', '锁定', '解锁',
   ]) {
     assert.ok(brainSource.includes(marker), marker);

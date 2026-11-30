@@ -204,7 +204,7 @@ class StrictEvidenceChainTests(unittest.TestCase):
         self.assertEqual(items[0]['status'], 'confirmed')
         self.assertEqual(items[0]['source'], 'evidence')
 
-    def test_tool_only_assistant_and_unrelated_user_msg_stay_uncertain(self):
+    def test_only_authentic_user_sources_can_confirm(self):
         # Tool-only event cannot promote
         self.lc.invoke('profile_append', {
             'section': 'relationship', 'status': 'confirmed',
@@ -215,16 +215,18 @@ class StrictEvidenceChainTests(unittest.TestCase):
             'section': 'relationship', 'status': 'confirmed',
             'text': '以后别猜心情，直接问。', 'sources': ['chat:a1'],
         })
-        # Real but unrelated user message cannot promote
+        # A real user message is authentic evidence. Semantic relevance belongs to the model.
         self.lc.invoke('profile_append', {
             'section': 'relationship', 'status': 'confirmed',
             'text': '加班时不要发长消息打扰她。', 'sources': ['chat:u2'],
         })
         items = self.lc.read()['relationship']['items']
         self.assertEqual(len(items), 3)
-        for item in items:
+        for item in items[:2]:
             self.assertEqual(item['status'], 'uncertain')
             self.assertEqual(item['source'], 'peter')
+        self.assertEqual(items[2]['status'], 'confirmed')
+        self.assertEqual(items[2]['source'], 'evidence')
 
     def test_same_origin_dedup_and_stale_ref_degradation(self):
         # Both chat:u1 and event:e1 point to u1 -> counted as 1 origin, still valid
@@ -235,7 +237,7 @@ class StrictEvidenceChainTests(unittest.TestCase):
         # Now delete event e1 from brain.db -> partial_stale (chat:u1 still valid!)
         self.db.execute("DELETE FROM events WHERE event_id='e1'")
         self.db.commit()
-        live = self.lc.relationship_items()
+        live = self.lc.reverify_relationship_evidence()['items']
         self.assertTrue(live[0]['stale_ref'])
         self.assertEqual(live[0]['missing_refs'], ['event:e1'])
         self.assertEqual(live[0].get('effective_status', live[0]['status']), 'confirmed')
@@ -246,14 +248,14 @@ class StrictEvidenceChainTests(unittest.TestCase):
             encoding='utf-8',
         )
         self.lc.invalidate_evidence_cache()
-        live2 = self.lc.relationship_items()
-        self.assertTrue(live2[0]['evidence_degraded'])
-        self.assertEqual(live2[0]['effective_status'], 'uncertain')
-        # A claim whose original evidence vanished stays visible in management as uncertain,
-        # but may not silently reenter the model's relationship base.
+        live2 = self.lc.reverify_relationship_evidence()['items']
+        self.assertEqual(live2[0]['evidence_state'], 'invalid')
+        self.assertEqual(live2[0]['status'], 'uncertain')
+        # A claim whose original evidence vanished remains an explicitly uncertain model input.
         base = build_relationship_base(self.lc)
-        self.assertNotIn('我更喜欢直接沟通', base['text'])
-        self.assertEqual(base['items'], [])
+        self.assertIn('(not confirmed yet)', base['text'])
+        self.assertIn('我更喜欢直接沟通', base['text'])
+        self.assertEqual(base['items'][0]['status'], 'uncertain')
 
 
 class UserSovereigntyAndConsistencyTests(unittest.TestCase):
@@ -368,7 +370,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             self.assertIn(long_rule, joined)
             self.assertIn('就先顺着情绪陪她说话，不要再继续追问技术细节。', joined)
 
-    def test_negation_polarity_and_newer_user_rebuttal_block_promotion(self):
+    def test_chat_meaning_is_model_owned_even_when_later_wording_changes(self):
         lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
         chat_path = self.root / 'data' / self.cfg.id / 'chat.jsonl'
         chat_path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,7 +385,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
                           'content': '不对，晚上十点提醒我喝水那个取消吧，不用了。'}) + '\n',
             encoding='utf-8',
         )
-        # Opposite polarity (ZH & EN) must stay uncertain
+        # The program validates origins, not whether their meaning supports the model's claim.
         lc.invoke('profile_append', {
             'section': 'relationship', 'status': 'confirmed',
             'text': '她喜欢每天早起打卡提醒。', 'sources': ['chat:u_neg_zh'],
@@ -392,14 +394,17 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             'section': 'relationship', 'status': 'confirmed',
             'text': 'She likes daily morning reminders.', 'sources': ['chat:u_neg_en'],
         })
-        # Rebutted by newer user message must stay uncertain
+        # Later chat wording is not turned into a programmatic semantic veto.
         lc.invoke('profile_append', {
             'section': 'relationship', 'status': 'confirmed',
             'text': '晚上十点提醒她喝水。', 'sources': ['chat:u_orig'],
         })
-        for item in lc.read()['relationship']['items']:
-            self.assertEqual(item['status'], 'uncertain')
-            self.assertEqual(item['source'], 'peter')
+        items = lc.read()['relationship']['items']
+        for item in items[:2]:
+            self.assertEqual(item['status'], 'confirmed')
+            self.assertEqual(item['source'], 'evidence')
+        self.assertEqual(items[2]['status'], 'confirmed')
+        self.assertEqual(items[2]['source'], 'evidence')
 
     def test_cross_section_veto_rephrase_s6_contract_and_lossless_rollback(self):
         lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)

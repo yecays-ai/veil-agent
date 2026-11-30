@@ -1265,11 +1265,11 @@ function showLife(x){$('life-detail').classList.add('open');$('life-detail').inn
   // Old records may still carry the per-record mood text the form used to ask for; it stays readable here.
   if(x.mood){const mood=d.querySelector('.detail-mood');mood.hidden=false;mood.textContent='当时写的心情：'+x.mood}
   if(x.auto_recorded||x.remind||x.reminder_missed){const info=document.createElement('p');info.textContent=[x.auto_recorded?'自动记的':'',x.remind?(x.remind_before?'提前 '+x.remind_before+' 分钟提醒':'准点提醒'):'',x.reminder_missed?'提醒错过了 '+x.reminder_missed:''].filter(Boolean).join(' · ');d.querySelector('.detail-audit').before(info)}
-  d.querySelector('.detail-audit').textContent='由 '+x.created_by+' 创建 · 最近由 '+x.updated_by+' 修改于 '+x.updated_at+(x.completed_at?' · 完成于 '+x.completed_at:'')+(x.history?.length?' · 历史版本 '+x.history.length+' 条':'');if(x.history?.length){const h=d.querySelector('.detail-history');const title=document.createElement('h3');title.textContent='修改历史';h.append(title);for(const item of [...x.history].reverse()){const row=document.createElement('div');row.textContent=[item.at||'',item.by?item.by+' 写的版本':'',item.title||'',item.date?item.date+(item.time?' '+item.time:''):'',LIFE_STATE_LABEL[item.state]||item.state||''].filter(Boolean).join(' · ');h.append(row)}}d.querySelector('#life-edit').disabled=x.state==='completed'||x.state==='expired'||!!x.read_only&&x.source!=='long_task_update'&&x.source!=='short_term_notes';d.querySelector('#life-done').disabled=x.state==='completed'||x.state==='expired'||!!x.read_only&&x.source!=='Ombre plan'&&x.source!=='long_task_update'&&x.source!=='short_term_notes';d.querySelector('#life-edit').onclick=()=>lifeForm(x);const delBtn=d.querySelector('#life-delete');if(x.source||x.read_only||x.kind==='plan')delBtn.remove();else delBtn.onclick=()=>armDelete(delBtn,x);d.querySelector('#life-done').onclick=()=>{if(x.source==='long_task_update'){const evidence=prompt('填写完成依据：');if(!evidence)return;saveLife({id:x.id,state:'completed',progress_update:evidence});return}saveLife({id:x.id,state:'completed'})}}
+  d.querySelector('.detail-audit').textContent='由 '+x.created_by+' 创建 · 最近由 '+x.updated_by+' 修改于 '+x.updated_at+(x.completed_at?' · 完成于 '+x.completed_at:'')+(x.history?.length?' · 历史版本 '+x.history.length+' 条':'');if(x.history?.length){const h=d.querySelector('.detail-history');const title=document.createElement('h3');title.textContent='修改历史';h.append(title);for(const item of [...x.history].reverse()){const row=document.createElement('div');row.textContent=[item.at||'',item.by?item.by+' 写的版本':'',item.title||'',item.date?item.date+(item.time?' '+item.time:''):'',LIFE_STATE_LABEL[item.state]||item.state||''].filter(Boolean).join(' · ');h.append(row)}}d.querySelector('#life-edit').disabled=x.state==='completed'||x.state==='expired'||!!x.read_only&&x.source!=='long_task_update';d.querySelector('#life-done').disabled=x.state==='completed'||x.state==='expired'||!!x.read_only&&x.source!=='Ombre plan'&&x.source!=='long_task_update';d.querySelector('#life-edit').onclick=()=>lifeForm(x);const delBtn=d.querySelector('#life-delete');if(x.source||x.read_only||x.kind==='plan')delBtn.remove();else delBtn.onclick=()=>armDelete(delBtn,x);d.querySelector('#life-done').onclick=()=>{if(x.source==='long_task_update'){const evidence=prompt('填写完成依据：');if(!evidence)return;saveLife({id:x.id,state:'completed',progress_update:evidence});return}saveLife({id:x.id,state:'completed'})}}
 // The form no longer asks for a mood or an owner: who wrote it is filled in automatically. Events may take a time.
-function lifeForm(x={}){const d=$('life-detail');d.classList.add('open');d.innerHTML='<button class="life-close" type="button">关闭</button><h2>写下一条记录</h2><label class="life-field">类型<select id="lf-kind"><option value="event">日历记录</option><option value="note">待办便签</option><option value="plan">长期计划</option></select></label><label class="life-field">标题<input id="lf-title"></label><label class="life-field">内容<textarea id="lf-content" rows="7"></textarea></label><label class="life-field">日期<input id="lf-date" type="date"></label><label class="life-field" id="lf-time-field">几点（可不填，不填就是全天）<input id="lf-time" type="time" step="60"></label><label class="life-field" id="lf-remind-field"><input id="lf-remind" type="checkbox"> 提醒我 <select id="lf-remind-before"><option value="0">准点</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option></select><small id="lf-remind-hint">填了几点才能提醒</small></label><label class="life-field">每天重复（0 点自动变回未完成）<select id="lf-repeat"><option value="none">不重复</option><option value="daily">每天重复</option></select></label><p class="life-form-writer"></p><button id="lf-save" class="life-add">保存记录</button>';d.querySelector('.life-close').onclick=()=>d.classList.remove('open');d.querySelector('#lf-kind').value=x.kind||'event';for(const id of ['lf-kind','lf-date'])d.querySelector('#'+id).disabled=!!x.source;d.querySelector('#lf-title').value=x.title||'';d.querySelector('#lf-title').disabled=x.source==='short_term_notes';d.querySelector('#lf-content').value=x.content||'';d.querySelector('#lf-date').value=x.date||lifeToday();d.querySelector('#lf-time').value=x.time||'';d.querySelector('#lf-remind').checked=!!x.remind;d.querySelector('#lf-remind-before').value=String(x.remind_before||0);d.querySelector('.life-form-writer').textContent=x.id?lifeWriter(x)+' 写的这一条':'保存后算你写的';
+function lifeForm(x={}){const d=$('life-detail');d.classList.add('open');d.innerHTML='<button class="life-close" type="button">关闭</button><h2>写下一条记录</h2><label class="life-field">类型<select id="lf-kind"><option value="event">日历记录</option><option value="note">待办便签</option><option value="plan">长期计划</option></select></label><label class="life-field">标题<input id="lf-title"></label><label class="life-field">内容<textarea id="lf-content" rows="7"></textarea></label><label class="life-field">日期<input id="lf-date" type="date"></label><label class="life-field" id="lf-time-field">几点（可不填，不填就是全天）<input id="lf-time" type="time" step="60"></label><label class="life-field" id="lf-remind-field"><input id="lf-remind" type="checkbox"> 提醒我 <select id="lf-remind-before"><option value="0">准点</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option></select><small id="lf-remind-hint">填了几点才能提醒</small></label><label class="life-field">每天重复（0 点自动变回未完成）<select id="lf-repeat"><option value="none">不重复</option><option value="daily">每天重复</option></select></label><p class="life-form-writer"></p><button id="lf-save" class="life-add">保存记录</button>';d.querySelector('.life-close').onclick=()=>d.classList.remove('open');d.querySelector('#lf-kind').value=x.kind||'event';for(const id of ['lf-kind','lf-date'])d.querySelector('#'+id).disabled=!!x.source;d.querySelector('#lf-title').value=x.title||'';d.querySelector('#lf-content').value=x.content||'';d.querySelector('#lf-date').value=x.date||lifeToday();d.querySelector('#lf-time').value=x.time||'';d.querySelector('#lf-remind').checked=!!x.remind;d.querySelector('#lf-remind-before').value=String(x.remind_before||0);d.querySelector('.life-form-writer').textContent=x.id?lifeWriter(x)+' 写的这一条':'保存后算你写的';
   const syncKind=()=>{const kind=d.querySelector('#lf-kind').value,note=kind==='note';d.querySelector('#lf-repeat').disabled=!note||!!x.source;if(!note)d.querySelector('#lf-repeat').value='none';const event=kind==='event';d.querySelector('#lf-time-field').hidden=!event;d.querySelector('#lf-time').disabled=!event||!!x.source;d.querySelector('#lf-remind-field').hidden=!event;const available=event&&!!d.querySelector('#lf-time').value&&!x.source;d.querySelector('#lf-remind').disabled=!available;d.querySelector('#lf-remind-before').disabled=!available;d.querySelector('#lf-remind-hint').hidden=available;if(!available)d.querySelector('#lf-remind').checked=false};d.querySelector('#lf-kind').onchange=syncKind;d.querySelector('#lf-time').onchange=syncKind;d.querySelector('#lf-repeat').value=x.repeat||'none';syncKind();
-  d.querySelector('#lf-save').onclick=()=>{if(x.source==='short_term_notes'){saveLife({id:x.id,content:d.querySelector('#lf-content').value});return}if(x.source==='long_task_update'){saveLife({id:x.id,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value});return}
+  d.querySelector('#lf-save').onclick=()=>{if(x.source==='long_task_update'){saveLife({id:x.id,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value});return}
     const kind=d.querySelector('#lf-kind').value,date=d.querySelector('#lf-date').value,time=kind==='event'?d.querySelector('#lf-time').value:'';
     if(time&&!date){notify('写时间也要写日期','error');return}if(time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)){notify('24 小时制，如 09:30','error');return}
     saveLife({...(x.id?{id:x.id}:{}),kind,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value,date,time,repeat:d.querySelector('#lf-repeat').value,remind:kind==='event'&&!!time&&d.querySelector('#lf-remind').checked,remind_before:Number(d.querySelector('#lf-remind-before').value)})}}
@@ -1482,7 +1482,6 @@ function renderActivity(record,history=[],tools=[],glances=[]){
   toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
 }
 const CONTEXT_KINDS={chat:'聊天',qq:'QQ',autonomy:'自主活动',glance:'瞄一眼',codex:'Codex 提醒'};
-const NOTE_STATUS={'进行中':['进行中','active'],'已完成':['已完成','done'],'已过期':['已过期','expired']};
 let liveContextKey='';
 function shortTime(value){const d=value?new Date(value):null;return d&&Number.isFinite(d.getTime())?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}
 function contextRow(parts){
@@ -1593,12 +1592,8 @@ function recallDetails(r){
   if(n(base.dropped))lines.push('关系底色未注入：'+base.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
   if(base.space_tokens!==null&&base.space_tokens!==undefined)lines.push(`本轮必需块之后剩 ${base.space_tokens} tokens 给记忆`);
   if(n(r.relevant_recall))lines.push('相关召回：'+ids(r.relevant_recall));
-  // Review: a follow-up carry is still pasted into this request; only a block dropped because the
-  // history already had it counts as "reused".
-  if(n(r.carried))lines.push('追问承接（本轮仍带入，未重复检索）：'+ids(r.carried));
-  if(n(r.natural_association))lines.push('自然联想：'+ids(r.natural_association));
   const a=r.association||{};
-  if(a.candidates!==undefined)lines.push(`自然联想候选 ${a.candidates} 条`+(a.reason?`（${a.reason}）`:'')+(n(a.dropped)?'；没选：'+a.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'):''));
+  if(a.candidates!==undefined)lines.push(`扩展候选 ${a.candidates} 条`+(a.reason?`（${a.reason}）`:'')+(n(a.dropped)?'；没选：'+a.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'):''));
   if(n(r.ombre))lines.push(`记忆返回：${ids(r.ombre)}`);
   if(n(r.hidden))lines.push('不可见：'+r.hidden.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
   if(n(r.vector))lines.push(`向量候选：${ids(r.vector)}`);
@@ -1626,9 +1621,8 @@ function recallText(r){
   parts.push(!hasBase?'关系底色未记录'
     :baseItems.length?`关系底色 ${baseItems.length} 条${base.degraded?'（没全放下）':''}`
     :`关系底色 0 条${base.reason?`（${base.reason}）`:''}`);
-  const relevant=n(r.relevant_recall),natural=n(r.natural_association);
+  const relevant=n(r.relevant_recall);
   parts.push(`相关 ${relevant} 条`);
-  parts.push(natural?`自然浮现 ${natural} 条`:'没有自然浮现');
   if(n(r.opening))parts.push(`开场 ${n(r.opening)} 条`);
   parts.push(`记忆 ${n(r.ombre)} 条`);
   if(n(r.hidden)){
@@ -1657,7 +1651,7 @@ function renderLiveContext(live){
     const counts={};for(const item of tools){const name=item.tool||'?';counts[name]=(counts[name]||0)+1}
     const toolText=Object.entries(counts).map(([name,count])=>count>1?`${name} ×${count}`:name).join('、');
     const row = contextRow({head:[['time','',shortTime(turn.time)],['strong','',CONTEXT_KINDS[turn.kind]||turn.kind||'请求']],
-      lines:[[ 'meta',(turn.history_dropped_rounds>0?`原文 ${turn.history_rounds??0} 轮（共 ${turn.history_total_rounds??'?'} 轮，未带 ${turn.history_dropped_rounds} 轮${turn.history_dropped_since?'，最早 '+shortTime(turn.history_dropped_since):''}）`:`原文 ${turn.history_rounds??0} 轮`)+` · 背景 ${turn.background_count||0} 段 · 长期记忆 ${turn.memory_count||0} 条 · 便签 ${turn.notes_count||0} 条`+(turn.estimated_input_tokens?` · 约 ${turn.estimated_input_tokens} tokens`:'')],
+      lines:[[ 'meta',(turn.history_dropped_rounds>0?`原文 ${turn.history_rounds??0} 轮（共 ${turn.history_total_rounds??'?'} 轮，未带 ${turn.history_dropped_rounds} 轮${turn.history_dropped_since?'，最早 '+shortTime(turn.history_dropped_since):''}）`:`原文 ${turn.history_rounds??0} 轮`)+` · 背景 ${turn.background_count||0} 段 · 长期记忆 ${turn.memory_count||0} 条`+(turn.estimated_input_tokens?` · 约 ${turn.estimated_input_tokens} tokens`:'')],
         ['meta',turn.trim_note||''],
         ['meta',recallText(turn.recall)],
         ['meta',toolText?'工具：'+toolText:'']]});
@@ -1671,18 +1665,6 @@ function renderLiveContext(live){
   }
   renderToolInventory(live.tool_inventory);
   renderVoiceStyle(live.voice_style);
-  const notes=live.notes,noteList=$('context-notes');noteList.replaceChildren();
-  if(!notes){$('context-notes-next').textContent='';const p=document.createElement('p');p.className='muted';p.textContent='短期便签没开';noteList.appendChild(p);return}
-  const next=shortTime(notes.next_extraction_at);$('context-notes-next').textContent=next?`下次整理便签 ${next}`:'';
-  const items=[...(notes.active||[]),...(notes.recent||[])];
-  if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有便签';noteList.appendChild(p)}
-  for(const note of items){
-    const [label,cls]=NOTE_STATUS[note.status]||[note.status||'',''];
-    const fades=note.status==='进行中'&&shortTime(note.fades_at)?`约 ${shortTime(note.fades_at)} 无进展淡出`:'';
-    const changed=note.status!=='进行中'&&shortTime(note.changed_at)?`${label}于 ${shortTime(note.changed_at)}`:'';
-    noteList.appendChild(contextRow({head:[['time','',shortTime(note.created_at)],['span','note-status '+cls,label]],
-      lines:[['note-text',note.text||''],['meta',[note.updated_at&&note.updated_at!==note.created_at?`更新 ${shortTime(note.updated_at)}`:'',fades||changed].filter(Boolean).join(' · ')]]}));
-  }
 }
 
 async function loadPendingApprovals(force=false){

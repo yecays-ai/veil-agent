@@ -179,6 +179,21 @@ class BrainImportTests(unittest.TestCase):
         self.assertEqual(result['integrity'], 'ok')
         self.assertFalse(result['digest_ok'])
 
+    def test_check_notices_changed_event_ledger_and_state(self):
+        self.import_once()
+        connection = sqlite3.connect(str(self.db))
+        try:
+            from veil.brain.storage import brain_events, brain_writer
+            brain_events.ensure_schema(connection)
+            brain_events.append_ledger(connection, 'event-review', {'event_id': 'E1', 'status': 'ok'})
+            brain_events.write_state(connection, 'event-dream', {'updated_at': '2026-11-30T00:00:00+08:00'})
+            brain_writer.refresh_digest(connection)
+            connection.execute("UPDATE event_state SET payload_json='{}' WHERE key='event-dream'")
+            connection.commit()
+        finally:
+            connection.close()
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+
     def test_source_tree_is_unchanged(self):
         before = veil_brain.manifest(self.source)
         importer = self.import_once()

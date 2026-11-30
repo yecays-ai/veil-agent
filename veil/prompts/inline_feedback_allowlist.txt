@@ -15,7 +15,6 @@ eec368d84360 feedback:runtime memory_native.py:322 . Deletion through trace requ
 ae73c331c20c feedback:runtime memory_native.py:1019 The deletion was not confirmed; this memory remains unavailable. Check its state
 5769618de057 feedback:runtime memory_native.py:1082  on the memory page, so you cannot change, merge or archive it. Save what is new
 8b9f0aff0d51 feedback:runtime memory_native.py:1202 link_to must be a memory you were shown: an automatic recall, a breath_search re
-d38ed0950086 feedback:runtime memory_native.py:1213  Choose one: the same event -> hold with target_id=<ID> and the whole memory rew
 3a265e1d39cd feedback:runtime memory_native.py:1227 This save is still unconfirmed after its earlier connection failure. It was not 
 b4d5ca4417bc feedback:runtime memory_native.py:1233 The memory service was closed before this save was submitted. No memory was save
 f6ba72405a98 feedback:runtime memory_native.py:1235 The save result is unconfirmed. Do not claim the memory was saved; it was not se

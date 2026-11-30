@@ -469,7 +469,8 @@ const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !=
 // Memory page actions the renderer may post (ticket 363 added versions, archive, lock and seen).
 const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
   '/api/memory/archive', '/api/memory/archived', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
-  '/api/memory/event/split', '/api/memory/event/move'];
+  '/api/memory/event/split', '/api/memory/event/move', '/api/experience-memory', '/api/recall-judge',
+  '/api/work-checkpoint'];
 function allowedChatRequest(pathname, method) {
   if (method === 'GET') {
     let url;
@@ -587,7 +588,7 @@ function allowedChatRequest(pathname, method) {
     '/api/typing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/memory-weights', '/api/brain/memory-proposal', '/api/brain/memory-reevaluate',
-    '/api/brain/consolidation/settings', '/api/brain/consolidation/run', '/api/brain/consolidation/experience', '/api/brain/consolidation/cognition',
+    '/api/brain/consolidation/settings', '/api/brain/consolidation/run', '/api/brain/consolidation/experience',
     '/api/brain/experience-injection', '/api/brain/experience-feedback',
     '/api/voice-style', '/api/peter-page', '/api/pending-approvals', '/api/instructions'].includes(pathname);
 }

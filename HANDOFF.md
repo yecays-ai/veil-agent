@@ -1,10 +1,23 @@
 # HANDOFF
 
-> 更新：2026-11-29 23:05 +08:00 · 基线 `main = 9194ed2`（工单 477 · PR #478 已合并）· 分支 `ticket/478-a05-experience-recovery` · worktree `worktrees/478-a05-experience-recovery` · 工单 478 A-05 恢复与 H-8/H-9 口径已完成审查修复，PR #479 待推送后的 CI/复审
+> 更新：2026-11-30 19:43 +08:00 · 分支 `ticket/479-p8-memory-closure` · worktree `worktrees/479-p8-memory-closure` · 基线 `origin/main = 56a1f8c` · P8 代码、回归、文档与隔离 Lab 已完成，待单 PR 复审
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 
-## 当前停点（工单 478）
+## 当前停点（工单 479）
+
+- 已完成：客观缺陷修复；经验资格、关系语义、召回联想、故事重写和短期便签的最小减法；桌面/配置/提示词/测试同步清理。
+- 保留硬边界：来源真实性、敏感过滤、Lan 否决/锁定/删除、预算、权限、送达确认、幂等和恢复。
+- 兼容处理：旧经验/反馈/便签数据不迁移不删除；旧试用账本可读但没有生产调用入口；调度器已抽为通用后台 tick，仍服务经验整理和向量维护。
+- 当前验证：Python 受影响组合 **883/883**，桌面 **79/79**，compileall 通过。Lab `peter-20261127T170245/r9` 的 run `p8-memory-closure-final-20261130T194006` `verify` 通过并完成 mock chat；报告为 `veil-lab/runs/p8-memory-closure-final-20261130T194006/reports/latest.md`。
+- 未执行：正式数据操作、ACL 调整、付费 API、正式进程启停/部署、合并。
+
+## 下一步（工单 479）
+
+1. 提交并推送一个整合 PR，等待 CI 与复审；不自动合并。
+2. 正式数据恢复、ACL、正式进程重启/部署与付费 API 仍需单独授权。
+
+## 上一停点（工单 478）
 
 - **A-05 结案已撤销**：`docs/ACCEPTANCE.md` B-3 改为“原结案已撤销 · 待恢复授权”；原 `out_len=0` 只统计 `output`，漏掉 7 条 `draft`。
 - **代码修改**：

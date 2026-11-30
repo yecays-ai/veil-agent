@@ -713,8 +713,7 @@ class Character:
     glance: dict = None
     background: str = None
     voice_style: str = None  # ticket 355: local file next to the persona
-    short_term_notes: dict = None
-    # Ticket 134: Ombre tagging and short-term notes use this model; None means the chat model.
+    # Ticket 134: background memory work uses this model; None means the chat model.
     background_provider: dict = None
     models: object = None
     tool_aliases: dict = None
@@ -1002,14 +1001,6 @@ def load_character(root, character_id):
             if type(enabled) is not bool:
                 raise ValueError('screen_pop.enabled must be boolean')
             screen_pop = {'enabled': enabled}
-        short_term_notes = cfg.get('short_term_notes')
-        if short_term_notes is not None:
-            if not isinstance(short_term_notes, dict):
-                raise ValueError('short_term_notes must be a table')
-            enabled = short_term_notes.get('enabled', False)
-            if type(enabled) is not bool:
-                raise ValueError('short_term_notes.enabled must be boolean')
-            short_term_notes = {'enabled': enabled}
         if tools is None and ((cfg.get('memory') or {}).get('mode') == 'native'
                               or (windows_observation or {}).get('enabled')
                               or (windows_interaction or {}).get('enabled')
@@ -1186,7 +1177,6 @@ def load_character(root, character_id):
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
-                         short_term_notes=short_term_notes,
                          background_provider=background_provider, models=models,
                          tool_aliases=tool_aliases, executor=executor,
                          context={'work_checkpoint': keep_checkpoint},
@@ -1862,7 +1852,7 @@ class Budget:
             return (f'今天 VEIL 直连模型缓存命中率暂无：{unknown} 次请求未报告缓存用量、无效或无法核实。'
                     'Ombre 子进程模型按估算记账，不包含在命中率内。')
         result = (f'今天 VEIL 直连模型缓存命中 {cached * 100 / prompt:.0f}%'
-                  f'（命中 {cached} / 已报告输入 {prompt} tokens；覆盖聊天、自主、瞄一眼、短期便签和委派）')
+                  f'（命中 {cached} / 已报告输入 {prompt} tokens；覆盖聊天、自主、瞄一眼和委派）')
         if unknown:
             result += f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实'
         return result + '。不含无缓存计量的向量、语音及 Ombre 子进程估算请求。'
@@ -1890,7 +1880,8 @@ class Budget:
         return (warning + f'今天 ¥{day:.6f} / {self.daily_limit()}；本月 ¥{month:.6f} / {self.monthly_limit()}；'
                 f'待核对预留 ¥{pending:.6f}；其中聊天 ¥{chat:.6f}，自主 ¥{autonomy:.6f} / '
                 f'{self.autonomy_daily}/日（自主是上限，不是消费目标），瞄一眼 ¥{glance:.6f} / '
-                f'{self.glance_daily}/日，委派任务 ¥{delegate:.6f}，短期便签提取 ¥{short_term:.6f}'
+                f'{self.glance_daily}/日，委派任务 ¥{delegate:.6f}'
+                + (f'，历史短期便签费用 ¥{short_term:.6f}' if short_term else '')
                 + (f'，经历整理 ¥{all_experience:.6f}' if all_experience else '')
                 + (f'，想起判官 ¥{all_judge:.6f}' if all_judge else '')
                 + (f'，日历约定判断 ¥{all_calendar:.6f}' if all_calendar else '')
@@ -2421,29 +2412,6 @@ class Chat:
         self.email_attachment_admission = None
         # Tickets 098/102: channel name -> callable(text), set by the desktop service for configured channels.
         self.away_channels = {}
-        self.relationship_semantic_scheduler = None
-        self.relationship_semantic_verifier = None
-        semantic_settings = getattr(getattr(cfg, 'models', None), 'semantic_verification', None)
-        if (callable(getattr(self.profile, 'pending_relationship_semantics', None))
-                and callable(semantic_settings) and background_model is not None):
-            from veil.brain.relationship_semantic import RelationshipSemanticWorker, TICK_SECONDS
-            from veil.brain.short_term_notes import PeriodicBackgroundTick
-
-            # Independent from optional short-term notes; use only the selected background model.
-            request = getattr(background_model, '__dict__', {}).get('raw') or background_model
-            verifier = RelationshipSemanticWorker(
-                background_cfg(cfg), budget, request,
-                semantic_settings, profile=self.profile,
-            )
-            self.relationship_semantic_verifier = verifier
-            self.relationship_semantic_scheduler = PeriodicBackgroundTick(
-                f'{cfg.id}-relationship-semantic', TICK_SECONDS, verifier.tick)
-        notes_config = getattr(cfg, 'short_term_notes', None) or {}
-        self.short_term_notes = None
-        if notes_config.get('enabled') is True:
-            from veil.brain.short_term_notes import ShortTermNotes
-            self.short_term_notes = ShortTermNotes(
-                background_cfg(cfg), store, budget, background_model or model, self.path, self.session_path)
         # Ticket 354: the program's fallback memory of what Peter and Lan went through, written by the
         # chat model itself from the visible chat only. Present only when [memory.experience] is configured.
         self.experience = None
@@ -2457,7 +2425,6 @@ class Chat:
         self.experience_hint_provider = None
         self.experience_feedback = None
         self._turn_p7_injected = []
-        self._turn_p7_trial = None
         self._turn_p7_entry_mode = 'chat'
         self._turn_p7_request_id = ''
         self._turn_p7_session_key = ''
@@ -2471,21 +2438,14 @@ class Chat:
             self.consolidation = CognitiveConsolidator(
                 cons_cfg, store, budget, cons_request,
                 memory=self.memory, profile=self.profile,
-                semantic_verifier=self.relationship_semantic_verifier,
             )
             self.experience_hint_provider = ExperienceHintProvider(
                 cfg, store, consolidator=self.consolidation,
-                memory=self.memory, profile=self.profile,
-                semantic_gate=self.consolidation.review_experience_matches,
-                budget=budget,
+                memory=self.memory, profile=self.profile, budget=budget,
             )
             self.experience_feedback = self.consolidation.feedback_ledger
 
-    def start_short_term_notes_scheduler(self):
-        if self.relationship_semantic_scheduler:
-            self.relationship_semantic_scheduler.start()
-        if self.short_term_notes:
-            self.short_term_notes.start()
+    def start_memory_background_tasks(self):
         if self.experience:
             self.experience.start()
         if self.consolidation:
@@ -2493,11 +2453,7 @@ class Chat:
         if self.experience_hint_provider:
             self.experience_hint_provider.start()
 
-    def stop_short_term_notes_scheduler(self):
-        if self.relationship_semantic_scheduler:
-            self.relationship_semantic_scheduler.stop()
-        if self.short_term_notes:
-            self.short_term_notes.stop()
+    def stop_memory_background_tasks(self):
         if self.experience:
             self.experience.stop()
         if self.consolidation:
@@ -2723,8 +2679,7 @@ class Chat:
             operation_id=op_id,
             allowed_experience_ids={
                 str(item.get('id') or item.get('experience_id') or '')
-                for item in [*(getattr(self, '_turn_p7_injected', ()) or ()),
-                             *([getattr(self, '_turn_p7_trial', None)] if getattr(self, '_turn_p7_trial', None) else [])]
+                for item in (getattr(self, '_turn_p7_injected', ()) or ())
                 if isinstance(item, dict)
             },
         )
@@ -2904,8 +2859,7 @@ class Chat:
         rows = [
             row for row in rows
             if isinstance(row, dict)
-            and row.get('status') == 'confirmed'
-            and row.get('experience_type') != 'unverified_improvement'
+            and row.get('status') in ('confirmed', 'uncertain')
         ] if isinstance(rows, list) else []
         confirm = getattr(provider, 'confirm', None)
         if rows and callable(confirm):
@@ -2929,7 +2883,10 @@ class Chat:
                 continue
             exp_id = clean_experience_text(row.get('id') or '', limit=64)
             exp_type = clean_experience_text(row.get('experience_type') or '', limit=32)
-            meta = f' [{exp_id} | {exp_type}]' if (exp_id and exp_type) else (f' [{exp_id}]' if exp_id else '')
+            source = clean_experience_text(row.get('origin_evidence_tier') or 'unknown', limit=32)
+            status = clean_experience_text(row.get('status') or 'uncertain', limit=16)
+            labels = ' | '.join(item for item in (exp_id, exp_type, source, status) if item)
+            meta = f' [{labels}]' if labels else ''
             parts = [f'- When:{meta} {trigger}', f'  Guidance: {guidance}']
             reason = clean_experience_text(row.get('reason') or '', limit=160)
             if reason:
@@ -2959,49 +2916,12 @@ class Chat:
                 'content_source': 'injected',
             })
             debug['used_tokens'] = used
-        # Independent single low-risk trial slot for unverified_improvement (never counted as confirmed).
-        trial_rendered = None
-        select_trial = getattr(provider, 'select_trial', None)
-        if callable(select_trial) and len(kept) < max_items:
-            try:
-                trial = select_trial(situation, injected_ids=[item['id'] for item in injected_items if item['id']])
-            except Exception:
-                trial = None
-            if isinstance(trial, dict) and trial.get('trial_id') and trial.get('experience_id'):
-                t_trigger = clean_experience_text(trial.get('trigger_condition'))
-                t_guidance = clean_experience_text(trial.get('guidance'))
-                if t_trigger and t_guidance:
-                    trial_block = (
-                        f"- Trial [{clean_experience_text(trial['trial_id'], limit=64)} | unverified_improvement | "
-                        f"exp={clean_experience_text(trial['experience_id'], limit=64)}]\n"
-                        f"  When: {t_trigger}\n"
-                        f"  Try (single low-risk trial, not confirmed): {t_guidance}"
-                    )
-                    message = {'role': 'system',
-                               'content': opening + '\n' + '\n'.join([*kept, trial_block]) + '\n' + EXPERIENCE_DATA_END}
-                    used = estimate_message_tokens([message], 0.5)
-                    if used <= budget_tokens:
-                        kept_with_trial = [*kept, trial_block]
-                        debug['used_tokens'] = used
-                        debug['trial'] = dict(trial)
-                        trial_rendered = kept_with_trial
-            if trial_rendered is None and isinstance(trial, dict):
-                # Reservation is claimed before rendering so concurrent turns cannot double-offer
-                # the same candidate. Release it when the trial never reaches the request.
-                feedback = getattr(provider, 'feedback', None)
-                cancel = getattr(feedback, 'cancel_trial_reservation', None)
-                if callable(cancel):
-                    try:
-                        cancel(trial)
-                    except Exception:
-                        pass
         debug['injected_items'] = injected_items
-        rendered = trial_rendered if trial_rendered is not None else kept
-        if not rendered:
+        if not kept:
             return None
-        debug.update(selected=len(kept), status='injected' if kept else 'trial_only')
+        debug.update(selected=len(kept), status='injected')
         return {'role': 'system',
-                'content': opening + '\n' + '\n'.join(rendered) + '\n' + EXPERIENCE_DATA_END}
+                'content': opening + '\n' + '\n'.join(kept) + '\n' + EXPERIENCE_DATA_END}
 
     @property
     def capability_history_record(self):
@@ -3642,8 +3562,6 @@ class Chat:
         return None
 
     def start_new_conversation(self):
-        notes_result = (self.short_term_notes.extract_before_new_conversation()
-                        if self.short_term_notes else False)
         # Cancel uncommitted incoming messages so the new conversation starts cleanly.
         uncommitted = self.recover_uncommitted_incoming()
         if uncommitted:
@@ -3669,7 +3587,7 @@ class Chat:
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
-        return notes_result
+        return False
 
 
     @staticmethod
@@ -4164,7 +4082,7 @@ class Chat:
         ]
 
     def _log_context(self, text, autonomy, request_id, head, profile_context, stable, history, recalled,
-                     background_details, short_term_details, runtime_context, tool_schema, user, estimate,
+                     background_details, runtime_context, tool_schema, user, estimate,
                      *, context_modules=(), p7_experience_hints=None):
         # Ticket 121: one line per request with sizes, ids and keywords only, never the text itself.
         window = getattr(self, 'history_window', {}) or {}
@@ -4185,7 +4103,6 @@ class Chat:
             'trim_note': self.trim_note or '',
             'history_chars': context_chars(history), 'memory_ids': list(self.turn_memory_refs),
             'memory_chars': context_chars(recalled), 'background': background_details,
-            'short_term_notes': short_term_details,
             'experience_chars': context_chars(head[-1:]) if head[-1].get('content', '').startswith(
                 '[What you remember of the last few days]') else 0,
             'runtime_chars': context_chars(runtime_context),
@@ -4339,19 +4256,19 @@ class Chat:
                     except (TypeError, ValueError):
                         kwargs = {}
                     confirm(req_id, **kwargs)
-            elif (getattr(self.memory, 'last_recall_marks', None)
-                  or getattr(self.memory, 'last_association_marks', None)
-                  or getattr(self.memory, '_has_association_rollback', False)):
+            elif getattr(self.memory, 'last_recall_marks', None):
                 self._rollback_undelivered_recall(req_id)
-        # P7-S3: finalize pending experience delivery / trial & attach objective tool outcomes.
+            save_debug = getattr(self.memory, 'save_recall_debug', None)
+            if callable(save_debug):
+                save_debug(req_id)
+        # Finalize pending experience delivery and attach objective tool outcomes.
         fb = getattr(self, 'experience_feedback', None)
         p7_req = getattr(self, '_turn_p7_request_id', '') or req_id
         p7_injected = list(getattr(self, '_turn_p7_injected', ()) or ())
-        p7_trial = getattr(self, '_turn_p7_trial', None)
         p7_entry = getattr(self, '_turn_p7_entry_mode', 'autonomy' if autonomy else 'chat')
         p7_session = getattr(self, '_turn_p7_session_key', '') or ''
         tool_summaries = getattr(self, 'last_tool_summaries', None) or ()
-        if fb is not None and p7_req and (p7_injected or p7_trial or (delivered and tool_summaries)):
+        if fb is not None and p7_req and (p7_injected or (delivered and tool_summaries)):
             if getattr(self, '_p7_pending_write_failed', False):
                 # The pre-send pending record never reached disk; rebuild it at finalize before
                 # writing delivery truth so reconcile/facts still line up.
@@ -4361,7 +4278,6 @@ class Chat:
                         session_key=p7_session,
                         entry_mode=p7_entry,
                         injected=p7_injected,
-                        trial=p7_trial,
                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                     )
                     self._p7_pending_write_failed = False
@@ -4374,7 +4290,6 @@ class Chat:
                         session_key=p7_session,
                         entry_mode=p7_entry,
                         injected=p7_injected,
-                        trial=p7_trial,
                         tool_summaries=tool_summaries,
                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                     )
@@ -4384,7 +4299,6 @@ class Chat:
                     fb.cancel_delivery(
                         request_id=p7_req,
                         injected=p7_injected,
-                        trial=p7_trial,
                     )
                 self.p7_feedback_error = ''
             except Exception as exc:
@@ -4435,24 +4349,9 @@ class Chat:
         if not isinstance(snaps, dict):
             snaps = {}
             self._autonomy_snapshots = snaps
-        mem_debug = getattr(getattr(self, 'memory', None), 'last_recall_debug', None)
-        la_copy = None
-        if isinstance(mem_debug, dict) and isinstance(mem_debug.get('leisure_association'), dict):
-            la = mem_debug['leisure_association']
-            la_copy = {
-                'effective': bool(la.get('effective', False)),
-                'wake_mode': str((la.get('wake_gate') or {}).get('mode') or la.get('context_mode') or ''),
-                'is_leisure': bool((la.get('wake_gate') or {}).get('is_leisure', False)),
-                'picked': list(la.get('picked') or []),
-                'reason': str(la.get('reason') or ''),
-                'similarity': la.get('similarity'),
-                'meaning_bonus': la.get('meaning_bonus', 0.0),
-                'budget_dropped': bool(la.get('budget_dropped', False)),
-            }
         snaps[run_id] = {
             'tools': [dict(item) for item in (getattr(self, 'last_tool_summaries', None) or ())
                       if isinstance(item, dict)],
-            'leisure_association': la_copy,
             'p7_injected_ids': [str(item.get('id')) for item in (getattr(self, '_turn_p7_injected', ()) or ())
                                 if isinstance(item, dict) and item.get('id')],
             'p7_evidence_ids': sorted(getattr(self, '_p7_active_evidence_ids', set()) or ()),
@@ -4479,14 +4378,11 @@ class Chat:
             with models.env_lock, models.lock:
                 self._turn_recall_request_id = ''
                 self._turn_p7_injected = []
-                self._turn_p7_trial = None
                 self._turn_p7_entry_mode = 'autonomy' if autonomy else 'chat'
                 self._turn_p7_request_id = ''
                 self._turn_p7_session_key = ''
                 if self.memory is not None:
                     self.memory.last_recall_marks = None
-                    self.memory.last_association_marks = None
-                    self.memory._has_association_rollback = False
                 try:
                     try:
                         models.chosen('peter')
@@ -4499,14 +4395,11 @@ class Chat:
                         self._capture_autonomy_snapshot()
         self._turn_recall_request_id = ''
         self._turn_p7_injected = []
-        self._turn_p7_trial = None
         self._turn_p7_entry_mode = 'autonomy' if autonomy else 'chat'
         self._turn_p7_request_id = ''
         self._turn_p7_session_key = ''
         if self.memory is not None:
             self.memory.last_recall_marks = None
-            self.memory.last_association_marks = None
-            self.memory._has_association_rollback = False
         try:
             return self._send_with_stable_model(text, autonomy=autonomy, **kwargs)
         finally:
@@ -4786,12 +4679,7 @@ class Chat:
             background_current += '\n' + extra_context
         background_message, background_details = background_context(
             self.cfg.background, background_current, self.history)
-        short_term_message, short_term_details = (self.short_term_notes.context()
-                                                  if self.short_term_notes and not autonomy
-                                                  else (None, {'count': 0, 'characters': 0}))
         from veil.brain.experience_provider import SituationEnvelope
-        memory_debug = getattr(self.memory, 'last_recall_debug', None) if self.memory else None
-        context_signal = memory_debug.get('context_signal') if isinstance(memory_debug, dict) else {}
         query_vector = getattr(self.memory, '_turn_query_vector', None) if self.memory else None
         entry_mode = ('glance' if self.glance_mode else 'codex_watch' if self.codex_watch_mode
                       else 'autonomy' if autonomy else 'chat')
@@ -4814,7 +4702,6 @@ class Chat:
             text=background_current,
             entry_mode=entry_mode,
             query_vector=tuple(query_vector) if isinstance(query_vector, (list, tuple)) else (),
-            context_signal=dict(context_signal) if isinstance(context_signal, dict) else {},
             wake_context=dict(wake_context) if isinstance(wake_context, dict) else {},
             head_covered=frozenset(item for item in head_claims if item),
             recalled_texts=tuple(recalled_texts),
@@ -4866,7 +4753,6 @@ class Chat:
             *([('work_checkpoint', work_context)] if work_context else []),
             *([('investigation_checkpoint', checkpoint_context)] if checkpoint_context else []),
             *([('background', background_message)] if background_message else []),
-            *([('memory.short_notes', short_term_message)] if short_term_message else []),
             *([('p7.experience_hints', p7_experience_hints)] if p7_experience_hints else []),
             *([('recall_candidates', recall_context_msg)] if recall_context_msg else []),
             *([('virtual_cards', card_context_msg)] if card_context_msg else []),
@@ -5135,29 +5021,20 @@ class Chat:
                 self.last_send_persisted = True
         self.refresh_tool_inventory()
         if (p7_experience_hints is not None and p7_experience_hints not in auxiliary_context
-                and p7_debug.get('status') in ('injected', 'trial_only')):
+                and p7_debug.get('status') == 'injected'):
             p7_debug['status'] = 'trimmed_by_request_budget'
         p7_surviving = p7_experience_hints is not None and p7_experience_hints in auxiliary_context
-        if (not p7_surviving and self.experience_feedback is not None
-                and isinstance(p7_debug.get('trial'), dict)):
-            try:
-                self.experience_feedback.cancel_trial_reservation(p7_debug['trial'])
-            except Exception as exc:
-                self._note_p7_feedback_failure('cancel_trial', exc)
         self._turn_p7_request_id = str(request_id or '')
         self._turn_p7_session_key = self._conversation_key()
         self._turn_p7_entry_mode = entry_mode
         self._turn_p7_injected = list(p7_debug.get('injected_items') or []) if p7_surviving else []
-        self._turn_p7_trial = (dict(p7_debug['trial'])
-                               if (p7_surviving and isinstance(p7_debug.get('trial'), dict)) else None)
-        if self.experience_feedback is not None and (self._turn_p7_injected or self._turn_p7_trial):
+        if self.experience_feedback is not None and self._turn_p7_injected:
             try:
                 self.experience_feedback.record_pending_delivery(
                     request_id=self._turn_p7_request_id,
                     session_key=self._turn_p7_session_key,
                     entry_mode=entry_mode,
                     injected=self._turn_p7_injected,
-                    trial=self._turn_p7_trial,
                     autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                 )
             except Exception as exc:
@@ -5167,7 +5044,7 @@ class Chat:
                             'chars': context_chars([message])}
                            for message in [*auxiliary_context, *runtime_required]]
         self._log_context(text, autonomy, request_id, head, profile_context, stable, history, recalled_memories,
-                          background_details, short_term_details, [*auxiliary_context, *runtime_required], tool_schema, user,
+                          background_details, [*auxiliary_context, *runtime_required], tool_schema, user,
                           bound(history), context_modules=context_modules,
                           p7_experience_hints=p7_debug)
         # Ticket 403: one snapshot per real model request (a turn with tools has several). Writes never
@@ -5242,11 +5119,9 @@ class Chat:
                 'reason': relationship.get('reason') or '',
                 'space_tokens': memory_space,
             }
-            save_debug = getattr(self.memory, 'save_recall_debug', None)
             try:
-                if isinstance(debug, dict) and callable(save_debug):
+                if isinstance(debug, dict):
                     debug['relationship_base'] = base_debug
-                    save_debug(request_id)
                 elif relationship:
                     self.store.append(f'{self.cfg.id}/recall-diagnostics.jsonl', {
                         'time': now(), 'request_id': request_id, 'relationship_base': base_debug})
@@ -5974,21 +5849,15 @@ class Chat:
             self._trace(display_call(name, execution.summary, result_state, reason), 'tool')
         delivery = {'result_state': result_state} if result_state != execution.state else {}
         evidence_ids = sorted(getattr(self, '_p7_active_evidence_ids', set()) or ())
-        trial = getattr(self, '_turn_p7_trial', None)
-        # A trial outcome is attributable only when the declared read-only trial step itself ran.
-        trial_link = (str(trial.get('trial_id') or '') if isinstance(trial, dict)
-                      and str(trial.get('trial_tool') or '') == name else '')
         summaries.append({'tool': name, 'path': execution.summary,
                           'state': execution.state, **delivery,
                           **({'experience_ids': evidence_ids} if evidence_ids else {}),
-                          **({'trial_id': trial_link} if trial_link else {}),
                           **({'failure_digest': hashlib.sha256(
                               str(execution.failure_detail or execution.result).encode('utf-8', 'replace')
                           ).hexdigest()[:12]} if result_state != '成功' else {})})
         verified = {'checkpoint_verified': True} if execution.checkpoint_verified else {}
         log_tool(name, execution.summary, execution.state, **verified, **delivery,
-                 **({'experience_ids': evidence_ids} if evidence_ids else {}),
-                 **({'trial_id': trial_link} if trial_link else {}))
+                 **({'experience_ids': evidence_ids} if evidence_ids else {}))
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
@@ -7123,7 +6992,6 @@ class Chat:
                         text='\n'.join(item for item in tool_lines if item),
                         entry_mode='tool_step',
                         query_vector=tuple(query_vector) if isinstance(query_vector, (list, tuple)) else (),
-                        context_signal={'is_work_task': True},
                         tool_context=tool_signal,
                         session_key=self._conversation_key(),
                         turn_index=self._next_p7_turn_index(self._conversation_key()),
@@ -7146,21 +7014,6 @@ class Chat:
                                         session_key=self._conversation_key(),
                                         entry_mode='tool_step',
                                         injected=added,
-                                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
-                                    )
-                                except Exception as exc:
-                                    self._p7_pending_write_failed = True
-                                    self._note_p7_feedback_failure('pending_delivery_tool_step', exc)
-                        new_trial = tool_debug.get('trial')
-                        if isinstance(new_trial, dict) and self._turn_p7_trial is None:
-                            self._turn_p7_trial = dict(new_trial)
-                            if self.experience_feedback is not None:
-                                try:
-                                    self.experience_feedback.record_pending_delivery(
-                                        request_id=str(request_id or ''),
-                                        session_key=self._conversation_key(),
-                                        entry_mode='tool_step',
-                                        trial=self._turn_p7_trial,
                                         autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
                                     )
                                 except Exception as exc:
@@ -7438,7 +7291,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     activity = activity or ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')
     chat.activity_enabled = activity.enabled
     if start_notes:
-        chat.start_short_term_notes_scheduler()
+        chat.start_memory_background_tasks()
     output(f'接上了 {chat.rounds} 轮。输入 /cost 查花费，/autonomy 查自主记录，/self 看当前说明，'
            '/pause 或 /resume 切换自主活动，/quit 退出。')
     if getattr(chat.tools, 'startup_notice', None):
@@ -7587,8 +7440,6 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if text in ('/new', '/new-en'):
                 notes_result = chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
-                if notes_result is None:
-                    notice += '短期便签提取暂时未完成，系统会保留原聊天并在后续检查时重试。'
                 output(notice)
                 continue
             if text == '/pause':
@@ -7677,7 +7528,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')
     finally:
-        chat.stop_short_term_notes_scheduler()
+        chat.stop_memory_background_tasks()
         chat.mcp_services.close()
 
 

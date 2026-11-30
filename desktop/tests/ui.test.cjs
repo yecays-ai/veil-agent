@@ -218,9 +218,10 @@ test('life overview uses a balanced month grid, round record markers, and a sele
   assert.match(css, /life-date\[hidden\]\{display:none!important\}/);
 });
 
-test('live context view shows request activity above short-term notes and can be detached read-only', async () => {
+test('live context view shows request activity and can be detached read-only', async () => {
   const [html, js, main, css] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('chat.css')]);
-  assert.match(html, /id="context-view"[\s\S]*?id="context-turns"[\s\S]*?id="context-notes"/);
+  assert.match(html, /id="context-view"[\s\S]*?id="context-turns"/);
+  assert.doesNotMatch(html, /id="context-notes"/);
   // The voice-style editor is tall: it must keep its own height, or the next card is drawn over its on/off and save buttons.
   assert.match(css, /#voice-style-block\{flex:0 0 auto;min-height:auto\}/);
   assert.match(js, /renderLiveContext\(s\.live_context\)/);
@@ -258,6 +259,16 @@ test('every memory page action the renderer posts is allowed by the main process
   for (const route of posted) {
     assert.ok(allowed.includes(route), `${route} is not allowed by main.cjs`);
     assert.ok(served.includes(route), `${route} is not served by web_agent.py`);
+  }
+});
+
+test('desktop allows the three memory settings routes served by Python', async () => {
+  const [main, web] = await Promise.all([read('main.cjs'),
+    fs.readFile(path.join(__dirname, '..', '..', 'veil', 'server', 'web_agent.py'), 'utf8')]);
+  const allowed = [...main.match(/const MEMORY_POSTS = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  for (const route of ['/api/experience-memory', '/api/recall-judge', '/api/work-checkpoint']) {
+    assert.ok(allowed.includes(route), `${route} is not allowed by main.cjs`);
+    assert.match(web, new RegExp(`url\\.path == '${route.replaceAll('/', '\\/')}'`));
   }
 });
 
@@ -345,12 +356,12 @@ test('event memories distinguish unknown occurrence dates from save times (ticke
 
 // Ticket 422: one "recall = 0" must not read as "no relationship background this turn", and the
 // stable base has to be editable from the Peter page (confirm, guess, no longer true).
-test('context diagnostics separate the relationship base, related recall and natural association (ticket 422)', async () => {
+test('context diagnostics separate the relationship base and model-selected recall', async () => {
   const [js, html, page] = await Promise.all([read('chat.js'), read('chat.html'), read('peter-page.js')]);
   assert.match(js, /关系底色/);
   assert.match(js, /相关召回/);
-  assert.match(js, /自然联想/);
-  assert.match(js, /没有自然浮现/);
+  assert.match(js, /扩展候选/);
+  assert.doesNotMatch(js, /没有自然浮现/);
   assert.match(html, /id="peter-relationship"/);
   assert.match(html, /id="peter-relationship-save"/);
   assert.match(page, /action: 'save_relationship'/);
@@ -365,7 +376,7 @@ test('context diagnostics separate the relationship base, related recall and nat
 
 // Ticket 422 review: assert the actual summary strings, not just that a word exists in the file.
 // An old diagnostic row that has no relationship_base field must not read as "0 items".
-test('the recall summary keeps base, recall and association apart (ticket 422)', async () => {
+test('the recall summary keeps the relationship base separate from selected recall', async () => {
   const src = await read('chat.js');
   const extract = name => {
     const match = src.match(new RegExp('function ' + name + '\\(r\\)\\{[\\s\\S]*?\\n\\}'));
@@ -387,7 +398,6 @@ test('the recall summary keeps base, recall and association apart (ticket 422)',
     stored_count: 2, active_count: 1, preselected_items: ['r1'], selected_items: [], items: [],
     dropped: [{ id: 'r1', reason: 'space' }], reason: 'space',
   } }), /存储 2 \/ 有效 1 \/ 初选 1 \/ 选中 0 \/ 注入 0.*space/);
-  assert.match(details({ carried: ['u1'] }), /追问承接/);
   assert.match(details({}), /关系底色：未记录/);
 });
 

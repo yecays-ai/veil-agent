@@ -512,7 +512,6 @@ class DeliveryIntegrationTests(_Base):
         mem.last_injected_refs = []
         mem._previous_injected_refs = []
         mem.last_recall_marks = None
-        mem.last_association_marks = None
         mem.surfaced_ids = {}
         mem.delivery_listeners = []
         mem.weights = w
@@ -551,7 +550,6 @@ class DeliveryIntegrationTests(_Base):
         mem.last_injected_refs = []
         mem._previous_injected_refs = []
         mem.last_recall_marks = None
-        mem.last_association_marks = None
         mem.surfaced_ids = {}
         mem.delivery_listeners = []
         mem.weights = w
@@ -587,7 +585,6 @@ class DeliveryIntegrationTests(_Base):
         mem.last_injected_refs = []
         mem._previous_injected_refs = []
         mem.last_recall_marks = None
-        mem.last_association_marks = None
         mem.surfaced_ids = {}
         mem.delivery_listeners = []
         mem.weights = w
@@ -618,7 +615,6 @@ class DeliveryIntegrationTests(_Base):
         mem.last_injected_refs = []
         mem._previous_injected_refs = []
         mem.last_recall_marks = None
-        mem.last_association_marks = None
         mem.surfaced_ids = {}
         mem.delivery_listeners = []
         mem.weights = w

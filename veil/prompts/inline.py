@@ -26,7 +26,6 @@ PROMPT_MODULES = (
     'veil/brain/memory_native.py',
     'veil/brain/recall/recall_budget.py',   # ticket 419: builds one request-shaped message to measure its tokens
     'veil/brain/recall/recall_judge.py',
-    'veil/brain/short_term_notes.py',
     'veil/persona/user_persona.py',
     'veil/persona/voice_style.py',
     'veil/tools/executor_opencode.py',

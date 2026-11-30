@@ -49,16 +49,6 @@ RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
 # Who says so. Lan's own words outrank repeated evidence, evidence outranks Peter's reading.
 RELATIONSHIP_SOURCES = ('lan', 'evidence', 'peter')
 SOURCE_RANK = {'lan': 3, 'evidence': 2, 'peter': 1}
-SEMANTIC_RULE = 'relationship-semantic-v1'
-SEMANTIC_PROMPT = 'memory.relationship.semantic_verify'
-SEMANTIC_FINISH = frozenset({'supported', 'insufficient', 'contradicted', 'failed', 'budget'})
-SEMANTIC_RETRY = frozenset({'pending', 'budget'})
-SEMANTIC_TRANSIENT = frozenset({'pending', 'dispatched', 'budget'})
-SEMANTIC_PREFLIGHT = frozenset({'payload_too_large', 'invalid_payload', 'sensitive_payload'})
-SEMANTIC_REASONS = SEMANTIC_PREFLIGHT | {
-    'budget_exhausted', 'timeout', 'provider_error', 'invalid_response',
-    'request_not_sent', 'invalid_usage',
-}
 EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted', 'none')
 # Ticket 422 review: a relationship item keeps the smallest evidence a program can check.
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
@@ -78,7 +68,6 @@ CHAT_SCAN_CHUNK = 1 << 20
 # a dropped ID is resolved from the log, and a truncated duplicate set fails that lookup closed.
 CHAT_SEEN_LIMIT = 8192
 CHAT_DUP_LIMIT = 1024
-CHAT_CORRECTION_LIMIT = 400
 # S6 gate: one wall-clock budget covers the whole evidence pass (all relationship items), so N
 # serial SQLite waits cannot accumulate into chat latency. Overflow degrades conservatively.
 EVIDENCE_BUDGET_MS = 1200
@@ -92,7 +81,6 @@ EVIDENCE_STAGE_PAGES = 5
 # counters that do not touch this claim or its evidence are irrelevant history: they must not
 # stop a different cognition. Relevant counters are judged in batches of this size. Clearing an
 # earlier batch does not promote; any contradicted batch stops.
-COUNTEREVIDENCE_LIMIT = 120
 # Persisted receipts for one write. Identity is the tool call (or an explicit idempotency_key),
 # never a hash of the arguments: the same text on a new call is a new write. A retry of the same
 # call replays only while its result is still current. call: and explicit: keys that age out are
@@ -165,13 +153,6 @@ _COMPOUND_QUESTION_RE = re.compile(
 _NEGATION_RE = re.compile(
     r'(?:不要|不能|不可|不会|不想|别|禁止|勿|无需|不用|不再|从未|从来不|不喜欢|讨厌|反感|'
     r'\b(?:never|don\'t|doesn\'t|didn\'t|cannot|can\'t|won\'t|not|no\s+longer|stop|avoid|hate|dislike)\b)',
-    re.IGNORECASE,
-)
-_REBUTTAL_CUE_RE = re.compile(
-    r'(?:不对|错了|不算|别这样|不是的|收回|取消|改成|改为|不用了|不要再|其实我|'
-    r'(?:更新|更正|修正|纠正)(?:一下|：|:)|从今(?:以后|往后)|以后只|仅我自己|'
-    r'\b(?:actually|not\s+anymore|not\s+correct|forget\s+that|changed\s+my\s+mind|stop\s+doing|'
-    r'never\s+mind|from\s+now\s+on|instead)\b|^\s*no\s*[,!.])',
     re.IGNORECASE,
 )
 _CJK_RE = re.compile(r'[\u4e00-\u9fff]')
@@ -268,29 +249,6 @@ def _veto_grounded_in_origins(evidence, counters):
     return False
 
 
-def _counter_touches(text, claim_text, evidence_texts):
-    """Whether a stored counter can bear on this claim. Used only above the batch limit.
-
-    Exact or high-overlap wording and any shared lexical token keep the counter in a batch.
-    A cross-language veto with no shared token is not dropped while the full set still fits
-    in one request; past that limit it cannot be told apart from unrelated history without
-    judging every accumulated counter, which is what used to stop every promotion.
-    """
-    if _matches_governed_claim(claim_text, text) or _matches_governed_claim(text, claim_text):
-        return True
-    tokens = _lexical_tokens(text)
-    if tokens and (tokens & _lexical_tokens(claim_text)):
-        return True
-    for evidence in evidence_texts:
-        if not isinstance(evidence, str) or not evidence:
-            continue
-        if _matches_governed_claim(evidence, text) or _matches_governed_claim(text, evidence):
-            return True
-        if tokens and (tokens & _lexical_tokens(evidence)):
-            return True
-    return False
-
-
 def _veto_text(block, text, now, reason, item_id=None):
     norm = _norm_text(text)
     if not norm:
@@ -342,18 +300,6 @@ def _confirmation_target(question):
     if _COMPOUND_QUESTION_RE.search(target) or target.rstrip().endswith(('.', '。', '!', '！')):
         return ''
     return _literal_proposition(target)
-
-
-def _supports_claim(user_text, claim_text, *, confirmation_target=''):
-    """Require literal whole-claim support; unknown entailment must stay uncertain."""
-    if not isinstance(user_text, str):
-        return False
-    claim = _literal_proposition(claim_text)
-    if not claim:
-        return False
-    if _AGREEMENT_RE.fullmatch(user_text.strip()):
-        return bool(confirmation_target and claim == confirmation_target)
-    return claim == _literal_proposition(user_text)
 
 
 def _resolve_section_budgets(settings):
@@ -606,7 +552,7 @@ class LearnedContext:
         return {
             'identity': (st.st_dev, st.st_ino), 'offset': 0, 'seq': 0,
             'head': b'', 'tail': b'', 'mtime_ns': st.st_mtime_ns,
-            'seen': OrderedDict(), 'duplicates': OrderedDict(), 'corrections': [],
+            'seen': OrderedDict(), 'duplicates': OrderedDict(),
             'question': None, 'watchers': {}, 'samples': [],
             'scan_incomplete': False,
         }
@@ -637,7 +583,6 @@ class LearnedContext:
         while len(duplicates) > CHAT_DUP_LIMIT:
             duplicates.popitem(last=False)
             state['duplicates_truncated'] = True
-        state['corrections'] = [row for row in state['corrections'] if row.get('id') != mid]
         self._drop_chat_row(mid)
         for watcher in state['watchers'].pop(mid, ()):
             info = self._chat_cache.get(watcher)
@@ -663,7 +608,6 @@ class LearnedContext:
             self._remember_seen(state, mid)
         else:
             self._drop_chat_row(mid)
-            state['corrections'] = [row for row in state['corrections'] if row.get('id') != mid]
             for watcher in state['watchers'].pop(mid, ()):
                 info = self._chat_cache.get(watcher)
                 if info is not None:
@@ -698,11 +642,6 @@ class LearnedContext:
         if not admit:
             return
         self._cache_chat_row(mid, info)
-        if _REBUTTAL_CUE_RE.search(text):
-            state['corrections'].append({'id': mid, 'text': text, 'time': when, 'seq': seq})
-            if len(state['corrections']) > CHAT_CORRECTION_LIMIT:
-                state['corrections'] = state['corrections'][-CHAT_CORRECTION_LIMIT:]
-                state['corrections_truncated'] = True
 
     def _remember_chat_samples(self, handle, state):
         st = os.fstat(handle.fileno())
@@ -831,72 +770,6 @@ class LearnedContext:
             return None
         with self._instance_lock:
             return dict(self._chat_cache)
-
-    def _chat_corrections(self, budget=None):
-        if not self._chat_path().exists():
-            return []
-        state = self._ensure_chat_state(budget)
-        if state is None or state.get('scan_incomplete'):
-            return None
-        if (state.get('seen_truncated') or state.get('duplicates_truncated')
-                or state.get('corrections_truncated')):
-            # The bounded lists have dropped history. A partial list would miss an old
-            # rebuttal or revive an evicted duplicate, so read the log or fail closed.
-            return self._scan_chat_corrections(budget)
-        with self._instance_lock:
-            duplicates = state['duplicates']
-            return [row for row in state['corrections'] if row.get('id') not in duplicates]
-
-    def _scan_chat_corrections(self, budget):
-        """Every unique user rebuttal in the log. None means the scan did not finish."""
-        rows = []
-        counts = {}
-        line_no = 0
-        try:
-            with self._chat_path().open('rb') as handle:
-                carry = b''
-                while True:
-                    if budget is not None and budget.expired():
-                        return None
-                    chunk = handle.read(CHAT_SCAN_CHUNK)
-                    if not chunk:
-                        break
-                    carry += chunk
-                    start = 0
-                    while True:
-                        newline = carry.find(b'\n', start)
-                        if newline < 0:
-                            break
-                        line = carry[start:newline]
-                        start = newline + 1
-                        if not line.strip():
-                            continue
-                        line_no += 1
-                        try:
-                            row = json.loads(line.decode('utf-8'))
-                        except ValueError:
-                            continue
-                        if not isinstance(row, dict) or row.get('recalled'):
-                            continue
-                        rid = row.get('message_id') or row.get('id')
-                        if not isinstance(rid, str):
-                            continue
-                        counts[rid] = counts.get(rid, 0) + 1
-                        if row.get('role') != 'user':
-                            continue
-                        text = row.get('content') if 'content' in row else row.get('text')
-                        if (not isinstance(text, str) or not text.strip() or '\ufffd' in text
-                                or not _REBUTTAL_CUE_RE.search(text)):
-                            continue
-                        rows.append({
-                            'id': rid, 'text': text,
-                            'time': row.get('time') if isinstance(row.get('time'), str) else '',
-                            'seq': line_no,
-                        })
-                    carry = carry[start:]
-        except OSError:
-            return None
-        return [row for row in rows if counts.get(row['id']) == 1]
 
     def _chat_lookup(self, mid, budget=None):
         """Resolve one chat:<id> row by ID, reading the file on demand for old evidence.
@@ -1250,7 +1123,7 @@ class LearnedContext:
         1. Whether each ref exists (chat.jsonl / brain.db).
         2. Whether it traces to real user speech (never assistant/tool/autonomy/story).
         3. Same-origin deduplication across direct chat: and indirect event:/memory: refs.
-        4. Programmatic content support & whether Lan already vetoed/corrected this claim.
+        4. Whether Lan already vetoed/corrected this claim.
         """
         if budget is None:
             budget = _EvidenceBudget(self.evidence_budget_ms)
@@ -1314,42 +1187,13 @@ class LearnedContext:
                     if status != 'ok' or info is None:
                         continue
                     resolved_infos[mid] = info
-                if _supports_claim(info['text'], claim_text, confirmation_target=info.get('confirmation_target', '')):
-                    matched.add(('chat', mid))
+                matched.add(('chat', mid))
             valid_origins.update(matched)
-            if origins and not matched and not any_unavailable:
-                unverified_support.append(source)
 
         rebutted = self._is_rebutted_by_lan(claim_text, data)
-        corrections = self._chat_corrections(budget)
-        corrections_unavailable = corrections is None
-        if corrections_unavailable:
-            # An unfinished correction scan is not "no rebuttal". Do not promote on a partial index.
-            any_unavailable = True
-            corrections = []
-        if not rebutted and not corrections_unavailable and valid_origins and chat_index is not None and claim_text:
-            cited_times = [
-                resolved_infos[oid]['time']
-                for kind, oid in valid_origins
-                if kind == 'chat' and oid in resolved_infos and resolved_infos[oid].get('time')
-            ]
-            if cited_times:
-                latest_cited = max(cited_times)
-                claim_tokens = _lexical_tokens(claim_text)
-                for info in corrections:
-                    mid = info['id']
-                    if ('chat', mid) in valid_origins:
-                        continue
-                    mtime = info.get('time') or ''
-                    mtext = info.get('text') or ''
-                    if mtime > latest_cited and _REBUTTAL_CUE_RE.search(mtext):
-                        if claim_tokens and (_lexical_tokens(mtext) & claim_tokens):
-                            rebutted = True
-                            break
-
         if rebutted:
             evidence_state = 'rebutted'
-        elif corrections_unavailable or (any_unavailable and not valid_origins):
+        elif any_unavailable and not valid_origins:
             evidence_state = 'unavailable'
         elif missing_refs and valid_origins:
             evidence_state = 'partial_stale'
@@ -1378,8 +1222,6 @@ class LearnedContext:
             'raw_provenance': provenance,
             'source_unavailable': any_unavailable or chat_index is None,
             'chat_index': resolved_infos,
-            'chat_corrections': corrections,
-            'corrections_unavailable': corrections_unavailable,
             'evidence_state': evidence_state,
             'rebutted': rebutted,
             'budget_exhausted': bool(budget is not None and budget.expired()),
@@ -1403,7 +1245,8 @@ class LearnedContext:
     def _automatic_write_error(self, data, text, *, source='peter', previous=None):
         """Single admission check for new/replaced text and retirement."""
         rank = SOURCE_RANK[source]
-        if previous and (previous.get('locked') or SOURCE_RANK.get(previous.get('source'), 1) > rank):
+        if previous and (previous.get('locked') or previous.get('source') == 'lan'
+                         or SOURCE_RANK.get(previous.get('source'), 1) > rank):
             return 'This cognition is locked or has a higher-priority source; nothing was changed.'
         if not text:
             return None
@@ -1454,348 +1297,6 @@ class LearnedContext:
             'evidence_state': ev['evidence_state'], 'downgraded': status == 'confirmed',
             'rebutted': False,
         }
-
-    # ---------- durable background verification ----------
-
-    @staticmethod
-    def _semantic_rule():
-        return _fingerprint([SEMANTIC_RULE, prompts.text(SEMANTIC_PROMPT)])
-
-    @staticmethod
-    def _semantic_counters(data, item, ev):
-        rows = {}
-
-        def add(kind, text, identity):
-            if not isinstance(text, str) or not text.strip():
-                return
-            # One counter per normalized proposition: the same veto repeated in several sections
-            # must not inflate a request. Identity is kept only for stability of the first source.
-            norm = _norm_text(text)
-            key = 'counter:' + _fingerprint([norm])
-            if key not in rows:
-                rows[key] = {'id': key, 'kind': kind, 'text': text}
-
-        corrected_ids = set()
-        for section in ALL_SECTIONS:
-            for veto in data[section].get('vetoed') or []:
-                if isinstance(veto, dict):
-                    text = veto.get('text')
-                    add('veto', text, [section, text, veto.get('vetoed_at')])
-                    if section == 'relationship' and veto.get('id'):
-                        corrected_ids.add(veto['id'])
-        for other in data['relationship']['items']:
-            if other['id'] == item['id']:
-                continue
-            if other['status'] == 'outdated' and other['source'] == 'lan':
-                add('veto', other['text'], other['id'])
-            elif other['status'] != 'outdated':
-                if other.get('locked'):
-                    add('locked', other['text'], other['id'])
-                elif other['source'] == 'lan' and other['id'] in corrected_ids:
-                    add('lan', other['text'], other['id'])
-        # Corrections are selected by turn order relative to the cited origin, not by overlap:
-        # a low-overlap paraphrase can still contradict. When the bounded index has evicted
-        # history, _chat_corrections has already reread the log or marked the pass unavailable.
-        cited = {row['id'] for row in ev['raw_origins']}
-        cited_seqs = [row.get('seq') or 0 for row in ev['raw_origins'] if row.get('seq')]
-        threshold = min(cited_seqs) if cited_seqs else 0
-        for row in ev.get('chat_corrections') or []:
-            if 'chat:' + row['id'] in cited:
-                continue
-            if (row.get('seq') or 0) > threshold and _REBUTTAL_CUE_RE.search(row.get('text') or ''):
-                add('correction', row['text'], row['id'])
-        return [rows[key] for key in sorted(rows)]
-
-    def _select_counter_batch(self, item, ev, counters):
-        """(batch, index, count). The full set is kept until it no longer fits in one request."""
-        if len(counters) <= COUNTEREVIDENCE_LIMIT:
-            return list(counters), 0, 1
-        evidence_texts = [
-            row.get('text') for row in (ev.get('raw_origins') or [])
-            if isinstance(row, dict) and isinstance(row.get('text'), str)
-        ]
-        relevant = [
-            row for row in counters
-            if _counter_touches(row.get('text') or '', item.get('text') or '', evidence_texts)
-        ]
-        if not relevant:
-            return [], 0, 1
-        batch_count = (len(relevant) + COUNTEREVIDENCE_LIMIT - 1) // COUNTEREVIDENCE_LIMIT
-        raw_index = (item.get('verification') or {}).get('counter_batch') or 0
-        if type(raw_index) is not int or isinstance(raw_index, bool) or raw_index < 0 or raw_index >= batch_count:
-            raw_index = 0
-        start = raw_index * COUNTEREVIDENCE_LIMIT
-        return relevant[start:start + COUNTEREVIDENCE_LIMIT], raw_index, batch_count
-
-    @staticmethod
-    def _semantic_replacement_target(data, item):
-        replacement = (item.get('verification') or {}).get('replaces')
-        if replacement is None:
-            return None
-        return next((row for row in data['relationship']['items']
-                     if row['id'] == replacement['id'] and not row.get('locked')
-                     and row['source'] != 'lan' and row['status'] != 'outdated'
-                     and row.get('updated_at', '') == replacement['updated_at']), None)
-
-    def _semantic_basis(self, data, item, ev, rule):
-        """Return live state, input fingerprints and an ephemeral, original-only payload."""
-        if item['status'] == 'outdated' or item['source'] == 'lan' or item.get('locked'):
-            return 'manual', None, None
-        if ev['rebutted'] or self._automatic_write_error(data, item['text'], source='evidence', previous=item):
-            return 'contradicted', None, None
-        if ev.get('corrections_unavailable'):
-            return 'stale', None, None
-        # `seq` is local ordering metadata. It is not part of the receipt fingerprint: adding it
-        # would miss receipts saved before this field existed and send the same cognition to the
-        # model again.
-        evidence = _fingerprint_evidence(ev['raw_origins'])
-        all_counters = self._semantic_counters(data, item, ev)
-        if _veto_grounded_in_origins(evidence, all_counters):
-            return 'contradicted', None, None
-        counters, batch_index, batch_count = self._select_counter_batch(item, ev, all_counters)
-        known = item.get('verification') or {}
-        if known.get('replaces') and self._semantic_replacement_target(data, item) is None:
-            return 'stale', None, None
-        evidence_fp = _fingerprint([evidence, ev['raw_provenance']]) if evidence else ''
-        literal_fp = _fingerprint(evidence) if evidence else ''
-        if (ev['valid_origin_count'] and not counters and not known.get('required')
-                and not ev['source_unavailable'] and known.get('evidence', literal_fp) == literal_fp):
-            return 'literal', None, None
-        if ((known or counters) and (ev['source_unavailable'] or ev['missing_refs'])
-                or (known.get('evidence') and not evidence)):
-            return 'stale', None, None
-        if not evidence:
-            return ('stale' if known else 'authority_unverified' if counters else 'none'), None, None
-        payload = {
-            'candidate': {'text': item['text'], 'kind': 'relationship'},
-            'evidence': evidence,
-            'counterevidence': counters,
-        }
-        fingerprints = {
-            'rule': rule,
-            'claim': _fingerprint(item['text']),
-            'evidence': evidence_fp,
-            'counters': _fingerprint(counters),
-        }
-        # Batch fields stay out of the single-request fingerprint so receipts saved before
-        # batching, and any set that still fits in one request, keep the same key.
-        if batch_count > 1:
-            fingerprints['batch'] = batch_index
-            fingerprints['batch_count'] = batch_count
-        return 'pending', fingerprints, payload
-
-    def _semantic_current(self, data, item, ev, rule):
-        state, fingerprints, payload = self._semantic_basis(data, item, ev, rule)
-        if fingerprints is None:
-            return state, None, payload
-        key = _fingerprint(fingerprints)
-        receipt = data['relationship'].get('semantic_receipts', {}).get(key)
-        return receipt['state'] if receipt else state, key, payload
-
-    def _track_relationship_verification(self, data, item, requested, ev, rule):
-        """Set pending state in the same body/version transaction as candidate admission."""
-        state, fingerprints, _ = self._semantic_basis(data, item, ev, rule)
-        if state == 'literal' and ev['raw_origins'] and not ev['missing_refs']:
-            # Pin literal evidence as well, so edited/deleted evidence cannot silently keep
-            # an automatically confirmed entry current (even when uncited copies still exist).
-            item['verification'] = {
-                'requested': requested, 'required': False,
-                'evidence': _fingerprint(_fingerprint_evidence(ev['raw_origins'])),
-            }
-        if fingerprints is None:
-            return state
-        key = _fingerprint(fingerprints)
-        item['verification'] = {**(item.get('verification') or {}), 'requested': requested,
-                                'required': True, 'evidence': fingerprints['evidence']}
-        receipts = data['relationship'].setdefault('semantic_receipts', {})
-        receipt = receipts.setdefault(key, {**fingerprints, 'state': 'pending', 'claim_id': uuid.uuid4().hex})
-        if receipt['state'] == 'supported':
-            item.update(source='evidence', status=requested, evidence_state='valid')
-        else:
-            item.update(source='peter', status='uncertain')
-        return receipt['state']
-
-    def _live_semantic_rows(self, data, budget=None):
-        if budget is None:
-            budget = _EvidenceBudget(self.evidence_budget_ms)
-        chat_index = self._chat_user_index(budget)
-        rule = self._semantic_rule()
-        for item in data['relationship']['items']:
-            if item['status'] == 'outdated' or item['source'] == 'lan' or item.get('locked'):
-                continue
-            if budget.expired():
-                break
-            ev = self._evaluate_sources(item.get('sources'), item['text'], data,
-                                        chat_index=chat_index, budget=budget)
-            yield item, ev, rule
-
-    def pending_relationship_semantics(self):
-        """Snapshot tasks; derive raw text afresh, never persist raw model payloads."""
-        with self.lock:
-            if not self.path.is_file():
-                return []
-            data = self._load()
-            before = copy.deepcopy(data)
-            tasks = {}
-            budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
-            for item, ev, rule in self._live_semantic_rows(data, budget):
-                state, fingerprints, payload = self._semantic_basis(data, item, ev, rule)
-                if state != 'pending':
-                    continue
-                key = _fingerprint(fingerprints)
-                # A changed basis needs a fresh task, not permission to reuse a prior approval.
-                requested = (item.get('verification') or {}).get('requested', item['status'])
-                receipts = data['relationship'].setdefault('semantic_receipts', {})
-                receipt = receipts.get(key)
-                if receipt is None:
-                    self._track_relationship_verification(data, item, requested, ev, rule)
-                    receipt = receipts[key]
-                if receipt['state'] in SEMANTIC_RETRY:
-                    tasks[receipt['claim_id']] = {'claim_id': receipt['claim_id'], 'payload': payload}
-            if before != data:
-                self._commit_with_version('relationship_semantic_queue', before, data)
-            return list(tasks.values())
-
-    def claim_relationship_semantic(self, claim_id):
-        """Compare-and-set before dispatch. Interrupted dispatch is never retried implicitly."""
-        return self._transaction_relationship_semantic(claim_id)
-
-    def finish_relationship_semantic(self, claim_id, *, verdict, reason=''):
-        """Compare-and-set a verdict only for the still-current input and authority state."""
-        if not isinstance(verdict, str) or verdict not in SEMANTIC_FINISH:
-            return False
-        return self._transaction_relationship_semantic(claim_id, verdict, reason if isinstance(reason, str) else '')
-
-    def _transaction_relationship_semantic(self, claim_id, verdict=None, reason=''):
-        if not isinstance(claim_id, str) or not claim_id:
-            return False
-        with self.lock:
-            if not self.path.is_file():
-                return False
-            data = self._load()
-            block = data['relationship']
-            receipts = block.get('semantic_receipts', {})
-            match = next(((key, row) for key, row in receipts.items() if row['claim_id'] == claim_id), None)
-            if match is None:
-                return False
-            key, receipt = match
-            preflight = verdict == 'failed' and reason in SEMANTIC_PREFLIGHT
-            allowed = SEMANTIC_RETRY if verdict is None or verdict == 'budget' or preflight else {'dispatched'}
-            if receipt['state'] not in allowed:
-                return False
-            current = []
-            commit_without_recheck = False
-            budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
-            recorded = receipt.get('targets') if receipt['state'] == 'dispatched' else None
-            if isinstance(recorded, dict) and recorded:
-                by_id = {row['id']: row for row in data['relationship']['items']
-                         if isinstance(row, dict) and row.get('id')}
-                if any(by_id.get(iid) is None or by_id[iid].get('updated_at', '') != stamp
-                       for iid, stamp in recorded.items()):
-                    return False
-                chat_index = self._chat_user_index(budget)
-                rule = self._semantic_rule()
-                unchecked = False
-                basis_changed = False
-                for iid in recorded:
-                    item = by_id[iid]
-                    if budget.expired():
-                        unchecked = True
-                        break
-                    if item['status'] == 'outdated' or item['source'] == 'lan' or item.get('locked'):
-                        basis_changed = True
-                        break
-                    ev = self._evaluate_sources(item.get('sources'), item['text'], data,
-                                                chat_index=chat_index, budget=budget)
-                    if budget.expired() and (ev.get('source_unavailable') or not ev.get('raw_origins')):
-                        unchecked = True
-                        break
-                    state, fingerprints, payload = self._semantic_basis(data, item, ev, rule)
-                    if fingerprints is None or _fingerprint(fingerprints) != key:
-                        basis_changed = True
-                        break
-                    current.append((item, payload))
-                if basis_changed:
-                    return False
-                if unchecked:
-                    # The model call is already paid. Targets did not change, so keep the verdict
-                    # instead of leaving the receipt dispatched with no later retry.
-                    commit_without_recheck = True
-                    current = [(by_id[iid], {'evidence': [{'id': 'preserved'}]}) for iid in recorded]
-            else:
-                for item, ev, rule in self._live_semantic_rows(data, budget):
-                    _, fingerprints, payload = self._semantic_basis(data, item, ev, rule)
-                    if fingerprints is not None and _fingerprint(fingerprints) == key:
-                        current.append((item, payload))
-            if not current:
-                return False
-            targets = {item['id']: item.get('updated_at', '') for item, _ in current}
-            if (receipt['state'] == 'dispatched' and not commit_without_recheck
-                    and targets != receipt.get('targets')):
-                return False
-            before = copy.deepcopy(data)
-            if verdict is None:
-                receipt.update(state='dispatched', targets=targets)
-                receipt.pop('reason', None)
-            elif verdict == 'budget':
-                # No dispatch occurred. A racing worker must not turn an in-flight claim
-                # into a retry; repeated budget ticks do not append identical versions.
-                if receipt['state'] == 'budget':
-                    return True
-                receipt.update(state='budget', reason='budget_exhausted')
-            else:
-                if (verdict == 'supported' and not commit_without_recheck
-                        and not current[0][1]['evidence']):
-                    verdict = 'insufficient'
-                batch_index = receipt.get('batch', 0)
-                batch_count = receipt.get('batch_count', 1)
-                # A cleared batch is not a promotion. The next pending scan judges the next
-                # slice; only the last clear batch, or a single request, may promote.
-                intermediate = (
-                    verdict == 'supported' and type(batch_index) is int and type(batch_count) is int
-                    and not isinstance(batch_index, bool) and batch_index + 1 < batch_count
-                )
-                receipt.update(state=verdict, reason=reason if reason in SEMANTIC_REASONS else verdict)
-                receipt.pop('targets', None)
-                now = _now()
-                for item, _ in current:
-                    requested = (item.get('verification') or {}).get('requested', item['status'])
-                    if intermediate:
-                        item.setdefault('verification', {})['counter_batch'] = batch_index + 1
-                        item.update(source='peter', status='uncertain', evidence_state='none')
-                    elif verdict == 'supported':
-                        previous = self._semantic_replacement_target(data, item)
-                        if previous is not None:
-                            previous.update(status='outdated', superseded_by=item['id'], updated_at=now)
-                            item['verification'].pop('replaces')
-                        item.update(source='evidence', status=requested, evidence_state='valid')
-                    else:
-                        item.update(source='peter', status='uncertain',
-                                    evidence_state='rebutted' if verdict == 'contradicted' else 'none')
-                        if verdict == 'contradicted':
-                            item.setdefault('verification', {})['was_contradicted'] = True
-                    item['updated_at'] = now
-                block['updated_at'] = now
-            self._commit_with_version('relationship_semantic_' + ('finish' if verdict else 'claim'), before, data)
-            return True
-
-    def relationship_semantic_summary(self):
-        """Role-local, body-free accounting for the settings read path."""
-        summary = {'pending': 0, 'promoted': 0, 'reasons': {}}
-        with self.lock:
-            if not self.path.is_file():
-                return summary
-            data = self._load()
-            for item in self._apply_live_evidence_check(data):
-                state = item.get('semantic_state')
-                if state in SEMANTIC_TRANSIENT:
-                    summary['pending'] += 1
-                if state == 'supported' and item.get('effective_status', item['status']) == 'confirmed':
-                    summary['promoted'] += 1
-                if state and state not in ('literal', 'manual', 'none'):
-                    reason = item.get('semantic_reason') or state
-                    summary['reasons'][reason] = summary['reasons'].get(reason, 0) + 1
-        return summary
 
     # ---------- independent 4-section budget ----------
 
@@ -1950,80 +1451,9 @@ class LearnedContext:
         return projection
 
     def _apply_live_evidence_check(self, data, budget=None):
-        """Evaluate current evidence health for active relationship items without mutating disk.
-
-        One budget covers the whole pass. Items not reached are presented as unavailable, never as
-        verified or missing; locked/Lan items stay manual and are not rewritten here.
-        """
-        block = data.get('relationship') or {}
-        items = []
-        if budget is None:
-            budget = _EvidenceBudget(self.evidence_budget_ms)
-        chat_index = self._chat_user_index(budget) if block.get('items') else {}
-        rule = self._semantic_rule() if block.get('items') else ''
-        for raw in block.get('items') or []:
-            if not isinstance(raw, dict):
-                continue
-            item = dict(raw)
-            if item.get('status') in ('confirmed', 'uncertain'):
-                if budget.expired():
-                    item['semantic_state'] = 'unavailable'
-                    item['evidence_state'] = 'unavailable'
-                    item['budget_exhausted'] = True
-                    known = item.get('verification') or {}
-                    if (item.get('status') == 'confirmed' and item.get('source') == 'evidence'
-                            and not item.get('locked')):
-                        item['effective_status'] = 'uncertain'
-                        item['evidence_degraded'] = True
-                        # An unverified promotion must not stay in the relationship prompt as current.
-                        item['prompt_vetoed'] = True
-                    # A saved semantic veto must survive a later budget skip. Locked and Lan-authored
-                    # rows stay manual and are not marked vetoed here.
-                    if (known.get('was_contradicted') and not item.get('locked')
-                            and item.get('source') != 'lan'):
-                        item['prompt_vetoed'] = True
-                        item['evidence_degraded'] = True
-                    items.append(item)
-                    continue
-                sources = item.get('sources') or []
-                ev = self._evaluate_sources(sources, claim_text=item['text'], data=data,
-                                            chat_index=chat_index, budget=budget)
-                state, key, payload = self._semantic_current(data, item, ev, rule)
-                receipt = block.get('semantic_receipts', {}).get(key, {})
-                item['semantic_state'] = state
-                if ev.get('budget_exhausted'):
-                    item['budget_exhausted'] = True
-                if receipt.get('reason'):
-                    item['semantic_reason'] = receipt['reason']
-                if state == 'supported':
-                    item['evidence_state'] = 'valid'
-                    item['effective_status'] = (item.get('verification') or {}).get('requested', item['status'])
-                elif state not in ('manual', 'literal', 'none'):
-                    known = item.get('verification') or {}
-                    item['effective_status'] = 'uncertain'
-                    item['prompt_vetoed'] = (state in ('contradicted', 'stale', 'authority_unverified',
-                                                       'counterevidence_overflow')
-                                              or bool((payload or {}).get('counterevidence'))
-                                              or known.get('requested') == 'confirmed' or bool(known.get('replaces'))
-                                              or bool(known.get('was_contradicted')))
-                    item['evidence_degraded'] = bool(item['prompt_vetoed'] or item['status'] == 'confirmed')
-                if sources or item.get('source') == 'evidence':
-                    item['stale_ref'] = bool(ev['missing_refs'])
-                    if ev['missing_refs']:
-                        item['missing_refs'] = ev['missing_refs']
-                    else:
-                        item.pop('missing_refs', None)
-                    if state != 'supported':
-                        item['evidence_state'] = 'rebutted' if state == 'contradicted' else ev['evidence_state']
-                    # Model-promoted confirmed item whose evidence became invalid/unavailable/rebutted
-                    # must safely degrade so it cannot pass as confirmed consensus.
-                    if (item.get('status') == 'confirmed' and item.get('source') == 'evidence'
-                            and not item.get('locked') and state != 'supported'
-                            and ev['evidence_state'] in ('invalid', 'unavailable', 'rebutted', 'none')):
-                        item['effective_status'] = 'uncertain'
-                        item['evidence_degraded'] = True
-            items.append(item)
-        return items
+        """Return stored relationship state; semantic re-evaluation happens on writes/background work."""
+        return [dict(item) for item in (data.get('relationship') or {}).get('items', ())
+                if isinstance(item, dict)]
 
     def relationship_items(self):
         """Ticket 422 / P6-S3: relationship items with live evidence health. Never raises."""
@@ -2585,7 +2015,6 @@ class LearnedContext:
             before = json.loads(json.dumps(data, ensure_ascii=False))
             changed = False
             now = _now()
-            rule = self._semantic_rule() if items else ''
             budget = _EvidenceBudget(EVIDENCE_QUEUE_BUDGET_MS)
             chat_index = self._chat_user_index(budget) if items else {}
             for item in items:
@@ -2596,9 +2025,7 @@ class LearnedContext:
                     continue
                 ev = self._evaluate_sources(sources, claim_text=item['text'], data=data,
                                             chat_index=chat_index, budget=budget)
-                semantic, _, _ = self._semantic_current(data, item, ev, rule)
-                evidence_state = ('valid' if semantic == 'supported' else
-                                  'rebutted' if semantic == 'contradicted' else ev['evidence_state'])
+                evidence_state = ev['evidence_state']
                 new_stale = bool(ev['missing_refs'])
                 if item.get('stale_ref', False) != new_stale:
                     item['stale_ref'] = new_stale
@@ -2924,13 +2351,13 @@ class LearnedContext:
                             # Accept a newly cited original on the same row; don't duplicate the note,
                             # or carry forward an approval tied to different evidence.
                             existing.update(sources=refresh['kept_refs'], updated_at=now)
-                            state = self._track_relationship_verification(
-                                data, existing, requested, refresh, self._semantic_rule(),
+                            existing.update(
+                                source='evidence' if refresh['valid_origin_count'] else 'peter',
+                                status=requested if refresh['valid_origin_count'] else 'uncertain',
+                                evidence_state=refresh['evidence_state'],
                             )
-                            if state == 'literal':
-                                existing.update(source='evidence', status=requested, evidence_state='valid')
                             block['updated_at'] = now
-                            result = (f'Relationship evidence updated ({state}). Nothing duplicated.',
+                            result = ('Relationship evidence updated. Nothing duplicated.',
                                       '成功', name)
                             if key is not None:
                                 self._remember_idempotent(
@@ -2960,9 +2387,6 @@ class LearnedContext:
                     new_item['missing_refs'] = provenance['missing_refs']
                 if provenance['evidence_state'] != 'none':
                     new_item['evidence_state'] = provenance['evidence_state']
-                semantic_state = self._track_relationship_verification(
-                    data, new_item, requested, provenance['evaluation'], self._semantic_rule(),
-                )
                 items.append(new_item)
                 message = (
                     'Saved as a current relationship note (%s, %s). It applies from the next request.'
@@ -2995,12 +2419,13 @@ class LearnedContext:
                     'evidence_state': 'none', 'downgraded': False, 'rebutted': False,
                 }
                 error = self._automatic_write_error(
-                    data, clean_new, source=provenance['source'], previous=previous,
+                    data, clean_new,
+                    source=provenance['source'] if clean_new else previous.get('source', 'peter'),
+                    previous=previous,
                 )
                 if error:
                     return error, '被拒绝', name
                 replacement = None
-                semantic_state = 'none'
                 if clean_new:
                     replacement = {
                         'id': uuid.uuid4().hex[:12], 'text': clean_new,
@@ -3013,33 +2438,19 @@ class LearnedContext:
                         replacement['missing_refs'] = provenance['missing_refs']
                     if provenance['evidence_state'] != 'none':
                         replacement['evidence_state'] = provenance['evidence_state']
-                    semantic_state = self._track_relationship_verification(
-                        data, replacement, requested, provenance['evaluation'], self._semantic_rule(),
-                    )
                     items.append(replacement)
-                if (replacement and semantic_state not in ('none', 'literal', 'supported')
-                        and (requested == 'confirmed' or previous['source'] == 'evidence'
-                             or self._semantic_counters(data, replacement, provenance['evaluation']))):
-                    replacement.setdefault('verification', {}).update(
-                        requested=requested, required=True,
-                        replaces={'id': previous['id'], 'updated_at': previous.get('updated_at', '')},
-                    )
-                    message = 'Replacement stored as a proposal; the previous note has not been retired.'
-                else:
-                    previous['status'] = 'outdated'
-                    previous['updated_at'] = now
-                    if replacement:
-                        previous['superseded_by'] = replacement['id']
-                    message = (
-                        'Updated. The old note is kept as history and is no longer sent as current.'
-                        if replacement else
-                        'That relationship note is no longer current. Nothing was added.'
-                    )
+                previous['status'] = 'outdated'
+                previous['updated_at'] = now
+                if replacement:
+                    previous['superseded_by'] = replacement['id']
+                message = (
+                    'Updated. The old note is kept as history and is no longer sent as current.'
+                    if replacement else
+                    'That relationship note is no longer current. Nothing was added.'
+                )
 
             notes = []
-            if semantic_state not in ('none', 'literal', 'supported'):
-                notes.append('Semantic verification: %s; not used as current consensus.' % semantic_state)
-            if provenance['downgraded'] and semantic_state != 'supported':
+            if provenance['downgraded']:
                 notes.append(prompts.text('memory.relationship.no_source'))
             elif provenance['dropped_sources']:
                 notes.append(
@@ -3206,26 +2617,3 @@ class LearnedContext:
         if len(rows) > limit:
             lines.append(f'... {len(rows) - limit} more not shown.')
         return '\n'.join(lines), '成功', 'ongoing_update'
-
-
-def _relationship_profile(data_dir):
-    if isinstance(data_dir, LearnedContext):
-        return data_dir
-    role = Path(data_dir)
-    return LearnedContext(role.parent, role.name, {'file': 'learned-context.json'})
-
-
-def pending_relationship_semantics(data_dir):
-    return _relationship_profile(data_dir).pending_relationship_semantics()
-
-
-def claim_relationship_semantic(data_dir, claim_id):
-    return _relationship_profile(data_dir).claim_relationship_semantic(claim_id)
-
-
-def finish_relationship_semantic(data_dir, claim_id, *, verdict, reason=''):
-    return _relationship_profile(data_dir).finish_relationship_semantic(claim_id, verdict=verdict, reason=reason)
-
-
-def relationship_semantic_summary(data_dir):
-    return _relationship_profile(data_dir).relationship_semantic_summary()

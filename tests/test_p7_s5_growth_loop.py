@@ -168,7 +168,7 @@ def _seed(chat, candidates):
 
 
 def _enable(chat, **values):
-    settings = {"enabled": True, "session_cooldown_turns": 0}
+    settings = {"enabled": True}
     settings.update(values)
     result = chat.experience_hint_provider.update_settings(settings, expected_revision=1)
     if not result.get("ok"):
@@ -295,16 +295,6 @@ class _CaptureConsolidationModel:
     def __call__(self, messages, **_kwargs):
         self.calls.append(messages)
         return json.dumps(self.payload, ensure_ascii=False), 100, 80, 0, "stop"
-
-
-class _FakeSemanticVerifier:
-    def __init__(self, verdict="supported"):
-        self.verdict = verdict
-        self.calls = []
-
-    def verify_claim(self, payload, **_kwargs):
-        self.calls.append(payload)
-        return {"ok": True, "verdict": self.verdict, "reason": ""}
 
 
 # --------------------------------------------------------------------------- real executor shim
@@ -459,7 +449,7 @@ class ObjectiveFeedbackLoopTests(P7S5GrowthLoopTestBase):
 
 
 class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
-    def test_low_risk_trial_graduates_into_a_superseding_success_candidate(self):
+    def test_uncertain_improvement_is_available_without_a_trial_gate(self):
         self.init_db()
         _add_memory(self.root, {
             "id": "mem-trial",
@@ -472,8 +462,6 @@ class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
                                         adopt_evidence_refs=["memory:mem-trial"])
         chat, _store, worker = self.build_chat(
             model=model, workspace_files={"notes/export.log": "tail line three\n"})
-        # S3 semantic verifier is a fake model (offline); the production promotion rule is unchanged.
-        chat.consolidation.semantic_verifier = _FakeSemanticVerifier("supported")
         trial = _candidate(
             "exp-trial", trigger="导出日志打不开", guidance="先看日志末尾三行再决定下一步",
             domain="work_method", experience_type="unverified_improvement",
@@ -485,47 +473,47 @@ class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
 
         chat.send("导出日志打不开，帮我看看导出文件")
 
-        rows = _feedback_rows(chat)
-        event_types = [row.get("event_type") for row in rows]
-        # The production provider claimed its single tracked trial before the model call.
-        self.assertIn("trial_reserved", event_types)
-        self.assertIn("trial_started", event_types)
-        self.assertIn("trial_delivered", event_types)
-        trial_outcomes = [row for row in rows
-                          if row.get("event_type") == "trial_outcome" and row.get("exp_id") == "exp-trial"]
-        self.assertTrue(any(row.get("outcome") == "positive"
-                            and row.get("evidence_tier") == "L2_objective_action"
-                            for row in trial_outcomes),
-                        "the real tool success must become an L2 trial_outcome")
-        self.assertTrue(any(row.get("outcome") == "positive"
-                            and row.get("evidence_tier") == "L1_user_feedback"
-                            for row in trial_outcomes),
-                        "the adopt reflection with an L1 memory ref must become an L1 trial_outcome")
+        self.assertIn("exp-trial", [item.get("id") for item in (chat._turn_p7_injected or [])])
+        event_types = [row.get("event_type") for row in _feedback_rows(chat)]
+        self.assertIn("delivery_sent", event_types)
+        self.assertFalse(any(str(event_type).startswith("trial_") for event_type in event_types))
         self.assertIn("tail line three", worker.reads[-1]["text"])
-
-        old = _candidate_row(chat, "exp-trial")
-        self.assertEqual(old["status"], "outdated")
-        self.assertEqual(old["guidance"], "先看日志末尾三行再决定下一步",
-                         "the old candidate must be retired, never silently overwritten in place")
-        new_id = old["superseded_by"]
-        self.assertTrue(new_id)
-        self.assertNotEqual(new_id, "exp-trial")
-        new = next(row for row in chat.consolidation.all_experience_candidates()
-                   if row.get("id") == new_id)
-        self.assertEqual(new["supersedes"], "exp-trial")
-        self.assertEqual(new["experience_type"], "success")
-        self.assertIn(new["status"], ("uncertain", "confirmed"))
-        self.assertIn("先看日志末尾三行再决定下一步", new["guidance"])
-        # With an S3 'supported' verdict the production rule confirms the graduated success.
-        self.assertEqual(new["status"], "confirmed")
-        self.assertEqual(new["promoted_by"], "s3_user_evidence")
-        self.assertGreaterEqual(int(new["verification"]["positive_outcomes"]), 1)
 
 
 # --------------------------------------------------------------------------- 3. growth
 
 
 class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
+    def test_fact_from_real_user_source_does_not_need_lexical_or_semantic_approval(self):
+        self.init_db()
+        _add_memory(self.root, {
+            "id": "mem-fact",
+            "title": "Sunday boundary",
+            "body": "Lan said she keeps Sundays free from work calls.",
+            "user_quote": "I keep Sundays free from work calls.",
+        })
+        chat, _store, _worker = self.build_chat(model=_ReplyModel())
+        fact_text = "Lan 周日不接工作电话。"
+        chat.consolidation.model = _CaptureConsolidationModel({
+            "cognition_updates": [{
+                "kind": "new", "section": "facts", "text": fact_text,
+                "replace_old_text": "", "reason": "Lan explicitly stated the boundary",
+                "evidence_refs": ["memory:mem-fact"], "claim_status": "evidence_backed",
+            }],
+            "experience_candidates": [],
+        })
+        chat.consolidation.update_settings({
+            "enabled": True, "min_new_items": 1, "daily_budget_cny": 0.50,
+        })
+
+        result = chat.consolidation.run_once(trigger="manual", force=True)
+
+        self.assertTrue(result.get("ok"), result)
+        self.assertIn(fact_text, chat.profile.build_prompt()["stable"])
+        update = result["results"]["cognition_updates"][0]
+        self.assertEqual(update["effective_status"], "effective_learned")
+        self.assertEqual(update["evidence_refs"], ["memory:mem-fact"])
+
     def test_consolidation_balances_oldest_and_newest_feedback_when_backlog_exceeds_limit(self):
         self.init_db()
         chat, _store, _worker = self.build_chat(model=_ReplyModel())
@@ -591,7 +579,6 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
         }
         capture = _CaptureConsolidationModel(payload)
         chat.consolidation.model = capture
-        chat.consolidation.semantic_verifier = _FakeSemanticVerifier("supported")
         chat.consolidation.update_settings({"enabled": True, "min_new_items": 1,
                                             "daily_budget_cny": 0.50})
         result = chat.consolidation.run_once(trigger="manual", force=True)
@@ -700,19 +687,18 @@ class NegativeOutcomeDemotionTests(P7S5GrowthLoopTestBase):
                      and row.get("exp_id") == "exp-neg"
                      and row.get("outcome") == "negative"]
         self.assertGreaterEqual(len(negatives), 2)
-        demoted = _candidate_row(chat, "exp-neg")
-        self.assertEqual(demoted["status"], "uncertain")
-        self.assertGreaterEqual(int(demoted["verification"]["negative_outcomes"]), 2)
-        self.assertGreaterEqual(int(demoted["verification"]["consecutive_negatives"]), 2)
-        self.assertTrue(demoted["verification"]["review_flag"])
+        reviewed = _candidate_row(chat, "exp-neg")
+        self.assertEqual(reviewed["status"], "confirmed")
+        self.assertGreaterEqual(int(reviewed["verification"]["negative_outcomes"]), 2)
+        self.assertGreaterEqual(int(reviewed["verification"]["consecutive_negatives"]), 2)
+        self.assertTrue(reviewed["verification"]["review_flag"])
 
-        # The next real send must not blindly re-inject the demoted lesson.
+        # Feedback remains visible to the model instead of a programmatic status gate deciding for it.
         reply_model = _ReplyModel("这次先不按那条旧经验做了，我重新确认一下。")
         chat.model = reply_model
         chat.send("导出日志又打不开，帮我看看")
-        self.assertFalse(_has_hint_block(reply_model.calls[-1]),
-                         "only confirmed experiences may be injected")
-        self.assertEqual(chat._turn_p7_injected, [])
+        self.assertTrue(_has_hint_block(reply_model.calls[-1]))
+        self.assertIn("exp-neg", [item.get("id") for item in chat._turn_p7_injected])
 
 
 if __name__ == "__main__":

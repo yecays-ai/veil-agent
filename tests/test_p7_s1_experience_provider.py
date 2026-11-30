@@ -92,7 +92,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
     def test_default_off_persists_with_revision_and_zero_candidates(self):
         situation = SituationEnvelope(
             text='The fictional export failed.', query_vector=(1.0, 0.0),
-            context_signal={'mode': 'technical_task'},
         )
         original_query = self.cons.query_experience_candidates
         self.cons.query_experience_candidates = Mock(side_effect=AssertionError('disabled P7 queried candidates'))
@@ -112,6 +111,18 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
             role_id='peter', persisted={'enabled': True}, runtime=self.provider.settings())
         enabled = next(row for row in overview['entries'] if row['key'] == 'memory.p7.enabled')
         self.assertTrue(enabled['effective']['value'])
+
+    def test_uncertain_self_learned_candidate_is_visible_with_provenance(self):
+        state = self.cons._load_state()
+        row = state['experience_candidates'][0]
+        row.update(status='uncertain', experience_type='unverified_improvement',
+                   origin_evidence_tier='L4_self_eval')
+        self.cons._save_state(state)
+        self.provider.update_settings({'enabled': True}, expected_revision=1)
+        [picked] = self.provider(SituationEnvelope(text='fictional export failure'))
+        self.assertEqual(picked['status'], 'uncertain')
+        self.assertEqual(picked['experience_type'], 'unverified_improvement')
+        self.assertEqual(picked['origin_evidence_tier'], 'L4_self_eval')
 
     def test_role_isolation_and_veto_recheck(self):
         self.provider.update_settings({'enabled': True}, expected_revision=1)

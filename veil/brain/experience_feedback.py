@@ -11,7 +11,7 @@ import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 
-from veil.brain.relationship_semantic import _contains_secret
+from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
 
 
@@ -19,17 +19,6 @@ FEEDBACK_FILENAME = 'experience-feedback.jsonl'
 FEEDBACK_SCHEMA_VERSION = 'p7.feedback.v1'
 VALID_STANCES = frozenset({'adopt', 'adjust', 'rebut', 'suspend', 'propose_revision'})
 VALID_EVIDENCE_REF_RE = re.compile(r'^(memory|event|chat|autonomy|tool|long_task|ongoing):[A-Za-z0-9._:@+-]{1,120}$')
-
-# Low-risk trial guard: any mention of permissions, destructive writes, money, or external side effects
-# disqualifies an unverified improvement from automatic single-trial offering.
-_HIGH_RISK_TRIAL_RE = re.compile(
-    r'(?i)(\b(delete|remove|rm|drop|truncate|wipe|format|pay|payment|purchase|buy|charge|billing|'
-    r'install|uninstall|push|deploy|publish|post|tweet|email|mail|send_email|shell|exec|sudo|'
-    r'chmod|registry|overwrite|bypass|approve|approval|permission|credential|secret|token|password|'
-    r'transfer|money|cny|usd|cost|budget)\b|'
-    r'删除|清空|卸载|安装|付款|支付|付费|购买|扣费|推送|部署|发布|发邮件|外部写入|'
-    r'覆盖文件|修改系统|注册表|绕过批准|跳过审批|放宽权限|自动确认|提权|转账|密钥|密码)'
-)
 
 # Tool schema stays strictly under tool_groups.BUDGET['tool'] (1500 bytes).
 EXPERIENCE_REFLECT_TOOL = {
@@ -112,32 +101,6 @@ def _sanitize_refs(refs, limit=8):
 
 def make_idem_key(request_id, exp_id, event_type, result_id):
     return f'{str(request_id or "").strip()}|{str(exp_id or "").strip()}|{str(event_type or "").strip()}|{str(result_id or "").strip()}'
-
-
-def is_low_risk_trial(candidate):
-    """Return True only when an unverified improvement is strictly low-risk and side-effect free."""
-    if not isinstance(candidate, dict):
-        return False
-    if candidate.get('experience_type') != 'unverified_improvement':
-        return False
-    if candidate.get('status') != 'uncertain':
-        return False
-    risk = str(candidate.get('risk_level') or 'low').strip().lower()
-    if risk and risk != 'low':
-        return False
-    if candidate.get('requires_permission') or candidate.get('requires_cost') or candidate.get('external_side_effect'):
-        return False
-    try:
-        from veil.autonomy.delegate_agent import READ_ONLY_TOOLS
-        trial_tool = str(candidate.get('trial_tool') or '').strip()
-        if not trial_tool or trial_tool not in READ_ONLY_TOOLS:
-            return False
-    except Exception:
-        return False
-    combined = ' '.join(str(candidate.get(k) or '') for k in ('trigger_condition', 'guidance', 'reason'))
-    if not combined.strip() or _HIGH_RISK_TRIAL_RE.search(combined):
-        return False
-    return True
 
 
 def _read_jsonl_safe(path: Path):
@@ -367,28 +330,6 @@ class ExperienceFeedbackLedger:
             }
             written = to_write
         return written
-
-    def reserve_trial(self, *, trial_id, exp_id):
-        """Atomically claim the one trial opportunity for a candidate."""
-        tid, eid = str(trial_id or '').strip(), str(exp_id or '').strip()
-        if not tid or not eid:
-            return False
-        return bool(self._append_records([{
-            'request_id': '', 'exp_id': eid, 'event_type': 'trial_reserved',
-            'result_id': f'trial:{tid}:reserved', 'trial_id': tid,
-        }], reject_trial_exp_ids=(eid,)))
-
-    def cancel_trial_reservation(self, trial):
-        if not isinstance(trial, dict):
-            return []
-        tid = str(trial.get('trial_id') or '')
-        eid = str(trial.get('experience_id') or '')
-        if not tid or not eid:
-            return []
-        return self._append_records([{
-            'request_id': '', 'exp_id': eid, 'event_type': 'trial_cancelled',
-            'result_id': f'trial:{tid}:cancelled', 'trial_id': tid,
-        }])
 
     def read_all(self):
         with self._mutex:
@@ -790,26 +731,6 @@ class ExperienceFeedbackLedger:
             })
         return self._append_records(records)
 
-    def record_trial_outcome(self, *, trial_id, exp_id, outcome, evidence_tier='L2_objective_action',
-                             request_id='', evidence_refs=(), run_key='', detail='', result_suffix=''):
-        tid = str(trial_id or '').strip()
-        eid = str(exp_id or '').strip()
-        if not tid or not eid or outcome not in ('positive', 'negative'):
-            return []
-        suffix = f':{result_suffix}' if result_suffix else (f':{run_key}' if run_key else '')
-        return self._append_records([{
-            'request_id': str(request_id or ''),
-            'exp_id': eid,
-            'event_type': 'trial_outcome',
-            'result_id': f'trial:{tid}:{outcome}{suffix}',
-            'trial_id': tid,
-            'outcome': outcome,
-            'evidence_tier': str(evidence_tier or 'L2_objective_action'),
-            'evidence_refs': _sanitize_refs(evidence_refs),
-            'run_key': str(run_key or request_id or tid),
-            'detail': _sanitize_text(detail, 240),
-        }])
-
     def record_user_decision(self, *, exp_id, action, decided_at='', note=''):
         eid = str(exp_id or '').strip()
         if not eid or action not in ('confirm', 'veto', 'outdated', 'restore'):
@@ -1011,34 +932,3 @@ class ExperienceFeedbackLedger:
                 tools=row.get('tools') or (),
                 injected_exp_ids=exp_ids,
             )
-
-    def active_or_completed_trial_exp_ids(self):
-        """Return experience IDs that already have a delivered/active/completed trial (prevent spam)."""
-        rows = self.read_all()
-        started = {}
-        cancelled = set()
-        for row in rows:
-            tid = str(row.get('trial_id') or '')
-            eid = str(row.get('exp_id') or '')
-            if not tid or not eid:
-                continue
-            ev = row.get('event_type')
-            if ev in ('trial_reserved', 'trial_started'):
-                started[tid] = eid
-            elif ev == 'trial_cancelled':
-                cancelled.add(tid)
-        return {eid for tid, eid in started.items() if tid not in cancelled}
-
-    def trial_for_exp(self, exp_id):
-        eid = str(exp_id or '')
-        cancelled = set()
-        trials = []
-        for row in self.read_all():
-            tid = str(row.get('trial_id') or '')
-            if not tid:
-                continue
-            if row.get('event_type') == 'trial_cancelled':
-                cancelled.add(tid)
-            elif str(row.get('exp_id') or '') == eid and row.get('event_type') in ('trial_reserved', 'trial_started', 'trial_delivered'):
-                trials.append(tid)
-        return next((tid for tid in reversed(trials) if tid not in cancelled), '')

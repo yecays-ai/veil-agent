@@ -66,7 +66,7 @@ class BackupFixture:
 class ColdBackupTests(BackupFixture, unittest.TestCase):
     def test_create_manifest_covers_local_state_and_omits_only_runtime_files(self):
         backup, count = backup_restore.create_backup(self.source, self.backups)
-        self.assertEqual(count, 13)
+        self.assertEqual(count, 16)
         manifest = backup_restore.verify_backup(backup)
         paths = {entry["path"] for entry in manifest["files"]}
         self.assertIn("payload/.env", paths)

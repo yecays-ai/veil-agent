@@ -351,11 +351,8 @@
     grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
     grid.append(
       memorySwitchRow('启用后台认知巩固', draft.enabled === true,
-        '默认关闭供灰度体验；复用 S3 证据核验与锁定/否决治理、S6-1 重要度重评与独立费用上限。',
+        '默认关闭供灰度体验；生成认知更新与经验候选，保留锁定/否决和独立费用上限。',
         v => mark('enabled', v)),
-      memorySwitchRow('允许自动应用安全重要度增量', draft.auto_apply_importance === true,
-        '默认关闭（仅生成待确认建议）；开启后仍严格受 S6-1 硬上限（≤7、单步+1、尊重锁定与置顶）约束。',
-        v => mark('auto_apply_importance', v)),
       memoryNumberRow('执行间隔（小时）', draft.interval_hours ?? 24, {
         min: 1, max: 168, step: 1, detail: '两次定时巩固之间的最小间隔，支持增量处理与跨日连续。',
       }, v => mark('interval_hours', v)),
@@ -374,7 +371,7 @@
       + `今日运行 ${eff.runs_today ?? 0}/${eff.max_runs_per_day ?? draft.max_runs_per_day ?? 2} 次 · `
       + `已处理记忆 ${eff.processed_memories ?? 0} 条 / 自主经历 ${eff.processed_autonomy ?? 0} 条 · `
       + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0} · `
-      + `重要度建议 ${totals.importance_proposed ?? 0} · P7 经验候选 ${p7Counts.total ?? 0} 条`);
+      + `P7 经验候选 ${p7Counts.total ?? 0} 条`);
     const actions = el('div', 'workspace-links');
     const saveBtn = btn('保存巩固设置', 'sm primary');
     const runBtn = btn('立即运行一次巩固', 'sm');
@@ -512,16 +509,13 @@
       head,
       el('small', 'muted', `生效说明：${eff.reason || '无'}`),
       el('small', 'muted',
-        `已确认 ${counts.confirmed || 0} · 待确认 ${counts.uncertain || 0} · 已过时 ${counts.outdated || 0} · 已否决 ${counts.vetoed || 0} · 待实践 ${counts.trials || 0}`),
+        `已确认 ${counts.confirmed || 0} · 自主形成 ${counts.uncertain || 0} · 已过时 ${counts.outdated || 0} · 已否决 ${counts.vetoed || 0}`),
     );
     const settings = data.settings || {};
     const defs = [
       ['enabled', '总开关（默认关闭）'],
       ['allow_in_autonomy', '自主活动可注入'],
       ['allow_tool_step_recheck', '工具步骤可按需补检'],
-      ['auto_promote_objective', '客观实证晋升（≥2 次独立成功）'],
-      ['auto_promote_commitment', '承诺履约晋升（独立授权）'],
-      ['semantic_gate_enabled', '灰区语义复核（独立日预算）'],
     ];
     const grid = el('div', 'veil-subpanel');
     const inputs = {};
@@ -559,13 +553,10 @@
         msg.textContent = res.data?.error || '保存失败。';
       }
     });
-    const budget = data.budget || {};
     card.append(
       grid,
       save,
       msg,
-      el('small', 'muted',
-        `灰区复核：${budget.gate_enabled ? '已启用' : '未启用'} · 今日 ¥${Number(budget.gate_spent_cny || 0).toFixed(4)} / ¥${Number(budget.gate_daily_cap_cny || 0).toFixed(4)}`),
     );
     return card;
   }
@@ -701,21 +692,17 @@
     }
     layerCard.append(layerHead, layerGrid);
 
-    // 2b. Natural Association Controls (inside existing memory config card, persisted via /api/brain/layer-toggle)
+    // 2b. Candidate expansion control (the recall judge still makes the semantic choice).
     if (data.recall_association && Array.isArray(data.recall_association.controls) && data.recall_association.controls.length) {
       const assoc = data.recall_association;
       const assocSub = el('div', 'veil-subpanel');
       assocSub.style.marginTop = '10px';
       const assocHead = el('div', 'veil-card-head');
       const modeTone = assoc.effective_mode === 'disabled' ? '' : 'good';
-      const leisureTone = assoc.leisure_effective ? 'good' : (assoc.leisure_enabled ? 'warn' : '');
       const assocHeadBadges = el('div', 'inline-pills');
-      assocHeadBadges.append(
-        pill(`聊天生效：${assoc.status_text || assoc.effective_mode}`, modeTone),
-        pill(`自主闲暇：${assoc.leisure_status_text || (assoc.leisure_effective ? '已启用' : '已关闭')}`, leisureTone),
-      );
+      assocHeadBadges.append(pill(assoc.status_text || assoc.effective_mode, modeTone));
       assocHead.append(
-        el('strong', '', '自然联想控制'),
+        el('strong', '', '联想候选'),
         assocHeadBadges,
       );
       const assocGrid = el('div', 'six-layer-grid');
@@ -756,22 +743,6 @@
         assocGrid.append(item);
       }
       assocSub.append(assocHead, assocGrid);
-      const ldiag = assoc.leisure_diagnostics;
-      if (ldiag && typeof ldiag === 'object') {
-        const diagLine = el('div', 'muted');
-        diagLine.style.marginTop = '6px';
-        diagLine.style.fontSize = '12px';
-        if (ldiag.recent_wakes > 0) {
-          const simText = typeof ldiag.last_similarity === 'number' ? ` · 相似度 ${ldiag.last_similarity.toFixed(2)}` : '';
-          const auditText = ldiag.last_audit_clean === false
-            ? ' · 输出审计：检测到旁白或无工具扮演'
-            : (ldiag.last_audit_clean === true ? ' · 输出审计：正常' : '');
-          diagLine.textContent = `自主闲暇诊断（近 ${ldiag.recent_wakes} 次唤醒）：闲暇 ${ldiag.leisure_wakes} 次 / 联想命中 ${ldiag.hits} 次 / 任务态拦截 ${ldiag.task_blocked} 次 · 最近：${ldiag.last_wake_mode || '未知'}（${ldiag.last_reason || '无'}）${simText}${auditText}`;
-        } else {
-          diagLine.textContent = '自主闲暇诊断：尚无开启后的自主唤醒运行记录（默认关闭，开启后下次闲暇唤醒生效）。';
-        }
-        assocSub.append(diagLine);
-      }
       layerCard.append(assocSub);
     }
 
@@ -1739,7 +1710,7 @@
 
       const evStatusMap = {
         open: '进行中（open）',
-        uncertain: '待确认（uncertain · 证据不足或待核实）',
+        uncertain: '自主形成（uncertain · 模型可参考，仍可人工确认或否决）',
         closed: '已结束（closed）',
         resolved: '已解决（resolved）',
       };
@@ -2102,14 +2073,9 @@
       );
       const effLabels = {
         effective_confirmed: '已生效（已确认）',
-        queued_semantic_verify: '已写入（待 S3 语义核验）',
         effective_uncertain: '已写入（未确认）',
-        effective_learned: '已生效（已通过 S3 语义核验）',
-        pending_review: '待审（未写入有效上下文）',
         blocked_sovereignty: '已拦截（尊重锁定/纠正/否决）',
         rejected_budget: '未写入（分区预算已满）',
-        rejected_ungrounded_content: '未写入（初筛未通过）',
-        rejected_semantic_contradicted: '未写入（S3 语义核验冲突）',
         rejected: '未写入（治理拒绝）',
       };
       const runs = Array.isArray(consData.recent_runs) ? consData.recent_runs : [];
@@ -2120,7 +2086,6 @@
           const box = el('div', 'veil-subpanel');
           const res = run.results || {};
           const cogList = Array.isArray(res.cognition_updates) ? res.cognition_updates : [];
-          const impList = Array.isArray(res.importance_proposals) ? res.importance_proposals : [];
           const expList = Array.isArray(res.experience_candidates) ? res.experience_candidates : [];
           box.append(
             el('strong', '', `${formatTime(run.finished_at || run.started_at)} · ${run.status || ''}${run.reason ? '（' + run.reason + '）' : ''} · ¥${run.cost_cny ?? 0}`),
@@ -2136,13 +2101,6 @@
             );
             box.append(row);
           }
-          for (const p of impList) {
-            const row = el('div', 'flat-entry');
-            row.append(
-              el('small', '', `重要度重评：${p.memory_title || p.memory_id}（${p.current_importance} → ${p.proposed_importance}）· 状态：${p.outcome || ''} · 原因：${p.reason || ''}`),
-            );
-            box.append(row);
-          }
           if (expList.length) {
             box.append(el('small', 'muted', `提炼 P7 情境经验候选 ${expList.length} 条（不占 HEAD 前缀）`));
           }
@@ -2150,50 +2108,13 @@
         }
       }
 
-      const pendingCogs = Array.isArray(consData.pending_cognition_updates) ? consData.pending_cognition_updates : [];
-      if (pendingCogs.length) {
-        const pendBox = el('div', 'veil-subpanel');
-        pendBox.append(el('strong', '', `待审认知候选（${pendingCogs.length} 条 · 未经 S3 语义核验通过前不会进入对话上下文）`));
-        for (const item of pendingCogs) {
-          const row = el('div', 'layer-item');
-          row.append(
-            el('strong', '', `[${item.kind === 'revision' ? '修订' : '新增'} · ${item.section}] ${item.verify_reason || '待人工确认'}`),
-            el('div', 'reader-prose', item.replace_old_text ? `旧：${item.replace_old_text}\n新：${item.text}` : (item.text || '')),
-            el('small', 'muted', `原因：${item.reason || '无'} · 证据：${(item.evidence_refs || []).join('、') || '无'}`),
-          );
-          const act = el('div', 'workspace-links');
-          const okBtn = btn('批准写入', 'sm primary');
-          okBtn.addEventListener('click', async () => {
-            okBtn.disabled = true;
-            await reqJson(req, '/api/brain/consolidation/cognition', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id, action: 'approve' }),
-            });
-            renderCognitionWorkspace(host, req);
-          });
-          const rejBtn = btn('拒绝', 'sm');
-          rejBtn.addEventListener('click', async () => {
-            rejBtn.disabled = true;
-            await reqJson(req, '/api/brain/consolidation/cognition', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id, action: 'reject' }),
-            });
-            renderCognitionWorkspace(host, req);
-          });
-          act.append(okBtn, rejBtn);
-          row.append(act);
-          pendBox.append(row);
-        }
-        consCard.append(pendBox);
-      }
-
       const p7Items = Array.isArray(consData.experience_candidates) ? consData.experience_candidates : [];
       const p7Card = el('article', 'veil-card');
       const p7Head = el('div', 'veil-card-head');
-      p7Head.append(el('h3', '', '预留 P7 情境经验候选'), pill(`${p7Items.length} 条`, ''));
+      p7Head.append(el('h3', '', '情境经验'), pill(`${p7Items.length} 条`, ''));
       p7Card.append(p7Head);
       if (!p7Items.length) {
-        p7Card.append(el('p', 'muted', '暂无预留给 P7 情境触发注入的经验候选。'));
+        p7Card.append(el('p', 'muted', '暂无可供模型参考的经验。'));
       } else {
         // Surface pending items first and render every returned candidate so none are unreachable.
         const sortedP7 = [...p7Items].sort((a, b) => {
@@ -2202,7 +2123,7 @@
         });
         const p7Row = (item) => {
           const row = el('div', 'layer-item');
-          const stLbl = { confirmed: '已确认', uncertain: '待确认', outdated: '已过时', vetoed: '已否决' }[item.status] || item.status;
+          const stLbl = { confirmed: '已确认', uncertain: '自主形成', outdated: '已过时', vetoed: '已否决' }[item.status] || item.status;
           const typeLbl = {
             success: '成功经验', failure: '失败经验',
             unfulfilled_commitment: '未履行承诺', unverified_improvement: '待验证改进',
@@ -2212,7 +2133,7 @@
             el('strong', '', `[${typeLbl} · ${stLbl}] ${item.trigger_condition || ''}`),
             el('div', 'reader-prose', item.guidance || ''),
             el('small', 'muted',
-              `分类：${item.domain || item.kind || '—'} · 证据等级：${item.origin_evidence_tier || '—'} · 晋升：${item.promoted_by || '—'}`
+              `分类：${item.domain || item.kind || '—'} · 证据等级：${item.origin_evidence_tier || '—'} · 来源：${item.promoted_by || '—'}`
               + (item.locked ? ' · 已锁定' : '')),
             el('small', 'muted', `原因：${item.reason || '无'} · 证据：${(item.evidence_refs || []).join('、') || '无'}`
               + ` · 例外：${(item.exceptions || []).join('；') || '无'}`),
@@ -2238,11 +2159,7 @@
             detailBox.replaceChildren();
             if (detailRes.ok && detailRes.data?.ok) {
               const det = detailRes.data;
-              const trial = det.trial || {};
-              detailBox.append(el('strong', '', '实践与演化'));
-              detailBox.append(el('small', 'muted',
-                `实践资格：${trial.eligible ? '低风险可实践' : '不满足单次实践条件'} · 状态：${trial.state || 'none'}`
-                + (trial.trial_id ? ` · ${trial.trial_id}` : '')));
+              detailBox.append(el('strong', '', '来源与演化'));
               const history = Array.isArray(det.history) ? det.history : [];
               for (const verRow of history) {
                 const vBox = el('div', 'flat-entry');
@@ -2307,8 +2224,8 @@
           });
           const act = el('div', 'workspace-links');
           act.append(detailBtn);
-          if (item.status !== 'confirmed' && item.experience_type !== 'unverified_improvement') {
-            const okBtn = btn('确认生效', 'sm primary');
+          if (item.status !== 'confirmed') {
+            const okBtn = btn('标为已确认', 'sm primary');
             okBtn.addEventListener('click', async () => {
               okBtn.disabled = true;
               await reqJson(req, '/api/brain/consolidation/experience', {
@@ -2491,15 +2408,10 @@
               + (cand.reasons?.length ? ` · ${cand.reasons.join('、')}` : '')));
           }
         }
-        if (turn.trial) {
-          box.append(el('small', 'muted',
-            `实践：${turn.trial.trial_id || ''} · ${turn.trial.experience_id || ''} · ${turn.trial.guidance || ''}`));
-        }
         for (const delivery of (turn.delivery || [])) {
           box.append(el('small', 'muted',
             `反馈链路：${delivery.event_type}${delivery.outcome ? ' · ' + delivery.outcome : ''}`
-            + `${delivery.tool ? ' · ' + delivery.tool : ''}${delivery.state ? ' · ' + delivery.state : ''}`
-            + `${delivery.trial_id ? ' · ' + delivery.trial_id : ''}`));
+            + `${delivery.tool ? ' · ' + delivery.tool : ''}${delivery.state ? ' · ' + delivery.state : ''}`));
         }
         p7RecallCard.append(box);
       }
@@ -2532,14 +2444,14 @@
         const head = el('div', 'veil-card-head');
         head.append(
           el('h3', '', '历史召回与注入趋势'),
-          el('small', '', `近 ${trends.length} 天累计 ${totalTurns} 轮 · 记忆注入 ${totalMemTok} tokens · 最近一日关系底座命中 ${lastT.base_hits} 次 / 自然联想 ${lastT.assoc_hits} 次`),
+          el('small', '', `近 ${trends.length} 天累计 ${totalTurns} 轮 · 记忆注入 ${totalMemTok} tokens · 最近一日关系底座命中 ${lastT.base_hits} 次`),
         );
         const maxTurns = Math.max(1, ...trends.map(t => t.turns || 0));
         const bars = el('div', 'recall-trend-bars');
         const lbls = el('div', 'recall-trend-labels');
         for (const t of trends) {
           const col = el('div', 'recall-trend-col');
-          col.title = `${t.date}：${t.turns} 轮，关系底座 ${t.base_hits}，自然联想 ${t.assoc_hits}，记忆注入 ${t.mem_tokens_sum || 0} tokens`;
+          col.title = `${t.date}：${t.turns} 轮，关系底座 ${t.base_hits}，记忆注入 ${t.mem_tokens_sum || 0} tokens`;
           col.append(el('span', 'bar-val-label', `${t.turns}`));
           const bar = el('div', 'recall-trend-bar');
           bar.style.height = `${Math.max(8, Math.round(((t.turns || 0) / maxTurns) * 64))}px`;
@@ -2677,16 +2589,6 @@
             if (base.reason) cell.append(el('small', 'muted', base.reason));
             if (base.dropped?.length) cell.append(el('small', 'muted',
               base.dropped.map(row => `${row.id}（${row.reason}）`).join('；')));
-          }
-          const leisureAssoc = st.key === 'natural_association'
-            ? (item.leisure_association || item.recall?.leisure_association || null)
-            : null;
-          if (leisureAssoc && typeof leisureAssoc === 'object' && Object.keys(leisureAssoc).length) {
-            const gateMode = leisureAssoc.wake_gate?.mode || leisureAssoc.context_mode || 'unknown';
-            const simPart = typeof leisureAssoc.similarity === 'number'
-              ? ` · 相似度 ${leisureAssoc.similarity.toFixed(2)}` : '';
-            cell.append(el('small', 'muted',
-              `自主门控：${gateMode} · ${leisureAssoc.reason || '未记录'}${simPart}`));
           }
           chainGrid.append(cell);
         }

@@ -264,16 +264,6 @@ def decide_consolidation_experience(hub, candidate_id, action, note=''):
         return {'ok': False, 'error': type(exc).__name__, 'status_code': 500}
 
 
-def decide_consolidation_cognition(hub, pending_id, action, note=''):
-    cons = _consolidator_for(hub)
-    if cons is None:
-        return {'ok': False, 'error': '认知巩固模块未就绪', 'status_code': 503}
-    try:
-        return cons.decide_pending_cognition(pending_id, action, note=note)
-    except Exception as exc:
-        return {'ok': False, 'error': type(exc).__name__, 'status_code': 500}
-
-
 def compute_line_diff(old_text, new_text):
     old_lines = (old_text or '').splitlines()
     new_lines = (new_text or '').splitlines()
@@ -746,11 +736,6 @@ def overview(hub):
     learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
     cognition_budget = _compute_cognition_budget(learned_status)
     saved_switches = _load_layer_switches(store, cfg)
-    short_notes_cfg = getattr(cfg, 'short_term_notes', None)
-    if 'short_notes' in saved_switches:
-        short_notes_enabled = bool(saved_switches['short_notes'])
-    else:
-        short_notes_enabled = bool(getattr(short_notes_cfg, 'enabled', False)) if short_notes_cfg else False
     if 'judge' in saved_switches and not (judge is not None and hasattr(judge, 'set_enabled')):
         judge_status = dict(judge_status)
         judge_status['enabled'] = bool(saved_switches['judge'])
@@ -818,18 +803,6 @@ def overview(hub):
             'budget_used': cognition_budget['used_bytes'],
             'budget_max': cognition_budget['max_bytes'],
         },
-        {
-            'id': 'short_notes',
-            'name': '短期便签',
-            'enabled': short_notes_enabled,
-            'ready': short_notes_enabled,
-            'running': short_notes_enabled,
-            'protected': False,
-            'tone': 'good' if short_notes_enabled else '',
-            'status_text': '已启用 · 运行中' if short_notes_enabled else '已关闭',
-            'detail': '最多 10 条 / 800 字随实时对话淡出',
-            'toggle_key': 'short_notes',
-        },
     ]
 
     mem = getattr(chat, 'memory', None)
@@ -839,145 +812,29 @@ def overview(hub):
         from veil.brain.recall.recall_rotation import settings as load_rot_settings
         mem_cfg = getattr(cfg, 'memory', None) if cfg is not None else {}
         rot_base = load_rot_settings(mem_cfg)
-        raw_recall = (mem_cfg or {}).get('recall') if isinstance((mem_cfg or {}).get('recall'), dict) else {}
-        recall_enabled = bool((mem_cfg or {}).get('enabled', True)) and raw_recall.get('enabled') is not False
-        # Read the same persistence file (`recall-association.json`) used by Memory._save_association_switches.
-        persisted_assoc = {}
-        if store is not None and cfg is not None:
-            try:
-                p_path = Path(store.root) / f'{cfg.id}/recall-association.json'
-                if p_path.is_file():
-                    raw_p = json.loads(p_path.read_text(encoding='utf-8'))
-                    if isinstance(raw_p, dict):
-                        persisted_assoc = raw_p
-            except (OSError, ValueError):
-                persisted_assoc = {}
-        a_on = bool(persisted_assoc.get('association_enabled',
-                                        saved_switches.get('association', rot_base.get('association_enabled', True))))
-        a_ctx = bool(persisted_assoc.get('association_contextual_enabled',
-                                         saved_switches.get('association_contextual', rot_base.get('association_contextual_enabled', False))))
-        a_leisure = bool(persisted_assoc.get('leisure_association_enabled',
-                                             saved_switches.get('association_leisure', rot_base.get('leisure_association_enabled', False))))
+        recall_enabled = bool((mem_cfg or {}).get('enabled', True))
         assoc_status = {
             'available': True,
             'recall_enabled': recall_enabled,
-            'enabled': a_on,
-            'contextual_enabled': a_ctx,
-            'leisure_enabled': a_leisure,
-            'leisure_effective': bool(recall_enabled and a_on and a_leisure),
-            'effective_mode': 'disabled' if not (recall_enabled and a_on) else ('contextual' if a_ctx else 'legacy'),
-            'min_similarity': float(rot_base.get('association_min_similarity', 0.52)),
-            'pool_size': int(rot_base.get('association_pool_size', 32)),
-            'leisure_min_similarity': float(rot_base.get('leisure_association_min_similarity', 0.38)),
-            'leisure_min_importance': int(rot_base.get('leisure_association_min_importance', 5)),
-            'leisure_cooldown_turns': int(rot_base.get('leisure_association_cooldown_turns', 12)),
-            'leisure_pool_size': int(rot_base.get('leisure_association_pool_size', 36)),
+            'enabled': bool(rot_base.get('association_enabled', True)),
+            'effective_mode': 'judge' if recall_enabled and rot_base.get('association_enabled', True)
+                              else 'disabled',
         }
-    recall_on = bool(assoc_status.get('recall_enabled', True))
-    leisure_on = bool(assoc_status.get('leisure_enabled', False))
-    leisure_eff = bool(assoc_status.get('leisure_effective', recall_on and assoc_status['enabled'] and leisure_on))
-    leisure_diag = {
-        'recent_wakes': 0,
-        'leisure_wakes': 0,
-        'task_blocked': 0,
-        'hits': 0,
-        'audit_flagged': 0,
-        'last_wake_at': '',
-        'last_wake_mode': '',
-        'last_reason': '',
-        'last_picked': [],
-        'last_similarity': None,
-        'last_audit_clean': None,
-    }
-    data_root_for_diag = getattr(hub, 'data_root', None) or (getattr(store, 'root', None) if store is not None else None)
-    if data_root_for_diag is not None and cfg is not None:
-        auto_rows = _read_all_jsonl(Path(data_root_for_diag) / cfg.id / 'autonomy.jsonl', max_rows=50)
-        for arow in auto_rows:
-            if not isinstance(arow, dict):
-                continue
-            la = arow.get('leisure_association')
-            audit = arow.get('output_audit')
-            if isinstance(audit, dict) and audit.get('clean') is False:
-                leisure_diag['audit_flagged'] += 1
-            if isinstance(la, dict):
-                leisure_diag['recent_wakes'] += 1
-                if la.get('is_leisure'):
-                    leisure_diag['leisure_wakes'] += 1
-                elif str(la.get('reason') or '').startswith('task_wake_suppressed'):
-                    leisure_diag['task_blocked'] += 1
-                picked = la.get('picked') or []
-                if picked:
-                    leisure_diag['hits'] += 1
-                leisure_diag['last_wake_at'] = str(arow.get('started_at') or '')
-                leisure_diag['last_wake_mode'] = str(la.get('wake_mode') or '')
-                leisure_diag['last_reason'] = str(la.get('reason') or '')
-                leisure_diag['last_picked'] = list(picked)
-                leisure_diag['last_similarity'] = la.get('similarity')
-                leisure_diag['last_audit_clean'] = (
-                    bool(audit.get('clean')) if isinstance(audit, dict) and 'clean' in audit else None
-                )
-    assoc_mode_label = {
-        'disabled': '已关闭',
-        'legacy': '已启用 · 现行联想机制',
-        'contextual': '已启用 · 情境相关机制',
-    }.get(assoc_status['effective_mode'], '已启用')
-    ctx_status_text = (
-        '已启用 · 下一轮生效' if (assoc_status['enabled'] and assoc_status['contextual_enabled'])
-        else ('已保存开启（受总开关关闭抑制）' if assoc_status['contextual_enabled']
-              else '已关闭 · 恢复现行联想机制')
-    )
-    leisure_status_text = (
-        '已启用 · 下次自主闲暇唤醒生效' if leisure_eff
-        else ('已保存开启（受记忆召回总开关关闭抑制）' if (leisure_on and not recall_on)
-              else ('已保存开启（受自然联想总开关关闭抑制）' if leisure_on
-                    else '已关闭 · 自主唤醒不触发联想'))
-    )
-    leisure_detail = (
-        f"独立灰度开关（默认关闭）· 仅在自主闲暇态触发，任务态零干扰"
-        + (f" · 近 {leisure_diag['recent_wakes']} 次唤醒：闲暇 {leisure_diag['leisure_wakes']} / 命中 {leisure_diag['hits']} / 任务拦截 {leisure_diag['task_blocked']}"
-           if leisure_diag['recent_wakes'] > 0 else " · 暂无自主联想运行记录")
-    )
+    assoc_on = bool(assoc_status.get('enabled', True))
     assoc_status = {
         **assoc_status,
-        'status_text': assoc_mode_label,
-        'contextual_status_text': ctx_status_text,
-        'leisure_status_text': leisure_status_text,
-        'leisure_diagnostics': leisure_diag,
-        'controls': [
-            {
-                'id': 'association',
-                'name': '自然联想总开关',
-                'enabled': bool(assoc_status['enabled']),
-                'tone': 'good' if assoc_status['enabled'] else '',
-                'status_text': assoc_mode_label,
-                'detail': f"当前生效：{assoc_mode_label} · 修改后下一轮聊天生效并持久化",
-                'toggle_key': 'association',
-                'effective_mode': assoc_status['effective_mode'],
-            },
-            {
-                'id': 'association_contextual',
-                'name': '情境相关自然联想',
-                'enabled': bool(assoc_status['contextual_enabled']),
-                'tone': 'good' if (assoc_status['enabled'] and assoc_status['contextual_enabled']) else ('warn' if assoc_status['contextual_enabled'] else ''),
-                'status_text': ctx_status_text,
-                'detail': f"候选机制（默认关闭）· 关闭后恢复现行联想机制",
-                'toggle_key': 'association_contextual',
-                'effective_mode': assoc_status['effective_mode'],
-            },
-            {
-                'id': 'association_leisure',
-                'name': '自主闲暇自然联想',
-                'enabled': leisure_on,
-                'effective': leisure_eff,
-                'tone': 'good' if leisure_eff else ('warn' if leisure_on else ''),
-                'status_text': leisure_status_text,
-                'detail': leisure_detail,
-                'toggle_key': 'association_leisure',
-                'effective_mode': 'leisure' if leisure_eff else 'disabled',
-            },
-        ],
+        'status_text': '已启用 · 由召回判官统一选择' if assoc_on else '已关闭',
+        'controls': [{
+            'id': 'association',
+            'name': '联想候选',
+            'enabled': assoc_on,
+            'tone': 'good' if assoc_on else '',
+            'status_text': '已启用 · 下一轮生效' if assoc_on else '已关闭',
+            'detail': '只扩展候选；是否想起及如何使用由模型判断',
+            'toggle_key': 'association',
+            'effective_mode': assoc_status.get('effective_mode', 'judge'),
+        }],
     }
-
     latest_health = None
     snapshots = []
     data_root = getattr(hub, 'data_root', None) or (getattr(store, 'root', None) if store is not None else None)
@@ -1222,60 +1079,22 @@ def toggle_layer(hub, layer_id, enabled):
             actual = bool(_load_layer_switches(store, cfg).get('judge', enabled))
             return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True, 'persistence_path': rel}
 
-        if layer_id == 'short_notes':
-            st = getattr(cfg, 'short_term_notes', None)
-            if st is None:
-                return {'ok': False, 'error': '当前角色未配置短期便签模块', 'status_code': 400}
-            persisted, rel = _save_layer_switch(store, cfg, 'short_notes', enabled)
-            if not persisted:
-                return {'ok': False, 'error': '短期便签开关无法持久化到磁盘，未修改配置', 'status_code': 503}
-            st.enabled = enabled
-            live_notes = getattr(chat, 'short_term_notes', None)
-            if enabled:
-                if live_notes is not None and hasattr(live_notes, 'start'):
-                    live_notes.start()
-            else:
-                if live_notes is not None and hasattr(live_notes, 'stop'):
-                    live_notes.stop()
-            actual = bool(_load_layer_switches(store, cfg).get('short_notes', enabled))
-            return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True, 'persistence_path': rel}
-
-        if layer_id in ('association', 'association_contextual', 'association_leisure'):
+        if layer_id == 'association':
             mem = getattr(chat, 'memory', None)
-            if (mem is not None and hasattr(mem, 'set_association_enabled')
-                    and hasattr(mem, 'set_association_contextual_enabled')):
-                if layer_id == 'association':
-                    status = mem.set_association_enabled(enabled)
-                    actual = bool(status['enabled'])
-                elif layer_id == 'association_contextual':
-                    status = mem.set_association_contextual_enabled(enabled)
-                    actual = bool(status['contextual_enabled'])
-                else:
-                    if hasattr(mem, 'set_leisure_association_enabled'):
-                        status = mem.set_leisure_association_enabled(enabled)
-                    else:
-                        persisted, rel = _save_layer_switch(store, cfg, layer_id, enabled)
-                        if not persisted:
-                            return {'ok': False, 'error': '自主闲暇联想开关无法持久化到磁盘，未修改配置', 'status_code': 503}
-                        actual = bool(_load_layer_switches(store, cfg).get(layer_id, enabled))
-                        return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True, 'persistence_path': rel}
-                    actual = bool(status.get('leisure_enabled', enabled))
+            if mem is not None and hasattr(mem, 'set_association_enabled'):
+                status = mem.set_association_enabled(enabled)
                 return {
-                    'ok': True,
-                    'layer_id': layer_id,
-                    'enabled': actual,
-                    'leisure_effective': bool(status.get('leisure_effective', False)),
+                    'ok': True, 'layer_id': layer_id, 'enabled': bool(status['enabled']),
                     'effective_mode': status['effective_mode'],
-                    'recall_association': status,
-                    'persisted': True,
+                    'recall_association': status, 'persisted': True,
                     'persistence_path': status.get('persistence_path', ''),
                 }
             persisted, rel = _save_layer_switch(store, cfg, layer_id, enabled)
             if not persisted:
-                return {'ok': False, 'error': '自然联想开关无法持久化到磁盘，未修改配置', 'status_code': 503}
+                return {'ok': False, 'error': '联想候选开关无法持久化到磁盘，未修改配置', 'status_code': 503}
             actual = bool(_load_layer_switches(store, cfg).get(layer_id, enabled))
-            return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True, 'persistence_path': rel}
-
+            return {'ok': True, 'layer_id': layer_id, 'enabled': actual,
+                    'persisted': True, 'persistence_path': rel}
         return {'ok': False, 'error': f'未知的记忆层: {layer_id}', 'status_code': 404}
     except Exception as exc:
         return {'ok': False, 'error': f'切换失败: {exc}', 'status_code': 500}
@@ -1859,8 +1678,6 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
         _stage_info('relationship_base', '关系底座'),
         _stage_info('opening', '开场记忆'),
         _stage_info('relevant_recall', '相关召回'),
-        _stage_info('natural_association', '自然联想'),
-        _stage_info('carried', '延续记忆'),
         _stage_info('vector', '向量召回'),
     ]
 
@@ -1901,8 +1718,6 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
         },
         'cost_cny': round(settled_sum, 6) if has_cost else None,
         'recall': r_dict,
-        'leisure_association': (r_dict.get('leisure_association')
-                                if isinstance(r_dict.get('leisure_association'), dict) else None),
         'recall_evidence_state': 'present' if has_recall_evidence else 'missing',
         'has_actual_hit': has_actual_hit,
         'recall_chain': recall_chain,
@@ -2049,13 +1864,11 @@ def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''
 
         dk = (turn['time'] or '')[:10]
         if dk:
-            td = trend_days.setdefault(dk, {'date': dk, 'turns': 0, 'base_hits': 0, 'assoc_hits': 0, 'mem_tokens_sum': 0})
+            td = trend_days.setdefault(dk, {'date': dk, 'turns': 0, 'base_hits': 0, 'mem_tokens_sum': 0})
             td['turns'] += 1
             for st in turn['recall_chain']:
                 if st['key'] == 'relationship_base' and (st['count'] or 0) > 0:
                     td['base_hits'] += 1
-                if st['key'] == 'natural_association' and (st['count'] or 0) > 0:
-                    td['assoc_hits'] += 1
             mt = turn['tokens'].get('memory_tokens')
             if isinstance(mt, (int, float)):
                 td['mem_tokens_sum'] += mt

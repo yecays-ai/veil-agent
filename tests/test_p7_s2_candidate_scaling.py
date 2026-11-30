@@ -7,7 +7,32 @@ from unittest.mock import patch
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.experience_provider import ExperienceHintProvider, SituationEnvelope
 from veil.core.veil_agent import Store
-from tests.test_p7_s2_experience_matching import FakeEmbedder, FakeMemory, candidate
+
+
+class FakeEmbedder:
+    def __init__(self, vectors):
+        self.vectors = vectors
+
+    def embed(self, text):
+        return list(self.vectors(text))
+
+
+class FakeMemory:
+    def __init__(self, embedder):
+        self._embedder = embedder
+
+    def embedder(self):
+        return self._embedder
+
+
+def candidate(candidate_id, trigger, *, guidance='Use the proven method.', **extra):
+    return {
+        'id': candidate_id, 'status': 'confirmed', 'kind': 'tool_lesson',
+        'experience_type': 'success', 'domain': 'work_method',
+        'trigger_condition': trigger, 'guidance': guidance,
+        'updated_at': '2026-11-28T10:00:00+08:00',
+        **extra,
+    }
 
 
 class P7S2CandidateScalingTests(unittest.TestCase):
@@ -79,8 +104,7 @@ class P7S2CandidateScalingTests(unittest.TestCase):
         self.assertTrue(provider.update_settings({'enabled': True}, expected_revision=1)['ok'])
         with patch.object(self.cons, 'query_experience_candidates',
                           wraps=self.cons.query_experience_candidates) as query:
-            result = provider(SituationEnvelope(text='先留证据再动修复', query_vector=(1, 0),
-                                                context_signal={'is_work_task': True}))
+            result = provider(SituationEnvelope(text='先留证据再动修复', query_vector=(1, 0)))
         self.assertEqual([row['id'] for row in result], ['older-target'])
         page_calls = [call.kwargs for call in query.call_args_list if call.kwargs.get('semantic_offset') is not None]
         self.assertGreaterEqual(len(page_calls), 3)

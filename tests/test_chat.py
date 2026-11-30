@@ -310,7 +310,7 @@ output_cny_per_million = "8"
                 if row.get('kind') == 'tool_step_context']
         self.assertEqual(rows[-1]['empty_memory_notices_omitted'], 1)
 
-    def test_p7_slot_is_auxiliary_bounded_and_confirmed_only(self):
+    def test_p7_slot_is_auxiliary_bounded_and_includes_uncertain_experience(self):
         chat = Chat(self.cfg, self.store, self.budget, self.model)
         situations = []
         chat.experience_hint_provider = lambda situation: situations.append(situation) or [
@@ -333,7 +333,8 @@ output_cny_per_million = "8"
                      if str(row.get('content')).startswith('PROGRAM-SELECTED EXPERIENCE HINTS'))
         self.assertGreater(index, 1)
         self.assertLess(index, len(sent) - 1)
-        self.assertNotIn('do not inject', sent[index]['content'])
+        self.assertIn('[unknown | uncertain] uncertain trigger', sent[index]['content'])
+        self.assertIn('do not inject', sent[index]['content'])
         self.assertEqual(sent[index]['content'].count('- When:'), 4)
         context = self.store.read('test/context-log.jsonl')[-1]
         debug = context['p7_experience_hints']
@@ -388,7 +389,7 @@ output_cny_per_million = "8"
         sent = self.model.call_args.args[0]
         self.assertFalse(any('PROGRAM-SELECTED EXPERIENCE HINTS' in str(row.get('content')) for row in sent))
 
-    def test_p7_slot_sits_between_short_notes_and_recall_candidates(self):
+    def test_p7_slot_sits_before_recall_candidates(self):
         now = datetime.now(timezone.utc).isoformat()
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'Earlier fictional question.',
                                              'time': now, 'message_id': 'earlier-user'})
@@ -398,10 +399,6 @@ output_cny_per_million = "8"
                                    100, 20, 0))
         chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}),
                     self.store, self.budget, model)
-        chat.short_term_notes = Mock()
-        chat.short_term_notes.context.return_value = (
-            {'role': 'system', 'content': 'SHORT TERM NOTES'},
-            {'count': 1, 'characters': len('SHORT TERM NOTES')})
         chat.experience_hint_provider = lambda _situation: [
             {'status': 'confirmed', 'trigger_condition': 'export failure',
              'guidance': 'read the local error before retrying'}]
@@ -411,10 +408,8 @@ output_cny_per_million = "8"
         context = next(row for row in reversed(self.store.read('test/context-log.jsonl'))
                        if row.get('context_modules'))
         labels = [row['label'] for row in context['context_modules']]
-        self.assertIn('memory.short_notes', labels)
         self.assertIn('p7.experience_hints', labels)
         self.assertIn('recall_candidates', labels)
-        self.assertLess(labels.index('memory.short_notes'), labels.index('p7.experience_hints'))
         self.assertLess(labels.index('p7.experience_hints'), labels.index('recall_candidates'))
         sent_step = next(row for row in reversed(self.store.read('test/context-log.jsonl'))
                          if row.get('kind') == 'tool_step_context' and row.get('sent'))

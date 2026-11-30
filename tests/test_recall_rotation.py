@@ -132,51 +132,11 @@ class RecallRotationTests(unittest.TestCase):
         _, refs = self.recall(memory, 'alpha beta gamma')
         self.assertEqual([], refs)
 
-    def test_a_memory_is_not_shown_again_during_its_cooldown_and_the_slot_stays_empty(self):
-        memory = self.memory(recall={'cooldown_turns': 2, 'association_enabled': False})
-        self.assertEqual(self.recall(memory, 'train trip')[1], ['train'])
-        self.assertEqual(self.recall(memory, 'train window')[1], [])
-        self.assertEqual(self.recall(memory, 'train coast')[1], [])
-        self.assertEqual(self.recall(memory, 'train again')[1], ['train'])
-
-    def test_asking_about_the_past_gets_through_the_cooldown(self):
-        memory = self.memory(recall={'cooldown_turns': 5, 'association_enabled': False})
-        self.assertEqual(self.recall(memory, 'train trip')[1], ['train'])
-        self.assertEqual(self.recall(memory, 'train window')[1], [])           # unprompted: cooled
-        self.assertEqual(self.recall(memory, '还记得 train 那次吗')[1], ['train'])  # she asks: shown
-        self.assertEqual(self.recall(memory, 'remember train trip')[1], ['train'])
-
     def test_no_relevant_memory_returns_none(self):
         memory = self.memory(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'quantum spreadsheets')
         self.assertEqual(refs, [])
         self.assertIn('No relevant memories', text)
-
-    def test_cooldown_survives_a_restart(self):
-        memory = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.recall(memory, 'cooking dumplings')
-        # Before delivery is confirmed, a crash/restart must not persist undelivered cooldown state.
-        crashed = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.assertEqual(self.recall(crashed, 'cooking dumplings')[1], ['cooking'])
-        # Once delivery is confirmed, cooldown persists across restarts.
-        memory.confirm_delivery()
-        restarted = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.assertEqual(self.recall(restarted, 'cooking dumplings')[1], [])
-        saved = self.store.read('fake/memory/_agent/recall-rotation.jsonl')[-1]
-        # IDs and turn numbers only, no memory text (ticket 422 adds which association surfaced last).
-        self.assertLessEqual(set(saved), {'turn', 'last', 'time', 'association', 'leisure_association'})
-        self.assertNotIn('dumplings', json.dumps(saved))
-
-    def test_rollback_gives_back_the_cooldown_of_a_turn_that_delivered_nothing(self):
-        memory = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.assertEqual(self.recall(memory, 'cooking dumplings')[1], ['cooking'])
-        memory.rollback_recall()  # ticket 380: that turn produced no reply
-        self.assertEqual(self.recall(memory, 'cooking dumplings')[1], ['cooking'])
-        memory.confirm_delivery()  # this retry actually delivered a reply
-        restarted = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        memory.rollback_recall()
-        memory.rollback_recall()  # nothing left to undo: harmless
-        self.assertEqual(self.recall(restarted, 'cooking dumplings')[1], [])  # the delivered turn still counts
 
     def test_rollback_restores_the_earlier_mark_not_nothing(self):
         memory = self.memory(recall={'cooldown_turns': 1, 'association_enabled': False})
@@ -185,13 +145,6 @@ class RecallRotationTests(unittest.TestCase):
         self.recall(memory, 'remember cooking dumplings')  # she asks: shown again, mark moves forward
         memory.rollback_recall()
         self.assertEqual(memory.rotation.last, first)
-
-    def test_release_lets_a_regenerated_turn_recall_again(self):
-        memory = self.memory(recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.recall(memory, 'cooking dumplings')
-        self.assertEqual(self.recall(memory, 'cooking dumplings')[1], [])
-        memory.release_recall(['cooking'])
-        self.assertEqual(self.recall(memory, 'cooking dumplings')[1], ['cooking'])
 
     def test_same_event_by_link_shows_only_one(self):
         memory = self.memory(recall={'association_enabled': False})
@@ -227,32 +180,12 @@ class RecallRotationTests(unittest.TestCase):
         stored = (vault_path(self.store.root, 'fake') / 'dynamic' / 'long.md').read_text(encoding='utf-8')
         self.assertIn(ROWS['long']['content'], stored)  # the memory itself is untouched
 
-    def test_short_context_assisted_message_still_finds_its_topic(self):
-        # A two-word reply finds nothing alone; with the last rounds it reaches the train memory.
-        from test_recall_relevance import FakeEmbedder
-        memory = self.memory(recall={'association_enabled': False}, vectors={'train': [1, 0], 'movie': [0, 1]})
-        memory.cfg.memory['recall_context'] = {'enabled': True, 'min_similarity': 0.5}
-        memory._embedder = FakeEmbedder((1.0, 0.0))
-        recent = [{'role': 'user', 'content': 'remember the train trip'},
-                  {'role': 'assistant', 'content': 'the coast one?'}]
-        self.assertEqual(self.recall(memory, 'yes that', recent=recent)[1], ['train'])
-        self.assertEqual(memory.last_context_kinds, {'train': 'context'})
-
-    def test_a_weak_association_is_labelled_and_can_be_turned_off(self):
-        """Ticket 422: a meaningful old memory may still reach a light turn, but it is scored
-        (importance, time since it last surfaced, room in this moment) rather than drawn by chance."""
+    def test_association_pool_requires_the_model_judge(self):
         rows = dict(ROWS)
         rows['old'] = {'content': 'old fictional memory about a lost umbrella', 'importance': 9}
         memory = self.memory(rows, drift=['old'],
                              recall={'association_enabled': True, 'cooldown_turns': 0})
-        text, refs = self.recall(memory, 'movie night')
-        self.assertEqual(refs, ['movie', 'old'])
-        self.assertEqual(memory.last_context_kinds, {'movie': 'search', 'old': 'association'})
-        self.assertIn('came back to you by itself', text)
-        self.assertEqual(memory.last_recall_debug['natural_association'], ['old'])
-        off = self.memory(rows, drift=['old'],
-                          recall={'association_enabled': False, 'cooldown_turns': 0})
-        self.assertEqual(self.recall(off, 'movie night')[1], ['movie'])
+        self.assertEqual(self.recall(memory, 'movie night')[1], ['movie'])
 
     def test_autonomous_wakes_no_longer_cap_at_three(self):
         """Ticket 419: a wake sees every candidate the pool offers, ordered by rotation, not the first three."""
@@ -282,30 +215,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.memory(recall={'enabled': False}, drift=['old'])
         for _ in range(3):
             self.assertEqual(self.recall(memory, 'garden roses')[1], ['garden', 'garden_again'])
-
-    def test_thirty_turn_fictional_scenario_spreads_recall(self):
-        """Same 30 fictional turns: today's behaviour versus ticket 353 defaults."""
-        topics = ['garden roses', 'train trip', 'cooking dumplings', 'movie night', 'garden', 'train']
-
-        def run(recall):
-            memory = self.memory(recall=recall)
-            counts, chars, empty = {}, 0, 0
-            for turn in range(30):
-                text, refs = self.recall(memory, topics[turn % len(topics)])
-                chars += len(text)
-                empty += not refs
-                for key in refs:
-                    counts[key] = counts.get(key, 0) + 1
-            return counts, chars
-
-        before, before_chars = run({'enabled': False})
-        # Ticket 365's experience directory adds a line to linked memories, which is not what this compares.
-        # Ticket 422's weak association is measured by its own tests; keep this comparison about rotation.
-        after, after_chars = run({'directory': False, 'association_enabled': False})
-        top_before = max(before.values()) / sum(before.values())
-        top_after = max(after.values()) / sum(after.values())
-        self.assertLess(top_after, top_before + 1e-9)
-        self.assertLess(after_chars, before_chars)
 
     STORY = {
         'story_a': {'content': 'domino night we stacked tiles until dawn', 'title': 'Domino night',
@@ -467,8 +376,8 @@ class HelperTests(unittest.TestCase):
         self.assertIn('b (this one)', line)
 
     def test_settings_defaults_and_bad_values(self):
-        self.assertEqual(settings({})['cooldown_turns'], 3)
-        self.assertEqual(settings({'recall': {'cooldown_turns': -1, 'random_chance': 3}})['random_chance'], 0.1)
+        self.assertNotIn('cooldown_turns', settings({}))
+        self.assertEqual(settings({'recall': {'random_chance': 3}})['random_chance'], 0.1)
         self.assertEqual(settings({'recall': {'enabled': False}})['random_chance'], 0.0)
 
     def test_front_matter_reads_links_and_importance(self):
@@ -492,9 +401,7 @@ class HelperTests(unittest.TestCase):
 
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})
-        self.assertEqual(state.snapshot(), {'turn': 0, 'last': {},
-                                            'association': {'key': '', 'turn': -1, 'repeat': 0},
-                                            'leisure_association': {'key': '', 'turn': -1, 'repeat': 0}})
+        self.assertEqual(state.snapshot(), {'turn': 0, 'last': {}})
 
     def test_reply_row_carries_kinds_only_for_its_refs(self):
         chat = Mock(turn_memory_refs=['a'], turn_memory_kinds={'a': 'random', 'b': 'search'})

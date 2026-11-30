@@ -247,18 +247,16 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertIn('argued about the broken umbrella', text)
         self.assertNotEqual(text.count('[bucket_id:'), 1)
 
-    def test_an_immediate_follow_up_re_injects_what_was_just_shown(self):
+    def test_an_immediate_follow_up_is_not_programmatically_carried(self):
         rows = {'video': {'content': 'the first video I picked was about brass refining', 'title': 'First video'}}
         memory = self.memory(rows, recall={'cooldown_turns': 3, 'association_enabled': False})
         first = memory.context('还记得 video 那次吗', include_opening=False)
         self.assertEqual(['video'], memory.last_context_refs)
-        # The follow-up sentence contains no searchable word for the memory, and the cooldown would
-        # drop it; the carry-over from the previous turn keeps it.
+        # The model sees recent conversation; the program does not classify and re-inject a follow-up.
         memory.context('那我当时是什么反应？', include_opening=False,
                        recent=[{'role': 'user', 'content': '你还记得第一次挑视频吗'},
                                {'role': 'assistant', 'content': '是黄铜精炼那个。'}])
-        self.assertEqual(['video'], memory.last_context_refs)
-        self.assertEqual('followup', memory.last_context_kinds['video'])
+        self.assertEqual([], memory.last_context_refs)
         self.assertTrue(first)
 
 
@@ -421,7 +419,7 @@ max_steps = 2
         self.assertIsNotNone(memory.last_memory_budget)
         self.assertTrue(all(kind == 'relevant' for kind in memory.last_context_kinds.values()))
 
-    def test_a_restart_keeps_a_nonzero_cooldown_and_an_explicit_past_question_gets_through(self):
+    def test_a_restart_does_not_apply_a_semantic_cooldown(self):
         self.rows = {'video': {'content': 'the first video I picked was about brass refining',
                                'title': 'First video'}}
         self.seed_history()
@@ -429,14 +427,14 @@ max_steps = 2
         chat1.send('video 的事情', message_id='r1')
         self.assertEqual(['video'], memory1.last_context_refs)
         first_turn = memory1.rotation.turn
-        # A new app process over the same data: the cooldown turn counter is read from disk.
+        # A new app process may read legacy rotation state, but it no longer suppresses relevance.
         chat2, model2, memory2 = self.build(24000, cooldown=3)
         self.assertGreaterEqual(memory2.rotation.turn, first_turn)
         memory2.rotation.turn += 1          # no longer the immediately-following turn
         chat2.send('video 的事情', message_id='r2')
-        self.assertEqual([], memory2.last_context_refs)       # cooled through the restart
+        self.assertEqual(['video'], memory2.last_context_refs)
         chat2.send('还记得 video 那次吗', message_id='r3')
-        self.assertEqual(['video'], memory2.last_context_refs)  # explicit past question gets through
+        self.assertEqual(['video'], memory2.last_context_refs)
         self.assertIsNotNone(memory2.last_memory_budget)
 
 
@@ -696,11 +694,11 @@ class SequentialConversationTests(MemoryLevelBudgetTests):
                           'title': 'First video'}}
         memory = self.memory(rows, recall={'cooldown_turns': 3, 'association_enabled': False})
         self.assertEqual(['video'], memory.context('video', include_opening=False) and memory.last_context_refs)
-        # Immediate follow-up: the same subject stays available even though the cooldown would block it.
+        # Recent conversation is available to the model, but the program does not classify follow-ups.
         memory.context('那我当时是什么反应？', include_opening=False,
                        recent=[{'role': 'user', 'content': 'video'},
                                {'role': 'assistant', 'content': '黄铜精炼那个。'}])
-        self.assertEqual(['video'], memory.last_context_refs)
+        self.assertEqual([], memory.last_context_refs)
         # A topic switch is not carried.
         memory.context('今天吃什么', include_opening=False,
                        recent=[{'role': 'user', 'content': 'video'},
@@ -708,10 +706,10 @@ class SequentialConversationTests(MemoryLevelBudgetTests):
                                {'role': 'user', 'content': '那我当时是什么反应？'},
                                {'role': 'assistant', 'content': '你笑了好久。'}])
         self.assertEqual([], memory.last_context_refs)
-        # One turn later the cooldown still applies; the explicit past question gets through.
+        # Later searchable messages are not blocked by cooldown or special past-question syntax.
         memory.rotation.turn += 1
         memory.context('video', include_opening=False)
-        self.assertEqual([], memory.last_context_refs)
+        self.assertEqual(['video'], memory.last_context_refs)
         memory.context('还记得 video 那次吗', include_opening=False)
         self.assertEqual(['video'], memory.last_context_refs)
 
