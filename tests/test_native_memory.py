@@ -209,7 +209,7 @@ class NativeMemoryTests(unittest.TestCase):
         capability_events = [row for row in rows if row.get('kind') == 'capability']
         self.assertEqual(capability_events, [])
         costs = self.store.read('costs.jsonl')
-        self.assertTrue(any(c.get('accounting') == 'ombre-model-estimate' for c in costs))
+        self.assertFalse(any(c.get('accounting') == 'ombre-model-estimate' for c in costs))
         self.assertTrue(any(c.get('accounting') == 'embedding-estimate' for c in costs))
         self.assertEqual(self.budget.totals()[2], 0)
 
