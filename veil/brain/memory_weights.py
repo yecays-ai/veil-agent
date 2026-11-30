@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -33,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from veil.brain.storage import brain_writer
+
+logger = logging.getLogger(__name__)
 
 POLICY_VERSION = 's6-1.v1'
 PROTECTED_IMPORTANCE = 7
@@ -55,8 +58,10 @@ DEFAULTS = {
     # justify turning it on, so it stays off until the real-run comparison supports it.
     'ranking_enabled': False,
     'ranking_weight': 0.05,
-    'reeval_enabled': True,
-    'reeval_auto_apply': True,
+    # Ticket 481 P8 subtraction: automatic importance re-evaluation is off by default. Manual
+    # importance edits and the explicit memory-page re-evaluate action stay available.
+    'reeval_enabled': False,
+    'reeval_auto_apply': False,
     'reeval_cooldown_hours': 24,
     'reeval_rejected_cooldown_hours': 168,
     'reeval_min_confidence': 0.45,
@@ -419,7 +424,8 @@ class MemoryWeights:
     def _save_retries(self, events):
         try:
             ordered = list(events)
-            kept, dropped = ordered[:100], ordered[100:]
+            # Bounded queue keeps the newest 100; the overflow (oldest) is recorded for diagnosis.
+            kept, dropped = ordered[-100:], ordered[:-100]
             payload = {'events': kept}
             if dropped:
                 # Do not silently lose confirmed deliveries. The bounded queue keeps the newest
@@ -429,8 +435,8 @@ class MemoryWeights:
                 payload['dropped_ids'] = [str(event.get('request_id') or '')
                                           for event in dropped[:100]]
             self.store.replace(self._retry_path(), payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning('delivery retry queue save failed (%s)', type(exc).__name__)
 
     def _queue_delivery_retry(self, event):
         """Persist a confirmed delivery whose derived write hit a transient storage failure.
@@ -469,7 +475,8 @@ class MemoryWeights:
                         tuple(item.get('carried_ids') or [])) == key:
                     return
             events.append(payload)
-            self._save_retries(events[-100:])
+            # Pass the full queue: _save_retries owns the 100-entry bound and its overflow record.
+            self._save_retries(events)
 
     def schedule_retry_drain(self):
         """Replay queued deliveries off the send path; startup uses drain_retries() directly."""
@@ -716,20 +723,16 @@ class MemoryWeights:
                 connection.commit()
             summary.update(counters)
             summary['status'] = 'applied' if counters['updated_ids'] else 'duplicate'
-            if values['reeval_enabled']:
-                # Pending markers also recover a delivery whose review was interrupted by a crash or
-                # a transient SQLite lock; the activation row is already durable, so a duplicate
-                # confirmation cannot blindly skip the review.
-                if self.review_inline:
-                    summary['proposals'] = self._process_pending_reeval(limit=16)
-                else:
-                    self.schedule_pending_reeval()
+            # Ticket 481 P8 subtraction: no background proposal/auto-apply after delivery.
+            # Delivery accounting and activity ordering stay; proposals only come from an explicit
+            # manual re-evaluate action.
             if not _retry:
                 self.schedule_retry_drain()
             return summary
         except Exception as exc:
             summary['status'] = 'error'
             summary['reason'] = type(exc).__name__
+            logger.warning('delivery accounting failed (%s); queued for retry', type(exc).__name__)
             if not _retry:
                 self._queue_delivery_retry(event)
             return summary
@@ -1231,7 +1234,7 @@ class MemoryWeights:
                     confidence=None, reasons=None, evidence=None, auto_apply=None, note=''):
         """Evaluate (or accept an external suggestion for) one memory and persist one proposal."""
         values = self.settings()
-        if not values['reeval_enabled']:
+        if not values['reeval_enabled'] and trigger != 'manual':
             return {'ok': False, 'reason': 'reeval_disabled'}
         with self._write_connection() as connection:
             try:

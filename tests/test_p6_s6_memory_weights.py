@@ -112,10 +112,16 @@ class _Base(unittest.TestCase):
     def make(self, rows, relationship=None, **kwargs):
         make_db(self.db, rows, relationship=relationship)
         kwargs.setdefault('review_inline', True)
-        return MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, **kwargs)
+        w = MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, **kwargs)
+        # P8 subtraction keeps automatic re-evaluation off by default; these cases exercise the
+        # review machinery, so they opt in explicitly (the disabled case still turns it off).
+        w.update_settings({'reeval_enabled': True, 'reeval_auto_apply': True})
+        return w
 
     def weights(self):
-        return MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, review_inline=True)
+        w = MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, review_inline=True)
+        w.update_settings({'reeval_enabled': True, 'reeval_auto_apply': True})
+        return w
 
 
 class ActivationAccountingTests(_Base):
@@ -281,8 +287,13 @@ class ImportanceProposalTests(_Base):
 
     def _deliver(self, request_id, session, day):
         self.clock.value = day
-        return self.w.apply_delivery({'request_id': request_id, 'injected_ids': ['m1'],
-                                      'session_key': session})
+        out = self.w.apply_delivery({'request_id': request_id, 'injected_ids': ['m1'],
+                                     'session_key': session})
+        # The background review trigger was removed with the P8 subtraction; drive it explicitly.
+        proposals = self.w.drain_pending_reeval()
+        if proposals:
+            out['proposals'] = proposals
+        return out
 
     def test_new_repeated_experience_triggers_evidence_backed_versioned_review(self):
         out = self._deliver('r1', 'conv:1', '2026-11-01T10:00:00+0800')
@@ -319,6 +330,7 @@ class ImportanceProposalTests(_Base):
         self.clock.value = '2026-11-02T12:00:00+0800'
         out = self.w.apply_delivery({'request_id': 'r3', 'injected_ids': ['m1'],
                                      'session_key': 'conv:2'})
+        self.w.drain_pending_reeval()
         self.assertEqual(out['status'], 'applied')
         conn = sqlite3.connect(str(self.db))
         try:
@@ -330,6 +342,7 @@ class ImportanceProposalTests(_Base):
         self.clock.value = '2026-11-04T12:00:00+0800'
         self.w.apply_delivery({'request_id': 'r4', 'injected_ids': ['m1'],
                                'session_key': 'conv:2'})
+        self.w.drain_pending_reeval()
         pending = self.w.proposals(memory_id='m1', status='pending')
         self.assertEqual(len(pending), 1, 'top-band changes must wait for review')
         self.assertEqual(pending[0]['current_importance'], 7)
@@ -349,6 +362,7 @@ class ImportanceProposalTests(_Base):
                           'sources': ['event:e3', 'event:e4']}])
         for mid in ('pin', 'lock'):
             w.apply_delivery({'request_id': 'r-' + mid, 'injected_ids': [mid]})
+        w.drain_pending_reeval()
         for mid in ('pin', 'lock'):
             proposals = w.proposals(memory_id=mid)
             self.assertEqual(len(proposals), 1, mid)
@@ -433,7 +447,8 @@ class ImportanceProposalTests(_Base):
 class SettingsAndRankingTests(_Base):
     def test_defaults_keep_ranking_off_and_protect_importance(self):
         self.assertFalse(DEFAULTS['ranking_enabled'])
-        self.assertIs(DEFAULTS['reeval_auto_apply'], True)
+        self.assertIs(DEFAULTS['reeval_enabled'], False)
+        self.assertIs(DEFAULTS['reeval_auto_apply'], False)
         self.assertEqual(DEFAULTS['reeval_max_auto_importance'], 7)
         settings = brain_retrieval.load_settings({})
         self.assertFalse(settings['activation_ranking_enabled'])
@@ -639,6 +654,7 @@ class IntegrityAndRecoveryTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         out = w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
+        w.drain_pending_reeval()
         self.assertTrue(out['counted_ids'])
         conn = sqlite3.connect(str(self.db))
         try:
@@ -717,6 +733,7 @@ class IntegrityAndRecoveryTests(_Base):
                        relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                       'sources': ['event:e1']}])
         out = w2.apply_delivery({'request_id': 'r1', 'injected_ids': ['m2']})
+        w2.drain_pending_reeval()
         proposals = w2.proposals(memory_id='m2')
         self.assertEqual(len(proposals), 1)
         self.assertEqual(proposals[0]['status'], 'pending')
@@ -846,6 +863,7 @@ class IntegrityAndRecoveryTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
+        w.drain_pending_reeval()
         applied = w.proposals(memory_id='m1', status='applied')[0]
         conn = sqlite3.connect(str(self.db))
         try:
@@ -930,6 +948,7 @@ class IntegrityAndRecoveryTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
+        w.drain_pending_reeval()
         self.assertEqual(w.activation_map(['m1'])['m1']['deliveries'], 1)
         first = w.proposals(memory_id='m1', status='applied')
         self.assertEqual(len(first), 1)
@@ -966,6 +985,7 @@ class ApiSurfaceTests(_Base):
                            'sources': ['event:e1']}])
         self.clock.value = '2026-11-01T10:00:00+0800'
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1'], 'session_key': 'conv:1'})
+        w.drain_pending_reeval()
         hub = self._hub(w)
         lib = brain_p4_api.library(hub, {})
         self.assertEqual(len(lib['items']), 1)
@@ -1008,6 +1028,7 @@ class ApiSurfaceTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
+        w.drain_pending_reeval()
         hub = self._hub(w)
         handler = web_agent.make_handler(hub, 'tok-test')
         req = handler.__new__(handler)

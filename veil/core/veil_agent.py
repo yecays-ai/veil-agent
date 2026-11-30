@@ -3786,6 +3786,11 @@ class Chat:
         indexes = [index for index, row in enumerate(rows) if row['message_id'] in set(message_ids)]
         removed = self.store.remove_records(self.path, indexes)
         self.history, self.rounds = self.recent()
+        # Keep the learned-context evidence cache honest: it resolves chat: references and would
+        # otherwise keep returning the pre-edit/deleted message. LearnedContext only; ProfileNotes
+        # has no such cache.
+        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
+            self.profile.invalidate_evidence_cache()
         return [{**row, 'message_id': self._message_id(row)} for row in removed]
 
     def edit_message(self, message_id, content):
@@ -3800,6 +3805,11 @@ class Chat:
             raise UserError('图片和语音消息不能编辑。')
         self.store.update_record(self.path, index, {'content': content.strip()})
         self.history, self.rounds = self.recent()
+        # Keep the learned-context evidence cache honest: it resolves chat: references and would
+        # otherwise keep returning the pre-edit/deleted message. LearnedContext only; ProfileNotes
+        # has no such cache.
+        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
+            self.profile.invalidate_evidence_cache()
         return {**row, 'content': content.strip()}
 
     def favorite_message(self, message_id, favorite):
@@ -3840,6 +3850,11 @@ class Chat:
             'media': None, 'attachments': [], 'virtual_card': None, 'virtual_card_event': None,
         })
         self.history, self.rounds = self.recent()
+        # Keep the learned-context evidence cache honest: it resolves chat: references and would
+        # otherwise keep returning the pre-edit/deleted message. LearnedContext only; ProfileNotes
+        # has no such cache.
+        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
+            self.profile.invalidate_evidence_cache()
         return row
 
     def recall_context(self):

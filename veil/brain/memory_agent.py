@@ -141,7 +141,8 @@ class Memory:
         # Bounded and non-fatal: the chat path must start even if the database is still busy.
         try:
             self.weights.drain_retries(limit=5)
-            self.weights.drain_pending_reeval(limit=5)
+            # Ticket 481 P8 subtraction: no automatic importance re-evaluation on startup. Delivery
+            # retries stay; the explicit memory-page action is the only proposal entry.
         except Exception as exc:
             logging.getLogger(__name__).warning('memory weight recovery failed (%s)', type(exc).__name__)
         vault_path(store.root, cfg.id)
