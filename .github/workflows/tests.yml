@@ -32,7 +32,7 @@ jobs:
           fi
   offline-chat:
     needs: changes
-    if: always() && (needs.changes.result == 'success' || needs.changes.result == 'skipped')
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest]
@@ -44,6 +44,8 @@ jobs:
         run: echo 'Full regression runs on Windows 3.12 and Ubuntu 3.11 for daily PRs; all four environments run nightly and on demand.'
       - uses: actions/checkout@v4
         if: (needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))) || (needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12')
+        with:
+          fetch-depth: ${{ needs.changes.outputs.docs_only == 'true' && '0' || '1' }}
       - name: Check Markdown diff
         if: needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         env:
