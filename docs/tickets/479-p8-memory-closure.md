@@ -56,4 +56,4 @@
 - [x] 重要度、短期便签和死代码清理。
 - [x] 受影响测试与验收规则改写。
 - [x] 隔离 Lab mock 验证：`peter-20261127T170245/r9`，run `p8-memory-closure-final-20261130T194006`，`verify` 通过并完成 mock chat，正式目录无变化。
-- [x] 更新 STATUS/HANDOFF/ACCEPTANCE；待提交并推送一个整合 PR 等待复审。
+- [x] 更新 STATUS/HANDOFF/ACCEPTANCE；已提交整合 PR #481 等待复审，不自动合并。

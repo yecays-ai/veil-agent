@@ -1,6 +1,6 @@
 # HANDOFF
 
-> 更新：2026-11-30 19:43 +08:00 · 分支 `ticket/479-p8-memory-closure` · worktree `worktrees/479-p8-memory-closure` · 基线 `origin/main = 56a1f8c` · P8 代码、回归、文档与隔离 Lab 已完成，待单 PR 复审
+> 更新：2026-11-30 19:43 +08:00 · 分支 `ticket/479-p8-memory-closure` · PR #481 · worktree `worktrees/479-p8-memory-closure` · 基线 `origin/main = 56a1f8c` · P8 代码、回归、文档与隔离 Lab 已完成，等待复审
 >
 > 部署状态、阶段结论与验收入口只以 [STATUS.md](STATUS.md) 为权威来源，本文件不重复记录。
 
@@ -14,7 +14,7 @@
 
 ## 下一步（工单 479）
 
-1. 提交并推送一个整合 PR，等待 CI 与复审；不自动合并。
+1. 查看 PR #481 的必需 CI 与实质复审意见；只集中修复真实功能、安全或数据完整性问题，不自动合并。
 2. 正式数据恢复、ACL、正式进程重启/部署与付费 API 仍需单独授权。
 
 ## 上一停点（工单 478）
