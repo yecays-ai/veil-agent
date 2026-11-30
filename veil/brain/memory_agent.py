@@ -79,34 +79,6 @@ class _QueryVectorCapture:
 DEGRADED_NOTICE = '[检索降级：语义索引暂不可用'
 
 
-def ombre_model_on(cfg):
-    return bool((cfg.memory or {}).get('ombre_model', True))
-
-
-# Pinned Ombre 115d831d uses analyze(max_tokens=4096), judge_same_event(max_tokens=1024),
-# and retries transient provider errors up to three total attempts. VEIL reserves this
-# upper estimate before MCP entry, then settles the normal estimate on confirmed success.
-OMBRE_ANALYZE_PROMPT_BYTES, OMBRE_JUDGE_PROMPT_BYTES = 3200, 1000
-OMBRE_OLD_MEMORY_BYTES = 5400
-OMBRE_ANALYZE_OUTPUT_TOKENS, OMBRE_JUDGE_OUTPUT_TOKENS = 4096, 1024
-OMBRE_MODEL_ATTEMPTS = 3
-OMBRE_OUTPUT_TOKENS = 800
-
-
-def ombre_model_tokens(content, *, worst_case=False):
-    """Return normal or maximum estimated tokens for one hold's synchronous model work.
-
-    The reserve covers pinned retries and output caps. It is still an estimate,
-    not a hard limit on Ombre's asynchronous plan-resolution requests.
-    """
-    size = len(content.encode('utf-8'))
-    data = (OMBRE_ANALYZE_PROMPT_BYTES + min(size, 6000) + OMBRE_JUDGE_PROMPT_BYTES
-            + min(size, 5400) + OMBRE_OLD_MEMORY_BYTES)
-    attempts = OMBRE_MODEL_ATTEMPTS if worst_case else 1
-    output = (OMBRE_ANALYZE_OUTPUT_TOKENS + OMBRE_JUDGE_OUTPUT_TOKENS
-              if worst_case else OMBRE_OUTPUT_TOKENS)
-    return (data // 2) * attempts, output * attempts
-
 def blocks(text):
     matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', text))
     return [(m.group(1), text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)])
@@ -377,9 +349,7 @@ class Memory:
     def call(self, name, args, *, write_operation=None, legacy=False):
         authority = getattr(self, 'brain_authority', None)
         reservation = None
-        model_reservation = None
         normal_embedding_amount = None
-        normal_model_amount = None
         budget = getattr(self, 'budget', None)
         cfg = getattr(self, 'cfg', None)
         try:
@@ -394,21 +364,6 @@ class Memory:
                 reservation = budget.estimate(
                     cfg.id, cfg.memory['model'], reserve_tokens, rate)
                 normal_embedding_amount = Decimal(normal_tokens) * rate / Decimal(1_000_000)
-            if name == 'hold' and authority is None and cfg is not None and ombre_model_on(cfg):
-                content = str(args.get('content', ''))
-                tokens_in, tokens_out = ombre_model_tokens(content, worst_case=True)
-                normal_in, normal_out = ombre_model_tokens(content)
-                p = getattr(cfg, 'background_provider', None) or cfg.provider
-                # Ticket 134: a per-request price covers analyze + judge, each retried up to three times.
-                per_call = p.get('cny_per_call')
-                model_reservation = budget.estimate_model(
-                    cfg.id, p['model'], tokens_in, tokens_out,
-                    p['input_cny_per_million'], p['output_cny_per_million'],
-                    fixed=per_call * 2 * OMBRE_MODEL_ATTEMPTS if per_call else None)
-                normal_model_amount = per_call * 2 if per_call else (
-                    Decimal(normal_in) * p['input_cny_per_million']
-                    + Decimal(normal_out) * p['output_cny_per_million']
-                ) / Decimal(1_000_000)
         except Exception:
             # If a later preflight rejects, earlier reservations are known not to
             # have reached the child process and can safely be released.
@@ -433,8 +388,6 @@ class Memory:
             # accepted a request. Keep the full conservative estimate as spent.
             if reservation is not None and budget is not None:
                 budget.settle_estimate(reservation, accounting='embedding-estimate')
-            if model_reservation is not None and budget is not None:
-                budget.settle_estimate(model_reservation, accounting='ombre-model-estimate')
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc)
             if getattr(self, 'runtime_monitor', None) is not None and name in {'hold', 'trace', 'breath_search'}:
@@ -463,10 +416,6 @@ class Memory:
             budget.settle_estimate(
                 reservation, accounting='embedding-estimate',
                 settled_amount=normal_embedding_amount)
-        if model_reservation is not None and budget is not None:
-            budget.settle_estimate(
-                model_reservation, accounting='ombre-model-estimate',
-                settled_amount=normal_model_amount)
         # Only Ombre's own notice counts, and Ombre always puts it on the first line, ahead of any memory text.
         if result.lstrip().startswith(DEGRADED_NOTICE):
             if hasattr(self, '_notice_once'):

@@ -5,7 +5,7 @@
 
 ## 协作规则维护（2026-11-30）
 
-按 lan 新版 AGENTS.md 精简 Skill 与 PR 模板；同一 PR 顺手修复诊断页 API Key 与 GitHub 只读 Token 的 .env 读取，清理未使用的 dimensions 配置，并为记忆关键路径补异常类型日志。保留仍被旧后端测试使用的 Ombre 估算路径。待 CI 与合并；随后隔离 Lab 真实 API 模拟检查诊断、日志和记忆闭环。
+按 lan 新版 AGENTS.md 精简 Skill 与 PR 模板；同一 PR 顺手修复诊断页 API Key 与 GitHub 只读 Token 的 .env 读取，清理未使用的 dimensions 配置，并为记忆关键路径补异常类型日志。删除废弃的 Ombre 模型费用估算及专属测试，保留向量费用保护和历史账本结算。待 CI 与合并；随后隔离 Lab 真实 API 模拟检查诊断、日志和记忆闭环。
 
 ## 一句话现状
 
