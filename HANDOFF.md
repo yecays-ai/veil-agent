@@ -1,15 +1,15 @@
 # HANDOFF
 
-> 更新：2026-11-30 · PR #483 · 分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521` · 首轮 CI 全绿，等待 Markdown-only 快路径验证后交 Lan 确认；未合并。
+> 更新：2026-11-30 · PR #483 · 分支 `ticket/ci-efficiency-20261130` · 基线 `main 2954521` · 两轮 PR CI 全绿；未合并，等 Lan 确认。
 
 ## 当前停点
 
-- 首轮 `Tests` 仅有一次 `pull_request` 运行：[46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163)。Windows 3.12 与 Ubuntu 3.11 完整通过；另外两项必需矩阵状态成功返回；真实浏览器全绿、全仓 2514 用例（2483 通过、31 跳过）。
-- `audit`、`scanner-report-smoke`、Windows desktop 均通过。原四个 `offline-chat` 与两个安全必需状态名保持原样。
-- 修改前两次 `Tests` 合计 71:29 runner 时间；改后首轮 20:23，少 51:06。墙钟 16:39，比原最长单次多 26 秒；这是缓存冷启动，pip 与 Chromium 缓存已写入，后续墙钟收益未实测。详细记录见 `STATUS.md`。
-- 当前待推送的变更仅是更新后的 `STATUS.md` / `HANDOFF.md`，用于验证 Markdown-only 快路径。
+- 首轮 `Tests`：[46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163)，PR 事件唯一触发；墙钟 16:39、runner 作业 20:23，四个必需矩阵状态全绿，浏览器、桌面与依赖安全扫描通过。
+- 第二轮 `Tests`：[46437787913](https://github.com/yecays-ai/veil-agent/actions/runs/46437787913)，墙钟 14:33、runner 作业 18:21；pip/Chromium 缓存命中，Windows 3.12 14:14，全仓 2514 用例（2483 通过、31 跳过）。
+- 第二轮是 STATUS/HANDOFF 的 Markdown-only 提交，但 PR 总差异仍含 workflow 文件，所以完整回归正确重跑；它不是纯文档 PR 的快速路径实测。未来纯文档 PR 的快速检查是 Windows 3.12 必需状态内的 `git diff --check`。
+- 分支保护原四个矩阵状态与 `audit`、`scanner-report-smoke` 状态名不变；保护设置已读，不需 Lan 修改。
 
 ## 下一步
 
-1. 检查文档差异后提交并推送；确认 PR 测试只运行 Markdown 差异检查，四个必需状态都正常返回，且安全扫描照常运行。
-2. 更新 PR 描述和状态文档的最终数据；必需检查全绿后停止，等待 Lan 确认合并。
+1. 提交并推送这次实测时长更新；CI 对整条混合 PR 再跑一次完整回归。
+2. 确认最新 PR 必需状态全绿，更新 PR 描述并停止，等待 Lan 确认合并。
