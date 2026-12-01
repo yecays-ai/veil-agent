@@ -36,6 +36,115 @@ class DesktopComposerContract(unittest.TestCase):
                          'image-button', 'speech-toggle'} <= dom.buttons)
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_a_failed_composing_sync_is_retried_and_never_cached_as_sent(self):
+        # P2-1: a dropped /api/composing call must not leave Peter waiting on a stale composing state.
+        js = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const script = fs.readFileSync('desktop/chat.js', 'utf8');
+        const vars = script.slice(script.indexOf('let composingState=null'), script.indexOf('function syncComposing()'));
+        const functions = script.slice(script.indexOf('function reportComposing'), script.indexOf('let voiceRecorder=null'));
+        assert.ok(vars && functions, 'composing state block');
+        let attempts = 0;
+        const ctx = vm.createContext({
+          api: async () => { attempts += 1; return attempts === 1 ? {ok: false} : {ok: true}; },
+          setTimeout: (fn, delay) => setTimeout(fn, delay),
+          syncComposing: () => vm.runInContext('reportComposing(true)', ctx),
+        });
+        vm.runInContext(vars + '\n' + functions, ctx);
+        ctx.reportComposing(true);
+        setTimeout(() => {
+          try {
+            assert.equal(attempts, 2, 'the failed sync is retried once');
+            ctx.reportComposing(true);
+            setTimeout(() => {
+              try {
+                assert.equal(attempts, 2, 'a confirmed state is not sent again');
+                assert.equal(vm.runInContext('composingState', ctx), true);
+              } catch (error) { console.error(error); process.exitCode = 1; }
+            }, 50);
+          } catch (error) { console.error(error); process.exitCode = 1; }
+        }, 1200);
+        """
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, (result.stdout or '') + (result.stderr or ''))
+
+    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_photo_send_keeps_the_first_payload_and_skips_cancelled_photos(self):
+        # P2-1: a retry resends the exact first payload, and a photo she cancels while the batch is
+        # sending is never uploaded; the caption still goes with the last photo actually sent.
+        js = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const script = fs.readFileSync('desktop/chat.js', 'utf8');
+        const start = script.indexOf('async function sendOneImage(');
+        assert.notEqual(start, -1, 'sendOneImage');
+        const end = script.indexOf("$('new-chat').onclick=", start);
+        assert.ok(end > start, 'send()');
+        const posts = [], errors = [], responses = [];
+        let uuid = 0;
+        const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
+        const ctx = vm.createContext({
+          crypto: {randomUUID: () => 'fx' + (++uuid)},
+          api: async (path, body) => {
+            posts.push({path, body});
+            const next = responses.shift() || {ok: true};
+            if (next.error) return {ok: false, status: next.status || 409, json: async () => next};
+            return {ok: true, status: 200, json: async () => next};
+          },
+          uploadImage: async image => {
+            if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
+            if (!image.media) image.media = {id: 'media-' + image.key};
+            return image.media;
+          },
+          awaitingImages: new Map(),
+          add: (kind, message) => errors.push(message || kind),
+          resizeBox() {}, reportTyping() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
+          log: {scrollTop: 0, scrollHeight: 0},
+          busy: false, stopping: false, stopped: false, sending: false, voiceSending: false,
+          speechIsActive: () => false, setBusy() {},
+          sessionStorage: {removeItem() {}}, speechDraftKey: 'draft', speechDraftActive: false,
+          draftRequests: new Map(), pendingQuote: null, box: {value: ''},
+          selectedImages: [],
+        });
+        vm.runInContext(script.slice(start, end), ctx);
+        (async () => {
+          const first = photo('a');
+          ctx.selectedImages = [first];
+          ctx.box.value = 'look at this';
+          responses.push({error: 'busy', status: 409});
+          await vm.runInContext('send()', ctx);
+          assert.equal(posts.length, 1, 'the busy attempt was not accepted');
+          assert.equal(ctx.selectedImages.length, 1, 'the photo stays in the tray for a retry');
+          responses.push({ok: true});
+          await vm.runInContext('send()', ctx);
+          assert.equal(posts.length, 2, 'the retry submitted the photo');
+          assert.deepEqual(posts[1].body, posts[0].body, 'retry must resend the first full payload');
+          assert.equal(posts[0].body.text, 'look at this');
+          assert.ok(posts[0].body.request_id.startsWith('image-'));
+          assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
+          assert.ok(errors.some(message => message.includes('正在处理上一条消息')));
+
+          posts.length = 0; errors.length = 0; responses.length = 0;
+          const one = photo('b'), two = photo('c'), three = photo('d');
+          ctx.selectedImages = [one, two, three];
+          ctx.box.value = 'look at both';
+          await vm.runInContext('send()', ctx);
+          assert.deepEqual(posts.map(item => item.body.text), ['[图片]', 'look at both']);
+          assert.equal(posts.length, 2, 'the cancelled photo was never uploaded or submitted');
+          assert.equal(ctx.selectedImages.length, 0);
+          assert.equal(ctx.box.value, '', 'the caption sent with the last photo clears the draft');
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+        """
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, (result.stdout or '') + (result.stderr or ''))
+
+    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
     def test_existing_actions_dispatch_in_offline_composer(self):
         # Execute renderer-owned handlers, but stub native UI, microphone, and HTTP.
         # This does not assert CSS layout or invoke a backend.
@@ -71,6 +180,7 @@ class DesktopComposerContract(unittest.TestCase):
           log: node('log'), imageButton: node('image-button'), speechButton: node('speech-toggle'),
           stickerButton: node('sticker-button'), stickerManage: false,
           document: node('document'), ResizeObserver: class { observe() {} },
+          window: {addEventListener() {}},
           crypto: { randomUUID: () => 'fixture-id-123' },
           chooseImages: files => assert.deepEqual([...files], [fakeImage]),
           syncComposing: () => {},
@@ -136,6 +246,6 @@ class DesktopComposerContract(unittest.TestCase):
           assert.equal(posts[1][1].card.content, 'fixture gift');
         })().catch(error => { console.error(error); process.exitCode = 1; });
         """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT,
-                                capture_output=True, text=True, timeout=15)
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -24,15 +24,31 @@ const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get(
 const canLoadChatMedia=!detachedView||detachedView==='chat';
 let selectedImages=[];const awaitingImages=new Map();
 const MAX_IMAGES=6;
-let imageUploading=false,composingState=null;
+let imageUploading=false,choosingImage=false,pickerOpen=false;
+let composingState=null,composingRetry=null,composingFailures=0;
+function syncComposing(){
+  reportComposing(composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
+    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
+}
 function reportComposing(value){
   // P2-1: the box, a recording, a sticker panel and photo picking/uploading are one composing state.
+  // A failed sync is never remembered as delivered; the next change or one bounded retry sends it again.
   if(value===composingState)return;
   composingState=value;
-  api('/api/composing',{composing:value}).catch(()=>{});
+  pushComposing(value);
 }
-function syncComposing(){
-  reportComposing(composerPanel==='stickers'||selectedImages.length>0||imageUploading||!!voiceRecorder||voicePermissionPending);
+function pushComposing(value){
+  const failed=()=>{
+    if(composingState!==value)return;      // a newer state already replaced this one
+    composingState=null;
+    composingFailures+=1;
+    if(composingFailures>=2||composingRetry)return;
+    composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
+  };
+  api('/api/composing',{composing:value}).then(result=>{
+    if(result.ok){composingFailures=0;return}
+    failed();
+  }).catch(failed);
 }
 let voiceRecorder=null,voiceStream=null,voiceChunks=[],voiceStarted=0,voiceTimer=null,voiceCancelled=false,voiceSending=false,voicePermissionPending=false;
 const unsentVoiceBlobs=new Map();
@@ -1883,22 +1899,27 @@ async function chooseImages(files){
   const choice=++imageChoice;
   const room=MAX_IMAGES-selectedImages.length;
   if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
+  choosingImage=true;syncComposing();
   let problem='';
-  for(const file of list.slice(0,room)){
-    const mime=await detectImageType(file);
-    if(!mime){problem='只支持 PNG、JPEG、GIF、WebP';continue}
-    let prepared;
-    try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
-    if(choice!==imageChoice)return;
-    selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:crypto.randomUUID()});
-    renderImagePreviews();
+  try{
+    for(const file of list.slice(0,room)){
+      const mime=await detectImageType(file);
+      if(!mime){problem='只支持 PNG、JPEG、GIF、WebP';continue}
+      let prepared;
+      try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
+      if(choice!==imageChoice)return;
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:crypto.randomUUID()});
+      renderImagePreviews();
+    }
+    imageFile.value='';
+    if(problem)add('error',problem);
+  }finally{
+    choosingImage=false;
+    syncComposing();
   }
-  imageFile.value='';
-  if(problem)add('error',problem);
-  syncComposing();
 }
-imageButton.onclick=()=>{imageFile.click()};
-imageFile.onchange=()=>{setComposerPanel(null);chooseImages(imageFile.files||[])};
+imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
+imageFile.onchange=()=>{pickerOpen=false;setComposerPanel(null);chooseImages(imageFile.files||[])};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
 ['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
@@ -1943,8 +1964,8 @@ async function finishVoice(){
   if(voiceCancelled){voiceCancelled=false;syncComposing();setBusy(busy);add('notice','录音已取消');return}
   const mime=(recorder.mimeType||voiceChunks[0]?.type||'audio/webm').split(';')[0];
   const blob=new Blob(voiceChunks,{type:mime});voiceChunks=[];
-  if(!blob.size){setBusy(busy);add('error','没录到声音，重试');return}
-  if(blob.size>10*1024*1024){setBusy(busy);add('error','录音超过 10 MB，未保存');return}
+  if(!blob.size){syncComposing();setBusy(busy);add('error','没录到声音，重试');return}
+  if(blob.size>10*1024*1024){syncComposing();setBusy(busy);add('error','录音超过 10 MB，未保存');return}
   voiceSending=true;syncComposing();setBusy(busy);voiceHold.title='正在发送…';
   let savedMedia=null;
   try{
@@ -1997,17 +2018,20 @@ async function uploadImage(image){
 }
 async function sendOneImage(image,caption){
   if(image.cancel)image.cancel.disabled=true;
-  if(!image.requestId)image.requestId='image-'+crypto.randomUUID();
+  // The first attempt fixes the request id and caption. A retry sends the same full payload for the same
+  // id, so a lost response stays idempotent instead of becoming a conflict or a duplicate.
+  if(!image.requestPayload)image.requestPayload={requestId:'image-'+crypto.randomUUID(),caption};
+  const {requestId,caption:lockedCaption}=image.requestPayload;
   const media=await uploadImage(image);
-  awaitingImages.set(image.requestId,image);
-  const r=await api('/api/send',{text:caption,request_id:image.requestId,media:{id:media.id}});
+  awaitingImages.set(requestId,image);
+  const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
   let result={};try{result=await r.json()}catch(e){}
   if(!r.ok){
     if(result.error==='invalid media')image.media=null;
-    awaitingImages.delete(image.requestId);
+    awaitingImages.delete(requestId);
     throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image});
   }
-  awaitingImages.delete(image.requestId);
+  awaitingImages.delete(requestId);
   if(image.cancel)image.cancel.disabled=false;
   return result;
 }
@@ -2028,18 +2052,22 @@ async function send(text){
       // P2-1: several photos and the line written after them are one expression. Each photo keeps its
       // own request id, so retrying after a lost response cannot send the same picture twice.
       imageUploading=true;syncComposing();
-      let duplicate=false;
+      let duplicate=false,captionSent=false;
       try{
-        for(let index=0;index<attached.length;index++){
-          const image=attached[index];
-          const caption=index===attached.length-1?(text||'[图片]'):'[图片]';
+        for(const image of attached){
+          // She may cancel a photo that has not started sending yet; a cancelled photo is never uploaded.
+          if(!selectedImages.includes(image))continue;
+          const remaining=attached.filter(item=>selectedImages.includes(item));
+          const isLast=image===remaining[remaining.length-1];
+          const caption=isLast?(text||'[图片]'):'[图片]';
           const result=await sendOneImage(image,caption);
           if(result.duplicate)duplicate=true;
+          if(isLast&&text)captionSent=true;
           selectedImages=selectedImages.filter(item=>item!==image);
           if(image.url)URL.revokeObjectURL(image.url);
           renderImagePreviews();
         }
-        if(fromBox&&box.value.trim()===draftText){
+        if(fromBox&&captionSent&&box.value.trim()===draftText){
           box.value='';resizeBox();
           reportTyping(false);
           try{sessionStorage.removeItem(speechDraftKey)}catch(e){}
@@ -2678,7 +2706,8 @@ const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
 let composerPanel=null,composerFollowingBottom=true;
 function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stickerManage=false;composerNode.classList.toggle('tools-open',panel==='plus');composerNode.classList.toggle('stickers-open',panel==='stickers');composerMore.setAttribute('aria-expanded',String(panel!==null));composerTray.hidden=panel!=='plus';stickerPanel.hidden=panel!=='stickers';$('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));syncComposing()}
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
-imageFile.addEventListener('cancel',()=>setComposerPanel(null));
+imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
+window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
 composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));

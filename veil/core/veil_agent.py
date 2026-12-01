@@ -73,10 +73,10 @@ LOOP_DEDUP_TOOLS = frozenset({
 LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
 PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
-# P2-1: the last few photo messages stay visible to the model after the turn that carried them, so a
-# follow-up question still reaches the picture instead of only a placeholder. Older photos cost no vision
-# tokens; one image message is bounded by MAX_PHOTO_BYTES and counted as 4096 tokens.
-HISTORY_PHOTO_MESSAGES = 3
+# P2-1: the photos of the newest expression stay visible to the model for the next user turn, so a
+# follow-up question still reaches the picture instead of only a placeholder. Every older photo costs no
+# vision tokens; one image is bounded by MAX_PHOTO_BYTES and counted as 4096 tokens.
+HISTORY_PHOTO_TURNS = 1
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 P7_EXPERIENCE_HINTS_MAX_TOKENS = 600
 P7_EXPERIENCE_HINTS_MAX_ITEMS = 4
@@ -3768,12 +3768,12 @@ class Chat:
         self.history_events = [{**m, 'message_id': self._message_id(m),
                                 'origin': m.get('origin', 'reply')}
                                for group in groups for m in group]
-        photo_indexes = {
+        photo_indexes = [
             index for index, event in enumerate(self.history_events)
             if event['role'] == 'user' and isinstance(event.get('media'), dict)
             and event['media'].get('kind') != 'voice'
-        }
-        visible_photos = set(sorted(photo_indexes)[-HISTORY_PHOTO_MESSAGES:])
+        ]
+        visible_photos = set(self._visible_history_photos(photo_indexes))
         model_history = []
         for index, message in enumerate(self.history_events):
             content = message['content']
@@ -3802,6 +3802,24 @@ class Chat:
             model_history.append({'role': message['role'], 'content':
                                   '[Message recalled]' if message.get('recalled') else content})
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
+
+    def _visible_history_photos(self, photo_indexes):
+        """P2-1: only the newest photo expression is rebuilt, and only for the turn right after it.
+
+        Re-reading old photos every turn would spend vision tokens on unrelated chat. The newest expression
+        keeps all of its photos readable; once she has written a further line that is no longer about it,
+        the photos fall back to placeholders and only the answer stays in the text history.
+        """
+        if not photo_indexes:
+            return []
+        newest = photo_indexes[-1]
+        request_id = self.history_events[newest].get('request_id')
+        expression = {index for index in photo_indexes
+                      if request_id and self.history_events[index].get('request_id') == request_id}
+        expression = expression or {newest}
+        last = max(expression)
+        turns_after = sum(1 for event in self.history_events[last + 1:] if event['role'] == 'user')
+        return sorted(expression) if turns_after < HISTORY_PHOTO_TURNS else []
 
     def message_record(self, message_id):
         if message_id not in {row.get('message_id') for row in self.history_events}:

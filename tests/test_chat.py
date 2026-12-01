@@ -1556,29 +1556,42 @@ output_cny_per_million = "8"
         self.assertEqual(len(images), 3)
         self.assertEqual(texts[-1], 'look at the second one')
 
-    def test_recent_photo_messages_stay_readable_after_a_follow_up(self):
-        # P2-1: a follow-up question after a refresh still reaches the pictures, not just the newest one.
-        from veil.core.veil_agent import HISTORY_PHOTO_MESSAGES, PHOTO_PLACEHOLDER
+    def test_the_newest_photo_expression_is_readable_for_the_follow_up_only(self):
+        # P2-1: after a refresh the follow-up still reaches all three photos; an unrelated line after it
+        # turns them into placeholders again, so an old pile of photos does not ride along every turn.
+        from veil.core.veil_agent import PHOTO_PLACEHOLDER
         folder = self.store.root / 'test' / 'media'
         folder.mkdir(parents=True, exist_ok=True)
-        for index in range(HISTORY_PHOTO_MESSAGES + 1):
+        for index in range(3):
             filename = f'chat-photo{index}.png'
             (folder / filename).write_bytes(b'fictional-photo-' + bytes([65 + index]))
             self.store.append(self.chat.path, {'role': 'user', 'content': '[图片]', 'message_id': f'p{index}',
+                'request_id': 'photo-turn',
                 'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'}})
-        model = Mock(return_value=('A fictional reply', 100, 20, 10))
+        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'fictional reply',
+                                           'message_id': 'a1', 'request_id': 'photo-turn'})
         wide = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        model = Mock(return_value=('A fictional reply', 100, 20, 10))
         reopened = Chat(wide, self.store, self.budget, model)
         reopened.send('why is the second one funny')
         history = model.call_args.args[0][:-1]
         images = sum(1 for message in history if message['role'] == 'user'
                      and isinstance(message.get('content'), list)
                      for part in message['content'] if part.get('type') == 'image_url')
-        self.assertEqual(images, HISTORY_PHOTO_MESSAGES)
+        self.assertEqual(images, 3)
+
+        model_later = Mock(return_value=('A fictional reply', 100, 20, 10))
+        later = Chat(wide, self.store, self.budget, model_later)
+        later.send('let us talk about something else')
+        history = model_later.call_args.args[0][:-1]
+        images = sum(1 for message in history if message['role'] == 'user'
+                     and isinstance(message.get('content'), list)
+                     for part in message['content'] if part.get('type') == 'image_url')
+        self.assertEqual(images, 0)
         placeholders = [message['content'] for message in history if message['role'] == 'user'
                         and isinstance(message.get('content'), str)
                         and message['content'].startswith(PHOTO_PLACEHOLDER)]
-        self.assertEqual(len(placeholders), 1)
+        self.assertEqual(len(placeholders), 3)
 
     def test_ctrl_c_at_prompt_keeps_displayed_reply(self):
         output = []
