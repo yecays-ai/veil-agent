@@ -664,6 +664,7 @@ class EvidenceValidator:
                         (memory_id,),
                     ).fetchone()
                     if not write or json.loads(write[0]).get('body_sha256') != _sha(body):
+                        self._cache_put(cache_key, False)
                         return False
                     if 'versions' in tables:
                         ver = conn.execute(
