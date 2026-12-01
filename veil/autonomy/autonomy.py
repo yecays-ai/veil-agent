@@ -117,6 +117,8 @@ def _activity_summary(row):
         'current_focus': _short_context_value(row['current_focus'], 90),
         'next_step': _short_context_value(row['next_step'], 90),
     }
+    if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip():
+        summary['deferred_thought'] = _short_context_value(row['deferred_thought'], 240)
     return summary
 
 
@@ -420,6 +422,8 @@ def recent_glance_handoff(store, cfg):
     if delivered and delivered[-1].get('activity_started_at') == activity['started_at']:
         return None, None
     fact = {key: activity.get(key) for key in ('started_at', 'foreground', 'decision', 'result', 'result_reason')}
+    if isinstance(activity.get('deferred_thought'), str) and activity['deferred_thought'].strip():
+        fact['deferred_thought'] = activity['deferred_thought']
     return activity['started_at'], (
         prompts.text('autonomy.glance.record') + ' '
         + json.dumps(fact, ensure_ascii=False, separators=(',', ':')))
@@ -1373,6 +1377,7 @@ class AutonomyController:
         old_yield = self.chat.autonomy_should_yield
         old_message_output = self.chat.autonomy_message_output
         old_message_lock = self.chat.autonomy_message_lock
+        old_composing_active = getattr(self.chat, 'autonomy_composing_active', None)
         old_run_id = self.chat.autonomy_run_id
         self.chat.output = lambda *_: None
         self.chat.approval = self._capture_approval
@@ -1380,6 +1385,8 @@ class AutonomyController:
         self.chat.autonomy_run_id = started_at
         self.chat.autonomy_message_output = old_output
         self.chat.autonomy_message_lock = self.hub.cond
+        self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
+        self.chat.autonomy_deferred_thoughts = []
         try:
             before = sum(self.chat.budget.category_totals(self.chat.cfg.id))
             wake_situation = self._wake_situation(wake_reason)
@@ -1497,11 +1504,15 @@ class AutonomyController:
                 # Ticket 152: which model actually served this wake, for later comparison.
                 provider = getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(provider.get('label') or provider.get('model') or '')
+                deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
+                if deferred:
+                    record['deferred_thought'] = '；'.join(deferred)[:500]
             finally:
                 self.chat.output, self.chat.approval = old_output, old_approval
                 self.chat.autonomy_should_yield = old_yield
                 self.chat.autonomy_message_output = old_message_output
                 self.chat.autonomy_message_lock = old_message_lock
+                self.chat.autonomy_composing_active = old_composing_active
                 self.chat.autonomy_run_id = old_run_id
                 self.chat.autonomy_mode = False
                 self.deadline = None
@@ -1747,6 +1758,8 @@ class GlanceController:
         old_output, old_yield = self.chat.output, self.chat.autonomy_should_yield
         old_approval = self.chat.approval
         old_message_output = self.chat.autonomy_message_output
+        old_message_lock = getattr(self.chat, 'autonomy_message_lock', None)
+        old_composing_active = getattr(self.chat, 'autonomy_composing_active', None)
         old_run_id = self.chat.autonomy_run_id
         old_mode = getattr(self.chat, 'glance_mode', False)
         old_tool_limit = getattr(self.chat, 'glance_tool_limit', 4)
@@ -1767,6 +1780,9 @@ class GlanceController:
             self.chat.autonomy_should_yield = self.should_yield
             self.chat.autonomy_run_id = 'glance:' + started_at
             self.chat.autonomy_message_output = old_output
+            self.chat.autonomy_message_lock = self.hub.cond
+            self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
+            self.chat.autonomy_deferred_thoughts = []
             self.chat.glance_mode = True
             self.chat.glance_tool_limit = self.max_steps
             self.hub.autonomy_busy = True
@@ -1793,6 +1809,9 @@ class GlanceController:
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
                 row['cost_cny'] = str(max(after - before, Decimal(0)))
                 self._budget_checked_at = 0.0
+                deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
+                if deferred:
+                    row['deferred_thought'] = '；'.join(deferred)[:500]
                 self.chat.store.replace(self.last_path, {'activity': row})
                 record_glance(self.chat.store, self.chat.cfg, row)
                 # Only the legacy one-shot handoff is acknowledged. The new private
@@ -1802,6 +1821,8 @@ class GlanceController:
                 self.chat.output, self.chat.autonomy_should_yield = old_output, old_yield
                 self.chat.approval = old_approval
                 self.chat.autonomy_message_output = old_message_output
+                self.chat.autonomy_message_lock = old_message_lock
+                self.chat.autonomy_composing_active = old_composing_active
                 self.chat.autonomy_run_id = old_run_id
                 self.chat.glance_mode = old_mode
                 self.chat.glance_tool_limit = old_tool_limit

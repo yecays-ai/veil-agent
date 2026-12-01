@@ -87,6 +87,8 @@ def record_glance(store, cfg, activity):
         'result': activity.get('result', ''),
         'result_reason': (activity.get('result_reason', '')[:300]
                           if activity.get('result_reason') != activity.get('decision') else ''),
+        **({'deferred_thought': activity['deferred_thought'][:500]}
+           if isinstance(activity.get('deferred_thought'), str) and activity['deferred_thought'].strip() else {}),
     })
 
 
