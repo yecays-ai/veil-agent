@@ -380,8 +380,7 @@ class EvidenceValidator:
             if not self._valid_autonomy_row(row):
                 return 'invalid', ''
             return 'valid', _digest({key: row.get(key) for key in (
-                'started_at', 'ended_at', 'finished_at', 'summary', 'decision',
-                'output', 'output_audit', 'result', 'status', 'tools')})
+                'started_at', 'ended_at', 'summary', 'output', 'output_audit', 'result', 'status', 'tools')})
         return 'invalid', ''
 
     def _validate_tool(self, ref_id, deadline):

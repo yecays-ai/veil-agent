@@ -481,6 +481,24 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         })
         self.assertEqual(ledger._delivery_truth(set(), {'not-sent'})[2], set())
 
+    def test_existing_autonomy_fingerprint_survives_audit_gate_removal(self):
+        from veil.brain.experience_provider import _digest
+
+        row = {'started_at': 'legacy-auto', 'finished_at': '2026-12-01T20:00:00+08:00',
+               'decision': 'Read a reference.', 'result': '完成',
+               'output_audit': {'clean': True},
+               'tools': [{'tool': 'read_text_file', 'state': '成功'}]}
+        self.store.append('peter/autonomy.jsonl', row)
+        candidate = _candidate('legacy-exp', 'autonomy:legacy-auto')
+        candidate['evidence_fingerprints'] = {'autonomy:legacy-auto': _digest({
+            key: row.get(key) for key in ('started_at', 'ended_at', 'summary', 'output',
+                                          'output_audit', 'result', 'status', 'tools')})}
+        validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
+        self.assertEqual(validator.validate(candidate), 'valid')
+        row['result'] = '失败'
+        self.store.update_record('peter/autonomy.jsonl', 0, row)
+        self.assertEqual(validator.validate(candidate), 'invalid')
+
 
 if __name__ == '__main__':
     unittest.main()
