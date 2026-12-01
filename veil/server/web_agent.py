@@ -1909,6 +1909,19 @@ class Hub(ScreenPopMixin):
             self.cond.notify_all()
             return True
 
+    def is_user_composing(self):
+        """Return True while Lan is typing, recording, transcribing, or composing media/stickers."""
+        with self.cond:
+            current = time.monotonic()
+            if self.composing and (self.composing_at is None
+                                  or current - self.composing_at >= TYPING_MAX_WAIT_SECONDS):
+                self.composing = False
+                self.composing_at = None
+            typing = (self.user_typing and self.typed_at is not None
+                      and current - self.typed_at < TYPING_ACTIVE_SECONDS)
+            return bool(self.composing or typing or self.transcribing_voice
+                        or self.submission_pending or not self.inbox.empty())
+
     def request_reply(self):
         with self.cond:
             if self.stopping or self.stopped:

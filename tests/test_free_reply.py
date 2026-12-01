@@ -623,6 +623,17 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub2._input_fn()
         self.assertFalse(hub2.composing)
 
+    def test_is_user_composing_reflects_composing_typing_and_transcribing(self):
+        hub = self.hub()
+        self.assertFalse(hub.is_user_composing())
+        hub.set_composing(True)
+        self.assertTrue(hub.is_user_composing())
+        hub.set_composing(False)
+        self.assertFalse(hub.is_user_composing())
+        with hub.cond:
+            hub.transcribing_voice = True
+        self.assertTrue(hub.is_user_composing())
+
     def test_request_reply_does_not_wait_for_typing(self):
         import time
         hub = self.hub()

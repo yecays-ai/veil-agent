@@ -1058,5 +1058,37 @@ daily_budget_cny = "2"
         self.assertEqual(recorded[0]['injected_exp_ids'], ['exp-1'])
 
 
+    def test_autonomy_defers_message_while_lan_is_composing_and_hands_thought_to_next_chat(self):
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        self.chat.pending_recall_message_id = None
+        pushed = []
+        self.chat.output = pushed.append
+
+        def send_while_composing(*args, **kwargs):
+            self.chat.autonomy_mode = True
+            result, state, _tool = self.chat.send_message(
+                json.dumps({'text': '想给你看一张刚截到的有趣图片'}),
+                self.chat.autonomy_run_id,
+                'call-defer-1',
+            )
+            self.assertEqual(state, '已暂缓')
+            self.assertIn('composing', result)
+            return '决定：先记下念头，等她发完再看。'
+
+        self.chat.send = send_while_composing
+        self.controller.run()
+
+        self.assertEqual(pushed, [])
+        chat_rows = [r for r in self.store.read(self.chat.path) if r.get('role') == 'assistant']
+        self.assertEqual(chat_rows, [])
+        record = self.controller.rows[-1]
+        self.assertEqual(record.get('deferred_thought'), '想给你看一张刚截到的有趣图片')
+
+        from veil.autonomy.autonomy import recent_activity_context
+        _, handoff_ctx = recent_activity_context(self.store, self.cfg)
+        self.assertIn('想给你看一张刚截到的有趣图片', handoff_ctx)
+
+
 if __name__ == '__main__':
     unittest.main()
