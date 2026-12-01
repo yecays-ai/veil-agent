@@ -532,12 +532,10 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         mem_cand = self._fingerprinted(_candidate('exp-m', 'memory:mem-1'), validator)
         ev_cand = self._fingerprinted(_candidate('exp-e', 'event:event-1'), validator)
         conn = sqlite3.connect(self.db)
-        conn.execute("UPDATE memories SET body='fictional export failed\nlater resolved with fix' WHERE id='mem-1'")
+        brain_writer.apply_update_memory(
+            conn, 'mem-1', {'body': 'fictional export failed\nlater resolved with fix'},
+            operation_reason='事件故事修订')
         conn.execute("UPDATE events SET story='fictional export failed\nlater resolved with fix', story_source='tidy' WHERE event_id='event-1'")
-        conn.execute(
-            "INSERT INTO versions(memory_id, time, operation_reason, why_remembered, fields_json, old_content, old_sha256) "
-            "VALUES('mem-1', '2026-12-01T18:54:37+08:00', '事件故事修订', '', '[\"body\"]', 'fictional export failed', 'old')"
-        )
         conn.execute(
             "INSERT INTO event_ledger(ledger_seq, kind, source_file, source_seq, at, event_id, memory_id, payload_json) "
             "VALUES(1, 'event-revision', 'event-revisions.jsonl', 1, '2026-12-01T18:54:37+08:00', 'event-1', 'mem-1', '{}')"
@@ -558,6 +556,21 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         conn.close()
         self.assertEqual(validator.validate(mem_cand), 'invalid')
         self.assertEqual(validator.validate(ev_cand), 'invalid')
+
+    def test_untracked_body_change_after_tracked_revision_invalidates_evidence(self):
+        validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
+        candidate = self._fingerprinted(_candidate('exp-m', 'memory:mem-1'), validator)
+        conn = sqlite3.connect(self.db)
+        brain_writer.apply_update_memory(conn, 'mem-1', {'body': 'A recorded correction.'},
+                                         operation_reason='经历整理：按后来的变化重写')
+        conn.commit()
+        brain_writer.refresh_digest(conn)
+        self.assertEqual(validator.validate(candidate), 'valid')
+        conn.execute("UPDATE memories SET body='An unrecorded replacement.' WHERE id='mem-1'")
+        conn.commit()
+        brain_writer.refresh_digest(conn)
+        conn.close()
+        self.assertEqual(validator.validate(candidate), 'invalid')
 
 
 if __name__ == '__main__':

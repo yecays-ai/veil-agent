@@ -746,7 +746,7 @@ class NegativeOutcomeDemotionTests(P7S5GrowthLoopTestBase):
         outcomes = {u["kind"]: u["effective_status"] for u in res["results"]["cognition_updates"]}
         self.assertEqual(outcomes, {"revision": "effective_learned", "new": "effective_learned"}, res["results"])
         growth_text = chat.profile.status(with_text=True)["sections"]["growth"]["text"]
-        self.assertIn(compact_old, growth_text)
+        self.assertEqual(growth_text, '\n\n'.join((compact_old, filler_tail, new_note)))
         self.assertIn(new_note, growth_text)
         self.assertNotIn("\n\n\n", growth_text)
 

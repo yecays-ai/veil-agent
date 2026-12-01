@@ -293,7 +293,7 @@ def parse_consolidation_output(raw_text):
             'kind': kind,
             'section': section,
             'text': body[:600],
-            'replace_old_text': replace_old[:600] if kind == 'revision' else '',
+            'replace_old_text': replace_old if kind == 'revision' else '',
             'reason': reason[:400],
             'evidence_refs': [r.strip() for r in refs[:12]],
             'claim_status': claim_status,

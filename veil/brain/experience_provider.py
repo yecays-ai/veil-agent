@@ -657,6 +657,14 @@ class EvidenceValidator:
                     if mem_state != 'valid':
                         self._cache_put(cache_key, False)
                         return False
+                    body = conn.execute('SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()[0]
+                    write = conn.execute(
+                        "SELECT detail_json FROM write_journal WHERE memory_id=? "
+                        "AND operation IN ('create', 'update') ORDER BY seq DESC LIMIT 1",
+                        (memory_id,),
+                    ).fetchone()
+                    if not write or json.loads(write[0]).get('body_sha256') != _sha(body):
+                        return False
                     if 'versions' in tables:
                         ver = conn.execute(
                             'SELECT operation_reason FROM versions WHERE memory_id=? ORDER BY seq DESC LIMIT 1',
@@ -670,7 +678,7 @@ class EvidenceValidator:
                         allowed = True
             finally:
                 conn.close()
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError, TypeError):
             allowed = False
         self._cache_put(cache_key, allowed)
         return allowed
