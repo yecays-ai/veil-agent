@@ -2412,6 +2412,9 @@ class Chat:
         self.silent_chosen = False
         self.last_reply_message_id = None
         self.last_reply_request_id = None
+        self.last_reply_bubbles = []
+        self.autonomy_composing_active = None
+        self.autonomy_deferred_thoughts = []
         self.autonomy_mode = False
         self.activity_enabled = lambda: False
         self._capability_request_active = False
@@ -3079,6 +3082,12 @@ class Chat:
             if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 return 'Autonomous activity yielded before sending this card; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+                thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
+                if thought:
+                    self.autonomy_deferred_thoughts.append(thought)
+                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or
@@ -3331,6 +3340,12 @@ class Chat:
             if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+                thought = text.strip()[:300]
+                if thought:
+                    self.autonomy_deferred_thoughts.append(thought)
+                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or
@@ -4591,6 +4606,7 @@ class Chat:
         self._p7_pending_write_failed = False
         self.last_reply_message_id = None
         self.last_reply_request_id = None
+        self.last_reply_bubbles = []
         self.reply_row_saved = False
         self.autonomy_reply_delivered = False
         self.regeneration_parent_message_id = (regeneration_parent_message_id
@@ -5303,15 +5319,21 @@ class Chat:
             if autonomy and isinstance(reply, str) and reply.strip():
                 self.autonomy_reply_delivered = True
             if not autonomy and not self.reply_displayed:
-                self.last_reply_message_id = uuid.uuid4().hex
+                should_split = (self.cfg.tools or {}).get('split_bubbles', True)
+                parts = ([p for p in split_bubbles(reply) if isinstance(p, str) and p.strip()] or [reply]) if should_split else [reply]
                 self.last_reply_request_id = request_id
-                event = {'role': 'assistant', 'content': reply,
-                    'request_id': request_id, 'origin': 'reply',
-                    'message_id': self.last_reply_message_id,
-                    **memory_ref_fields(self)}
-                if self.regeneration_parent_message_id:
-                    event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-                self.store.append(self.path, event)
+                self.last_reply_bubbles = []
+                for part in parts:
+                    msg_id = uuid.uuid4().hex
+                    event = {'role': 'assistant', 'content': part,
+                        'request_id': request_id, 'origin': 'reply',
+                        'message_id': msg_id,
+                        **memory_ref_fields(self)}
+                    if self.regeneration_parent_message_id:
+                        event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
+                    self.store.append(self.path, event)
+                    self.last_reply_bubbles.append((part, msg_id))
+                self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if not self.tool_mode:
                 self.budget.settle(request_id, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
@@ -5345,6 +5367,16 @@ class Chat:
                 acknowledge_glance_handoff(self.store, self.cfg, glance_handoff_id)
         self.autonomy_mode = False
         return reply
+
+    def emit_reply_bubbles(self, output, reply):
+        """Emit each saved natural bubble for an ordinary assistant reply."""
+        if self.reply_displayed:
+            return
+        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
+        for part, msg_id in bubbles:
+            output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
+                              request_id=self.last_reply_request_id,
+                              memory_refs=self.turn_memory_refs))
 
     @staticmethod
     def tool_arguments(raw):
@@ -6635,7 +6667,7 @@ class Chat:
                             message, content, reasoning_field_for(self.cfg.provider)))
                         loop_messages.append({'role': 'system', 'content': (
                             'Lan pressed Request Reply. This one request must produce actual message text. '
-                            'reply_later is unavailable; use send_message with non-empty text before ending.')})
+                            'reply_later is unavailable; write your reply directly before ending.')})
                         continue
                 fake_sticker = self.sticker_library.unknown_marker(content) if self.sticker_library is not None else None
                 if fake_sticker and fake_sticker_retries < 2 and step + 1 < max_steps:
@@ -7422,10 +7454,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         'Lan pressed Request Reply.', persist_user=False, force_reply=True,
                         extra_context='\n\n'.join(x for x in (
                             'Lan pressed Request Reply: she wants an actual reply now.', pending_later) if x))
-                    if not chat.reply_displayed:
-                        output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                          request_id=chat.last_reply_request_id,
-                                          memory_refs=chat.turn_memory_refs))
+                    chat.emit_reply_bubbles(output, reply)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(str(exc))
                 continue
@@ -7438,10 +7467,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         reply_later_batch=due.get('batch_id'),
                         extra_context=(f"Your reply_later reminder is due now. Your note: {due.get('note')}\n"
                                        + (later or '')))
-                    if not chat.reply_displayed:
-                        output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                          request_id=chat.last_reply_request_id,
-                                          memory_refs=chat.turn_memory_refs))
+                    chat.emit_reply_bubbles(output, reply)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(str(exc))
                 continue
@@ -7475,10 +7501,8 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     label = f"{due['time']} {due['title']}"
                     if not reply or not str(reply).strip():
                         output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
-                    elif not chat.reply_displayed:
-                        output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                          request_id=chat.last_reply_request_id,
-                                          memory_refs=chat.turn_memory_refs))
+                    else:
+                        chat.emit_reply_bubbles(output, reply)
                     chat.life_records.complete_due_reminder(due)
                 except (TooLong, RequestFailed, UserError):
                     try:
@@ -7499,10 +7523,8 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                                                      + f"Diary for that day is diary/{due['day']}.md. "
                                                      + 'Complete these for that date, even after midnight. '
                                                      + 'You may decide whether to send Lan a message.'))
-                    if reply and not chat.reply_displayed:
-                        output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                          request_id=chat.last_reply_request_id,
-                                          memory_refs=chat.turn_memory_refs))
+                    if reply:
+                        chat.emit_reply_bubbles(output, reply)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(str(exc))
                 continue
@@ -7516,10 +7538,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     removed = chat.finish_regeneration(raw_text.payload['remove_ids'])
                     if callable(getattr(chat, 'message_removed', None)):
                         chat.message_removed(removed)
-                    if not chat.reply_displayed:
-                        output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                          request_id=chat.last_reply_request_id,
-                                          memory_refs=chat.turn_memory_refs))
+                    chat.emit_reply_bubbles(output, reply)
                 except TooLong as exc:
                     chat.history, chat.rounds = chat.recent()
                     output(str(exc))
@@ -7626,10 +7645,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     output(ChatOutput(str(exc), request_id=message_id, is_error=True))
                     notify_dropped()
                     continue
-                if not chat.reply_displayed:
-                    output(ChatOutput(f'{chat.cfg.name}: {reply}', message_id=chat.last_reply_message_id,
-                                      request_id=chat.last_reply_request_id,
-                                      memory_refs=chat.turn_memory_refs))
+                chat.emit_reply_bubbles(output, reply)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
     except (KeyboardInterrupt, EOFError):

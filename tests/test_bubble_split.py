@@ -113,5 +113,47 @@ output_cny_per_million = "8"
         self.assertEqual(self.chat.sent_messages, [])
 
 
+    def test_long_single_paragraph_splits_at_sentences_and_merges_short_ones(self):
+        text = (
+            '嗯。好的。今天晚上我把那份文档里的几个边界条件都重新核对了一遍，确认没有遗漏。'
+            '另外之前你提到的那个状态同步问题也已经一起处理好了，刷新页面之后不会再残留旧状态。'
+            '如果等下测试全部通过，我们就可以直接准备下一阶段的联调验证了。'
+        )
+        parts = split_bubbles(text)
+        self.assertGreaterEqual(len(parts), 2)
+        self.assertLessEqual(len(parts), MAX_BUBBLES)
+        self.assertTrue(parts[0].startswith('嗯。好的。'))
+
+    def test_inline_code_links_urls_decimals_and_quotes_stay_intact(self):
+        text = (
+            '你可以先看一下这里的接口说明 [文档](https://example.com/a.html?v=1.2) '
+            '和配置里的版本号 3.14 或者这段 `foo. bar` 示例代码，然后再访问 '
+            'https://example.com/v1/chat.json?x=1 确认返回结构。'
+            '如果还有疑问的话，我们可以再对照着日志继续往下排查一遍。'
+        )
+        parts = split_bubbles(text)
+        self.assertEqual(len(parts), 2)
+        self.assertIn('[文档](https://example.com/a.html?v=1.2)', parts[0])
+        self.assertIn('3.14', parts[0])
+        self.assertIn('`foo. bar`', parts[0])
+        self.assertIn('https://example.com/v1/chat.json?x=1', parts[0])
+
+        quoted = '> 第一句很长很长的引用内容在这里。第二句引用内容也在这里，用来凑足一百个字符以上确保不会因为长度而被错误拆成多个气泡。\n普通回复在下一行。'
+        self.assertEqual(split_bubbles(quoted), [quoted])
+
+    def test_plain_assistant_reply_without_send_message_saves_and_emits_bubbles(self):
+        reply_text = 'First natural paragraph.\n\nSecond natural paragraph.'
+        self.chat.model = lambda *a, **k: (reply_text, 10, 2, 0)
+        out = self.chat.send('hello')
+        self.assertEqual(out, reply_text)
+        self.assertFalse(self.chat.reply_displayed)
+        rows = [r for r in self.chat.store.read(self.chat.path) if r.get('role') == 'assistant']
+        self.assertEqual([r['content'] for r in rows], ['First natural paragraph.', 'Second natural paragraph.'])
+        emitted = []
+        self.chat.emit_reply_bubbles(emitted.append, out)
+        self.assertEqual([getattr(x, 'text', str(x)) for x in emitted],
+                         ['Test: First natural paragraph.', 'Test: Second natural paragraph.'])
+
+
 if __name__ == '__main__':
     unittest.main()

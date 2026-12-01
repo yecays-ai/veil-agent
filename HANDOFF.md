@@ -1,5 +1,12 @@
 # HANDOFF
 
+> 更新：2026-12-01 · P2-1b（普通回复退出 `send_message`、程序自然拆泡与 `composing` 时暂缓自主发言）已完成并验证，分支 `ticket/p2-1b-bubble-and-autonomy`，基于最新 `main 1ed1f36`。待推送、CI 与 Lan 确认合并；不自行合并。
+
+## 当前停点（P2-1b｜普通回复自然拆泡与 composing 暂缓自主发言）
+
+- **改动文件**：`veil/chat/bubble_split.py`、`veil/core/veil_agent.py`、`veil/server/web_agent.py`、`veil/autonomy/autonomy.py`、`veil/prompts/defaults/chat.send_message.md`、`veil/prompts/defaults/voice.frame.md`、`prompts/inline_feedback_allowlist.txt`，及对应回归测试（`tests/test_bubble_split.py`、`tests/test_autonomy.py`、`tests/test_free_reply.py`）、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
+- **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；未修改气泡视觉样式。
+
 > 复审修复：巩固保留完整 replace_old_text，长段落替换不残留旧尾巴；记忆正常演化放行前核对现有 write_journal 的正文哈希，历史操作原因不再为后续无账本改写放行。定向 32 项测试通过；待接入 #491 与最新 main 后联合复验。
 
 > 更新：2026-12-01 · 记忆系统闭环修复（第二批）已完成并验证，分支 `fix/memory-closure-batch2`，基于 `fix/memory-closure-batch1`。待推送、CI 与 Lan 确认合并；不自行合并。
