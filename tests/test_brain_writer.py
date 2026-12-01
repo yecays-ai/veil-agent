@@ -150,6 +150,57 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_hard_delete_scrubs_delete_requests_and_event_ledger_text(self):
+        connection = self.connect()
+        try:
+            from veil.brain.storage import brain_events
+            brain_events.ensure_schema(connection)
+            created = brain_writer.create_memory(connection, {'body': 'secret body'}, embedder=None)
+            memory_id = created['memory_id']
+            connection.execute("INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,"
+                               "raw_json) VALUES('r1',?,'she said secret words','pending','t','{}')",
+                               (memory_id,))
+            connection.execute('INSERT INTO experience_recoveries(source_key,memory_id,event_id,stage_id,'
+                               'created_at) VALUES(?,?,?,?,?)',
+                               ('k', memory_id, 'e1', 's1', 't'))
+            connection.execute("INSERT INTO event_ledger(ledger_seq,kind,source_file,event_id,memory_id,"
+                               "payload_json) VALUES(0,'stage-evidence','live','e1',?,?)",
+                               (memory_id, json.dumps({'text': 'secret body'})))
+            connection.commit()
+            brain_writer.hard_delete(connection, memory_id, 'erase')
+            self.assertEqual(0, connection.execute(
+                'SELECT COUNT(*) FROM experience_recoveries').fetchone()[0])
+            self.assertEqual(0, connection.execute(
+                'SELECT COUNT(*) FROM event_ledger WHERE memory_id=?', (memory_id,)).fetchone()[0])
+            reason, raw = connection.execute('SELECT reason,raw_json FROM delete_requests').fetchone()
+            self.assertEqual('', reason)
+            self.assertNotIn('secret', raw)
+        finally:
+            connection.close()
+
+    def test_updating_the_body_leaves_the_frontmatter_untouched(self):
+        connection = self.connect()
+        try:
+            created = brain_writer.create_memory(connection, {'body': 'old body', 'title': 'One'},
+                                                 embedder=None)
+            memory_id = created['memory_id']
+            old_raw = connection.execute('SELECT raw_markdown FROM memories WHERE id=?',
+                                         (memory_id,)).fetchone()[0]
+            self.assertIn('old body', old_raw)
+            # The old body text also appears in a frontmatter value: the raw replace used to hit it.
+            connection.execute("UPDATE memories SET raw_markdown=? WHERE id=?",
+                               (old_raw.replace('title: One', 'title: old body title'), memory_id))
+            connection.commit()
+            brain_writer.update_memory(connection, memory_id, {'body': 'new body'},
+                                       embedder=None)
+            raw = connection.execute('SELECT raw_markdown FROM memories WHERE id=?',
+                                     (memory_id,)).fetchone()[0]
+            self.assertIn('title: old body title', raw)
+            self.assertIn('new body', raw)
+            self.assertNotIn('\nold body\n', raw)
+        finally:
+            connection.close()
+
     def test_pending_vector_retry_is_idempotent(self):
         connection = self.connect()
         try:

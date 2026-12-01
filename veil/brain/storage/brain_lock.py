@@ -31,6 +31,7 @@ def write_lock(store, role, timeout=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     deadline = time.monotonic() + (LOCK_TIMEOUT_SECONDS if timeout is None else max(0.0, float(timeout)))
+    locked = False
     try:
         if os.fstat(fd).st_size == 0:
             os.write(fd, b'0')
@@ -41,6 +42,7 @@ def write_lock(store, role, timeout=None):
             while True:
                 try:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    locked = True
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
@@ -50,6 +52,7 @@ def write_lock(store, role, timeout=None):
             while True:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
@@ -58,10 +61,13 @@ def write_lock(store, role, timeout=None):
         yield
     finally:
         try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            if msvcrt is not None:
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            elif fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            # Only unlock what this call actually locked. Unlocking a region we never held raises
+            # OSError on Windows, which would replace the original TimeoutError from the wait.
+            if locked:
+                os.lseek(fd, 0, os.SEEK_SET)
+                if msvcrt is not None:
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)

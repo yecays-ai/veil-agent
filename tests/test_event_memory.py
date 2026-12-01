@@ -330,6 +330,8 @@ class EventMemoryTests(unittest.TestCase):
                   'The charcoal note')
         event_id = next(iter(self.native.events.events()))
         key = self.native.events.events()[event_id]['memory_id']
+        # target_id and link_to both require a memory Peter was shown ('_editable').
+        self.native.search_results[key] = self.memory.content_for(key, refresh=True) or ''
         original = self.backend.rows[key]['content']
         result, state, _ = self.native.invoke('hold', {'content': 'A rewritten whole story about the note.',
                                                        'title': 'The charcoal note', 'target_id': key})
@@ -342,6 +344,28 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.native.events.events()), 1)
         self.assertEqual(len(self.backend.rows), 1)
         self.assertEqual(len(self.native.events.stages(event_id)), 2)
+
+    def test_a_confident_new_event_decision_opens_a_new_event(self):
+        self.save('She wrote meh on the charcoal note after the file list argument.',
+                  'The charcoal note')
+        # StubModel answers "no candidate" with high confidence for an Oslo stage.
+        self.save('We talked about the Oslo conference and the charcoal note again.',
+                  'The Oslo call')
+        events = self.native.events.events()
+        self.assertEqual(2, len(events))
+        # A model that saw the candidates and said "new event" is a decision, not a failed call.
+        self.assertEqual({'open'}, {event['status'] for event in events.values()})
+
+    def test_a_failed_story_request_still_settles_its_reservation(self):
+        events = self.native.events
+        settled = []
+        events.budget = SimpleNamespace(
+            reserve=lambda *args, **kwargs: ('r1', Decimal('0.5')),
+            settle_estimate=lambda *args, **kwargs: settled.append(kwargs.get('accounting')))
+        events.model = Mock(side_effect=RuntimeError('provider down'))
+        story, finish = events._call_story_model([{'role': 'user', 'content': 'x'}], 200)
+        self.assertEqual(('', None), (story, finish))
+        self.assertEqual(['event-story-failed'], settled)
 
     def test_tidy_revise_and_restart_keep_one_complete_event(self):
         self.save('She was angry about the file list and the charcoal note on the desk.',

@@ -420,5 +420,14 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual(['m26', 'm27'], parse_choice('{"ids": ["A2", "B2"]}', letters))
 
 
+class JudgeHiddenTypeTests(unittest.TestCase):
+    def test_the_judge_skips_the_same_hidden_types_as_retrieval(self):
+        from veil.brain.recall.brain_retrieval import HIDDEN_TYPES
+        from veil.brain.recall.recall_judge import SKIPPED_TYPES
+        # 'archived' is handled by its own bucket check; every other hidden type must also be
+        # skipped here, or the judge can pick a memory automatic search never offers.
+        self.assertLessEqual(set(HIDDEN_TYPES) - {'archived'}, set(SKIPPED_TYPES))
+
+
 if __name__ == '__main__':
     unittest.main()

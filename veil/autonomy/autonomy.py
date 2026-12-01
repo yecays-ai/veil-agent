@@ -1463,8 +1463,15 @@ class AutonomyController:
             raise
         finally:
             try:
-                # Chat keeps this list live, even if a later model request fails.
-                record['tools'] = self.chat.last_tool_summaries
+                # Never replace this run's own snapshot with Chat's shared live list: a concurrent
+                # chat turn may have moved on. Take the snapshot still held for this run when the
+                # turn failed before the success path read it, so an interrupted run keeps its tools.
+                snaps = getattr(self.chat, '_autonomy_snapshots', None)
+                run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
+                if isinstance(run_snap, dict):
+                    record['tools'] = list(run_snap.get('tools') or [])
+                elif not record['tools']:
+                    record['tools'] = list(self.chat.last_tool_summaries or [])
                 record['lab_files_changed'] = list(dict.fromkeys(
                     item['path'] for item in record['tools'] if item.get('state') == '成功'
                     and self.chat.canonical_tool_name(item.get('tool')) in

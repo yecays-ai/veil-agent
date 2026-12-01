@@ -247,6 +247,25 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertIn('argued about the broken umbrella', text)
         self.assertNotEqual(text.count('[bucket_id:'), 1)
 
+    def test_an_association_candidate_still_reaches_the_judge_when_search_fills_the_pool(self):
+        rows = {f'hit{i}': {'content': f'Video night {i} about the brass lamp and the film.',
+                            'title': f'Night {i}', 'importance': 5,
+                            'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(8)}
+        rows['assoc'] = {'content': 'A quiet morning when she photographed the old brass key.',
+                         'title': 'The brass key', 'importance': 9,
+                         'created': '2026-10-01T10:00:00'}
+        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': True})
+        memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['photographed']),
+                                   {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
+        memory.judge.make_embedder = lambda: FakeEmbedder()
+        # This fictional vault has no embeddings.db; the vector channel is not what this covers.
+        memory.judge._vector_candidates = lambda query_vector, taken: []
+        memory.context('brass lamp film', include_opening=False)
+        # Search returned its eight hits; the association candidate was appended after them and
+        # must still be on the card list the judge sees.
+        self.assertEqual(9, memory.last_recall_debug['judge']['candidates'])
+        self.assertEqual(['assoc'], memory.last_context_refs)
+
     def test_an_immediate_follow_up_is_not_programmatically_carried(self):
         rows = {'video': {'content': 'the first video I picked was about brass refining', 'title': 'First video'}}
         memory = self.memory(rows, recall={'cooldown_turns': 3, 'association_enabled': False})
@@ -658,6 +677,18 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(selected[0].get('not_shown'))
         self.assertIn('memory_read', selected[0]['text'])
         self.assertNotIn('one very long sentence', selected[0]['text'])
+
+    def test_a_second_oversized_memory_also_keeps_its_read_pointer(self):
+        text = 'one very long sentence without punctuation that keeps going and going ' * 40
+        blocks = [{'id': key, 'text': '[bucket_id:%s]\n' % key + text,
+                   'pointer': '(Use memory_read with memory_id "%s" for the rest.)' % key,
+                   'priority': index}
+                  for index, key in enumerate(('x', 'y'))]
+        selected, dropped = fit(blocks, 400, 0.4)
+        # A pointer costs only a few tokens; the first oversized memory must not end the round.
+        self.assertEqual(['x', 'y'], [block['id'] for block in selected])
+        self.assertTrue(all(block.get('not_shown') for block in selected))
+        self.assertEqual([], dropped)
 
 
 class AdjacentStoryOwnershipTests(MemoryLevelBudgetTests):

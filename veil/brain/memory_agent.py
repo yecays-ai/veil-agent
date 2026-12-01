@@ -1792,10 +1792,16 @@ class Memory:
             self.retrieval_failure('breath_search', exc)
         # Association is candidate expansion, not a second semantic governor. The same judge sees
         # search hits and the bounded importance/opening pool and may choose any or none.
+        association_added = 0
         if recall_cfg.get('association_enabled') and breath_blocks and prefetched is not None:
             seen = {key for key, _body in pool}
-            pool.extend((key, body) for key, body in self.context_visible(
-                breath_blocks, failure_stage='recall_visibility') if key not in seen)
+            association = [(key, body) for key, body in self.context_visible(
+                breath_blocks, failure_stage='recall_visibility') if key not in seen]
+            # Ticket 422 review: these come after the ordinary search hits, so a judge capped at
+            # the plain candidate limit dropped them whenever search filled the pool first. Raise
+            # the cap by their count; the model still decides whether any of them are shown.
+            association_added = len(association)
+            pool.extend(association)
             normal = list(pool)
         # Ticket 427: Ombre's feel channel is gone. Every memory Peter writes is already first person and
         # carries its feeling, so a second emotional index no longer adds anything (and it bypassed the judge).
@@ -1818,7 +1824,8 @@ class Memory:
                 choose_kwargs = {'wake': wake}
                 modern = var_kw or 'recent' in params
                 if var_kw or 'candidate_limit' in params:
-                    choose_kwargs['candidate_limit'] = judge_limit if modern else legacy_limit
+                    choose_kwargs['candidate_limit'] = ((judge_limit + association_added)
+                                                        if modern else legacy_limit)
                 if modern and (var_kw or 'recent' in params):
                     choose_kwargs['recent'] = recent
                 if not var_kw and not params:
@@ -2308,6 +2315,18 @@ class Memory:
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
 
+    def _purge_experience_text(self, memory_id):
+        """Erase this memory's drafts from the experience ledger; the row stays as a tombstone."""
+        def scrub(row):
+            kept = dict(row)
+            for key in ('text', 'title', 'draft', 'seen'):
+                if key in kept:
+                    kept[key] = ''
+            if 'items' in kept:
+                kept['items'] = []
+            return kept
+        self._purge_rows(f'{self.cfg.id}/experience-memory.jsonl', memory_id, scrub)
+
     def erase(self, memory_id):
         """Physically remove a deleted memory and VEIL's own copies of its text (ticket 091).
 
@@ -2340,6 +2359,8 @@ class Memory:
             self._purge_rows(f'{self.cfg.id}/memory-versions.jsonl', memory_id, lambda row: None)
             self._purge_rows(f'{self.cfg.id}/delete-requests.jsonl', memory_id,
                              lambda row: {**row, 'title': '', 'reason': ''})
+        # The experience ledger keeps complete drafts of the story; erase them in both modes.
+        self._purge_experience_text(memory_id)
         with self.mutex:
             previous = self.state['entries'].get(memory_id, {})
             self.state['entries'][memory_id] = {

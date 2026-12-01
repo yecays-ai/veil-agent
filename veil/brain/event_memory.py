@@ -57,6 +57,12 @@ DEFAULTS = {
 }
 MIN_MERGE_CONFIDENCE = 0.6
 
+
+def _tokens_for_chars(chars):
+    """The module's existing size estimate: about two characters per token."""
+    return max(0, int(chars)) // 2
+
+
 _TOKEN = re.compile(r'[0-9A-Za-z_\u4e00-\u9fff][0-9A-Za-z_\-.\u4e00-\u9fff]*')
 _CJK = re.compile(r'[\u4e00-\u9fff]+')
 _STOP = {
@@ -1200,7 +1206,11 @@ class EventMemory:
         # Similar words/day only produce candidates. The merge itself must be an event-relationship decision;
         # a high score alone never merges (review of #407).
         decision = self._model_choose(stage, scores, title) if self.model is not None else None
-        if decision and decision['event_id'] and decision['confidence'] >= MIN_MERGE_CONFIDENCE:
+        if decision is not None and decision['confidence'] >= MIN_MERGE_CONFIDENCE:
+            if decision['event_id'] is None:
+                # The model saw the candidates and judged this a separate event: create it normally
+                # instead of parking it as "uncertain" like a failed model call.
+                return self._new_event(stage, title, [], 'open'), False, decision['confidence']
             event = self.events().get(decision['event_id'])
             if event is None or event.get('status') in ('merged', 'closed') or not self._visible(event):
                 return self._new_event(stage, title, [], 'uncertain'), False, decision['confidence']
@@ -1266,12 +1276,12 @@ class EventMemory:
             max_input = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
         except (TypeError, ValueError):
             max_input = 0
-        if merge and max_input:
+        if merge and max_input and max_input - _tokens_for_chars(len(existing)) - 4000 < 2000:
             # The existing story is part of the request; when it leaves no room for a batch, re-derive
             # from the stages instead of sending an oversized request (ticket 421).
-            if max_input - len(existing) - 4000 < 2000:
-                merge = False
-        budget = self._story_budget()
+            merge = False
+        # Count the story already in the prompt against the same token budget as the new batch.
+        budget = self._story_budget(len(existing) if merge else 0)
         if merge:
             merged, pending, last_through = self._merge_many(fresh, existing, budget)
             if merged and not pending:
@@ -1293,7 +1303,7 @@ class EventMemory:
         except (TypeError, ValueError):
             max_input = 0
         if max_input:
-            budget = min(budget, max(1200, max_input - existing_chars - 4000))
+            budget = min(budget, max(1200, max_input - _tokens_for_chars(existing_chars) - 4000))
         return max(1000, budget)
 
     def _merge_many(self, stages, previous, budget=None):
@@ -1381,7 +1391,7 @@ class EventMemory:
 
     def _story_tokens(self, chunk):
         material = sum(len(str(stage.get('text') or '')) for stage in chunk)
-        return max(1200, min(8000, material // 2))
+        return max(1200, min(8000, _tokens_for_chars(material)))
 
     def _merge_story_chunk(self, previous, chunk, carried=None):
         """Let the model narrate one bounded batch; stored stages remain the factual authority."""
@@ -1405,9 +1415,9 @@ class EventMemory:
         return story if story and finish != 'length' else None
 
     def _call_story_model(self, messages, max_tokens):
+        reservation = amount = None
         try:
             request_cfg = replace(self.cfg, max_output_tokens=max_tokens)
-            reservation = amount = None
             reservation, amount = self._reserve_model(request_cfg, 'event-story')
             result = self.model(messages, max_tokens=max_tokens, detail=True)
             output = result[0] if isinstance(result, tuple) else result
@@ -1434,6 +1444,14 @@ class EventMemory:
                     logging.getLogger(__name__).warning('event story cost settlement failed (%s)', type(exc).__name__)
             return ((output or '').strip() if isinstance(output, str) else ''), finish
         except Exception:
+            # Same settlement as _model_choose: a request that may have been dispatched must not leave
+            # its reservation unsettled when the call raises.
+            if reservation is not None and callable(getattr(self.budget, 'settle_estimate', None)):
+                try:
+                    self.budget.settle_estimate((reservation, amount), accounting='event-story-failed')
+                except Exception as exc:
+                    logging.getLogger(__name__).warning(
+                        'event story failure accounting failed (%s)', type(exc).__name__)
             return '', None
 
     @staticmethod

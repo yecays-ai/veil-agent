@@ -1001,6 +1001,24 @@ daily_budget_cny = "2"
         self.assertEqual(target.read_text(encoding='utf-8'), 'confirmed\n')
         self.assertEqual(tools.invoke.call_count, 2)
 
+    def test_an_interrupted_wake_keeps_its_own_tool_snapshot(self):
+        own = {'tool': 'write_file', 'state': '成功', 'path': 'lab/a.txt'}
+        other = {'tool': 'read_file', 'state': '成功', 'path': 'other.txt'}
+
+        def send(*args, **kwargs):
+            # The turn ran one tool, then a concurrent chat turn moved the shared live list on,
+            # and only then did this wake fail.
+            self.chat._autonomy_snapshots[self.chat.autonomy_run_id] = {'tools': [own]}
+            self.chat.last_tool_summaries = [other]
+            raise RequestFailed('synthetic provider failure')
+
+        self.chat._autonomy_snapshots = {}
+        self.chat.send = send
+        self.controller.run()
+        record = self.controller.rows[-1]
+        self.assertEqual([own], record['tools'])
+        self.assertEqual(['lab/a.txt'], record['lab_files_changed'])
+
 
 if __name__ == '__main__':
     unittest.main()

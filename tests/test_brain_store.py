@@ -110,6 +110,53 @@ class BrainStoreTests(unittest.TestCase):
         self.assertEqual(json.loads(links), ['m2'])
         self.assertEqual(locked, 1)
 
+    def state(self, memory_id):
+        connection = sqlite3.connect(self.db)
+        try:
+            return connection.execute(
+                'SELECT lan_edited,peter_after_lan,merged_into,sources_json FROM sidecar_state '
+                'WHERE memory_id=?', (memory_id,)).fetchone()
+        finally:
+            connection.close()
+
+    def test_lan_edit_and_sources_reach_the_sidecar_state(self):
+        memory_id = 'm1'
+        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'lan_edit',
+                                                        'time': '2026-10-01T10:00:00'})
+        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id,
+                                                        'kind': 'peter_after_lan',
+                                                        'time': '2026-10-02T10:00:00'})
+        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'source',
+                                                        'via': 'hold', 'time': '2026-10-03T10:00:00'})
+        lan_edited, peter_after_lan, _merged, sources = self.state(memory_id)
+        self.assertEqual('2026-10-01T10:00:00', lan_edited)
+        self.assertEqual('2026-10-02T10:00:00', peter_after_lan)
+        self.assertEqual([{'time': '2026-10-03T10:00:00', 'via': 'hold'}], json.loads(sources))
+
+    def test_unarchiving_clears_the_merge_target(self):
+        memory_id = 'm2'
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.execute("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,"
+                               "merged_into) VALUES(?,0,'[]','[]','target')", (memory_id,))
+            connection.commit()
+        finally:
+            connection.close()
+        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'unarchived'})
+        self.assertIsNone(self.state(memory_id)[2])
+
+    def test_a_legacy_merge_event_is_still_folded(self):
+        from veil.brain.memory_sidecar import Sidecar
+        raw = json.dumps({'memory_id': 'a', 'kind': 'merged', 'merged_into': 'b'})
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) '
+                               'VALUES(?,?,?,?)', ('a', 'merged', 't', raw))
+            connection.commit()
+        finally:
+            connection.close()
+        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').all()['a']['merged_into'])
+
 
 if __name__ == '__main__':
     unittest.main()

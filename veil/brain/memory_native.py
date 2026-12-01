@@ -943,30 +943,32 @@ class NativeMemoryTools:
                 return 'Lan approved; the memory and its saved old versions were erased.', '成功', f'{summary}（已彻底删除）'
             return 'Lan approved and the memory was deleted.', '成功', f'{summary}（已删除）'
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
+        brain_authority = getattr(self.memory, 'brain_authority', None) is not None
         # BrainWriter can compare the hash inside the same write transaction; the Ombre path cannot.
-        brain_atomic = bool(expected_sha) and getattr(self.memory, 'brain_authority', None) is not None
+        brain_atomic = bool(expected_sha) and brain_authority
         operation_id = None
-        version_warning = ''
         try:
             safe_args = {key: value for key, value in args.items()
                          if key not in (*banned, 'edit_reason', 'delete', 'expected_sha256')}
             # The authorized edit path must remain an edit after MCP conversion.
             safe_args['delete'] = False
+            if brain_authority:
+                # BrainWriter archives the old version inside the same write transaction, so this
+                # layer must not add a second copy. Pass the reason through so a panel edit or a
+                # version restore is recorded as itself, not as 'trace'. Keep the exact raw Markdown
+                # (title included) so Brain's restore_version can restore the old title too.
+                safe_args['edit_reason'] = edit_reason
+                safe_args['archive_raw'] = True
             if brain_atomic:
                 safe_args['expected_sha256'] = expected_sha
-                # Keep the exact raw Markdown (title included) so Brain's restore_version
-                # can restore the old title too, in the same BEGIN IMMEDIATE transaction.
-                safe_args['archive_raw'] = True
             operation_id, duplicate_operation = self.memory.begin_write(safe_args)
             if duplicate_operation is not None:
                 return ('This memory update is still unconfirmed after its earlier connection failure. '
                         'It was not sent again; check the memory service before another edit.'), '出错', summary
-            if not brain_atomic and not self._save_version(memory_id, args, old):
+            if not brain_authority and not self._save_version(memory_id, args, old):
                 self.memory.finish_write(operation_id, 'not_submitted')
                 return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
             result = self.memory.call('trace', safe_args, write_operation=operation_id)
-            if brain_atomic and not self._save_version(memory_id, args, old):
-                version_warning = '（页面旧版本未能写入历史，请稍后核对。）'
         except WriteConflict:
             if operation_id:
                 self.memory.finish_write(operation_id, 'not_submitted')
@@ -990,7 +992,7 @@ class NativeMemoryTools:
                 self.sidecar.peter_changed(memory_id)
         except Exception as exc:
             logging.getLogger(__name__).warning('memory edit metadata failed (%s)', type(exc).__name__)
-        feedback = (f'{result}{version_warning}\nComplete memory before the change (including metadata) has been saved. '
+        feedback = (f'{result}\nComplete memory before the change (including metadata) has been saved. '
                     f'Reason for this operation: {edit_reason.strip() or "not provided"}. '
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
         return self._bounded(feedback), '成功', f'{summary}（旧版本已留档）'
@@ -1215,6 +1217,10 @@ class NativeMemoryTools:
                 if args.get('merge_ids'):
                     return ('merge_ids cannot be combined with an event story; rewrite the story, then '
                             'archive duplicates on the memory page.'), '被拒绝', summary
+                # Same guard as link_to: only a memory Peter was shown and can still see may be rewritten.
+                if not self._editable(target_id):
+                    return ('target_id must be a memory you were shown and can still see; nothing was saved.',
+                            '被拒绝', summary)
                 previous = self.memory.content_for(target_id, refresh=True)
                 seen = self.search_results.get(target_id) or previous
                 new_title = title.strip() if isinstance(title, str) else ''

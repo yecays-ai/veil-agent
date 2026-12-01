@@ -213,12 +213,18 @@ class BrainStore:
         try:
             kind = row.get('kind')
             memory_id = row.get('memory_id')
+            when = row.get('time') or brain_writer.now()
+            target = row.get('to')
+            if not isinstance(target, str):
+                # Historical merge rows named the target 'merged_into' instead of 'to'.
+                target = row.get('merged_into') if isinstance(row.get('merged_into'), str) else None
             if kind not in ('link',):
                 connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,to_id,via,raw_json) '
                                    'VALUES(?,?,?,?,?,?)',
-                                   (memory_id, kind, row.get('time') or brain_writer.now(),
-                                    row.get('to'), row.get('via'),
+                                   (memory_id, kind, when, target, row.get('via'),
                                     json.dumps(raw, ensure_ascii=False, sort_keys=True)))
+            # Keep sidecar_state in step with every folded field, so the Brain read paths
+            # (brain_read/p4/health) see the same answer as Sidecar.all().
             if kind in ('lock', 'locked', 'unlock', 'unlocked'):
                 locked = 1 if kind in ('lock', 'locked') else 0
                 connection.execute(
@@ -226,11 +232,27 @@ class BrainStore:
                     'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked', (memory_id, locked))
             elif kind == 'link' and isinstance(row.get('to'), str):
                 brain_writer.link(connection, memory_id, row['to'])
-            elif kind in ('merged', 'merged_into') and isinstance(row.get('to'), str):
+            elif kind == 'lan_edit':
+                connection.execute(
+                    "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,lan_edited,"
+                    "peter_after_lan) VALUES(?,0,'[]','[]',?,NULL) ON CONFLICT(memory_id) DO UPDATE SET "
+                    'lan_edited=excluded.lan_edited, peter_after_lan=NULL', (memory_id, when))
+            elif kind in ('peter_after_lan', 'seen'):
+                value = when if kind == 'peter_after_lan' else None
+                connection.execute(
+                    "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,peter_after_lan) "
+                    "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET "
+                    'peter_after_lan=excluded.peter_after_lan', (memory_id, value))
+            elif kind == 'source' and isinstance(row.get('via'), str):
+                brain_writer.add_source(connection, memory_id, row['via'], when)
+            elif kind in ('merged', 'merged_into') and target:
                 connection.execute(
                     "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
                     "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
-                    (memory_id, row['to']))
+                    (memory_id, target))
+            elif kind == 'unarchived':
+                connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
+                                   (memory_id,))
             connection.commit()
             brain_writer.refresh_digest(connection)
         finally:

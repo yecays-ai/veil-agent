@@ -175,8 +175,12 @@ def fold_sidecar(rows):
         elif kind == 'source':
             item['sources'] = [*item['sources'],
                                {'time': when, 'via': row.get('via', '')}][-20:]
-        elif kind == 'merged_into':
-            item['merged_into'] = row.get('to') if isinstance(row.get('to'), str) else None
+        elif kind in ('merged', 'merged_into'):
+            # Historical rows used kind 'merged' with the target in 'merged_into'.
+            target = row.get('to')
+            if not isinstance(target, str):
+                target = row.get('merged_into')
+            item['merged_into'] = target if isinstance(target, str) else None
         elif kind == 'unarchived':
             item['merged_into'] = None
     return out

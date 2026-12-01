@@ -156,5 +156,25 @@ class MemoryAuthorityTests(unittest.TestCase):
                      if item['memory_id'] == memory_id)
         self.assertEqual(memory_sha256(hub, memory_id), entry['sha256'])
 
+    def test_one_brain_edit_archives_exactly_one_version_with_its_reason(self):
+        from veil.brain.memory_native import NativeMemoryTools
+        text = self.memory.call('hold', {'content': 'first body', 'title': 'T'})
+        memory_id = text.split('→')[1]
+        reason = 'Lan edited this memory in the memory page.'
+        tools = NativeMemoryTools(self.memory)
+        result, state, _ = tools.invoke('trace', {'bucket_id': memory_id, 'content': 'second body',
+                                                  'edit_reason': reason})
+        self.assertEqual('成功', state, result)
+        connection = sqlite3.connect(str(self.db))
+        try:
+            rows = connection.execute('SELECT operation_reason,old_content FROM versions '
+                                      'WHERE memory_id=? ORDER BY seq', (memory_id,)).fetchall()
+        finally:
+            connection.close()
+        self.assertEqual(1, len(rows))
+        self.assertEqual(reason, rows[0][0])
+        self.assertIn('first body', rows[0][1])
+
+
 if __name__ == '__main__':
     unittest.main()
