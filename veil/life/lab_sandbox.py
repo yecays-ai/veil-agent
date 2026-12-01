@@ -151,34 +151,34 @@ class LabPythonSandbox:
             SimpleNamespace(
                 name="run_lab_python",
                 description=(
-                    "Execute a Python script in Peter's Lab inside an isolated, network-disabled container sandbox. "
-                    "Captures stdout, stderr, exit code, duration, and generated files. "
-                    "The execution has no network access and cannot access files outside Lab or host credentials. "
-                    "Files created in the experiment workspace are verified and saved back to Lab."
+                    "Run a Python script in your Lab inside an isolated container with no network. "
+                    "You get stdout, stderr, exit code, duration, and any files it created. It cannot "
+                    "touch the network, files outside Lab, or host credentials; files created in the "
+                    "experiment workspace are checked and saved back to Lab."
                 ),
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Relative path to the Python script in Lab (e.g. 'lab/experiment.py' or 'experiment.py').",
+                            "description": "Relative path to a Python script in Lab (e.g. 'lab/experiment.py' or 'experiment.py').",
                         },
                         "args": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Optional command-line arguments to pass to the script.",
+                            "description": "Optional arguments passed to the script.",
                         },
                         "project_files": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "Optional list of additional Lab file paths needed by the experiment "
-                                "(e.g. helper modules or data files). If omitted, sibling files in the script's folder are staged."
+                                "Optional extra Lab files the experiment needs (e.g. helper modules or "
+                                "data). If omitted, files next to the script are included."
                             ),
                         },
                         "timeout": {
                             "type": "integer",
-                            "description": f"Execution timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, maximum {MAX_TIMEOUT_SECONDS}).",
+                            "description": f"Timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, max {MAX_TIMEOUT_SECONDS}).",
                         },
                     },
                     "required": ["path"],

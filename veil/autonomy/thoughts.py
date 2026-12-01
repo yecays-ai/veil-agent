@@ -27,16 +27,16 @@ THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
         'Your own small index of thoughts that might carry on: a passing idea, something you are curious '
-        'about, a thing you might make. One short line each; the experience and the reason belong in '
-        'Ombre (hold), and memory_id links them. A thought you come back to three times, or keep, '
-        'stays; passing ones fade on their own after a few days. You can change a line, finish it, '
-        'or let it go. It is not a to-do list and nothing here has to be done. '
+        'about, a thing you might make. One short line each; the experience and the reason belong in memory '
+        '(hold), and memory_id links them. A thought you come back to three times, or keep, stays; passing '
+        'ones fade on their own after a few days. You can change a line, finish it, or let it go. It is not '
+        'a to-do list and nothing here has to be done. '
         'Actions: note (new), touch (came back to it; optional new text), keep, done, drop, list.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['note', 'touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
         'thought_id': {'type': 'string', 'description': 'ID from note or list.'},
-        'memory_id': {'type': 'string', 'description': 'Optional Ombre memory ID this thought came from.'},
+        'memory_id': {'type': 'string', 'description': 'Optional memory ID this thought came from.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
 
 

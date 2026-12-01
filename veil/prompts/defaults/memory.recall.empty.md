@@ -1,1 +1,1 @@
-No relevant memories were found for this turn; do not claim to remember them.
+No relevant memories this turn; do not claim to remember any.

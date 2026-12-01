@@ -1257,10 +1257,10 @@ class AutonomyController:
         thought_text = thoughts.wake_text() if thoughts is not None else ''
         life_text = ''
         try:
-            # Ticket 352: same structured life-record text as ordinary chat (status and date on each row).
-            from veil.life.life_state import state_text
-            life_text = state_text(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
-                                   moods=self.chat.life_records.moods())
+            # Ticket 352 / phase 2B: same compact life-record lines as ordinary chat.
+            from veil.life.life_state import state_brief
+            life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
+                                    moods=self.chat.life_records.moods())
             life_text = life_text + '\n' if life_text else ''
         except (OSError, ValueError, AttributeError):
             pass

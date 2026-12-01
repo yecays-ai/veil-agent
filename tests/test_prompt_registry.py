@@ -127,6 +127,13 @@ class RegistryTests(unittest.TestCase):
             if entry.kind == 'text':
                 self.assertTrue(prompts.text(entry.id).strip(), entry.id)
 
+    def test_user_authored_settings_keep_authority_without_copying_their_content(self):
+        frame = prompts.text('identity.user_frame')
+        self.assertIn('written and controlled by her', frame)
+        self.assertIn('preferences and boundaries as standing guidance', frame)
+        self.assertIn('current message can change or override them', frame)
+        self.assertIn('Do not invent rules', frame)
+
     def test_categories_and_ids_are_unique(self):
         ids = [entry.id for entry in prompts.entries()]
         self.assertEqual(len(ids), len(set(ids)))

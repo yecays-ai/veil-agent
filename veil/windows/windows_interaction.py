@@ -67,30 +67,31 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     SimpleNamespace(
         name='windows_discover_apps',
         description=(
-            'Discover installed Windows desktop applications from the Start Menu, App Paths and WindowsApps. '
-            'Returns a list of applications with app_id, name, can_launch, can_observe, can_interact. '
-            'Optional query filters applications by name or app_id. Read-only.'
+            'Find installed Windows desktop apps from the Start Menu, App Paths, and WindowsApps. '
+            'Returns a list with app_id, name, can_launch, can_observe, and can_interact. '
+            'Optional query filters by name or app_id. Read-only.'
         ),
         inputSchema={'type': 'object', 'properties': {
-            'query': {'type': 'string', 'description': 'Optional search term to filter applications by name or app_id.'},
+            'query': {'type': 'string', 'description': 'Optional search term to filter apps by name or app_id.'},
         }, 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_launch',
         description=(
-            'Open one allowlisted app by app_id, or reuse its open window. An app configured for public_web must '
-            'receive a public HTTP(S) URL; the browser opens it in a Guest window. If several windows are open, '
+            'Open one allowlisted app by app_id, or reuse its open window. An app configured for public_web '
+            'needs a public HTTP(S) URL; the browser opens it in a Guest window. If several windows are open, '
             'the result includes their window_ids.'
         ),
         inputSchema={'type': 'object', 'properties': {
             'app_id': {'type': 'string', 'description': 'Exact id from the Windows application allowlist.'},
-            'url': {'type': 'string', 'description': 'Optional public HTTP(S) page URL; only apps explicitly configured for public_web can use it.'},
+            'url': {'type': 'string', 'description': 'Optional public HTTP(S) URL; only apps explicitly configured for public_web can use it.'},
         }, 'required': ['app_id'], 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_manage',
         description=(
-            'Activate, minimize or restore one allowlisted app window by window_id. restore also brings a maximized window back to its normal size.'
+            'Activate, minimize, or restore one allowlisted app window by window_id. '
+            'restore also brings a maximized window back to normal size.'
         ),
         inputSchema={'type': 'object', 'properties': {
             'app_id': {'type': 'string'},
@@ -102,10 +103,10 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
         name='windows_control_action',
         description=(
             'Do one action (invoke, select, toggle, expand, collapse, set_text) on a control_id from a fresh '
-            'windows_observe of the same window, only when allowed for that app. Clicks, navigation, selection and typing run directly. Saving, '
-            'sending, submitting, publishing or overwriting asks Lan first (in VEIL or on QQ); delete, install, '
-            'purchase and administrator actions are refused. It stops if Lan is using the computer. Observe '
-            'again before the next action.'
+            'windows_observe of that window, only when that app allows it. Clicks, navigation, selection '
+            'and typing run directly. Saving, sending, submitting, publishing or overwriting asks the user '
+            'first (in VEIL or QQ); delete, install, purchase and administrator actions are refused. '
+            'It stops if the user is using the computer. Observe again before the next action.'
         ),
         inputSchema={'type': 'object', 'properties': {
             'app_id': {'type': 'string'},
@@ -114,19 +115,19 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'action': {'type': 'string', 'enum': [
                 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text',
             ]},
-            'text': {'type': 'string', 'description': 'Required only for set_text; replaces the complete value.'},
+            'text': {'type': 'string', 'description': 'Required only for set_text; replaces the entire value.'},
         }, 'required': ['app_id', 'window_id', 'control_id', 'action'],
             'additionalProperties': False},
     ),
     SimpleNamespace(
         name='windows_canvas_action',
         description=(
-            'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), '
-            'or save the canvas creation directly to your Lab. '
-            'Actions: click at (x, y); drag from (x, y) to (to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] '
-            'or strokes [[[x, y], ...], ...]; save_to_lab to save the canvas creation as PNG into Lab (e.g. lab_path="drawings/sun.png"). '
-            'All coordinates are strictly verified to stay within window client area. '
-            'Stops immediately if Lan moves mouse or hits keyboard.'
+            'Draw or click with the mouse on an active, allowlisted window canvas (such as Paint), or save '
+            'the canvas directly to your Lab. Actions: click at (x, y); drag from (x, y) to '
+            '(to_x, to_y); stroke along points [[x1, y1], [x2, y2], ...] or strokes [[[x, y], ...], ...]; '
+            'save_to_lab saves the canvas as PNG into Lab (e.g. lab_path="drawings/sun.png"). '
+            'All coordinates are strictly verified to stay within window client area. Stops immediately '
+            'if the user moves the mouse or hits the keyboard.'
         ),
         inputSchema={
             'type': 'object',
@@ -179,20 +180,20 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
         name='desktop_icons_read',
         description=(
             'Read the current Windows desktop icons layout: names, icon_ids, item_types '
-            '(shortcut, file, folder, system), coordinates (x, y), screen resolution, monitors, '
-            'and auto-arrange status. Read-only. Does not move, rename or modify any files.'
+            '(shortcut, file, folder, system), coordinates (x, y), screen resolution, monitors, and '
+            'auto-arrange status. Read-only; it does not move, rename, or modify files.'
         ),
         inputSchema={'type': 'object', 'properties': {}, 'additionalProperties': False},
     ),
     SimpleNamespace(
         name='desktop_icons_arrange',
         description=(
-            'Safely adjust visual display coordinates of desktop icons. Takes a list of moves '
-            '[{"icon_id": "...", "x": 100, "y": 100}]. Automatically takes a layout snapshot '
-            'before moving. Validates coordinates to prevent off-screen placement and overlaps. '
-            'NEVER modifies, moves, copies, renames, or deletes files or folders on disk. '
-            'Stops immediately if Lan moves mouse or hits keyboard. Returns the coordinates read back from the Windows desktop; '
-            'if a desktop organizer is covering the desktop the result says so and the move may not be visible to Lan.'
+            'Safely adjust where desktop icons are displayed. Takes a list of moves, each with an icon_id and '
+            'target coordinates. Saves a layout snapshot before moving and validates coordinates to prevent '
+            'off-screen placement and overlaps. Never modifies, moves, copies, renames, or deletes files or '
+            'folders on disk. Stops immediately if the user moves the mouse or hits the keyboard. Returns the '
+            'coordinates read back from the Windows desktop; if a desktop organizer covers the desktop, the '
+            'result says so and the move may not be visible to the user.'
         ),
         inputSchema={
             'type': 'object',
@@ -203,8 +204,8 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
                         'type': 'object',
                         'properties': {
                             'icon_id': {'type': 'string', 'description': 'Exact icon_id from desktop_icons_read.'},
-                            'x': {'type': 'integer', 'description': 'Target X pixel coordinate on visible screen.'},
-                            'y': {'type': 'integer', 'description': 'Target Y pixel coordinate on visible screen.'},
+                            'x': {'type': 'integer', 'description': 'Target X pixel coordinate on the visible screen.'},
+                            'y': {'type': 'integer', 'description': 'Target Y pixel coordinate on the visible screen.'},
                         },
                         'required': ['icon_id', 'x', 'y'],
                         'additionalProperties': False,
@@ -220,13 +221,13 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     SimpleNamespace(
         name='desktop_icons_restore',
         description=(
-            'Restore desktop icon positions from a previously saved snapshot. By default restores the '
-            'latest snapshot taken before the last arrangement. Does not touch or change actual files on disk.'
+            'Restore desktop icon positions from a saved snapshot; by default the latest one taken before the '
+            'last arrangement. Does not touch or change actual files on disk.'
         ),
         inputSchema={
             'type': 'object',
             'properties': {
-                'snapshot_id': {'type': 'string', 'description': 'Optional snapshot_id. If omitted, restores the latest layout snapshot.'},
+                'snapshot_id': {'type': 'string', 'description': 'Optional; defaults to the latest layout snapshot.'},
             },
             'additionalProperties': False,
         },

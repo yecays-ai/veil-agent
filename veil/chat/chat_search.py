@@ -17,16 +17,16 @@ NEIGHBOUR_WINDOW = 3  # keywords found within this many messages of each other c
 TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
-    'description': ('Search the saved chat log with lan by clue words when you cannot recall something she '
-                    'mentions; returns the matching messages with time and the messages around them. '
-                    'For "yesterday" etc. work out the date yourself; since/until alone gives an overview. '
-                    'Saved user messages show citeable chat:<id> references. Read-only.'),
+    'description': ('When you cannot recall something, search the saved chat by clue words; you get '
+                    'matching messages with their time and a few messages around them. Work out dates '
+                    'like "yesterday" yourself; since/until alone gives an overview. Saved user '
+                    'messages carry a citeable chat:<id>. Read-only.'),
     'parameters': {'type': 'object', 'properties': {
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40},
                      'maxItems': MAX_KEYWORDS,
-                     'description': 'One to a few clue words; add synonyms or variants as extra words.'},
-        'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional, YYYY-MM-DD, local date.'},
-        'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional, YYYY-MM-DD, local date.'},
+                     'description': 'One or a few clue words; add synonyms or variants.'},
+        'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
+        'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
     }, 'additionalProperties': False},
 }}
 

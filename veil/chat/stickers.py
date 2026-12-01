@@ -522,15 +522,16 @@ TOOL_NAME = 'stickers'
 
 def tool_schema(library):
     summary = library.pack_summary() if library else ''
-    packs = (f'Packs (number of stickers): {summary}. ' if summary else 'There are no packs yet. ')
+    packs = (f'Packs (stickers): {summary}. ' if summary else 'There are no packs yet. ')
     return {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
-            'Your sticker library. ' + packs + 'Give pack to list the sticker names in it, then send one with '
-            'send_message sticker: "pack/name". The name tells you what a sticker shows; you do not need to '
-            'see the picture. Add look: name only when you really want to see it or lan asks what it shows. '
-            'To save a sticker you made, give pack, add: a short name (up to 10 characters) saying what it shows, and either svg '
-            '(the full SVG code) or file (a picture in your Lab); a new pack name creates the pack.'),
+            'Your sticker library. ' + packs + 'Give pack to list the sticker names in it, then send '
+            'one with send_message sticker: "pack/name". The name tells you what it shows, so you '
+            'don\'t need the picture; add look: name only when you really want to see it or the user '
+            'asks what it shows. To save a sticker you made, give pack and add: a short name (up to '
+            '10 characters) saying what it shows, plus either svg (the full SVG code) or file (a '
+            'picture in your Lab); a new pack name creates the pack.'),
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX},
             'look': {'type': 'string', 'maxLength': NAME_MAX},

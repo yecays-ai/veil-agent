@@ -70,10 +70,30 @@ class ToolAliasTests(unittest.TestCase):
         result, _ = alias_tool_schemas(source, {'foo': 'bar'})
         self.assertEqual(result[0]['function']['description'], 'Use bar and foo-bar.')
         prop = result[0]['function']['parameters']['properties']['kind']
+        # The schema's own tool name still follows the alias even when the same word is an enum value.
         self.assertEqual(prop['description'], 'Calls bar.')
         self.assertEqual(prop['enum'], ['foo'])
         self.assertEqual(prop['default'], 'foo')
         self.assertEqual(result[0]['function']['parameters']['properties']['$ref'], '#/$defs/foo')
+
+    def test_group_name_in_an_enum_keeps_its_own_wording(self):
+        source = [{'type': 'function', 'function': {
+            'name': 'expand_capability',
+            'description': 'Groups: xiaohongshu, web; xiaohongshu is here.',
+            'parameters': {'type': 'object', 'properties': {
+                'groups': {'type': 'array', 'items': {'type': 'string',
+                                                       'enum': ['xiaohongshu', 'web']}}}}}}]
+        result, _ = alias_tool_schemas(source, {'xiaohongshu': 'touch_cyber_grass'})
+        description = result[0]['function']['description']
+        self.assertIn('xiaohongshu', description)
+        self.assertNotIn('touch_cyber_grass', description)
+
+    def test_protected_group_names_stay_verbatim_in_system_messages(self):
+        messages = [{'role': 'system', 'content': 'persona'},
+                    {'role': 'system', 'content': 'Capability update: xiaohongshu is a group you open by name.'}]
+        result = alias_system_messages(messages, {'xiaohongshu': 'touch_cyber_grass'}, ('xiaohongshu',))
+        self.assertIn('xiaohongshu is a group', result[1]['content'])
+        self.assertNotIn('touch_cyber_grass', result[1]['content'])
 
     def test_mcp_alias_is_executed_through_the_existing_mcp_permission_entry(self):
         import tempfile

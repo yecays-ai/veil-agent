@@ -153,7 +153,10 @@ class MemoryLevelBudgetTests(unittest.TestCase):
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
         memory = self.memory(self.five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
-        allowance = tokens_for('[bucket_id:ev0]\n' + self.five_events()['ev0']['content'], 0.4) * 2 + 150
+        overhead = tokens_for_messages(
+            [{'role': 'system',
+              'content': prompts.text('memory.recall.head') + '\n' + prompts.text('memory.recall.empty')}], 0.4)
+        allowance = tokens_for('[bucket_id:ev0]\n' + self.five_events()['ev0']['content'], 0.4) * 2 + overhead + 20
         rows = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = '\n'.join(row['content'] for row in rows)
         self.assertEqual(2, text.count('[bucket_id:'))

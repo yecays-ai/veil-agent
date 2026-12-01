@@ -107,7 +107,7 @@ max_steps = 20
 # Tickets 216 and 357: these abilities are opened by Peter with expand_capability; tool_groups.py says which tools
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]
-tool_groups = ["web", "github", "desktop_control", "memory_admin", "build", "desktop_files", "garden_forum", "garden_play", "garden_more", "nowhere", "xiaohongshu", "other"]
+tool_groups = ["web", "github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "garden_forum", "garden_play", "garden_more", "nowhere", "xiaohongshu", "other"]
 max_result_bytes = 8192
 python_sandbox = true
 

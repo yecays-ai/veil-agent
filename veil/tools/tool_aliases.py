@@ -59,6 +59,26 @@ def _rewrite_descriptions(value, aliases):
     return result
 
 
+def _enum_strings(node):
+    """Every string an enum in this schema allows: those values are the model's vocabulary, never a tool reference.
+
+    `expand_capability` lists group names both in its description and in its parameter enum. A group name can be
+    the same word as an aliased tool (Xiaohongshu), so rewriting the description without this guard would tell the
+    model a group name the parameter rejects.
+    """
+    found = set()
+    if isinstance(node, dict):
+        enum = node.get('enum')
+        if isinstance(enum, list):
+            found.update(item for item in enum if isinstance(item, str))
+        for item in node.values():
+            found.update(_enum_strings(item))
+    elif isinstance(node, list):
+        for item in node:
+            found.update(_enum_strings(item))
+    return found
+
+
 def alias_tool_schemas(schemas, aliases, reserved_names=()):
     """Rename only schemas actually offered and align descriptions and parameter hints."""
     if not aliases:
@@ -90,6 +110,13 @@ def alias_tool_schemas(schemas, aliases, reserved_names=()):
             alias_key = pieces[2] if len(pieces) == 3 else name
         if alias_key in aliases and name not in active:
             references.pop(alias_key, None)
+        # An enum value is an identifier the model must pass verbatim; a same-word alias must not rewrite it.
+        # This schema's own name still follows the normal rule (its enum entry was updated with the tool name).
+        enum_values = _enum_strings(function.get('parameters')) if isinstance(function, dict) else set()
+        enum_values.discard(alias_key)
+        if enum_values:
+            references = {original: alias for original, alias in references.items()
+                          if original not in enum_values}
         schema = _rewrite_descriptions(schema, references)
         schemas[index] = schema
         function = schema.get('function')
@@ -112,17 +139,24 @@ def resolve_tool_name(name, aliases, active_aliases, available_names):
     return name if name in available_names else None
 
 
-def alias_system_messages(messages, aliases):
-    """Rewrite program-provided tool references without editing stored chat history."""
+def alias_system_messages(messages, aliases, protected=()):
+    """Rewrite program-provided tool references without editing stored chat history.
+
+    `protected` holds identifiers the model must pass verbatim (opened group names): they may be the same word
+    as an aliased tool, so the alias must not rewrite them here.
+    """
     if not aliases:
         return messages
+    hidden = {value for value in protected if isinstance(value, str)}
+    references = ({original: alias for original, alias in aliases.items() if original not in hidden}
+                  if hidden else aliases)
     output = []
     for index, message in enumerate(messages):
         # The first system message is the character persona; keep its source and wording intact.
         if (index > 0 and message.get('role') == 'system'
                 and isinstance(message.get('content'), str)):
             item = dict(message)
-            item['content'] = _replace_tool_references(item['content'], aliases)
+            item['content'] = _replace_tool_references(item['content'], references)
             output.append(item)
         else:
             output.append(message)

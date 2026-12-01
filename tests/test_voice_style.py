@@ -43,7 +43,7 @@ class FileTests(unittest.TestCase):
         self.path.write_text(SAMPLE, encoding='utf-8')
         content = self.voice.context()['content']
         self.assertTrue(content.startswith(FRAME))
-        self.assertIn('never say they happened', content)
+        self.assertIn('do not treat them as things that happened', content)
         self.assertIn('> hello\nhi', content)
         self.assertFalse(self.voice.set_enabled(False))
         self.assertIsNone(self.voice.context())
