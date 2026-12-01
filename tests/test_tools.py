@@ -979,6 +979,18 @@ max_result_bytes = 200
         self.assertFalse(any(row.get('role') == 'assistant'
                              for row in self.store.read('test/chat.jsonl')))
 
+    def test_forced_reply_empty_retry_reserves_and_settles_its_cost(self):
+        model = Mock(side_effect=[(self.message(content=''), 100, 50, 0, 'length'),
+                                 (self.message(content='actual reply'), 120, 20, 0)])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
+
+        self.assertEqual(chat.send('reply now', force_reply=True), 'actual reply')
+
+        rows = self.store.read('costs.jsonl')
+        self.assertEqual(len([row for row in rows if row.get('type') == 'reserve']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'settle']), 2)
+        self.assertEqual(self.budget.totals()[2], 0)
+
     def test_continuation_failure_preserves_partial_reply_and_reports_separately(self):
         output = []
         model = Mock(side_effect=[(self.message(content='A partial sentence'), 100, 50, 0, 'length'),

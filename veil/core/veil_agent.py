@@ -6592,12 +6592,19 @@ class Chat:
                     self.tool_stop_reason = ''
                 if (not autonomy and self.force_reply and not content.strip()
                         and not mixed_sent_messages and step + 1 < max_steps):
-                    loop_messages.append(assistant_retry_turn(
-                        message, content, reasoning_field_for(self.cfg.provider)))
-                    loop_messages.append({'role': 'system', 'content': (
-                        'Lan pressed Request Reply. This one request must produce actual message text. '
-                        'reply_later is unavailable; use send_message with non-empty text before ending.')})
-                    continue
+                    try:
+                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
+                        next_reservation = self.budget.reserve(next_cfg)[0]
+                    except BudgetExceeded:
+                        next_reservation = None
+                    if next_reservation:
+                        loop_messages.append(assistant_retry_turn(
+                            message, content, reasoning_field_for(self.cfg.provider)))
+                        loop_messages.append({'role': 'system', 'content': (
+                            'Lan pressed Request Reply. This one request must produce actual message text. '
+                            'reply_later is unavailable; use send_message with non-empty text before ending.')})
+                        continue
                 fake_sticker = self.sticker_library.unknown_marker(content) if self.sticker_library is not None else None
                 if fake_sticker and fake_sticker_retries < 2 and step + 1 < max_steps:
                     # Ticket 224: a plain reply that only looks like a sticker. The window cannot draw it,
