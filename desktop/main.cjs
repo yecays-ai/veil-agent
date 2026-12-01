@@ -585,7 +585,7 @@ function allowedChatRequest(pathname, method) {
   return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
     '/api/transcribe', '/api/approve', '/api/activity', '/api/glance', '/api/codex-watch', '/api/quiet-hours', '/api/exit',
     '/api/message/action', ...MEMORY_POSTS, '/api/models', '/api/models/use', '/api/stop',
-    '/api/typing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
+    '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/memory-weights', '/api/brain/memory-proposal', '/api/brain/memory-reevaluate',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run', '/api/brain/consolidation/experience',

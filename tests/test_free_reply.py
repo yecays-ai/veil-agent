@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
 from veil.core.agent_types import RequestFailed
 from veil.server.web_agent import Hub, ChatAction
 from veil.core.veil_agent import ActivityState
@@ -254,15 +254,41 @@ class FreeReplyTests(unittest.TestCase):
         self.assertIsNone(hub.claim_steer())
         self.assertEqual(hub.inbox.get_nowait()[0], '/quit')
 
-    def test_media_batch_marks_the_first_persisted_event(self):
+    def test_media_and_following_text_are_one_expression(self):
+        # P2-1: a photo and the line Lan writes right after it reach the model in the same batch.
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
         media = {'id': 'm', 'kind': 'image'}
         hub.inbox.put(('photo', media, None, 'photo-id', True))
         hub.inbox.put(('after', None, None, 'after-id', True))
         batch = hub._chat_batch(hub.inbox.get_nowait())
+        self.assertEqual([row['message_id'] for row in batch.user_events], ['photo-id', 'after-id'])
+        self.assertEqual(batch.user_events[0]['media'], media)
         self.assertTrue(batch.user_events[0]['persisted'])
-        self.assertEqual(hub.inbox.get_nowait()[3], 'after-id')
+        self.assertEqual(batch.message_id, 'after-id')
+        self.assertTrue(hub.inbox.empty())
+
+    def test_every_photo_of_one_expression_shows_before_his_reply(self):
+        # P2-1: the batch commits its bubbles in order and only then publishes his deferred reply.
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
+                  media_root=self.store.root / 'test/media')
+
+        def queue(text, media, request_id):
+            hub.inbox.put((text, media,
+                           lambda committed, t=text, m=media, r=request_id:
+                           hub.finish_media_submission(committed, t, m, r),
+                           request_id, False))
+
+        queue('[图片]', {'id': 'm1', 'kind': 'image'}, 'id-1')
+        queue('[图片]', {'id': 'm2', 'kind': 'image'}, 'id-2')
+        queue('look at both', None, 'id-3')
+        batch = hub._chat_batch(hub.inbox.get_nowait())
+        hub.defer_outputs = True
+        hub.deferred_outputs = [ChatOutput('Test: reply')]
+        batch.complete(True)
+        self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
+        self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
+        self.assertFalse(hub.defer_outputs)
 
     def test_chat_batch_does_not_swallow_request_reply_action(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
@@ -280,11 +306,11 @@ class FreeReplyTests(unittest.TestCase):
         # Next item after steer is the second message
         self.assertEqual(hub.inbox.get_nowait()[0], 'second message')
 
-    def test_voice_requeue_maintains_chronological_order(self):
+    def test_voice_and_following_text_keep_chronological_order(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
         voice_media = {'id': 'v1', 'kind': 'voice', 'transcript': 'hello voice'}
-        # Lan sends voice A and text B in rapid succession
+        # P2-1: voice A and text B are one expression, still in the order she sent them.
         hub.inbox.put(('voice-raw', voice_media, None, 'id-a', True))
         hub.inbox.put(('text B', None, None, 'id-b', True))
         # Hook into _chat_input to simulate Lan sending text C during voice transcription
@@ -298,15 +324,12 @@ class FreeReplyTests(unittest.TestCase):
         hub._chat_input = mock_chat_input
 
         batch = hub._chat_batch(hub.inbox.get_nowait())
-        # First batch returned must be voice A
-        self.assertEqual(batch.message_id, 'id-a')
+        self.assertEqual([row['message_id'] for row in batch.user_events], ['id-a', 'id-b'])
+        self.assertEqual([row['content'] for row in batch.user_events],
+                         ['[voice message] hello voice', 'text B'])
         self.assertIn('hello voice', str(batch))
 
-        # Remaining items in inbox must be strictly B, then C (chronological order A -> B -> C)
-        next_item = hub.inbox.get_nowait()
-        self.assertEqual(next_item[3], 'id-b')
-        self.assertEqual(next_item[0], 'text B')
-
+        # C arrived after the batch was collected; it stays next in the queue, not out of order.
         third_item = hub.inbox.get_nowait()
         self.assertEqual(third_item[3], 'id-c')
         self.assertEqual(third_item[0], 'text C')
@@ -546,6 +569,28 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         self.assertEqual(str(batch), 'hi')
         self.assertEqual(batch.runtime_context, 'Lan is typing.')
         self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_sticker_panel_or_upload_is_composing_too(self):
+        # P2-1: while she is choosing a sticker (or attaching a photo), Peter does not answer the old line.
+        import threading
+        import time
+        from unittest.mock import patch
+        hub = self.hub()
+        hub.inbox.put(('first', None, None, 'id-1', False))
+        hub.set_composing(True)
+
+        def finish_the_expression():
+            time.sleep(0.3)
+            hub.inbox.put(('[表情包：fictional/pack]', None, None, 'id-2', False))
+            hub.set_composing(False)
+
+        worker = threading.Thread(target=finish_the_expression)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
+            worker.start()
+            batch = hub._input_fn()
+        worker.join()
+        self.assertEqual([row['content'] for row in batch.user_events],
+                         ['first', '[表情包：fictional/pack]'])
 
     def test_request_reply_does_not_wait_for_typing(self):
         import time

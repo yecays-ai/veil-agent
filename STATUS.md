@@ -1,8 +1,21 @@
 # 当前状态
 
+> 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）代码与文档已在分支 `ticket/p2-1-user-expression` 完成，待 CI、复审与 Lan 验收；不自行合并。P2-1b（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留到 P2-1a 验收通过之后。
+
 > 更新：2026-12-01 · 第二阶段《聊天与全场景交互连续性》总工单已整理为仓库根目录 `veil.md`，仅文档提交，六张子工单尚未按本总工单施工或验收；待 Lan 审核文档 PR，不自行合并。
 
 > 更新：2026-12-01 · PR #488 记忆系统遗留 Bug 复查并接入最新 `main 455562d`；待验证与 CI，不自行合并。
+
+## P2-1a｜完整用户表达、多图与历史图片（2026-12-01 · 第二阶段第二张施工单前半）
+
+- **真实故障与路径**（最新 `main 914db8d` 复核仍存在）：① 一次连发的多行文字被拼成 `[Lan message N]` 文本，模型看不到她自己分行说的话；② 同一批里带图片时，图片之后的补充文字会被退回队列、拆成下一轮；③ 一条用户消息只允许一张图片，图片与紧随的文字无法同轮；④ 历史里只重建最新一张图片，刷新后追问“第二张”只能看到占位文字；⑤ 输入框以外（表情包面板、录音、选图/上传）都不算 composing，Peter 会在她挑表情包时先答旧消息。
+- **本单改动**（只动这一条主闭环）：`veil/server/web_agent.py` 批次合并保持 `user_events` 原始顺序，取消 `[Lan message N]` 拼接与“遇媒体就退回队列”；新增 composing 状态与 `/api/composing`，与打字一起参与“等她表达完整”的等待（上限仍为原来的 90 秒）。`veil/core/veil_agent.py` 新增 `_user_content()`，把一条表达按原顺序组装成有序 content parts（文字、多张图片、表情包标记），当前轮全部图片进入模型；历史图片从“只重建最新一张”改为最近 `HISTORY_PHOTO_MESSAGES = 3` 条图片消息可重新取得，更早的仍是占位文字。`desktop/chat.js`/`chat.html` 支持一次选多张图片、逐张上传并按顺序发送，把表情包面板、录音、选图/上传汇入同一 composing 状态；发完表情包自动收起面板。`desktop/chat.css` 只加待发送图片缩略图的必要样式。
+- **参考与最小机制**：[openai-python README](https://github.com/openai/openai-python#readme) 只借“一条 user message 的 content 是有序 parts、多图用多个 image_url part”；[LibreChat message schema](https://github.com/danny-avila/LibreChat/blob/main/packages/data-schemas/src/schema/message.ts) 只借“多部分内容属于消息本体、聊天记录仍以单条消息为权威”；不搬后端架构、存储模型或新消息框架。VEIL 沿用现有 `user_events`、媒体 parts 与聊天日志。
+- **为什么不拆更小的补丁**：连发合并、composing、多图 content parts 与历史图片复取必须同时生效，少任何一项都会继续出现“图文拆轮”或“追问看不到图”；它们是同一条用户表达路径的同一处改造。
+- **验证**：定向 `tests/test_free_reply.py` 33/33、`tests/test_chat.py` + `tests/test_web.py` 195/195、`tests/test_desktop_composer_contract.py` 2/2；全仓 `unittest discover` 2,552 例，与干净 `main 914db8d` 相同的 20 项环境依赖失败（维护后端 18、真实 OpenCode 1、备份清单 1），0 新增回归（本轮新增的 composer 契约失败已一并修正）。桌面 `node --test` 79/79。Electron 冒烟（多图/忙时重试）留给 CI 的 Windows 桌面任务，本机未跑。
+- **未验证与风险**：真实模型下的多图理解、表情包面板停留的真实时序、以及 3 条历史图片带来的上下文增长（每张按 4096 token 计）都只在单测与代码层面成立，需要 Lan 在聊天里实际用一次。
+- **不在本单**：普通回复退出 `send_message` 与程序拆泡、composing 时暂缓自主发言（P2-1b）；气泡视觉、`send_message done` 协议、工具事实跨轮、P2-2 上下文页。
+- **验收入口**：[B-24](docs/ACCEPTANCE.md#b-24-p2-1a-完整用户表达多图与历史图片2026-12-01)。
 
 ## 记忆系统遗留 Bug 集中修复（2026-12-01）
 

@@ -1,5 +1,16 @@
 # HANDOFF
 
+> 更新：2026-12-01 · P2-1a 完成并提交 PR，不自行合并。分支 `ticket/p2-1-user-expression`，基于最新 `main 914db8d`（含 PR #489 `veil.md`）。
+
+## 当前停点（P2-1a｜完整用户表达、多图与历史图片）
+
+- **范围**：只做 `veil.md` P2-1 的第 1–5 项与对应验收场景；第 6、8 项（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留给 P2-1b，P2-1a 验收通过后再开工。
+- **改动文件**：`veil/server/web_agent.py`（批次合并、composing 状态与 `/api/composing`、等待条件）、`veil/core/veil_agent.py`（`_user_content` 有序 parts、历史图片最近 3 条可重建、删除已无调用的全局折叠）、`desktop/chat.js`/`chat.html`/`chat.css`（多图选择与逐张发送、composing 上报、表情包发完收面板、待发缩略图样式）、`tests/test_free_reply.py`、`tests/test_chat.py`、`tests/test_desktop_composer_contract.py`。
+- **验证**：定向 `test_free_reply` 33/33、`test_chat`+`test_web` 195/195、`test_desktop_composer_contract` 2/2、桌面 `node --test` 79/79；全仓 discover 2,552 例与干净 `main` 相同的 20 项环境依赖失败、0 新增回归。Electron 冒烟由 CI Windows 桌面任务覆盖，本机未跑。
+- **未验证**：真实模型的多图理解与“打开表情包面板停留数秒再发送”的真实时序；3 条历史图片的上下文成本（每张 4096 token）需真实使用观察。
+- **下一步**：推送分支、开 PR、跑 CI，等 Lan 在真实聊天里按 `docs/ACCEPTANCE.md` B-24 验收；只有 Lan 明确同意才合并。合并后另开 P2-1b 分支，从最新 `main` 起。
+- **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；未改权限、预算、记忆与审批。
+
 > 更新：2026-12-01 · 第二阶段总工单 `veil.md` 已在独立文档分支 `docs/phase2-chat-continuity-master-ticket` 提交，待 PR 审核；本次没有修改运行代码、正式 Peter 或验收状态，不自行合并。后续子工单开工先核对最新 main 和实际实现。
 
 > 更新：2026-12-01 · PR #488 已接入最新 `main 455562d`，文档冲突保留双方内容；记忆修复复查新增自主活动失败时的工具归属修复，定向 439/439 通过。待推送及 CI，不自行合并。
