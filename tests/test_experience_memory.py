@@ -853,5 +853,32 @@ class BrowseByDateTests(unittest.TestCase):
         self.assertFalse(search_chat(rows, [])[1])
 
 
+class RecoveryRegressionTests(Fixture):
+    def test_a_normal_entry_draft_is_recovered_instead_of_failing_the_length_review(self):
+        # ENTRY_CHARS = 0 means "no fixed cap"; comparing every draft against 0 rejected all of them.
+        item = {'kind': 'entry', 'title': 'The brass lamp', 'entry_index': 0,
+                'draft': 'She polished the brass lamp until the table shook.',
+                'source_key': 'k1', 'message_ids': ['u1'], 'covers': ['10:00', '10:02']}
+        status, detail = self.feature._recover_item(item)
+        self.assertEqual('recovered', status, detail)
+        self.assertIn(detail['memory_id'], self.ombre.items)
+
+    def test_a_deferred_fact_mismatch_keeps_what_automatic_repair_needs(self):
+        self.ombre.items['m1'] = {'title': 'The lamp', 'content': 'old text'}
+        self.store.append('fake/experience-memory.jsonl', {
+            'kind': 'deferred-update', 'memory_id': 'm1', 'text': 'new text',
+            'seen': 'old text', 'deferred_key': 'k:m1', 'covers': ['10:00'],
+            'message_ids': ['u1'], 'time': self.clock[0]})
+        with mock.patch.object(self.feature, '_save_update', return_value='fact_mismatch'):
+            self.feature._apply_deferred()
+        rows = [row for row in self.feature._events()
+                if row.get('kind') == 'update-pending-review']
+        self.assertEqual(1, len(rows))
+        self.assertEqual('k:m1', rows[0].get('source_key'))
+        self.assertEqual('old text', rows[0].get('seen'))
+        self.assertEqual(['u1'], rows[0].get('message_ids'))
+        self.assertEqual('new text', rows[0].get('draft'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -674,7 +674,7 @@ class ExperienceMemory:
                 return 'needs-source', {'reason': 'missing source window or title'}
             if item.get('problem'):
                 return 'needs-review', {'reason': 'draft still fails quality review'}
-            if SECRET.search(draft) or len(draft) > ENTRY_CHARS:
+            if SECRET.search(draft) or (ENTRY_CHARS > 0 and len(draft) > ENTRY_CHARS):
                 return 'needs-review', {'reason': 'draft fails safety or length review'}
             source = item.get('source') or {'kind': 'chat', 'from': covers[0] if covers else '',
                                             'to': covers[-1] if covers else '',
@@ -1245,6 +1245,9 @@ class ExperienceMemory:
                     self.store.append(self.path, {'kind': 'update-pending-review',
                                                   'memory_id': memory_id,
                                                   'deferred_key': key,
+                                                  'source_key': key,
+                                                  'seen': row.get('seen'),
+                                                  'message_ids': row.get('message_ids') or [],
                                                   'covers': row.get('covers'),
                                                   'draft': str(row.get('text') or ''),
                                                   'time': self.budget.clock()})
@@ -1582,6 +1585,7 @@ class ExperienceMemory:
                         self.store.append(self.path, {'kind': 'deferred-update', 'memory_id': update['id'],
                                                       'text': update['text'], 'seen': seen,
                                                       'deferred_key': key, 'covers': span,
+                                                      'message_ids': message_ids,
                                                       'time': self.budget.clock()})
                     continue
                 update_key = f'{source_key}:{update["id"]}'
@@ -1640,6 +1644,7 @@ class ExperienceMemory:
                                                       'seen': next((c['text'] for c in candidates
                                                                     if c['id'] == update['id']), None),
                                                       'deferred_key': deferred_key, 'covers': span,
+                                                      'message_ids': message_ids,
                                                       'time': self.budget.clock()})
                     continue
                 if not saved:

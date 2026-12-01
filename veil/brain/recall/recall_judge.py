@@ -17,6 +17,7 @@ Three failures in a row switch the judge off for a few minutes so a dead provide
 import hashlib
 import json
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -31,7 +32,8 @@ COST_ACCOUNTING = 'recall-judge'
 MAX_OUTPUT_TOKENS = 200
 QUERY_CHARS = 600
 CARD_CHARS = 300
-SKIPPED_TYPES = ('feel', 'plan', 'letter')
+# Keep in step with brain_retrieval.HIDDEN_TYPES (minus 'archived', which is checked separately).
+SKIPPED_TYPES = ('feel', 'plan', 'letter', 'i')
 
 # H-8 on 2026-11-30: of 116 judge failures in the local diagnostics log, 90 were
 # timeout/model at the 4.0 s request timeout, and successful calls already reached p99 4.3 s.

@@ -2598,7 +2598,7 @@ class Chat:
             schemas.append(schema)
         for schema in schemas:
             function = schema['function']
-            if function['name'] in ('write_file', 'append_file', 'long_task_update', 'hold', 'trace', 'letter_write'):
+            if function['name'] in ('write_file', 'append_file', 'long_task_update', 'letter_write'):
                 function = dict(function)
                 function['description'] += (
                     f' Up to 1500 new characters per call (output budget '

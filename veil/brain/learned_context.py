@@ -207,15 +207,20 @@ def _claim_units(text):
 
 
 def _matches_governed_claim(text, reference):
-    """Match exact or high-overlap wording; this is a veto check, not entailment."""
+    """Match the same normalized wording, nothing else; this is a veto check, not entailment.
+
+    Substring and lexical-overlap matching answered "same claim" for heavily overlapping text, which
+    also suppressed a new claim with the opposite meaning. Only a normalized exact match of the whole
+    text or one of its units counts as the governed claim; different wording stays free for the model
+    and for Lan's explicit veto or lock.
+    """
     ref = _norm_text(reference)
     if not ref:
         return False
     for candidate in [text, *_claim_units(text)]:
         left = re.sub(r'^\s*(?:[-*+•]\s+|\d+[.)]\s+)', '', _norm_text(candidate)).rstrip('.!?。！？;；')
         right = ref.rstrip('.!?。！？;；')
-        if (left == right or _jaccard_similar(left, right)
-                or (len(right) >= 8 and re.search(r'(?<![a-z0-9])' + re.escape(right) + r'(?![a-z0-9])', left))):
+        if left == right:
             return True
     return False
 

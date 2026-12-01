@@ -1,6 +1,14 @@
 # 当前状态
 
-> 更新：2026-12-01 · 第二阶段第一张施工单（上下文减负与工具自然使用），分支 `ticket/phase2-context-tools` · 已合入 `main ebdeca0` · 待 CI/复审；不自行合并。
+> 更新：2026-12-01 · PR #488 记忆系统遗留 Bug 复查并接入最新 `main 455562d`；待验证与 CI，不自行合并。
+
+## 记忆系统遗留 Bug 集中修复（2026-12-01）
+
+- **范围**：按审计/复核给出的位置直接施工，共 16 项。召回：普通检索占满候选后联想候选仍进入判官（按联想条数抬高候选上限，最终选择交给模型）；判官补齐隐藏类型 `i` 与缺失的 `sqlite3` 导入；预算在只放“未展示”指针后继续为后续超长记忆保留指针。经历整理：`ENTRY_CHARS=0` 不再被当成 0 字上限；fact_mismatch 记录补齐 seen/source_key/message_ids 且 deferred 行带上 message_ids；工具 1500 字切片提示名单移除 hold/trace。认知：`_matches_governed_claim` 只认归一化精确匹配，去掉子串与词法相似度判定。事件：模型明确“新事件”时建 open 事件而非 uncertain；故事模型异常补费用结算；Token 与字符不再混算，已有故事计入输入预算。自主活动：finally 不使用共享 `last_tool_summaries` 覆盖本轮快照，异常中断仍保留本轮工具与改动文件。Brain：锁只解锁实际持有的区域；Sidecar 写入同步 `sidecar_state` 的 lan_edited/peter_after_lan/sources_json，unarchived 清空 merged_into，合并事件统一为 `merged_into` + `to` 并向后兼容旧记录；Brain 模式一次实际编辑只留一份旧版本且 edit_reason 透传；更新正文只替换正文、不碰 Frontmatter；hold(target_id) 补 `_editable` 检查；彻底删除补齐 delete_requests 理由、experience_recoveries、孤儿事件 event_ledger 与经历草稿明文（保留墓碑）。
+- **验证**：原分支受影响 64 个模块 **1091/1091** 通过；接入 #487 后定向复跑 **439/439** 通过，其中新增一条失败自主活动不误记并发聊天工具的回归。原有新增 11 条回归覆盖候选池、隐藏类型、预算指针、经历恢复字段、语义判定、事件新事件/结算、自主快照、Sidecar 口径、版本去重、Frontmatter、锁与删除清理。
+- **未做**：不重跑七天模拟、不做全仓审计、不触碰正式数据/进程、无付费调用。
+- **阶段**：分支 `ticket/memory-leftover-bugs`，PR 待 CI 与复审；不自行合并。
+- **验收入口**：[B-23](docs/ACCEPTANCE.md#b-23-记忆系统遗留-bug-集中修复工单-485-后)。
 > **待你验收的事项与唯一验收状态统一在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md)。** 本文只写进度，不另存验收状态。
 
 ## 第二阶段 · 上下文减负与工具自然使用（2026-12-01 · 第一张施工单）

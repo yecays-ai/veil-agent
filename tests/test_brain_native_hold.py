@@ -73,7 +73,9 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         finally:
             connection.close()
         self.assertEqual(bodies, ['a new linked memory'])
-        self.assertIsNone(links)
+        # A new memory has no "continues" link. Its save source is recorded in the same state row,
+        # which is why the row can exist without links.
+        self.assertTrue(links is None or links[0] == '[]')
         self.memory.last_recall_debug = {}
         recalled = self.memory.search_candidates('a new linked memory', 8)
         self.assertIn('a new linked memory', recalled)

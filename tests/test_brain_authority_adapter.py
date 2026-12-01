@@ -205,7 +205,7 @@ class AuthorityTests(unittest.TestCase):
             bucket = connection.execute('SELECT bucket,type FROM memories WHERE id=?',
                                         (source['memory_id'],)).fetchone()
             raw = connection.execute('SELECT raw_json FROM sidecar_events WHERE memory_id=? AND kind=?',
-                                     (source['memory_id'], 'merged')).fetchone()[0]
+                                     (source['memory_id'], 'merged_into')).fetchone()[0]
             state = connection.execute('SELECT merged_into FROM sidecar_state WHERE memory_id=?',
                                        (source['memory_id'],)).fetchone()[0]
         finally:
@@ -214,6 +214,8 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(state, target['memory_id'])
         self.assertIn('"memory_id"', raw)
         self.assertIn('"kind"', raw)
+        # One canonical target field, so the folded sidecar log sees the merge too.
+        self.assertIn('"to": "%s"' % target['memory_id'], raw)
 
 
 if __name__ == '__main__':

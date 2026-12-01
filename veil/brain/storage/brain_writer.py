@@ -389,7 +389,16 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
-    raw = changes.get('raw_markdown', old_raw.replace(old_body, body, 1))
+    parts = _split_raw_frontmatter(old_raw)
+    if 'raw_markdown' in changes:
+        raw = changes['raw_markdown']
+    elif parts is not None:
+        # Replace only the body, and only when it changed. The front matter can repeat the body's
+        # words in a title or why_remembered field, where str.replace(..., 1) would rewrite it.
+        bom, opening, header, closing, rest = parts
+        raw = bom + opening + header + closing + (body if body_changed else rest)
+    else:
+        raw = body if body_changed else old_raw
     raw = _with_metadata(raw, {'title': changes.get('title'),
                                'importance': changes.get('importance'),
                                'pinned': changes.get('pinned')})
@@ -498,6 +507,11 @@ def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None
                                ('archive' if archived else 'dynamic',
                                 'archived' if archived else 'dynamic', memory_id))
             _sidecar(connection, memory_id, 'archived' if archived else 'unarchived')
+            if not archived:
+                # Un-archiving ends the merge relationship; the folded log and the read paths must
+                # agree that this memory is no longer merged into another one.
+                connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
+                                   (memory_id,))
         if locked is not None:
             connection.execute(
                 "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
@@ -536,10 +550,25 @@ def hard_delete(connection, memory_id, reason=''):
         # P6-S6-1: activation/proposal rows are derived state about this memory; a user deletion
         # must erase them in the same transaction rather than leave a behavioural trace behind.
         for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state',
-                      'sidecar_events', 'memory_activation', 'memory_delivery_events',
-                      'memory_delivery_receipts', 'memory_importance_proposals'):
+                      'sidecar_events', 'experience_recoveries', 'memory_activation',
+                      'memory_delivery_events', 'memory_delivery_receipts',
+                      'memory_importance_proposals'):
             if table in tables:
                 connection.execute('DELETE FROM %s WHERE memory_id=?' % table, (memory_id,))
+        if 'delete_requests' in tables:
+            # Keep the request marker (a pending delete must not look resolved) but never the text
+            # Lan typed as the reason.
+            for request_id, status, created_at in connection.execute(
+                    'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
+                    (memory_id,)).fetchall():
+                connection.execute(
+                    'UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?',
+                    ('', json.dumps({'request_id': request_id, 'memory_id': memory_id,
+                                     'reason': '', 'status': status, 'created_at': created_at},
+                                    ensure_ascii=False, sort_keys=True), request_id))
+        if 'event_ledger' in tables:
+            # Event-lifecycle rows carry stage text; this memory's rows go with it.
+            connection.execute('DELETE FROM event_ledger WHERE memory_id=?', (memory_id,))
         if 'event_sources' in tables:
             affected = [row[0] for row in connection.execute(
                 'SELECT DISTINCT event_id FROM event_sources WHERE memory_id=?', (memory_id,))]
@@ -561,6 +590,8 @@ def hard_delete(connection, memory_id, reason=''):
                     connection.execute('DELETE FROM event_stages WHERE event_id=?', (event_id,))
                 if 'events' in tables:
                     connection.execute('DELETE FROM events WHERE event_id=?', (event_id,))
+                if 'event_ledger' in tables:
+                    connection.execute('DELETE FROM event_ledger WHERE event_id=?', (event_id,))
         elif 'events' in tables:
             # Older Brain schemas have the event table but no source table.
             connection.execute('DELETE FROM events WHERE memory_id=?', (memory_id,))
@@ -609,9 +640,12 @@ def merge_into(connection, source_id, target_id, reason=''):
             "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
             "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
             (source_id, target_id))
-        _sidecar(connection, source_id, 'merged', raw={'memory_id': source_id, 'kind': 'merged',
-                                                       'merged_into': target_id,
-                                                       'reason_hash': _sha(reason)[:16]})
+        # One canonical merge event: kind 'merged_into', target in 'to'. The fold functions still
+        # accept the historical 'merged' + 'merged_into' form already on disk.
+        _sidecar(connection, source_id, 'merged_into', raw={'memory_id': source_id,
+                                                            'kind': 'merged_into',
+                                                            'to': target_id,
+                                                            'reason_hash': _sha(reason)[:16]})
         _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
         connection.commit()
         refresh_digest(connection)
@@ -724,6 +758,28 @@ def get_memory(connection, memory_id):
         return dict(row) if row else None
     finally:
         connection.row_factory = None
+
+
+def add_source(connection, memory_id, via, when=None):
+    """Record one save/rewrite source in Brain's sidecar state, capped like Sidecar.all().
+
+    The caller commits: this runs inside the same sidecar append as the event itself.
+    """
+    from veil.brain.memory_sidecar import SOURCES_KEPT
+    ensure_schema(connection)
+    row = connection.execute('SELECT sources_json FROM sidecar_state WHERE memory_id=?',
+                             (memory_id,)).fetchone()
+    sources = []
+    if row and row[0]:
+        try:
+            sources = json.loads(row[0])
+        except ValueError:
+            sources = []
+    sources = [*sources, {'time': when or now(), 'via': via}][-SOURCES_KEPT:]
+    connection.execute(
+        "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,0,'[]',?) "
+        'ON CONFLICT(memory_id) DO UPDATE SET sources_json=excluded.sources_json',
+        (memory_id, json.dumps(sources, ensure_ascii=False)))
 
 
 def link(connection, memory_id, target_id):

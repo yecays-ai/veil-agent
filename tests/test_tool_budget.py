@@ -212,6 +212,14 @@ tool_groups = [{groups}]
         self.assertNotIn('expand_capability', tools)
         self.assertGreater(report['always_on_bytes'], 0)
 
+    def test_memory_writes_do_not_advertise_a_1500_character_slice(self):
+        # The slice notice is about long file/letter output. hold and trace write one memory, and
+        # their own limits already decide what fits.
+        schemas = {item['function']['name']: item['function']
+                   for item in self.chat.tool_schemas(full=True)}
+        for name in ('hold', 'trace'):
+            self.assertNotIn('1500 new characters', schemas[name]['description'], name)
+
 
 if __name__ == '__main__':
     unittest.main()

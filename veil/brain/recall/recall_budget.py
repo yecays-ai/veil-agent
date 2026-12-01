@@ -225,7 +225,7 @@ def fit(blocks, allowance, calibration):
                                  'tokens': tokens_for(pointer_only, calibration),
                                  'complete': False, 'not_shown': True, 'full_tokens': cost}
                 remaining = max(0, remaining - chosen[index]['tokens'])
-                break
+                continue   # a pointer costs few tokens: keep room for later oversized memories
         for index, block, cost in oversize:
             if index in chosen:
                 continue
