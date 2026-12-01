@@ -171,6 +171,39 @@ def safe_tool_activity_detail(value, limit=2000):
     return text if len(text) <= limit else text[:limit] + '\n…（详情已截断）'
 
 
+def interrupted_tool_action_context(store, character, limit=8):
+    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
+    replies = {}
+    latest_reply_time = ''
+    latest_reply_request = ''
+    for row in store.read_tail(f'{character}/chat.jsonl', 500):
+        if not isinstance(row, dict) or row.get('role') != 'assistant' or not row.get('request_id'):
+            continue
+        stamp = str(row.get('time') or '')
+        replies[row['request_id']] = max(stamp, replies.get(row['request_id'], ''))
+        if stamp > latest_reply_time:
+            latest_reply_time, latest_reply_request = stamp, row['request_id']
+    candidates = {}
+    for row in store.read_tail(f'{character}/tools.jsonl', 500):
+        if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
+                or row.get('path') in LOOP_DEDUP_TOOLS | {'send_message', 'breath_search'}
+                or row.get('tool') in LOOP_DEDUP_TOOLS | {'expand_capability', 'breath_search'}):
+            continue
+        stamp = str(row.get('time') or '')
+        if stamp and stamp > replies.get(row['request_id'], ''):
+            candidates.setdefault(row['request_id'], []).append(row)
+    candidates = {request_id: rows for request_id, rows in candidates.items()
+                  if request_id == latest_reply_request
+                  or str(rows[-1].get('time') or '') > latest_reply_time}
+    if not candidates:
+        return ''
+    rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
+    rows = list({(row.get('tool'), row.get('path')): row for row in rows}.values())[-limit:]
+    actions = '\n'.join('- ' + str(row.get('tool')) + ': ' + str(row.get('path') or row.get('tool'))
+                        + ' — success' for row in rows)
+    return fill(prompts.text('chat.interrupted_actions'), {'actions': actions})
+
+
 def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
     """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
 
@@ -287,10 +320,10 @@ REPLY_LATER = {'type': 'function', 'function': {
 
 
 AWAY_CHANNEL_PARAMETERS = {
-    'email': ('true also sends this message to Lan by email, for when she is away from the computer. '
+    'email': ('true also sends this message to the user by email, for when they are away from the computer. '
               'Messages in the same turn are sent together as one email.'),
-    'qq': ('true also sends this message to Lan on QQ from your own QQ account, for when she is away '
-           'from the computer; it goes out once she has not used the computer for a little while.'),
+    'qq': ('true also sends this message to the user on QQ from your own QQ account, for when they are '
+           'away from the computer; it goes out once they have not used the computer for a little while.'),
 }
 
 
@@ -363,10 +396,10 @@ AUTONOMY_HISTORY = {'type': 'function', 'function': {
 AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
     'name': 'set_next_wake',
     'description': ('Set an alarm to wake yourself at an exact local time, with a short note to your future self '
-                    'about why (what you want to continue, or that you want to come back to Lan). You can keep '
+                    'about why (what you want to continue, or that you want to come back to the user). You can keep '
                     'several alarms; each rings once. It must be at least 15 minutes from now and no more than '
                     '7 days away. Alarms ring even when your natural rhythm is quiet or off, but count toward '
-                    "Lan's daily wake limit and never ring in her night quiet hours. To cancel, pass an empty at "
+                    "the daily wake limit and never ring in the user's night quiet hours. To cancel, pass an empty at "
                     'and cancel set to the alarm id, or "all". Saved across restarts.'),
     'parameters': {'type': 'object', 'properties': {
         'at': {'type': 'string', 'maxLength': 64,
@@ -1887,6 +1920,19 @@ class Budget:
                 + (f'，日历约定判断 ¥{all_calendar:.6f}' if all_calendar else '')
                 + (f'，认知巩固 ¥{all_consolidation:.6f}' if all_consolidation else ''))
 
+    def context_line(self, stamp=None, character=None):
+        """The per-turn spending state in one compact line: today's total, the daily cap and the autonomy cap."""
+        day, _month, pending = self.totals(stamp)
+        autonomy, _ = self.category_totals(character, stamp)
+        line = (f'Spent today before this reply: CNY {day:.3f} of {self.daily_limit()}; '
+                f'autonomous activity {autonomy:.3f} of its {self.autonomy_daily}/day cap (a cap, not a target). '
+                'If asked about spending, quote this; /cost includes this reply.')
+        if pending:
+            line += f' Pending confirmation: CNY {pending:.3f}.'
+        if ledger_recovery.is_unverified(self.store.root):
+            line += ' The cost ledger has unverified records, so paid requests are paused.'
+        return line
+
     @synchronized
     def model_display(self, stamp=None):
         """Ticket 134: today's spend and request count per model, so a switched model is visible in /cost."""
@@ -1967,8 +2013,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, channe
         'maintenance': maintenance + ' ' if maintenance else '',
     })
     changing = (f'Local time: {stamp} ({weekday}).\n'
-                f'Pre-request ledger (CNY, excludes this reply): {budget.display(stamp, cfg.id)}\n'
-                'Quote its cutoff when asked about spending; /cost includes new usage after this reply.')
+                + budget.context_line(stamp, cfg.id))
     return stable, changing
 
 
@@ -3607,7 +3652,7 @@ class Chat:
 
     def life_state_context(self, exclude_ids=(), stamp=None):
         """Ticket 352: program-computed time gap and current task/life state for ordinary chat."""
-        from veil.life.life_state import MAX_FINISHED, gap_text, state_text
+        from veil.life.life_state import MAX_FINISHED, gap_text, state_brief
         stamp = stamp or self.budget.clock()
         parts = []
         try:
@@ -3621,7 +3666,7 @@ class Chat:
         # Ticket 427: plans live in the shared calendar now (kind "plan"), so life_state reads them from
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
-            parts.append(state_text(self.long_tasks.read(),
+            parts.append(state_brief(self.long_tasks.read(),
                                     self.store.read(f'{self.cfg.id}/long-task-history.jsonl')[-MAX_FINISHED:],
                                     self.life_records.read(), (), stamp[:10], moods=self.life_records.moods()))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
@@ -4617,8 +4662,9 @@ class Chat:
                                       self.voice is not None and self.tools is not None,
                                       tuple(sorted(self.away_channels)),
                                       self.maintenance.active_summary() if self.maintenance else '')
-        if self.autonomy_controller is not None and not autonomy:
-            changing += '\n' + self.autonomy_controller.wake_count_text()
+        if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
+            changing += '\n' + interrupted_actions
+        # Phase 2: the wake-count ledger belongs to autonomous activity; ordinary chat no longer reads it.
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
@@ -4783,7 +4829,9 @@ class Chat:
         runtime_required = []
         tools_enabled = isinstance(self.cfg.tools, dict) and self.cfg.tools.get('enabled', True)
         if tool_schema or self.tools is not None or tools_enabled:
-            capability_state = {'role': 'system', 'content': self.current_capability_snapshot(tool_schema)}
+            # Phase 2: tool names already travel in this request's tool definitions; keep only policy groups.
+            capability_state = {'role': 'system',
+                                'content': self.current_capability_snapshot(tool_schema, include_names=False)}
             runtime_required.append(capability_state)
             labels[id(capability_state)] = 'capability_state'
         if not autonomy and persist_user and getattr(self, 'profile', None) and self.tool_mode:
@@ -6271,8 +6319,8 @@ class Chat:
                 break
             offered = (None if step == max_steps - 1 or autonomy_limit_reached or continuation_prefix
                        else self.tool_schemas())
-            self._refresh_request_capabilities(loop_messages, offered,
-                                               include_names=not capability_compact)
+            # Phase 2: same compact form as the first step inside tool loop steps.
+            self._refresh_request_capabilities(loop_messages, offered, include_names=False)
             step_cfg = replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)) if offered is not None else self.cfg
             fit_old_tool_results(offered)
             fit_history(offered)
@@ -6305,7 +6353,7 @@ class Chat:
                 break
             reservation = request_id if step == 0 else next_reservation
             sent_bytes = request_bytes(offered)
-            model_messages = alias_system_messages(loop_messages, self.tool_aliases)
+            model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
             self.budget.mark_dispatched(reservation)
             call_started = time.monotonic()
@@ -6383,7 +6431,7 @@ class Chat:
                                     'never claim visual verification.'),
                     })
                     sent_bytes = request_bytes(offered)
-                    model_messages = alias_system_messages(loop_messages, self.tool_aliases)
+                    model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
                     take_snapshot(model_messages, offered)
                     self.budget.mark_dispatched(reservation)
                     try:
@@ -6501,7 +6549,11 @@ class Chat:
                 self.tool_stop_reason = final
                 self.output(final)
                 break
-            if finish and finish[0] == 'length' and not message.tool_calls:
+            length_without_text = (bool(finish) and finish[0] == 'length' and not message.tool_calls
+                                   and not (message.content or '').strip()
+                                   and not continuation_prefix and not autonomy)
+            if (finish and finish[0] == 'length' and not message.tool_calls
+                    and not length_without_text):
                 content = message.content or ''
                 if content.strip() and not output_recovered and step + 1 < max_steps:
                     try:
@@ -6540,12 +6592,19 @@ class Chat:
                     self.tool_stop_reason = ''
                 if (not autonomy and self.force_reply and not content.strip()
                         and not mixed_sent_messages and step + 1 < max_steps):
-                    loop_messages.append(assistant_retry_turn(
-                        message, content, reasoning_field_for(self.cfg.provider)))
-                    loop_messages.append({'role': 'system', 'content': (
-                        'Lan pressed Request Reply. This one request must produce actual message text. '
-                        'reply_later is unavailable; use send_message with non-empty text before ending.')})
-                    continue
+                    try:
+                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
+                        next_reservation = self.budget.reserve(next_cfg)[0]
+                    except BudgetExceeded:
+                        next_reservation = None
+                    if next_reservation:
+                        loop_messages.append(assistant_retry_turn(
+                            message, content, reasoning_field_for(self.cfg.provider)))
+                        loop_messages.append({'role': 'system', 'content': (
+                            'Lan pressed Request Reply. This one request must produce actual message text. '
+                            'reply_later is unavailable; use send_message with non-empty text before ending.')})
+                        continue
                 fake_sticker = self.sticker_library.unknown_marker(content) if self.sticker_library is not None else None
                 if fake_sticker and fake_sticker_retries < 2 and step + 1 < max_steps:
                     # Ticket 224: a plain reply that only looks like a sticker. The window cannot draw it,
@@ -6588,6 +6647,7 @@ class Chat:
                             next_reservation = None
                         if next_reservation:
                             empty_retries += 1
+                            self.tool_stop_reason = ''
                             self.output('The model returned an empty reply (Peter did not choose silence); asking once more.')
                             continue
                     raise RequestFailed(f'模型返回了空内容，Peter 这一轮没有发出消息（不是他选择不回）。'

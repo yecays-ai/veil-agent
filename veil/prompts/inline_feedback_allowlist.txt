@@ -1,47 +1,47 @@
 # Ticket 402/404: runtime feedback, tool-parameter text and user-facing errors still inline.
 # NOT preset prompts: these are short program messages. New prompt prose belongs in
-# prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
+# veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
-41590b0a0670 feedback:runtime executor_opencode.py:1063 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
-2bd781f4790b feedback:runtime executor_opencode.py:1162 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr
-4127627e9424 feedback:runtime memory_agent.py:885 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
-45240802e8c9 feedback:runtime memory_agent.py:2174  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
-eec368d84360 feedback:runtime memory_native.py:322 . Deletion through trace requires explicit UI approval; requests made during aut
-1fdb5f8687a8 feedback:runtime memory_native.py:367 This tool is not authorized for the current role. Choose an available tool; perm
-819880ff86d9 feedback:runtime memory_native.py:810 This delete operation or argument combination is not available. Use the supporte
-5a5a5ef22d06 feedback:runtime memory_native.py:828 Lan locked this memory on the memory page, so you cannot change or delete it. Sa
-2887c0f920ed feedback:runtime memory_native.py:863  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
-99d7b27f3b9a feedback:runtime memory_native.py:886 This memory update is still unconfirmed after its earlier connection failure. It
-ae73c331c20c feedback:runtime memory_native.py:1019 The deletion was not confirmed; this memory remains unavailable. Check its state
-5769618de057 feedback:runtime memory_native.py:1082  on the memory page, so you cannot change, merge or archive it. Save what is new
-8b9f0aff0d51 feedback:runtime memory_native.py:1202 link_to must be a memory you were shown: an automatic recall, a breath_search re
-3a265e1d39cd feedback:runtime memory_native.py:1227 This save is still unconfirmed after its earlier connection failure. It was not 
-b4d5ca4417bc feedback:runtime memory_native.py:1233 The memory service was closed before this save was submitted. No memory was save
-f6ba72405a98 feedback:runtime memory_native.py:1235 The save result is unconfirmed. Do not claim the memory was saved; it was not se
-66d97036ada9 feedback:runtime memory_native.py:1243 The save was confirmed, but its local memory index could not be updated. Do not 
-b1441e1b4b44 feedback:runtime memory_native.py:1263 target_id must be a memory you were shown: an automatic recall or a breath_searc
-6b2eac58245e feedback:runtime memory_native.py:1270 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
-df0562a45219 feedback:runtime memory_native.py:1273 Every merge_id must be a memory you were shown (automatic recall or breath_searc
-1acb926da4af feedback:runtime memory_native.py:1287 A source memory changed after search, so nothing was updated. Run breath_search 
-d4cca9895e89 feedback:runtime memory_native.py:1294 . If what happened then still matters, put it back. If leaving it out is right, 
-e3cc8b638e2b feedback:runtime memory_native.py:1313 The rewrite could not be verified. Check this memory before continuing; its prev
-a545e3fc81d4 feedback:runtime recall_judge.py:241 , EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.sta
-6674dde40ca3 feedback:runtime veil_agent.py:285 true also sends this message to Lan by email, for when she is away from the comp
-1f7fadc00a41 feedback:runtime veil_agent.py:2556 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
-d4196477b101 feedback:runtime veil_agent.py:2756 An autonomous wake may send at most three messages. A card with words is two mes
-8db5e44e5398 feedback:runtime veil_agent.py:2759 You may send at most 10 messages since Lan last wrote. A card with words is two 
-e7a01d0863ad feedback:runtime veil_agent.py:2778 You may send at most 10 messages since Lan last wrote. This card was not sent; i
-e8597b445fe9 feedback:runtime veil_agent.py:2829  That was your 10th message since Lan last wrote, so your turn ends here. Anythi
-6da7c45bbda9 feedback:runtime veil_agent.py:2992 An autonomous wake may send at most three messages. A sticker with words is two 
-9203788a7818 feedback:runtime veil_agent.py:2995 You may send at most 10 messages since Lan last wrote. A sticker with words is t
-c19f750bf1ac feedback:runtime veil_agent.py:3017 This email reply already has three attachments. This file was not sent; continue
-ba353725e8b9 feedback:runtime veil_agent.py:3030 You may send at most 10 messages since Lan last wrote. This message was not sent
-92403f59f44d feedback:runtime veil_agent.py:3060 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
-f008b66a78f7 feedback:runtime veil_agent.py:3604 Internal recall candidates for your recall_message tool only. Never show these I
-46f9d438331d feedback:runtime veil_agent.py:5058 ; VEIL will commit, push and create/update the PR after your report. Do not run 
-eaff14068bdb feedback:runtime veil_agent.py:5060 . Host Git metadata is intentionally hidden; the container has a disposable snap
-a9bd2e73b885 feedback:runtime veil_agent.py:5760 VEIL runtime fact: the selected model rejected visual image input. Peter has not
-182c2bc0ba9a feedback:runtime veil_agent.py:5868 Your last response hit the output token limit. NONE of the tool calls in that re
-8be52f7c7a17 feedback:runtime veil_agent.py:5899 Your reply reached the output limit. Continue from the exact end of your previou
-070048339552 feedback:runtime veil_agent.py:5926 Lan pressed Request Reply. This one request must produce actual message text. re
-23de9ca6097f feedback:runtime veil_agent.py:5946 ]" in a reply does not send a sticker, and there is no such sticker in the libra
+4127627e9424 feedback:runtime veil/brain/memory_agent.py:870 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
+45240802e8c9 feedback:runtime veil/brain/memory_agent.py:2390  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
+eec368d84360 feedback:runtime veil/brain/memory_native.py:324 . Deletion through trace requires explicit UI approval; requests made during aut
+1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:369 This tool is not authorized for the current role. Choose an available tool; perm
+819880ff86d9 feedback:runtime veil/brain/memory_native.py:878 This delete operation or argument combination is not available. Use the supporte
+5a5a5ef22d06 feedback:runtime veil/brain/memory_native.py:896 Lan locked this memory on the memory page, so you cannot change or delete it. Sa
+2887c0f920ed feedback:runtime veil/brain/memory_native.py:931  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
+99d7b27f3b9a feedback:runtime veil/brain/memory_native.py:964 This memory update is still unconfirmed after its earlier connection failure. It
+ae73c331c20c feedback:runtime veil/brain/memory_native.py:1107 The deletion was not confirmed; this memory remains unavailable. Check its state
+5769618de057 feedback:runtime veil/brain/memory_native.py:1170  on the memory page, so you cannot change, merge or archive it. Save what is new
+8b9f0aff0d51 feedback:runtime veil/brain/memory_native.py:1290 link_to must be a memory you were shown: an automatic recall, a breath_search re
+3a265e1d39cd feedback:runtime veil/brain/memory_native.py:1302 This save is still unconfirmed after its earlier connection failure. It was not 
+b4d5ca4417bc feedback:runtime veil/brain/memory_native.py:1308 The memory service was closed before this save was submitted. No memory was save
+f6ba72405a98 feedback:runtime veil/brain/memory_native.py:1310 The save result is unconfirmed. Do not claim the memory was saved; it was not se
+66d97036ada9 feedback:runtime veil/brain/memory_native.py:1318 The save was confirmed, but its local memory index could not be updated. Do not 
+b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:1341 target_id must be a memory you were shown: an automatic recall or a breath_searc
+6b2eac58245e feedback:runtime veil/brain/memory_native.py:1348 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
+df0562a45219 feedback:runtime veil/brain/memory_native.py:1351 Every merge_id must be a memory you were shown (automatic recall or breath_searc
+1acb926da4af feedback:runtime veil/brain/memory_native.py:1365 A source memory changed after search, so nothing was updated. Run breath_search 
+d4cca9895e89 feedback:runtime veil/brain/memory_native.py:1372 . If what happened then still matters, put it back. If leaving it out is right, 
+e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:1396 The rewrite could not be verified. Check this memory before continuing; its prev
+a545e3fc81d4 feedback:runtime veil/brain/recall/recall_judge.py:287 , EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.sta
+f1e9aa7880b9 feedback:runtime veil/core/veil_agent.py:290 true also sends this message to the user by email, for when they are away from t
+1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:2645 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
+d4196477b101 feedback:runtime veil/core/veil_agent.py:3028 An autonomous wake may send at most three messages. A card with words is two mes
+8db5e44e5398 feedback:runtime veil/core/veil_agent.py:3031 You may send at most 10 messages since Lan last wrote. A card with words is two 
+e7a01d0863ad feedback:runtime veil/core/veil_agent.py:3050 You may send at most 10 messages since Lan last wrote. This card was not sent; i
+e8597b445fe9 feedback:runtime veil/core/veil_agent.py:3101  That was your 10th message since Lan last wrote, so your turn ends here. Anythi
+6da7c45bbda9 feedback:runtime veil/core/veil_agent.py:3264 An autonomous wake may send at most three messages. A sticker with words is two 
+9203788a7818 feedback:runtime veil/core/veil_agent.py:3267 You may send at most 10 messages since Lan last wrote. A sticker with words is t
+c19f750bf1ac feedback:runtime veil/core/veil_agent.py:3289 This email reply already has three attachments. This file was not sent; continue
+ba353725e8b9 feedback:runtime veil/core/veil_agent.py:3302 You may send at most 10 messages since Lan last wrote. This message was not sent
+92403f59f44d feedback:runtime veil/core/veil_agent.py:3332 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
+f008b66a78f7 feedback:runtime veil/core/veil_agent.py:3889 Internal recall candidates for your recall_message tool only. Never show these I
+46f9d438331d feedback:runtime veil/core/veil_agent.py:5676 ; VEIL will commit, push and create/update the PR after your report. Do not run 
+eaff14068bdb feedback:runtime veil/core/veil_agent.py:5678 . Host Git metadata is intentionally hidden; the container has a disposable snap
+a9bd2e73b885 feedback:runtime veil/core/veil_agent.py:6393 VEIL runtime fact: the selected model rejected visual image input. Peter has not
+182c2bc0ba9a feedback:runtime veil/core/veil_agent.py:6501 Your last response hit the output token limit. NONE of the tool calls in that re
+8be52f7c7a17 feedback:runtime veil/core/veil_agent.py:6532 Your reply reached the output limit. Continue from the exact end of your previou
+070048339552 feedback:runtime veil/core/veil_agent.py:6559 Lan pressed Request Reply. This one request must produce actual message text. re
+23de9ca6097f feedback:runtime veil/core/veil_agent.py:6579 ]" in a reply does not send a sticker, and there is no such sticker in the libra
+41590b0a0670 feedback:runtime veil/tools/executor_opencode.py:1063 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
+2bd781f4790b feedback:runtime veil/tools/executor_opencode.py:1162 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr

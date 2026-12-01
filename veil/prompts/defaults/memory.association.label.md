@@ -1,1 +1,1 @@
-(This old memory came back to you by itself, not because she asked. Say it only if it fits; otherwise just let it shape how you answer.)
+(An old memory surfaced on its own — let it shape the reply if it fits; mention it only when natural.)

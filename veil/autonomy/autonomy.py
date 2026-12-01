@@ -1257,10 +1257,10 @@ class AutonomyController:
         thought_text = thoughts.wake_text() if thoughts is not None else ''
         life_text = ''
         try:
-            # Ticket 352: same structured life-record text as ordinary chat (status and date on each row).
-            from veil.life.life_state import state_text
-            life_text = state_text(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
-                                   moods=self.chat.life_records.moods())
+            # Ticket 352 / phase 2B: same compact life-record lines as ordinary chat.
+            from veil.life.life_state import state_brief
+            life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
+                                    moods=self.chat.life_records.moods())
             life_text = life_text + '\n' if life_text else ''
         except (OSError, ValueError, AttributeError):
             pass
@@ -1470,8 +1470,6 @@ class AutonomyController:
                 run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
                 if isinstance(run_snap, dict):
                     record['tools'] = list(run_snap.get('tools') or [])
-                elif not record['tools']:
-                    record['tools'] = list(self.chat.last_tool_summaries or [])
                 record['lab_files_changed'] = list(dict.fromkeys(
                     item['path'] for item in record['tools'] if item.get('state') == '成功'
                     and self.chat.canonical_tool_name(item.get('tool')) in

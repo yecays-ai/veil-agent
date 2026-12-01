@@ -132,6 +132,10 @@ ENTRIES = (
     _text('chat.loop.no_progress', 'system', '重复工具调用后的收束提示',
           '普通聊天连续两批没有新信息时，作为系统消息追加', max_bytes=1200,
           note='只提醒他收束或换行动，不关闭工具。'),
+    _text('chat.interrupted_actions', 'runtime', '中断回复后已发生的工具事实',
+          '上轮在最后一条已保存回复后仍有工具结果时，下一轮作为系统消息追加',
+          max_bytes=1600, editable=False, placeholders=('actions',),
+          note='只列程序日志确认的动作，防止中断后否认自己刚做过的事。'),
 
     # ---------- 背景资料 ----------
     _text('background.note', 'background', '背景段落的开头说明',
@@ -214,6 +218,8 @@ ENTRIES = (
             '用户消息之前', 'ongoing'),
     _marker('memory.recent_experiences', 'memory', '上次瞄一眼的记录',
             '运行时追加；下一次瞄一眼会替换', 'recent_experiences'),
+    _text('memory.recent_experiences.frame', 'memory', '上次瞄一眼的开头',
+          '请求运行时最近经历块前言，紧接记录 JSON 之前', max_bytes=1200),
     _marker('memory.pending_approvals', 'memory', '待批准的动作',
             '自主活动醒来提示里', 'pending_approvals'),
     # 工单 405：生活记录与日程这一段原来写死在 life_state.py 里，界面上既看不到也改不了。
@@ -227,6 +233,12 @@ ENTRIES = (
     _text('life.state.more_events', 'memory', '没显示完的日程提示',
           '同上；这几天的日程超过上限时才带', max_bytes=600,
           placeholders=('count',)),
+    _text('life.state.brief', 'memory', '生活记录的精简开头',
+          '聊天与醒来提示里；有生活记录、日程或任务时才带', max_bytes=800,
+          note='花括号是程序填的紧凑状态行，可以改花括号之外的句子。',
+          placeholders=('lines',)),
+    _text('life.state.brief.rules', 'memory', '生活记录精简版的使用规则',
+          '同上，紧跟在紧凑状态后面', max_bytes=600),
 
     # ---------- 自主活动 ----------
     _text('autonomy.wake.header', 'autonomy', '醒来提示的过渡句',
@@ -313,9 +325,6 @@ ENTRIES = (
     _text('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
           '同上；他在自主活动里发过消息才带', max_bytes=400,
           placeholders=('count', 'latest')),
-    _text('life.time_gap.last', 'runtime', '她最后几条可见消息',
-          '同上；有她的消息才带', max_bytes=400,
-          placeholders=('messages',)),
     _text('life.time_guidance', 'runtime', '她沉默时他怎么理解',
           '同上，紧跟在时间数据后面', max_bytes=1200,
           note='这一段决定他提不提「你多久没理我」，也是现在让他选择不提的那几句。'),

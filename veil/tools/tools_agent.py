@@ -58,17 +58,17 @@ AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm'}
 
 # Ticket 145: the filesystem server's own descriptions are long and generic; these say the same briefly.
 FILESYSTEM_DESCRIPTIONS = {
-    'read_text_file': 'Read a text file. head or tail returns only the first or last N lines.',
-    'read_multiple_files': 'Read several text files at once; one failed file does not stop the others.',
-    'write_file': ('Create a text file, or overwrite one, anywhere in your workspace. It runs directly and keeps '
-                   'the old version of a file you overwrite. (Only the growth journal is append-only.)'),
+    'read_text_file': 'Read a text file; head/tail return only the first/last N lines.',
+    'read_multiple_files': 'Read several text files at once; one failure does not stop the rest.',
+    'write_file': ('Create a text file anywhere in your workspace, or overwrite one. Runs directly; the old '
+                   'version is kept. Only the growth journal is append-only.'),
     'edit_file': ('Edit a text file in your workspace in place: edits is a list of {oldText, newText}. Runs '
-                  'directly; the old version is kept. dryRun: true previews the diff.'),
-    'list_directory': 'List a folder; entries are marked [FILE] or [DIR].',
-    'list_directory_with_sizes': 'List a folder with file sizes, sorted by name or size.',
-    'directory_tree': 'Show a folder and everything under it as a JSON tree.',
-    'search_files': 'Find files and folders under path by glob pattern, e.g. "*.md" or "**/*.html".',
-    'get_file_info': 'Show size, times, permissions and type of a file or folder without reading it.',
+                  'directly; the old version is kept. dryRun: true previews the changes.'),
+    'list_directory': 'List a folder; entries show file or folder.',
+    'list_directory_with_sizes': 'List a folder with file sizes; sort by name or size.',
+    'directory_tree': 'Show a folder and everything under it as a tree.',
+    'search_files': 'Find files and folders under a folder by pattern, e.g. "*.md" or "**/*.html".',
+    'get_file_info': "Show a file or folder's size, times, permissions and type without reading it.",
 }
 
 
@@ -365,21 +365,21 @@ class FilesystemTools:
             self.tools.extend(self.lab_sandbox.tools)
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
-                description=('Open a playable HTML game from your workspace in Lan\'s browser and return its link. '
-                             'Place each game in its own folder. At game end, call '
+                description=("Open a playable HTML game from your workspace in the user's browser and return its "
+                             'link. Keep each game in its own folder. At game end, call '
                              'window.veilGame.saveResult with a stable round_id, score, duration_ms, '
-                             'ending and ended_at ISO time. The page displays a durable save receipt or error. '
-                             'Peter can later read scores.jsonl from the same game folder.'),
+                             'ending and an ISO ended_at; the page shows a save receipt or an error. '
+                             'You can later read scores.jsonl from the same game folder.'),
                 inputSchema={'type': 'object', 'properties': {
-                    'path': {'type': 'string', 'description': 'Workspace-relative HTML entry path, e.g. lab/game/index.html.'}},
+                    'path': {'type': 'string',
+                             'description': 'HTML entry path in your workspace, e.g. lab/game/index.html.'}},
                     'required': ['path'], 'additionalProperties': False})
         self.tools.append(SimpleNamespace(name='create_directory',
-            description='Create a folder anywhere in your workspace, e.g. lab/research or projects/game. '
-                        'No confirmation needed.',
+            description='Create a folder anywhere in your workspace, e.g. lab/research. No confirmation needed.',
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path']}))
         self.tools.append(SimpleNamespace(name='move_lab_file',
-            description=('Move or rename one regular file inside your workspace. The destination must not exist '
+            description=('Move or rename a regular file inside your workspace. The destination must not exist '
                          '(nothing is overwritten); missing folders are created. No confirmation needed.'),
             inputSchema={'type': 'object', 'properties': {
                 'source': {'type': 'string', 'description': 'Existing file path in your workspace.'},
@@ -390,32 +390,31 @@ class FilesystemTools:
             inputSchema={'type': 'object', 'properties': {
                 'path': {'type': 'string'},
                 'edits': {'type': 'array', 'items': {'type': 'object', 'properties': {
-                    'oldText': {'type': 'string', 'description': 'Text to find; must match exactly one place.'},
+                    'oldText': {'type': 'string', 'description': 'Text to find; must appear exactly once.'},
                     'newText': {'type': 'string'}}, 'required': ['oldText', 'newText'],
                     'additionalProperties': False}, 'minItems': 1},
                 'dryRun': {'type': 'boolean'}},
                 'required': ['path', 'edits'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='delete_file',
-            description=('Delete one file of yours inside your workspace. No confirmation needed; the program '
-                         'keeps its last content as a previous version, so it can be recovered.'),
+            description=('Delete one of your files inside your workspace. No confirmation needed; the last '
+                         'content is kept as a previous version, so it can be recovered.'),
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='lab_file_digest',
-            description=('Return the byte length and SHA-256 digest of one regular, unlinked file inside your '
-                         'workspace. This reads bytes in bounded chunks and returns metadata only.'),
+            description=('Return the byte length and a content fingerprint of one regular file inside your '
+                         'workspace. Metadata only; file content is not returned.'),
             inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                          'required': ['path'], 'additionalProperties': False}))
         self.tools.append(SimpleNamespace(name='append_file',
-            description='Append text to an existing workspace file without changing old content. '
-                        'No confirmation needed, except the growth journal (it needs consent unless it has '
-                        'a persistent grant).',
+            description=('Append text to an existing workspace file without changing old content. No confirmation '
+                         'needed, except the growth journal (consent needed unless it has a persistent grant).'),
             inputSchema={'type': 'object', 'properties': {
                 'path': {'type': 'string'}, 'content': {'type': 'string'}},
                 'required': ['path', 'content']}))
         if settings.get('persistent_append_file'):
             self.tools.append(SimpleNamespace(name='grant_append',
-                description='Ask lan at the terminal to authorize future append_file calls '
-                            'for the configured journal file across restarts.',
+                description=('Ask the user in the terminal to allow future append_file calls on the journal '
+                             'file, across restarts.'),
                 inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}},
                              'required': ['path']}))
         names = sorted(tool.name for tool in self.tools if tool_policy(tool.name) != 'deny')

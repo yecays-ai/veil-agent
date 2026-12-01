@@ -15,28 +15,28 @@ MAX_TEXT_CHARS = 500
 SCREEN_POP_TOOL = SimpleNamespace(
     name='screen_pop',
     description=(
-        'Show a short message on Lan’s screen. Choose popup for a window with an OK button or danmaku '
-        'for animated text that crosses or appears on the screen. Popup count may be 1–10. Optional danmaku '
-        'settings are color (#RRGGBB), animation (scroll/fade/bounce), position (top/center/bottom), and '
-        'duration (1–20 seconds); defaults are white, scroll, top, and 12 seconds. '
-        'The result reports only whether it was shown; later dismissal or completion appears in the activity record.'
+        "Show a short message on the user's screen. Use popup for a window with an OK button, or "
+        "danmaku for animated text that crosses or appears on the screen. Popup count may be 1–10. Optional "
+        "danmaku settings are color (#RRGGBB), animation (scroll/fade/bounce), position (top/center/bottom), "
+        "and duration (1–20 seconds); defaults are white, scroll, top, and 12 seconds. The result only says "
+        "whether it was shown; dismissal or completion later appears in the activity record."
     ),
     inputSchema={
         'type': 'object',
         'properties': {
             'text': {'type': 'string', 'minLength': 1, 'maxLength': MAX_TEXT_CHARS},
             'style': {'type': 'string', 'enum': ['popup', 'danmaku'],
-                      'description': 'Choose the presentation style for this message.'},
+                      'description': 'How to present this message.'},
             'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                      'description': 'Number of layered popups; applies only to popup.'},
+                      'description': 'Number of layered popups; only for popup.'},
             'color': {'type': 'string', 'pattern': '^#[0-9a-fA-F]{6}$',
-                      'description': 'Optional danmaku text color in #RRGGBB format; defaults to white.'},
+                      'description': 'Optional danmaku text color in #RRGGBB; defaults to white.'},
             'animation': {'type': 'string', 'enum': ['scroll', 'fade', 'bounce'],
                           'description': 'Optional danmaku animation: scroll across, fade in/out, or bounce in; defaults to scroll.'},
             'position': {'type': 'string', 'enum': ['top', 'center', 'bottom'],
                          'description': 'Optional vertical danmaku position; defaults to top.'},
             'duration': {'type': 'integer', 'minimum': 1, 'maximum': MAX_DANMAKU_DURATION,
-                         'description': 'Optional danmaku lifetime in seconds, defaults to 12, maximum 20.'},
+                         'description': 'Optional danmaku lifetime in seconds; defaults to 12, max 20.'},
         },
         'required': ['text', 'style'],
         'additionalProperties': False,

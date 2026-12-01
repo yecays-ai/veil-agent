@@ -59,7 +59,15 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('mcp__github__github_read'), 'github')
         self.assertEqual(group_of('mcp__xiaohongshu__xiaohongshu'), 'xiaohongshu')
         self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
-        self.assertIsNone(group_of('windows_discover_apps'))
+        self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
+        # Phase 2b: rarer lab/workspace tools are opened on demand.
+        for name in ('run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
+                     'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'):
+            self.assertEqual(group_of(name), 'lab', name)
+        for name in ('set_wake_rhythm', 'card_action', 'capability_history'):
+            self.assertEqual(group_of(name), 'self', name)
+        # Kept always-on on purpose.
+        self.assertIsNone(group_of('lab_file_digest'))
         self.assertEqual(group_of('desktop_icons_read'), 'desktop_files')
         self.assertEqual(group_of('mcp__galatea_garden__get_thread'), 'garden_forum')
         self.assertEqual(group_of('mcp__galatea_garden__nostos_status'), 'garden_play')
@@ -77,6 +85,8 @@ tool_groups = ["web", "github"]
         self.assertNotIn('web_search', names)
         self.assertNotIn('github_read', names)
         expand = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0]
+        self.assertIn('never open a group just to prove you can act', expand['function']['description'])
+        self.assertIn('do not broaden what Lan asked', expand['function']['description'])
         self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
                          ['web', 'github'])
         self.assertIn('web (', expand['function']['description'])
@@ -157,7 +167,7 @@ tool_groups = ["web", "github"]
     def test_unknown_group_in_config_is_refused(self):
         root = Path(self.tmp.name)
         path = root / 'characters' / 'test' / 'character.toml'
-        path.write_text(path.read_text(encoding='utf-8').replace('["web", "github"]', '["lab"]'), encoding='utf-8')
+        path.write_text(path.read_text(encoding='utf-8').replace('["web", "github"]', '["not_a_real_group"]'), encoding='utf-8')
         with self.assertRaises(UserError):
             load_character(root, 'test')
 

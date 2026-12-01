@@ -230,7 +230,7 @@ class MemoryTests(unittest.TestCase):
     def test_every_visible_hit_is_provenanced_and_nohit(self):
         empty = self.memory.context('something new')
         self.assertIn('do not claim to remember', empty[-1]['content'])
-        self.assertIn('not newly said by the user', empty[-1]['content'])
+        self.assertIn('not newly said', empty[-1]['content'])
         self.assertNotRegex('\n'.join(item['content'] for item in empty), r'[\u3400-\u9fff]')
         for i in range(5):
             self.backend.rows[str(i)] = {'content': f'body {i}'}
@@ -324,7 +324,7 @@ class MemoryTests(unittest.TestCase):
         chat.send('hello')
         sent = model.call_args.args[0]
         self.assertIn('Long-term memory:', sent[1]['content'])
-        self.assertIn('not newly said by the user', sent[3]['content'])
+        self.assertIn('not newly said', sent[3]['content'])
         self.assertEqual([r['role'] for r in self.store.read('fake/chat.jsonl')], ['user', 'assistant'])
 
     def test_concurrent_reservations_share_one_atomic_limit(self):

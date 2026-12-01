@@ -66,8 +66,8 @@ class GlanceContinuityTests(unittest.TestCase):
             for fact in (stamp, 'Caught you browsing the fictional AI forum!',
                          'Fictional AI Forum', 'AI companions', 'danmaku dismissed/finished'):
                 self.assertIn(fact, context)
-            self.assertIn('not a new event on each chat turn', context)
-            self.assertIn('Do not announce or repeat', context)
+            self.assertIn('Use it when she refers to it or when it fits', context)
+            self.assertIn('shown does not prove she read it', context)
             self.assertNotIn('No message text is stored here', context)
         self.assertNotIn('Caught you', json.dumps(self.store.read('test/chat.jsonl')))
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT',

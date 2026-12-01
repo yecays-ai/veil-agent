@@ -13,8 +13,8 @@ from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZ
                          group_of, groups_named, inventory, regroup_text)
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
-PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'desktop_files', 'garden_forum',
-                'garden_play', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
+PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'lab', 'self', 'desktop_files',
+                'garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.brain.memory_native', 'veil.brain.experience_feedback', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.desktop_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
@@ -85,7 +85,7 @@ class RegistryTests(unittest.TestCase):
     def test_asking_for_social_still_opens_its_parts(self):
         self.assertEqual(groups_named(['social'], PETER_GROUPS), list(SOCIAL_PARTS))
         self.assertEqual(groups_named(['social'], ('web', 'social')), ['social'])
-        self.assertEqual(groups_named(['mcp_weather', 'lab'], PETER_GROUPS), ['mcp_weather'])
+        self.assertEqual(groups_named(['mcp_weather', 'not_a_real_group'], PETER_GROUPS), ['mcp_weather'])
         self.assertEqual(groups_named(['mcp_weather'], ('web',)), [])
 
     def test_regroup_notice_names_what_moved(self):
@@ -171,7 +171,7 @@ tool_groups = [{groups}]
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
         self.assertLessEqual({'memory_admin', 'desktop_files', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
-        self.assertIn('editing or removing a memory', expand['function']['description'])
+        self.assertIn('editing or deleting one', expand['function']['description'])
         self.assertIn('tools from the weather service', expand['function']['description'])
 
     def test_opening_the_forum_does_not_bring_nowhere_along(self):
