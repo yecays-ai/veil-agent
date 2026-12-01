@@ -44,5 +44,20 @@ class P7S2CacheGovernanceTests(unittest.TestCase):
             self.assertFalse(self.cons.cache_experience_embedding(
                 'bad', fingerprint='fingerprint', model='fake', vector=[1.0, bad]))
         self.assertNotIn('trigger_embedding', self.cons._load_state()['experience_candidates'][0])
+
+    def test_uncertain_candidate_also_caches_trigger_embedding(self):
+        row = {'id': 'unc-1', 'kind': 'tool_lesson', 'status': 'uncertain',
+               'trigger_condition': 'uncertain pattern', 'guidance': 'Verify before answering.'}
+        state = self.cons._load_state()
+        state['experience_candidates'] = [row]
+        self.cons._save_state(state)
+        projected = _normalise_experience(row)
+        fingerprint = hashlib.sha256(experience_embedding_text(projected).encode()).hexdigest()
+        self.assertTrue(self.cons.cache_experience_embedding(
+            'unc-1', fingerprint=fingerprint, model='fake', vector=[0.6, 0.8],
+            vector_space='test-space'))
+        saved = self.cons._load_state()['experience_candidates'][0]
+        self.assertEqual(saved['status'], 'uncertain')
+        self.assertEqual(saved['trigger_embedding']['vector'], [0.6, 0.8])
 if __name__ == '__main__':
     unittest.main()

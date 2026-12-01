@@ -1165,12 +1165,7 @@ class CognitiveConsolidator:
             conn.close()
 
     def _read_autonomy_experiences(self):
-        """Read full autonomy history and strictly separate audited-clean / unclean / unaudited rows.
-
-        Only explicitly audited-clean rows (`output_audit.clean is True` with no issues) are
-        admitted as verified autonomous experiences; both explicitly unclean and unaudited/malformed
-        rows are excluded and counted in diagnostics.
-        """
+        """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
         stats = {'audited_clean': 0, 'excluded_unclean': 0, 'excluded_unaudited': 0}
         try:
             rows = self.store.read(f'{self.cfg.id}/autonomy.jsonl')
@@ -1183,15 +1178,15 @@ class CognitiveConsolidator:
             started = str(row.get('started_at') or '').strip()
             if not started:
                 continue
-            audit = row.get('output_audit')
-            if isinstance(audit, dict) and audit.get('clean') is False:
+            if row.get('deleted') or row.get('withdrawn') or row.get('retracted'):
                 stats['excluded_unclean'] += 1
                 continue
-            issues = audit.get('issues') if isinstance(audit, dict) else None
-            if not (isinstance(audit, dict) and audit.get('clean') is True and (issues is None or (isinstance(issues, list) and not issues))):
-                stats['excluded_unaudited'] += 1
-                continue
-            stats['audited_clean'] += 1
+            audit = row.get('output_audit')
+            if isinstance(audit, dict):
+                issues = audit.get('issues')
+                if audit.get('clean') is False or (isinstance(issues, list) and bool(issues)):
+                    stats['excluded_unclean'] += 1
+                    continue
             decision = str(row.get('decision') or '').strip()
             result = str(row.get('result') or '').strip()
             focus = str(row.get('current_focus') or '').strip()
@@ -1203,13 +1198,15 @@ class CognitiveConsolidator:
             ok_tools = [t for t in tools if t['state'] == '成功']
             lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
             if not (ok_tools or lab_changed or decision or focus):
+                stats['excluded_unaudited'] += 1
                 continue
+            stats['audited_clean'] += 1
             aid = 'autonomy:' + started
             fp = _sha([started, result, decision[:120], len(ok_tools), lab_changed])[:16]
             out.append({
                 'id': aid,
                 'started_at': started,
-                'audit_status': 'audited_clean',
+                'audit_status': 'audited_clean' if isinstance(audit, dict) and audit.get('clean') is True else 'verified_run',
                 'result': result,
                 'decision': _clip(decision, 240),
                 'focus': _clip(focus, 140),
@@ -3069,7 +3066,7 @@ class CognitiveConsolidator:
             state = self._load_state()
             row = next((item for item in (state.get('experience_candidates') or [])
                         if isinstance(item, dict) and item.get('id') == candidate_id), None)
-            if row is None or row.get('status') != 'confirmed':
+            if row is None or row.get('status') not in ('confirmed', 'uncertain'):
                 return False
             generation = _embedding_generation(row.get('trigger_embedding')) + 1
             row['trigger_embedding'] = {

@@ -1033,6 +1033,30 @@ daily_budget_cny = "2"
         self.assertEqual([], record['tools'])
         self.assertEqual([], record['lab_files_changed'])
 
+    def test_normal_wake_preserves_p7_feedback_and_clean_outcome_without_output_audit(self):
+        self.activity.set(True)
+        recorded = []
+        self.chat.experience_feedback = SimpleNamespace(
+            record_autonomy_outcome=lambda **kw: recorded.append(kw))
+        self.chat._autonomy_snapshots = {}
+        self.chat.pending_recall_message_id = None
+
+        def send(*args, **kwargs):
+            self.chat._autonomy_snapshots[self.chat.autonomy_run_id] = {
+                'tools': [{'tool': 'send_message', 'state': '成功', 'path': ''}],
+                'request_id': 'req-p7-1',
+                'p7_injected_ids': ['exp-1'],
+            }
+            return '决定：完成\n原因：done'
+
+        self.chat.send = send
+        self.controller.run()
+        record = self.controller.rows[-1]
+        self.assertEqual(record['p7_feedback'], {'request_id': 'req-p7-1', 'experience_ids': ['exp-1']})
+        self.assertEqual(len(recorded), 1)
+        self.assertTrue(recorded[0]['clean'])
+        self.assertEqual(recorded[0]['injected_exp_ids'], ['exp-1'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -188,7 +188,6 @@ class ExperienceMemory:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
-        self._context_cache = None
         self.sidecar = Sidecar(store, cfg.id, budget.clock)
         # Ticket 407: automatic tidy writes go through the same event layer as Peter's own saves.
         self.events = None
@@ -215,7 +214,6 @@ class ExperienceMemory:
     def set_enabled(self, enabled):
         with self._lock:
             self.store.replace(self.switch_path, {'enabled': bool(enabled)})
-            self._context_cache = None
             return self.enabled()
 
     # --- scheduling ---------------------------------------------------------------------------
@@ -1676,7 +1674,6 @@ class ExperienceMemory:
         if progress:
             # The last message in this batch was only partly handled; the next run resumes inside it.
             self.store.append(self.path, {**progress, 'time': self.budget.clock()})
-        self._context_cache = None
         return 'written' if written or updated else 'skipped'
 
     # --- what the chat and Lan see ------------------------------------------------------------
@@ -1687,27 +1684,25 @@ class ExperienceMemory:
     def context(self):
         """Recent entries for the block between the cached prefix and the history; None when off or empty.
 
-        Rebuilt only when the ledger grows or the local day changes, so the provider's prefix cache holds
-        between runs. A deleted or hidden entry drops out because its text is read from Ombre each rebuild.
+        Read current bodies so edits and deletions take effect on the next request.
         """
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
             events = self._events()
             now = self._now()
-            key = (len(events), now.date().isoformat(), tuple(sorted(self.memory.hidden_ids())))
-            if self._context_cache and self._context_cache[0] == key:
-                return self._context_cache[1]
             cutoff = now - timedelta(days=self.settings['recent_days'])
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
+            budget = int(self.settings['recent_chars'])
+            title_lookup = getattr(self.memory, 'title_for', None)
             for event in reversed(events):
                 # An entry counts as recent from when it was written or last added to.
                 memory_id = event.get('memory_id')
                 stamp = _when(event.get('time'))
                 origin = titles.get(memory_id)
-                if (event.get('kind') not in ('entry', 'update') or memory_id in seen or origin is None
-                        or stamp is None or stamp < cutoff or origin.get('merged')):
+                if (event.get('kind') not in ('entry', 'update') or memory_id in seen
+                        or stamp is None or stamp < cutoff or (origin and origin.get('merged'))):
                     continue
                 seen.add(memory_id)
                 if not self._alive(memory_id):
@@ -1715,14 +1710,33 @@ class ExperienceMemory:
                 text = self.memory.content_for(memory_id, refresh=True)
                 if not text:
                     continue
-                line = f'- {origin.get("title", "")}: {" ".join(text.split())}'
-                if used + len(line) > self.settings['recent_chars']:
+                title = (origin.get('title') if origin else '') or (
+                    title_lookup(memory_id) if callable(title_lookup) else '') or ''
+                sep = 1 if lines else 0
+                remaining = budget - used - sep
+                if remaining <= 0:
                     break
+                prefix = f'- {title}: ' if title else '- '
+                body = ' '.join(text.split())
+                line = f'{prefix}{body}'
+                if len(line) > remaining:
+                    # Trim an overlong note within budget so one entry does not crowd out the rest.
+                    entry_cap = min(remaining, max(min(budget, 480), budget // 2))
+                    if entry_cap <= len(prefix) + 12:
+                        if not lines and remaining > len(prefix) + 4:
+                            entry_cap = remaining
+                        elif remaining <= 24:
+                            break
+                        else:
+                            continue
+                    body_limit = entry_cap - len(prefix) - 1
+                    if body_limit <= 0:
+                        continue
+                    line = f'{prefix}{body[:body_limit].rstrip()}…'
                 lines.append(line)
-                used += len(line)
+                used += sep + len(line)
             message = ({'role': 'system', 'content': prompts.text('memory.experience.heading') + '\n' + '\n'.join(reversed(lines))}
                        if lines else None)
-            self._context_cache = (key, message)
             return message
         except Exception:
             return None

@@ -768,7 +768,6 @@ class ControlTests(Fixture):
         self.write_one()
         del self.ombre.items['m1']   # what the memory page's delete does
         self.clock[0] = f'{DAY1}T12:01:00+08:00'
-        self.feature._context_cache = None
         self.assertIsNone(self.feature.context())
         self.add(long_talk('2026-11-13', 14))
         self.clock[0] = '2026-11-13T16:00:00+08:00'
@@ -776,6 +775,14 @@ class ControlTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         self.assertEqual(self.sent()['earlier_entries'], [])
         self.assertEqual(self.ombre.items, {})
+
+    def test_memory_edit_reaches_next_context_without_new_experience(self):
+        self.write_one()
+        self.assertIn('我没同意', self.feature.context()['content'])
+        self.ombre.items['m1']['content'] = 'Later we agreed on a smaller change.'
+        message = self.feature.context()['content']
+        self.assertIn('Later we agreed on a smaller change.', message)
+        self.assertNotIn('我没同意', message)
 
     def test_old_entries_leave_the_recent_block(self):
         self.write_one()
@@ -878,6 +885,23 @@ class RecoveryRegressionTests(Fixture):
         self.assertEqual('old text', rows[0].get('seen'))
         self.assertEqual(['u1'], rows[0].get('message_ids'))
         self.assertEqual('new text', rows[0].get('draft'))
+
+    def test_context_clips_overlong_entry_and_keeps_update_without_in_window_entry(self):
+        self.ombre.items['m_old'] = {'title': 'Earlier walk', 'content': 'Walked by the pier in the rain.'}
+        self.ombre.items['m_big'] = {'title': 'Huge note', 'content': 'word ' * 600}
+        self.ombre.items['m_upd'] = {'title': 'Resolved title', 'content': 'Later updated note without entry.'}
+        self.store.append('fake/experience-memory.jsonl', {
+            'kind': 'entry', 'memory_id': 'm_old', 'title': 'Earlier walk', 'time': f'{DAY1}T09:00:00+08:00'})
+        self.store.append('fake/experience-memory.jsonl', {
+            'kind': 'update', 'memory_id': 'm_upd', 'time': f'{DAY1}T10:00:00+08:00'})
+        self.store.append('fake/experience-memory.jsonl', {
+            'kind': 'entry', 'memory_id': 'm_big', 'title': 'Huge note', 'time': f'{DAY1}T11:00:00+08:00'})
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        content = self.feature.context()['content']
+        self.assertIn('Huge note', content)
+        self.assertIn('Earlier walk', content)
+        self.assertIn('Later updated note without entry.', content)
+        self.assertLessEqual(len(content), len(content.split('\n', 1)[0]) + 1 + self.feature.settings['recent_chars'])
 
 
 if __name__ == '__main__':

@@ -597,12 +597,12 @@ def health_checks(role_dir):
         # a later veto/suspension must not retroactively mark an earlier valid injection as stale.
         current_requests = [(rid, at) for rid, at in requests if not changed_at or not at or at >= changed_at]
         if (verification.get('review_flag') or str(verification.get('suspension_until') or '') > _now()
-                or cand.get('status') != 'confirmed') and current_requests:
+                or cand.get('status') not in ('confirmed', 'uncertain')) and current_requests:
             stale_injected.append(f'{exp_id}:{",".join(rid for rid, _at in current_requests[-3:])}')
     checks.append(_check(
         'P7-2', '已失效证据继续参与注入', 'error' if stale_injected else 'good',
         f'{len(stale_injected)} 条失效经验仍被注入' if stale_injected else '未发现失效注入',
-        '按注入请求回溯候选状态与悬置/复核标记。' if stale_injected else '已注入候选均为确认态且未悬置。',
+        '按注入请求回溯候选状态与悬置/复核标记。' if stale_injected else '已注入候选均有效且未悬置。',
         stale_injected, '召回与注入 → 打开对应请求，撤销该经验确认或等待复核' if stale_injected else '',
     ))
 

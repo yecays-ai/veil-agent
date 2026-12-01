@@ -1228,6 +1228,23 @@ class NativeMemoryTools:
                 new_title = title.strip() if isinstance(title, str) else ''
                 if not self.events.revise(event_id, content.strip(), new_title, seen=seen,
                                           why='hold(target_id)'):
+                    reason = getattr(self.events, 'last_revise_status', '')
+                    if reason == 'fact_mismatch':
+                        missing = []
+                        if callable(getattr(self.events, 'missing_facts', None)):
+                            try:
+                                missing = self.events.missing_facts(event_id, content.strip()) or []
+                            except Exception:
+                                missing = []
+                        detail = f' ({", ".join(str(x) for x in missing[:5])})' if missing else ''
+                        return (f'The rewrite dropped recorded facts{detail}; keep those details when rewriting. '
+                                'Nothing was rewritten.'), '被拒绝', summary
+                    if reason == 'closed':
+                        return 'This experience is closed or merged; nothing was rewritten.', '被拒绝', summary
+                    if reason == 'empty':
+                        return 'content must not be empty; nothing was rewritten.', '被拒绝', summary
+                    if reason == 'write_failed':
+                        return 'Saving this revision failed; nothing was rewritten.', '被拒绝', summary
                     return ('This experience was changed by Lan or is locked; nothing was rewritten.',
                             '被拒绝', summary)
                 return (f'Experience story rewritten (event {event_id}).'), '成功', summary

@@ -59,6 +59,24 @@ def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
+def autonomy_row_clean(row):
+    """Assess whether an autonomy row completed cleanly without legacy output_audit coupling."""
+    if not isinstance(row, dict):
+        return False
+    if row.get('deleted') or row.get('withdrawn') or row.get('retracted'):
+        return False
+    audit = row.get('output_audit')
+    if isinstance(audit, dict):
+        issues = audit.get('issues')
+        if audit.get('clean') is False or (isinstance(issues, list) and bool(issues)):
+            return False
+        if audit.get('clean') is True:
+            return True
+    if row.get('program_stop_reason'):
+        return False
+    return str(row.get('result') or '').strip() in ('完成', '成功')
+
+
 def _parse_dt(value):
     text = str(value or '').strip()
     if not text:
@@ -780,9 +798,12 @@ class ExperienceFeedbackLedger:
                 started = str(row.get('started_at') or '')
                 if started not in autonomy_run_ids:
                     continue
-                audit = row.get('output_audit') if isinstance(row.get('output_audit'), dict) else {}
-                if (row.get('result') in ('成功', '完成') and audit.get('clean') is True
-                        and (row.get('reply_delivered') is True or row.get('message_id'))):
+                delivered_tool = any(
+                    isinstance(t, dict) and t.get('tool') == 'send_message' and t.get('state') == '成功'
+                    for t in (row.get('tools') or ())
+                )
+                if (not (row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
+                        and (row.get('reply_delivered') is True or row.get('message_id') or delivered_tool)):
                     delivered_auto.add(started)
         return delivered_reqs, failed_reqs, delivered_auto
 
@@ -927,7 +948,7 @@ class ExperienceFeedbackLedger:
             self.record_autonomy_outcome(
                 request_id=str(link.get('request_id') or ''),
                 autonomy_run_id=run_id,
-                clean=bool((row.get('output_audit') or {}).get('clean')),
+                clean=autonomy_row_clean(row),
                 result=str(row.get('result') or ''),
                 tools=row.get('tools') or (),
                 injected_exp_ids=exp_ids,

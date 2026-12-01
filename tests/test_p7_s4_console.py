@@ -382,6 +382,20 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(all(item['action'] for item in health['items']
                             if item['severity'] in ('warn', 'error')))
 
+    def test_uncertain_injection_without_flags_does_not_fail_p7_2(self):
+        role = self.root / 'peter'
+        state = {'experience_candidates': [{**self._candidate('exp-unc'), 'status': 'uncertain'}]}
+        (role / 'cognitive-consolidation-state.json').write_text(
+            json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        (role / 'experience-injection.json').write_text(json.dumps({'enabled': True}), encoding='utf-8')
+        (role / 'context-log.jsonl').write_text(json.dumps({
+            'sent': True, 'request_id': 'req-unc', 'time': '2026-12-01T20:35:00+08:00',
+            'p7_experience_hints': {'status': 'injected', 'injected_items': [{'id': 'exp-unc'}]},
+        }) + '\n', encoding='utf-8')
+        health = p7_console.health_checks(role)
+        p7_2 = next(item for item in health['items'] if item['id'] == 'P7-2')
+        self.assertEqual(p7_2['severity'], 'good')
+
 
 if __name__ == '__main__':
     unittest.main()
