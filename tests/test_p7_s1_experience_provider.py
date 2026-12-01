@@ -465,6 +465,22 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         _, _, delivered_auto = ledger._delivery_truth(set(), {'auto-no-audit'})
         self.assertEqual(delivered_auto, {'auto-no-audit'})
 
+    def test_autonomy_delivery_survives_later_stop_or_failure(self):
+        from veil.brain.experience_feedback import ExperienceFeedbackLedger
+
+        ledger = ExperienceFeedbackLedger(self.store, self.cfg.id)
+        for result in ('部分完成', '被打断', '搁置', '失败'):
+            self.store.append('peter/autonomy.jsonl', {
+                'started_at': result, 'result': result, 'program_stop_reason': 'step limit',
+                'tools': [{'tool': 'send_message', 'state': '成功'}],
+            })
+            self.assertEqual(ledger._delivery_truth(set(), {result})[2], {result})
+        self.store.append('peter/autonomy.jsonl', {
+            'started_at': 'not-sent', 'result': '完成',
+            'tools': [{'tool': 'send_message', 'state': '失败'}],
+        })
+        self.assertEqual(ledger._delivery_truth(set(), {'not-sent'})[2], set())
+
 
 if __name__ == '__main__':
     unittest.main()

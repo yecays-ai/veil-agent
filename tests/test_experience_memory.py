@@ -768,7 +768,6 @@ class ControlTests(Fixture):
         self.write_one()
         del self.ombre.items['m1']   # what the memory page's delete does
         self.clock[0] = f'{DAY1}T12:01:00+08:00'
-        self.feature._context_cache = None
         self.assertIsNone(self.feature.context())
         self.add(long_talk('2026-11-13', 14))
         self.clock[0] = '2026-11-13T16:00:00+08:00'
@@ -776,6 +775,14 @@ class ControlTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         self.assertEqual(self.sent()['earlier_entries'], [])
         self.assertEqual(self.ombre.items, {})
+
+    def test_memory_edit_reaches_next_context_without_new_experience(self):
+        self.write_one()
+        self.assertIn('我没同意', self.feature.context()['content'])
+        self.ombre.items['m1']['content'] = 'Later we agreed on a smaller change.'
+        message = self.feature.context()['content']
+        self.assertIn('Later we agreed on a smaller change.', message)
+        self.assertNotIn('我没同意', message)
 
     def test_old_entries_leave_the_recent_block(self):
         self.write_one()

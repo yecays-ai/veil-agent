@@ -188,7 +188,6 @@ class ExperienceMemory:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
-        self._context_cache = None
         self.sidecar = Sidecar(store, cfg.id, budget.clock)
         # Ticket 407: automatic tidy writes go through the same event layer as Peter's own saves.
         self.events = None
@@ -215,7 +214,6 @@ class ExperienceMemory:
     def set_enabled(self, enabled):
         with self._lock:
             self.store.replace(self.switch_path, {'enabled': bool(enabled)})
-            self._context_cache = None
             return self.enabled()
 
     # --- scheduling ---------------------------------------------------------------------------
@@ -1676,7 +1674,6 @@ class ExperienceMemory:
         if progress:
             # The last message in this batch was only partly handled; the next run resumes inside it.
             self.store.append(self.path, {**progress, 'time': self.budget.clock()})
-        self._context_cache = None
         return 'written' if written or updated else 'skipped'
 
     # --- what the chat and Lan see ------------------------------------------------------------
@@ -1687,17 +1684,13 @@ class ExperienceMemory:
     def context(self):
         """Recent entries for the block between the cached prefix and the history; None when off or empty.
 
-        Rebuilt only when the ledger grows or the local day changes, so the provider's prefix cache holds
-        between runs. A deleted or hidden entry drops out because its text is read from Ombre each rebuild.
+        Read current bodies so edits and deletions take effect on the next request.
         """
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
             events = self._events()
             now = self._now()
-            key = (len(events), now.date().isoformat(), tuple(sorted(self.memory.hidden_ids())))
-            if self._context_cache and self._context_cache[0] == key:
-                return self._context_cache[1]
             cutoff = now - timedelta(days=self.settings['recent_days'])
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
@@ -1744,7 +1737,6 @@ class ExperienceMemory:
                 used += sep + len(line)
             message = ({'role': 'system', 'content': prompts.text('memory.experience.heading') + '\n' + '\n'.join(reversed(lines))}
                        if lines else None)
-            self._context_cache = (key, message)
             return message
         except Exception:
             return None

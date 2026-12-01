@@ -798,17 +798,11 @@ class ExperienceFeedbackLedger:
                 started = str(row.get('started_at') or '')
                 if started not in autonomy_run_ids:
                     continue
-                audit = row.get('output_audit')
-                explicit_unclean = isinstance(audit, dict) and (
-                    audit.get('clean') is False or bool(audit.get('issues')))
                 delivered_tool = any(
                     isinstance(t, dict) and t.get('tool') == 'send_message' and t.get('state') == '成功'
                     for t in (row.get('tools') or ())
                 )
-                if (row.get('result') in ('成功', '完成', '部分完成')
-                        and not explicit_unclean
-                        and not row.get('program_stop_reason')
-                        and not (row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
+                if (not (row.get('deleted') or row.get('withdrawn') or row.get('retracted'))
                         and (row.get('reply_delivered') is True or row.get('message_id') or delivered_tool)):
                     delivered_auto.add(started)
         return delivered_reqs, failed_reqs, delivered_auto
