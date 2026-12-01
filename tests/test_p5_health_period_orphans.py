@@ -428,7 +428,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         ]
         (self.role / 'recall-diagnostics.jsonl').write_text(
             ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        report = self.run_scan()
+        report = self.run_scan(from_date='2026-11-28', to_date='2026-11-28')
         h8 = self.check(report, 'H-8')
         self.assertEqual('warn', h8['severity'])
         self.assertEqual('3 次运行降级/异常', h8['status_label'])
@@ -438,6 +438,27 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertTrue(h8['runtime']['code_version'])
         self.assertEqual('unattributed', next(item['group'] for item in h8['evidences']
                                               if '原因不可考' in item['label']))
+
+    def test_h8_keeps_previous_process_failures_as_history_not_current_warning(self):
+        rows = [
+            {'time': '2026-11-28T09:00:00+08:00',
+             'judge': {'status': 'failed', 'reason': 'timeout', 'detail': 'model'}},
+            {'time': '2026-12-01T09:01:00+08:00',
+             'judge': {'status': 'failed', 'reason': 'request_error'}},
+        ]
+        (self.role / 'recall-diagnostics.jsonl').write_text(
+            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+
+        with mock.patch.object(brain_health, '_PROCESS_STARTED_AT', '2026-12-01T09:00:00+08:00'):
+            current = self.check(self.run_scan(), 'H-8')
+        self.assertEqual('warn', current['severity'])
+        self.assertEqual('1 次运行降级/异常', current['status_label'])
+        self.assertIn('当前进程（2026-12-01T09:00:00+08:00 起）运行降级/异常 1 次', current['impact'])
+
+        with mock.patch.object(brain_health, '_PROCESS_STARTED_AT', '2026-12-01T10:00:00+08:00'):
+            restarted = self.check(self.run_scan(), 'H-8')
+        self.assertEqual('good', restarted['severity'])
+        self.assertEqual('当前运行平稳（历史窗口 2 次）', restarted['status_label'])
 
     def test_h9_uses_recovery_state_not_the_failure_log_length(self):
         failures = []
