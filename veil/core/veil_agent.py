@@ -6549,7 +6549,11 @@ class Chat:
                 self.tool_stop_reason = final
                 self.output(final)
                 break
-            if finish and finish[0] == 'length' and not message.tool_calls:
+            length_without_text = (bool(finish) and finish[0] == 'length' and not message.tool_calls
+                                   and not (message.content or '').strip()
+                                   and not continuation_prefix and not autonomy)
+            if (finish and finish[0] == 'length' and not message.tool_calls
+                    and not length_without_text):
                 content = message.content or ''
                 if content.strip() and not output_recovered and step + 1 < max_steps:
                     try:
@@ -6636,6 +6640,7 @@ class Chat:
                             next_reservation = None
                         if next_reservation:
                             empty_retries += 1
+                            self.tool_stop_reason = ''
                             self.output('The model returned an empty reply (Peter did not choose silence); asking once more.')
                             continue
                     raise RequestFailed(f'模型返回了空内容，Peter 这一轮没有发出消息（不是他选择不回）。'

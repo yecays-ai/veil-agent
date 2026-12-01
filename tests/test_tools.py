@@ -959,6 +959,26 @@ max_result_bytes = 200
                           + self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000))
         tools.invoke.assert_not_called()
 
+    def test_length_finish_with_no_text_is_reported_not_silent(self):
+        self.cfg.tools['max_output_tokens'] = 10
+        model = Mock(return_value=(self.message(content=''), 100, 50, 0, 'length'))
+        tools = Mock()
+        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
+        tools.capability_event = None
+        output = []
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
+
+        with self.assertRaises(RequestFailed) as caught:
+            chat.send('explain this')
+
+        self.assertIn('空内容', str(caught.exception))
+        self.assertEqual(model.call_count, 2)
+        diagnostics = [row for row in self.store.read('test/memory/_agent/diagnostics.jsonl')
+                       if row.get('code') == 'empty_reply']
+        self.assertEqual(diagnostics[-1]['finish_reason'], 'length')
+        self.assertFalse(any(row.get('role') == 'assistant'
+                             for row in self.store.read('test/chat.jsonl')))
+
     def test_continuation_failure_preserves_partial_reply_and_reports_separately(self):
         output = []
         model = Mock(side_effect=[(self.message(content='A partial sentence'), 100, 50, 0, 'length'),

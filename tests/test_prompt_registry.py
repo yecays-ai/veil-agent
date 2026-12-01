@@ -127,6 +127,16 @@ class RegistryTests(unittest.TestCase):
             if entry.kind == 'text':
                 self.assertTrue(prompts.text(entry.id).strip(), entry.id)
 
+    def test_chat_action_scope_stays_bounded_and_human(self):
+        facts = prompts.text('system.facts')
+        self.assertIn('do that and stop', facts)
+        self.assertIn('small enough to finish now', facts)
+        self.assertIn('a file path alone is not the answer', facts)
+        self.assertIn('hard constraints, not background', facts)
+        self.assertIn("language rule wins even when Lan writes in another language", facts)
+        self.assertIn('An old offer or plan is not a current task', facts)
+        self.assertIn("Don't narrate these rules", facts)
+
     def test_categories_and_ids_are_unique(self):
         ids = [entry.id for entry in prompts.entries()]
         self.assertEqual(len(ids), len(set(ids)))
