@@ -1,5 +1,11 @@
 # 当前状态
 
+> 提示词减法：经历整理不再笼统排除 work chatter，按产品纲领保留有意义的共同工作与能力建设经历；不新增输出禁令。真实模型记忆取舍仍待隔离验收。
+
+> 复审修复：巩固保留完整 replace_old_text，长段落替换不残留旧尾巴；记忆正常演化放行前核对现有 write_journal 的正文哈希，历史操作原因不再为后续无账本改写放行。定向 32 项测试通过；待接入 #491 与最新 main 后联合复验。
+
+> 更新：2026-12-01 · 记忆系统闭环修复（第二批：证据性能/演化判定、事件停用词与 `growth` 预算路径）完成代码与隔离回归，分支 `fix/memory-closure-batch2`，接续 `fix/memory-closure-batch1`；待 CI、复审与 Lan 体验验收，不自行合并。
+
 > 本地记录复核补漏：自主记录继续沿用既有证据指纹字段，避免仅因准入规则升级就让旧候选失效；新增旧指纹兼容与实际结果变化回归。
 
 > 复审修复：近期经历每轮读取当前正文，编辑/删除无需等整理或跨日；自主送达按发送结果结算，不受随后中断影响。新增回归覆盖编辑生效、删除生效和中断后的已发送消息。
@@ -7,6 +13,15 @@
 > 更新：2026-12-01 · 记忆系统闭环修复（第一批：确定性断链收口）完成代码与隔离回归，分支 `fix/memory-closure-batch1`，基于最新 `main f3b5b6d`（含 #490）；待 CI、复审与 Lan 体验验收，不自行合并。
 
 > 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）已在 PR #490 合并。
+
+## 记忆系统闭环修复 · 第二批（2026-12-01）
+
+- **核查结论与本批最小修复**：
+  1. **P7 证据大文件扫描与切文件缓存抖动（[veil/brain/experience_provider.py](veil/brain/experience_provider.py)）**：`_source_cache` 改为按文件名保留最近多个文件并支持增量追加解析；超过 2MB 的追加型日志（如 `tools.jsonl`）改用二进制子串预筛选加按 key 增量命中缓存，避免在 150ms 预算内反复全量 `json.loads` 24MB+ 文件。
+  2. **记忆正常演化导致 `evidence_invalid`（[veil/brain/experience_provider.py](veil/brain/experience_provider.py)）**：当 `memory:`/`event:` 指纹变化时，核验记录仍存活、未归档、未被 `sidecar_state` 标为 `lan_edited/locked/merged_into`，且最新版本理由属于受控系统事件/经历更新（`事件故事*`、`经历整理*`、`hold(target_id)*`）时保持 `valid`；手工或绕过账本的改写仍失效拦截。
+  3. **事件分组核查（[veil/brain/event_memory.py](veil/brain/event_memory.py)、[veil/prompts/defaults/memory.event.group.md](veil/prompts/defaults/memory.event.group.md)）**：不设硬编码时间阈值；补齐 `_STOP` 高频英文虚词（`an/as/at/by/in/is/it/me/my/of/on/to` 等），防止其按字母序挤满 `entities[:80]` 并污染候选评分；分组提示词补充区分“同一未了事件的延续”与“隔天新独立场景”。（另核实 11-29 23:25 后的三次分散建事件发生在当日 `experience_memory` 预算耗尽后回退至未合并路径。）
+  4. **`LearnedContext.growth` 满预算路径（[veil/brain/cognitive_consolidation.py](veil/brain/cognitive_consolidation.py)、[veil/brain/learned_context.py](veil/brain/learned_context.py)、[veil/prompts/defaults/memory.consolidation.prompt.md](veil/prompts/defaults/memory.consolidation.prompt.md)）**：巩固应用阶段先执行 `revision` 再执行 `new`，`profile_replace` 同步折叠多余连续空行（清除旧段落替换留下的连续换行占用）。
+- **验证**：定向运行受影响测试模块，包含新增 4 条对应回归；未触碰正式 Peter、正式 `data/peter`、正式进程或付费接口。
 
 ## 记忆系统闭环修复 · 第一批（2026-12-01）
 
@@ -17,7 +32,7 @@
   4. **自主快照二次 `pop`（[veil/autonomy/autonomy.py](veil/autonomy/autonomy.py)）**：`finally` 仅在异常路径尚未取出 `run_snap` 时补取，不再在正常路径二次 `pop` 覆盖为 `None` 而清空 `p7_feedback`。
   5. **`hold(target_id)` 拒绝原因透传（[veil/brain/memory_native.py](veil/brain/memory_native.py)）**：依据 `EventMemory.revise` 的 `last_revise_status` 如实区分漏掉旧事实（附缺失事实片段）、已关闭/空正文/写入失败与 Lan 修改或锁定。
 - **验证**：定向运行 14 个受影响测试模块，包含新增 6 条闭环回归；未触碰正式 Peter、正式 `data/peter`、正式进程或付费接口。
-- **不在本批**：P7 证据验证对 `tools.jsonl` 全量扫描与记忆演化哈希误判、事件分组核查与 `LearnedContext.growth` 满预算路径（归第二批单独 PR）。
+- **不在第一批**：P7 证据验证对 `tools.jsonl` 全量扫描与记忆演化哈希误判、事件分组核查与 `LearnedContext.growth` 满预算路径（在第二批处理）。
 
 > 更新：2026-12-01 · 第二阶段《聊天与全场景交互连续性》总工单已整理为仓库根目录 `veil.md`，仅文档提交，六张子工单尚未按本总工单施工或验收；待 Lan 审核文档 PR，不自行合并。
 

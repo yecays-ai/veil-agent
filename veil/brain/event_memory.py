@@ -66,9 +66,15 @@ def _tokens_for_chars(chars):
 _TOKEN = re.compile(r'[0-9A-Za-z_\u4e00-\u9fff][0-9A-Za-z_\-.\u4e00-\u9fff]*')
 _CJK = re.compile(r'[\u4e00-\u9fff]+')
 _STOP = {
-    'the', 'and', 'for', 'with', 'that', 'this', 'was', 'were', 'had', 'have', 'from', 'she', 'her',
-    'him', 'his', 'they', 'them', 'but', 'not', 'you', 'your', 'about', 'after', 'before', 'then',
-    'when', 'what', 'why', 'how', 'said', 'says', 'one', 'two', 'three', 'day', 'night', 'today',
+    'the', 'and', 'for', 'with', 'that', 'this', 'was', 'were', 'had', 'have', 'has', 'from',
+    'she', 'her', 'him', 'his', 'they', 'them', 'but', 'not', 'you', 'your', 'about', 'after',
+    'before', 'then', 'when', 'what', 'why', 'how', 'said', 'says', 'one', 'two', 'three', 'day',
+    'night', 'today', 'an', 'as', 'at', 'by', 'do', 'did', 'go', 'got', 'he', 'if', 'in', 'is',
+    'it', 'its', 'just', 'let', 'me', 'my', 'no', 'of', 'on', 'or', 'out', 'put', 'ran', 'saw',
+    'say', 'see', 'set', 'so', 'to', 'up', 'us', 'we', 'who', 'yes', 'all', 'are', 'can', 'get',
+    'now', 'own', 'too', 'way', 'also', 'been', 'could', 'even', 'here', 'into', 'like', 'made',
+    'make', 'more', 'most', 'much', 'only', 'other', 'over', 'some', 'still', 'such', 'than',
+    'their', 'there', 'these', 'those', 'very', 'well', 'will', 'would',
     '昨天', '今天', '晚上', '早上', '下午', '事情', '东西', '时候', '因为', '所以', '然后', '我们', '你们',
     '这个', '那个', '一个', '没有', '还是', '就是', '什么', '自己', '可以',
 }

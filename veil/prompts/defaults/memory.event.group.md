@@ -9,4 +9,6 @@ Do not group by narrative frame ("this wake", "later that day", "still quiet"). 
 
 A later scene that reacts to the same unresolved cause (the same argument, the same person, the same object) belongs to that experience even when the actions in the scene are different. The continuing aftermath of the same cause is one experience, not a new one.
 
+However, a separate day's new work, milestone, or standalone episode that merely echoes a recurring habit or old topic is a distinct experience; choose null rather than stretching an older conflict across unrelated episodes.
+
 Choose null when no candidate is the same experience. Never force an unrelated event, and never merge two separate experiences just because they are related.

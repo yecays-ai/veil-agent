@@ -293,7 +293,7 @@ def parse_consolidation_output(raw_text):
             'kind': kind,
             'section': section,
             'text': body[:600],
-            'replace_old_text': replace_old[:600] if kind == 'revision' else '',
+            'replace_old_text': replace_old if kind == 'revision' else '',
             'reason': reason[:400],
             'evidence_refs': [r.strip() for r in refs[:12]],
             'claim_status': claim_status,
@@ -2184,8 +2184,13 @@ class CognitiveConsolidator:
                 summary['reverify'] = {'checked': False, 'changed': False}
 
         # 1. Cognition updates -> S3 LearnedContext.submit_candidate() (zero parallel store).
+        # Apply space-freeing revisions before new additions so tight sections can compact first.
         batch_seen_texts = list(existing_corpus)
-        for upd in parsed['cognition_updates']:
+        ordered_updates = sorted(
+            parsed['cognition_updates'],
+            key=lambda item: 0 if item.get('kind') == 'revision' else 1,
+        )
+        for upd in ordered_updates:
             valid_refs = [r for r in upd['evidence_refs'] if r in batch_refs]
             if not valid_refs:
                 summary['rejected_ungrounded'] += 1

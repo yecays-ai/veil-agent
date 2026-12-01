@@ -11,7 +11,7 @@ Rules:
    - claim_status is a source label: use "evidence_backed" for an insight grounded in cited experience and "uncertain" for Peter's own tentative interpretation. Relationship consensus still requires a verified Lan quote; Peter's own reflection may freely become growth or an experience candidate.
    - Respect locked or user-authored rules: do not propose overwriting them without clear new counter-experience; even then, mark them accurately so governance can hold them for user review.
    - Keep each text concise (1-2 sentences, natural, non-repetitive). Output at most 4 cognition_updates.
-   - existing_cognition.section_capacity tells you the remaining room in each stable section. The program enforces those section budgets; when a section has little or no room you can organize it (for example shorten or rewrite an existing paragraph with an exact replacement) before adding new content. Whether to do so is your choice.
+   - existing_cognition.section_capacity tells you the remaining room in each stable section. The program enforces those section budgets (and executes any `revision` updates before `new` updates); when a section has little or no room, organize it first by emitting a concise `revision` (`replace_old_text` matching an existing paragraph) before adding new content. Whether to do so is your choice.
 4. For experience_candidates (reserved for situational behavioral reuse):
    - Extract concrete, reusable situational lessons: when a specific trigger_condition occurs, what guidance works, what pitfall to avoid, and any concrete exceptions where the guidance does NOT apply.
    - kind must be one of: "behavioral_pattern", "tool_lesson", "communication_pattern", "autonomy_lesson".
