@@ -171,6 +171,39 @@ def safe_tool_activity_detail(value, limit=2000):
     return text if len(text) <= limit else text[:limit] + '\n…（详情已截断）'
 
 
+def interrupted_tool_action_context(store, character, limit=8):
+    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
+    replies = {}
+    latest_reply_time = ''
+    latest_reply_request = ''
+    for row in store.read_tail(f'{character}/chat.jsonl', 500):
+        if not isinstance(row, dict) or row.get('role') != 'assistant' or not row.get('request_id'):
+            continue
+        stamp = str(row.get('time') or '')
+        replies[row['request_id']] = max(stamp, replies.get(row['request_id'], ''))
+        if stamp > latest_reply_time:
+            latest_reply_time, latest_reply_request = stamp, row['request_id']
+    candidates = {}
+    for row in store.read_tail(f'{character}/tools.jsonl', 500):
+        if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
+                or row.get('path') in LOOP_DEDUP_TOOLS | {'send_message', 'breath_search'}
+                or row.get('tool') in LOOP_DEDUP_TOOLS | {'expand_capability', 'breath_search'}):
+            continue
+        stamp = str(row.get('time') or '')
+        if stamp and stamp > replies.get(row['request_id'], ''):
+            candidates.setdefault(row['request_id'], []).append(row)
+    candidates = {request_id: rows for request_id, rows in candidates.items()
+                  if request_id == latest_reply_request
+                  or str(rows[-1].get('time') or '') > latest_reply_time}
+    if not candidates:
+        return ''
+    rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
+    rows = list({(row.get('tool'), row.get('path')): row for row in rows}.values())[-limit:]
+    actions = '\n'.join('- ' + str(row.get('tool')) + ': ' + str(row.get('path') or row.get('tool'))
+                        + ' — success' for row in rows)
+    return fill(prompts.text('chat.interrupted_actions'), {'actions': actions})
+
+
 def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
     """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
 
@@ -4629,6 +4662,8 @@ class Chat:
                                       self.voice is not None and self.tools is not None,
                                       tuple(sorted(self.away_channels)),
                                       self.maintenance.active_summary() if self.maintenance else '')
+        if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
+            changing += '\n' + interrupted_actions
         # Phase 2: the wake-count ledger belongs to autonomous activity; ordinary chat no longer reads it.
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.

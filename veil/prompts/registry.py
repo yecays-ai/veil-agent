@@ -132,6 +132,10 @@ ENTRIES = (
     _text('chat.loop.no_progress', 'system', '重复工具调用后的收束提示',
           '普通聊天连续两批没有新信息时，作为系统消息追加', max_bytes=1200,
           note='只提醒他收束或换行动，不关闭工具。'),
+    _text('chat.interrupted_actions', 'runtime', '中断回复后已发生的工具事实',
+          '上轮在最后一条已保存回复后仍有工具结果时，下一轮作为系统消息追加',
+          max_bytes=1600, editable=False, placeholders=('actions',),
+          note='只列程序日志确认的动作，防止中断后否认自己刚做过的事。'),
 
     # ---------- 背景资料 ----------
     _text('background.note', 'background', '背景段落的开头说明',

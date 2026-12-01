@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, conservative_token_ratio,
                         estimate_request_tokens, usage_status_for, reasoning_field_for,
                         copy_reasoning, message_field, message_request_bytes, MESSAGE_FRAMING_BYTES,
+                        interrupted_tool_action_context,
                         load_character, make_model, model_tool_result, run_chat, UserError,
                         RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
 
@@ -27,6 +28,32 @@ def recovered_spend(store):
     """A request that was sent but never settled is charged once, in full, after a restart."""
     return any(row.get('type') == 'settle' and row.get('accounting') == 'chat-recovered'
                and Decimal(row['amount']) > 0 for row in store.read('costs.jsonl'))
+
+
+class InterruptedToolFactsTests(unittest.TestCase):
+    def test_only_actions_after_an_interrupted_reply_are_recovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'complete',
+                                              'time': '2026-12-01T10:00:02+08:00'})
+            store.append('peter/tools.jsonl', {'request_id': 'complete', 'tool': 'scribble',
+                                               'path': 'old.md', 'state': '成功',
+                                               'time': '2026-12-01T10:00:01+08:00'})
+            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'interrupted',
+                                              'time': '2026-12-01T10:01:01+08:00'})
+            store.append('peter/tools.jsonl', {'request_id': 'interrupted', 'tool': 'scribble',
+                                               'path': 'new.md', 'state': '成功',
+                                               'time': '2026-12-01T10:01:02+08:00'})
+            store.append('peter/tools.jsonl', {'request_id': 'interrupted', 'tool': 'rework_in_place',
+                                               'path': 'new.md', 'state': '被拒绝',
+                                               'time': '2026-12-01T10:01:03+08:00'})
+            context = interrupted_tool_action_context(store, 'peter')
+            self.assertIn('scribble: new.md — success', context)
+            self.assertNotIn('old.md', context)
+            self.assertNotIn('rework_in_place', context)
+            store.append('peter/chat.jsonl', {'role': 'assistant', 'request_id': 'recovery',
+                                              'time': '2026-12-01T10:02:00+08:00'})
+            self.assertEqual(interrupted_tool_action_context(store, 'peter'), '')
 
 
 class UsageAndProtocolTests(unittest.TestCase):
