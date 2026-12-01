@@ -245,13 +245,19 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
                 part += f" (next: {item['next_step']})"
             elif item.get('kind'):
                 part += f" ({item['kind']})"
+            if item.get('waiting_for'):
+                part += f" (waiting for: {item['waiting_for']})"
             parts.append(part)
         lines.append('now: ' + '; '.join(parts))
     else:
         lines.append('now: nothing active')
     hold = data.get('not_in_progress_paused_or_blocked') or []
     if hold:
-        lines.append('hold: ' + '; '.join(item.get('title') or '' for item in hold))
+        held = []
+        for item in hold:
+            details = ', '.join(str(value) for value in (item.get('status'), item.get('date')) if value)
+            held.append((item.get('title') or '') + (f' [{details}]' if details else ''))
+        lines.append('hold: ' + '; '.join(held))
     events = data.get('calendar_events_today_and_next_3_days') or []
     if events:
         shown = []
@@ -259,20 +265,21 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
             when = str(item.get('date') or '')[5:]
             if item.get('time'):
                 when += ' ' + str(item['time'])
-            shown.append((when + ' ' + (item.get('title') or '')).strip())
+            source = f" [{item['written_by']}]" if item.get('written_by') else ''
+            shown.append((when + ' ' + (item.get('title') or '')).strip() + source)
         lines.append('next: ' + '; '.join(shown))
     if hidden_events:
         lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
     todos = data.get('unchecked_todos') or []
     if todos:
-        titles = ', '.join(item.get('title') or '' for item in todos[:3])
+        titles = ', '.join((item.get('title') or '') + (' [daily]' if item.get('repeat') == 'daily' else '')
+                           for item in todos[:3])
         extra = ', …' if len(todos) > 3 else ''
         lines.append(f"open to-dos ({data.get('unchecked_todo_count', len(todos))}): {titles}{extra}")
     done = data.get('recently_finished_history') or []
     if done:
-        last = done[0]
-        date = str(last.get('date') or '')[:10]
-        lines.append(f"done recently: {len(done)} (last: {last.get('title') or ''}{', ' + date if date else ''})")
+        titles = '; '.join(item.get('title') or '' for item in done[:3])
+        lines.append(f'done recently ({len(done)}): {titles}')
     moods = data.get('todays_moods') or {}
     if moods:
         lines.append('today: ' + ', '.join(f'{person} {emoji}' for person, emoji in moods.items()))

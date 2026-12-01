@@ -160,7 +160,9 @@ def expand_schema(hidden):
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools can be used '
-                        'from your next step. Permissions and approvals stay the same.'),
+                        'from your next step. When a useful action needs an ability that is not currently listed, '
+                        'check these groups before saying you cannot act or falling back to only talking. '
+                        'Permissions and approvals stay the same.'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
