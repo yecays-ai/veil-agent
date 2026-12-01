@@ -1533,6 +1533,93 @@ output_cny_per_million = "8"
             image.write_bytes(b'12345678')
             self.assertIsInstance(self.chat._photo_content('caption', media), list)
 
+    def test_one_expression_keeps_every_photo_and_line_in_order(self):
+        # P2-1: three photos and the line she writes after them are one user message with ordered parts.
+        folder = self.store.root / 'test' / 'media'
+        folder.mkdir(parents=True, exist_ok=True)
+        events = []
+        for index in range(3):
+            filename = f'photo{index}.png'
+            (folder / filename).write_bytes(b'fictional-photo-' + bytes([65 + index]))
+            events.append({'content': '[图片]', 'message_id': f'p{index}', 'persisted': True,
+                           'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'}})
+        events.append({'content': 'look at the second one', 'message_id': 'p-text', 'persisted': True})
+        wide = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        model = Mock(return_value=('A fictional reply', 100, 20, 10))
+        chat = Chat(wide, self.store, self.budget, model)
+        chat.send('look at the second one', user_events=events)
+        user = model.call_args.args[0][-1]
+        self.assertEqual(user['role'], 'user')
+        self.assertIsInstance(user['content'], list)
+        images = [part for part in user['content'] if part.get('type') == 'image_url']
+        texts = [part.get('text') for part in user['content'] if part.get('type') == 'text']
+        self.assertEqual(len(images), 3)
+        self.assertEqual(texts[-1], 'look at the second one')
+
+    def test_user_content_keeps_photo_fallback_when_event_text_is_empty(self):
+        # P2-1: when vision is disabled or _photo_content returns a text fallback, an image event
+        # with empty content must still preserve its placeholder instead of being dropped.
+        with patch.object(self.chat, '_photo_content', return_value='[Lan sent a photo]'):
+            result = self.chat._user_content(
+                '', None,
+                user_events=[{'content': '', 'message_id': 'img-1',
+                              'media': {'filename': 'x.png', 'mime': 'image/png', 'kind': 'image'}}],
+            )
+        self.assertEqual(result, '[Lan sent a photo]')
+
+    def test_the_newest_photo_expression_is_readable_until_newer_photos_arrive(self):
+        # P2-1: after a refresh and follow-up text turns, all photos of the newest photo expression
+        # remain readable until a newer photo expression replaces them, turning older ones into placeholders.
+        from veil.core.veil_agent import PHOTO_PLACEHOLDER
+        folder = self.store.root / 'test' / 'media'
+        folder.mkdir(parents=True, exist_ok=True)
+        for index in range(3):
+            filename = f'chat-photo{index}.png'
+            (folder / filename).write_bytes(b'fictional-photo-' + bytes([65 + index]))
+            self.store.append(self.chat.path, {'role': 'user', 'content': '[图片]', 'message_id': f'p{index}',
+                'request_id': 'photo-turn',
+                'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'}})
+        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'fictional reply',
+                                           'message_id': 'a1', 'request_id': 'photo-turn'})
+        wide = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        model = Mock(return_value=('A fictional reply', 100, 20, 10))
+        reopened = Chat(wide, self.store, self.budget, model)
+        reopened.send('why is the second one funny')
+        history = model.call_args.args[0][:-1]
+        images = sum(1 for message in history if message['role'] == 'user'
+                     and isinstance(message.get('content'), list)
+                     for part in message['content'] if part.get('type') == 'image_url')
+        self.assertEqual(images, 3)
+
+        model_later = Mock(return_value=('A fictional reply', 100, 20, 10))
+        later = Chat(wide, self.store, self.budget, model_later)
+        later.send('and what about the third one')
+        history = model_later.call_args.args[0][:-1]
+        images = sum(1 for message in history if message['role'] == 'user'
+                     and isinstance(message.get('content'), list)
+                     for part in message['content'] if part.get('type') == 'image_url')
+        self.assertEqual(images, 3)
+
+        new_filename = 'newer-photo.png'
+        (folder / new_filename).write_bytes(b'fictional-photo-Z')
+        self.store.append(self.chat.path, {'role': 'user', 'content': '[图片]', 'message_id': 'p-new',
+            'request_id': 'photo-turn-2',
+            'media': {'filename': new_filename, 'mime': 'image/png', 'kind': 'image'}})
+        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'newer reply',
+                                           'message_id': 'a2', 'request_id': 'photo-turn-2'})
+        model_after_new = Mock(return_value=('A fictional reply', 100, 20, 10))
+        after_new = Chat(wide, self.store, self.budget, model_after_new)
+        after_new.send('compare with the new one')
+        history = model_after_new.call_args.args[0][:-1]
+        images = sum(1 for message in history if message['role'] == 'user'
+                     and isinstance(message.get('content'), list)
+                     for part in message['content'] if part.get('type') == 'image_url')
+        self.assertEqual(images, 1)
+        placeholders = [message['content'] for message in history if message['role'] == 'user'
+                        and isinstance(message.get('content'), str)
+                        and message['content'].startswith(PHOTO_PLACEHOLDER)]
+        self.assertEqual(len(placeholders), 3)
+
     def test_ctrl_c_at_prompt_keeps_displayed_reply(self):
         output = []
         inputs = Mock(side_effect=['hello', KeyboardInterrupt])

@@ -2214,16 +2214,6 @@ def collapse_latest_photo(messages):
             return
 
 
-def collapse_all_history_photos(messages):
-    """Replace all historical photos with durable text placeholders so they don't consume vision tokens."""
-    for message in messages:
-        content = message.get('content') if isinstance(message, dict) else None
-        if message.get('role') == 'user' and isinstance(content, list):
-            text = next((part.get('text') for part in content
-                         if isinstance(part, dict) and part.get('type') == 'text'), '')
-            message['content'] = PHOTO_PLACEHOLDER + (('\n' + text) if text else '')
-
-
 class LifeNotice(str):
     """Ticket 385: a grey notice about a shared calendar record; `life_id` lets the chat open it."""
     def __new__(cls, text, life_id=None):
@@ -3774,10 +3764,12 @@ class Chat:
         self.history_events = [{**m, 'message_id': self._message_id(m),
                                 'origin': m.get('origin', 'reply')}
                                for group in groups for m in group]
-        latest_photo = next((index for index in range(len(self.history_events) - 1, -1, -1)
-                             if self.history_events[index]['role'] == 'user'
-                             and isinstance(self.history_events[index].get('media'), dict)
-                             and self.history_events[index]['media'].get('kind') != 'voice'), None)
+        photo_indexes = [
+            index for index, event in enumerate(self.history_events)
+            if event['role'] == 'user' and isinstance(event.get('media'), dict)
+            and event['media'].get('kind') != 'voice'
+        ]
+        visible_photos = set(self._visible_history_photos(photo_indexes))
         model_history = []
         for index, message in enumerate(self.history_events):
             content = message['content']
@@ -3789,7 +3781,7 @@ class Chat:
                     model_history.append({'role': message['role'], 'content': content})
                     continue
                 fallback = PHOTO_PLACEHOLDER + (('\n' + content) if content != '[图片]' else '')
-                if index == latest_photo:
+                if index in visible_photos:
                     try:
                         content = self._photo_content(content, message['media'])
                     except UserError:
@@ -3806,6 +3798,20 @@ class Chat:
             model_history.append({'role': message['role'], 'content':
                                   '[Message recalled]' if message.get('recalled') else content})
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
+
+    def _visible_history_photos(self, photo_indexes):
+        """P2-1: the newest photo expression stays readable across refresh and follow-up questions.
+
+        Every photo in the newest photo expression (same request_id) is rebuilt until a newer
+        photo expression replaces it; older photo expressions stay as durable text placeholders.
+        """
+        if not photo_indexes:
+            return []
+        newest = photo_indexes[-1]
+        request_id = self.history_events[newest].get('request_id')
+        expression = {index for index in photo_indexes
+                      if request_id and self.history_events[index].get('request_id') == request_id}
+        return sorted(expression or {newest})
 
     def message_record(self, message_id):
         if message_id not in {row.get('message_id') for row in self.history_events}:
@@ -4140,6 +4146,34 @@ class Chat:
                 'url': f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
             }},
         ]
+
+    def _user_content(self, text, media, user_events=None):
+        """P2-1: one expression keeps every line, photo and sticker in the order Lan sent them.
+
+        The content parts of a single user message hold several images and the text between them; older
+        entries of the same batch are not split into separate turns or numbered placeholders.
+        """
+        events = [row for row in (user_events or []) if isinstance(row, dict)]
+        if not events:
+            return self._photo_content(text, media)
+        parts = []
+        for row in events:
+            content = row.get('content')
+            content = content if isinstance(content, str) else ''
+            row_media = row.get('media')
+            if isinstance(row_media, dict) and row_media.get('kind') != 'voice':
+                photo = self._photo_content(content or '[图片]', row_media)
+                if isinstance(photo, list):
+                    parts.extend(photo)
+                elif photo:
+                    parts.append({'type': 'text', 'text': photo})
+            elif content:
+                parts.append({'type': 'text', 'text': content})
+        if not parts:
+            return text
+        if len(parts) == 1 and parts[0].get('type') == 'text':
+            return parts[0]['text']
+        return parts
 
     def _log_context(self, text, autonomy, request_id, head, profile_context, stable, history, recalled,
                      background_details, runtime_context, tool_schema, user, estimate,
@@ -4865,7 +4899,7 @@ class Chat:
         runtime_required.append({'role': 'system', 'content': changing})
         labels[id(runtime_required[-1])] = 'time_ledger'
 
-        user = {'role': 'user', 'content': self._photo_content(text, media)}
+        user = {'role': 'user', 'content': self._user_content(text, media, user_events)}
         observed_ratio = self.budget.input_token_ratio(self.cfg)
         calibration = conservative_token_ratio(observed_ratio)
         limit = self.cfg.provider['max_input_tokens']
@@ -4919,8 +4953,6 @@ class Chat:
                     history[index]['content'] = separator + '\n' + content
                 elif isinstance(content, list):
                     history[index]['content'] = [{'type': 'text', 'text': separator}, *content]
-        collapse_all_history_photos(history)
-
         # Ticket 419: one whole-round memory budget. Required blocks and the conversation are
         # measured first; ``finish_recall`` splits the rest between history and memories, selects
         # the memories that fit (complete bodies, whole paragraphs for an over-long one) and reports

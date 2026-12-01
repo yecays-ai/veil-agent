@@ -206,6 +206,10 @@ class Hub(ScreenPopMixin):
         self.submission_pending = False  # admission reserved while media storage runs
         self.user_typing = False
         self.typed_at = None
+        # P2-1: choosing a sticker, recording, attaching or uploading a photo is composing too.
+        # Unlike typing it does not expire on its own; the wait ceiling guards a stuck signal.
+        self.composing = False
+        self.composing_at = None
         self.emitted_error_requests = set()
         self.autonomy = None
         self.glance = None
@@ -216,6 +220,8 @@ class Hub(ScreenPopMixin):
         self.capability_record = lambda: None
         self.defer_outputs = False
         self.deferred_outputs = []
+        # P2-1: while one batch commits several user rows, their bubbles must all appear before his reply.
+        self.batch_flush_hold = False
         self.current_capabilities = lambda: 'Current capabilities are not available.'
         self.runtime_status = lambda: {
             'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
@@ -1089,6 +1095,7 @@ class Hub(ScreenPopMixin):
                             return None
                     with self.cond:
                         self.transcribing_voice = False
+                        self.cond.notify_all()
                 media = self.media_info(media.get('id')) or media
                 transcript = (media.get('transcript') or '').strip()
             if not transcript:
@@ -1116,9 +1123,10 @@ class Hub(ScreenPopMixin):
         text = item[0] if isinstance(item, tuple) else item
         return isinstance(text, str) and text.lstrip().startswith('/')
 
-    def _wait_while_lan_types(self):
-        # Ticket 150: while Lan is still typing her next line, Peter waits and reads the lines together.
-        # This follows her keystrokes, not a fixed window: no typing means he starts right away.
+    def _wait_for_complete_expression(self):
+        # Ticket 150 + P2-1: Peter starts only once Lan has finished one expression. Typing follows her
+        # keystrokes; a sticker panel, a recording, or attaching and uploading a photo holds him too.
+        # No composing signal means he starts right away, and the ceiling only guards a stuck signal.
         arrived = time.monotonic()
         queued = None
         with self.cond:
@@ -1132,13 +1140,20 @@ class Hub(ScreenPopMixin):
                     return
                 typing = (self.user_typing and self.typed_at is not None
                           and current - self.typed_at < TYPING_ACTIVE_SECONDS)
-                if current - arrived >= TYPING_GRACE_SECONDS and not typing:
+                if (current - arrived >= TYPING_GRACE_SECONDS and not typing
+                        and not self.composing and not self.transcribing_voice):
                     return
                 if current - arrived >= TYPING_MAX_WAIT_SECONDS:
+                    if self.composing and (self.composing_at is None
+                                          or current - self.composing_at >= TYPING_MAX_WAIT_SECONDS):
+                        self.composing = False
+                        self.composing_at = None
                     return
                 self.cond.wait(0.1)
 
     def _chat_batch(self, first):
+        # P2-1: everything Lan sent before Peter's first reply is one expression, in her order.
+        # Text, photos and stickers stay in one batch instead of being split into separate turns.
         if isinstance(first, ChatAction):
             return first
         rows = [first]
@@ -1154,27 +1169,30 @@ class Hub(ScreenPopMixin):
         converted = [row for row in converted if row is not None]
         if not converted:
             return None
+        events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
+                   'persisted': row.persisted} for row in converted]
         if len(converted) == 1:
-            converted[0].user_events = [{'content': str(converted[0]), 'message_id': converted[0].message_id,
-                                         'media': converted[0].media, 'persisted': converted[0].persisted}]
+            converted[0].user_events = events
             converted[0].runtime_context = 'Lan is typing.' if self.user_typing else None
             return converted[0]
-        if any(row.media for row in converted):
-            with self.inbox.mutex:
-                for row in reversed(converted[1:]):
-                    self.inbox.queue.appendleft((str(row), row.media, row.complete, row.message_id, row.persisted))
-                    self.inbox.unfinished_tasks += 1
-                    self.inbox.not_empty.notify()
-            converted[0].user_events = [{'content': str(converted[0]), 'message_id': converted[0].message_id,
-                                         'media': converted[0].media, 'persisted': converted[0].persisted}]
-            converted[0].runtime_context = 'Lan is typing.' if self.user_typing else None
-            return converted[0]
-        text = '\n'.join(f'[Lan message {i + 1}] {row}' for i, row in enumerate(converted))
+
         def complete(committed):
-            for row in converted:
-                row.complete(committed)
-        events = [{'content': str(row), 'message_id': row.message_id, 'persisted': row.persisted}
-                  for row in converted]
+            # Every row of one expression commits in order; his reply is published once, after the last one.
+            with self.cond:
+                self.batch_flush_hold = True
+            try:
+                for row in converted:
+                    row.complete(committed)
+            finally:
+                with self.cond:
+                    self.batch_flush_hold = False
+                    buffered = self.deferred_outputs
+                    self.deferred_outputs = []
+                    self.defer_outputs = False
+                for output in buffered:
+                    self._publish_output(output)
+
+        text = '\n'.join(str(row) for row in converted)
         result = ChatInput(text, None, complete, converted[-1].message_id, events)
         result.runtime_context = 'Lan is typing.' if self.user_typing else None
         return result
@@ -1361,6 +1379,8 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if committed and media:
                 self.push('user', text, media=media, request_id=request_id, message_id=request_id)
+            if self.batch_flush_hold:
+                return
             buffered = self.deferred_outputs
             self.deferred_outputs = []
             self.defer_outputs = False
@@ -1391,7 +1411,7 @@ class Hub(ScreenPopMixin):
                     return text
                 self.last_interaction = time.monotonic()
                 if not self._is_command(text):
-                    self._wait_while_lan_types()
+                    self._wait_for_complete_expression()
                 with self.cond:
                     self.busy = True
                 item = self._chat_batch(text)
@@ -1458,7 +1478,7 @@ class Hub(ScreenPopMixin):
                 return text
             self.last_interaction = time.monotonic()
             if not self._is_command(text):
-                self._wait_while_lan_types()
+                self._wait_for_complete_expression()
             with self.cond:
                 self.busy = True
             item = self._chat_batch(text)
@@ -1876,6 +1896,16 @@ class Hub(ScreenPopMixin):
                 return False
             self.user_typing = bool(typing)
             self.typed_at = time.monotonic() if typing else None
+            self.cond.notify_all()
+            return True
+
+    def set_composing(self, composing):
+        """P2-1: sticker panel, recording, photo picker and upload count as composing."""
+        with self.cond:
+            if self.stopping or self.stopped:
+                return False
+            self.composing = bool(composing)
+            self.composing_at = time.monotonic() if composing else None
             self.cond.notify_all()
             return True
 
@@ -3267,6 +3297,14 @@ def make_handler(hub, token):
             else:
                 self._send(409, {'error': 'stopping'})
 
+        def _post_composing(self, body):
+            if not isinstance(body.get('composing'), bool):
+                self._send(400, {'error': 'composing'})
+            elif hub.set_composing(body['composing']):
+                self._send(200, {'ok': True})
+            else:
+                self._send(409, {'error': 'stopping'})
+
         def _post_request_reply(self):
             if hub.request_reply():
                 self._send(202, {'ok': True})
@@ -3888,6 +3926,8 @@ def make_handler(hub, token):
                 self._post_desktop_icons_restore(body)
             elif url.path == '/api/typing':
                 self._post_typing(body)
+            elif url.path == '/api/composing':
+                self._post_composing(body)
             elif url.path == '/api/request-reply':
                 self._post_request_reply()
             elif url.path == '/api/activity':

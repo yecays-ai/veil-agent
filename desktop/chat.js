@@ -22,7 +22,34 @@ let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],d
 const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
-let selectedImage=null;const awaitingImages=new Map();
+let selectedImages=[];const awaitingImages=new Map();
+const MAX_IMAGES=6;
+let imageUploading=false,choosingImage=false,pickerOpen=false;
+let composingState=null,composingRetry=null,composingFailures=0;
+function syncComposing(){
+  reportComposing(composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
+    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
+}
+function reportComposing(value){
+  // P2-1: the box, a recording, a sticker panel and photo picking/uploading are one composing state.
+  // A failed sync is never remembered as delivered; the next change or one bounded retry sends it again.
+  if(value===composingState)return;
+  composingState=value;
+  pushComposing(value);
+}
+function pushComposing(value){
+  const failed=()=>{
+    if(composingState!==value)return;      // a newer state already replaced this one
+    composingState=null;
+    composingFailures+=1;
+    if(composingFailures>=(value?2:5)||composingRetry)return;
+    composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
+  };
+  api('/api/composing',{composing:value}).then(result=>{
+    if(result.ok){composingFailures=0;return}
+    failed();
+  }).catch(failed);
+}
 let voiceRecorder=null,voiceStream=null,voiceChunks=[],voiceStarted=0,voiceTimer=null,voiceCancelled=false,voiceSending=false,voicePermissionPending=false;
 const unsentVoiceBlobs=new Map();
 let imageChoice=0;
@@ -232,7 +259,7 @@ function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
   const confirmedImage=e.kind==='user'&&e.request_id?awaitingImages.get(e.request_id):null;
-  if(confirmedImage){if(selectedImage===confirmedImage)clearImage();awaitingImages.delete(e.request_id)}
+  if(confirmedImage){awaitingImages.delete(e.request_id)}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;
@@ -1784,6 +1811,7 @@ async function poll(){
     else if(!memoryAvailable&&!memoryLoaded){$('memory-list').textContent='没有记忆数据';$('memory-count').textContent='不可用'}
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
     const initial=after===0;pendingApproval=s.pending;
+    if(initial)syncComposing();
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
       try{receiveEvent(e,initial)}catch(err){
@@ -1811,10 +1839,22 @@ async function poll(){
   }
   setTimeout(poll,600);
 }
-function clearImage(invalidate=true){
-  if(invalidate)imageChoice++;
-  if(selectedImage?.url)URL.revokeObjectURL(selectedImage.url);
-  selectedImage=null;imageFile.value='';imagePreview.replaceChildren();imagePreview.hidden=true;composer.classList.remove('image-drop-active');
+function removeImage(image){
+  selectedImages=selectedImages.filter(item=>item!==image);
+  if(image?.url)URL.revokeObjectURL(image.url);
+  renderImagePreviews();
+  if(!selectedImages.length){imageFile.value='';imagePreview.hidden=true;composer.classList.remove('image-drop-active')}
+  syncComposing();
+}
+function renderImagePreviews(){
+  imagePreview.replaceChildren();
+  selectedImages.forEach((image,index)=>{
+    const slot=document.createElement('span');slot.className='image-slot';
+    const img=document.createElement('img');img.src=image.url;img.alt='待发送图片 '+(index+1);slot.appendChild(img);
+    const cancel=document.createElement('button');cancel.type='button';cancel.textContent='×';cancel.title='取消这张';cancel.setAttribute('aria-label','取消这张图片');cancel.onclick=()=>removeImage(image);image.cancel=cancel;slot.appendChild(cancel);
+    imagePreview.appendChild(slot);
+  });
+  imagePreview.hidden=!selectedImages.length;
 }
 async function detectImageType(file){
   if(IMAGE_TYPES.has(file.type))return file.type;
@@ -1854,28 +1894,38 @@ async function prepareImage(file,mime){
   const stem=(file.name||'photo').replace(/\.[^.]*$/,'').slice(0,100)||'photo';
   return new File([blob],stem+'.jpg',{type:'image/jpeg'});
 }
-async function chooseImage(file){
+async function chooseImages(files){
+  const list=[...files].filter(Boolean);
+  if(!list.length)return;
   const choice=++imageChoice;
-  if(!file)return;
-  imageFile.value='';
-  const mime=await detectImageType(file);
-  if(!mime){if(choice===imageChoice)add('error','只支持 PNG、JPEG、GIF、WebP');return}
-  let prepared;
-  try{prepared=await prepareImage(file,mime)}catch(e){if(choice===imageChoice)add('error',e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张');return}
-  if(choice!==imageChoice)return;
-  clearImage(false);
-  selectedImage={file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,choice,key:crypto.randomUUID()};
-  const img=document.createElement('img');img.src=selectedImage.url;img.alt='待发送图片';imagePreview.appendChild(img);
-  const label=document.createElement('span');label.textContent=file.name||'图片';imagePreview.appendChild(label);
-  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消';cancel.onclick=clearImage;selectedImage.cancel=cancel;imagePreview.appendChild(cancel);imagePreview.hidden=false;
+  const room=MAX_IMAGES-selectedImages.length;
+  if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
+  choosingImage=true;syncComposing();
+  let problem='';
+  try{
+    for(const file of list.slice(0,room)){
+      const mime=await detectImageType(file);
+      if(!mime){problem='只支持 PNG、JPEG、GIF、WebP';continue}
+      let prepared;
+      try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
+      if(choice!==imageChoice)return;
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:crypto.randomUUID()});
+      renderImagePreviews();
+    }
+    imageFile.value='';
+    if(problem)add('error',problem);
+  }finally{
+    choosingImage=false;
+    syncComposing();
+  }
 }
-imageButton.onclick=()=>imageFile.click();
-imageFile.onchange=()=>{setComposerPanel(null);chooseImage(imageFile.files?.[0])};
+imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
+imageFile.onchange=()=>{pickerOpen=false;setComposerPanel(null);chooseImages(imageFile.files||[])};
 ['dragenter','dragover'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();composer.classList.add('image-drop-active')}));
-['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImage(e.dataTransfer?.files?.[0]);composer.classList.remove('image-drop-active')}));
+['dragleave','drop'].forEach(type=>composer.addEventListener(type,e=>{e.preventDefault();if(type==='drop')chooseImages(e.dataTransfer?.files||[]);composer.classList.remove('image-drop-active')}));
 if(document.addEventListener)document.addEventListener('paste',e=>{
   const file=[...(e.clipboardData?.items||[])].map(item=>item.kind==='file'?item.getAsFile():null).find(Boolean);
-  if(file){e.preventDefault();chooseImage(file)}
+  if(file){e.preventDefault();chooseImages([file])}
 });
 function fileAsDataUrl(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(file)})}
 function voiceMime(){
@@ -1887,17 +1937,17 @@ function resetVoiceButton(){clearInterval(voiceTimer);voiceTimer=null;voiceHold.
 async function startVoice(){
   if(voiceRecorder||voicePermissionPending||voiceSending||busy||sending||stopping||stopped||speechIsActive())return;
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){add('error','这个环境不能录音');return}
-  voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];setBusy(busy);
+  voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing();setBusy(busy);
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;syncComposing();
     if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;resetVoiceButton();setBusy(busy);return}
     voiceStream=stream;
     const mime=voiceMime();voiceRecorder=new MediaRecorder(voiceStream,mime?{mimeType:mime}:undefined);voiceStarted=Date.now();
     voiceRecorder.ondataavailable=e=>{if(e.data?.size)voiceChunks.push(e.data)};
     voiceRecorder.onstop=finishVoice;
-    voiceRecorder.start(500);voiceHold.dataset.recording='true';voiceHold.setAttribute('aria-pressed','true');voiceHold.setAttribute('aria-label','点一下结束并发送');voiceHold.title='点一下结束并发送';$('voice-record-status').hidden=false;$('voice-record-cancel').hidden=false;$('voice-record-label').textContent='录音中 0:00 · 再点一次发送';setBusy(busy);
+    voiceRecorder.start(500);syncComposing();voiceHold.dataset.recording='true';voiceHold.setAttribute('aria-pressed','true');voiceHold.setAttribute('aria-label','点一下结束并发送');voiceHold.title='点一下结束并发送';$('voice-record-status').hidden=false;$('voice-record-cancel').hidden=false;$('voice-record-label').textContent='录音中 0:00 · 再点一次发送';setBusy(busy);
     voiceTimer=setInterval(()=>{const seconds=Math.floor((Date.now()-voiceStarted)/1000);$('voice-record-label').textContent='录音中 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · 再点一次发送';if(seconds>=120)stopVoice(false)},250);
-  }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
+  }catch(e){voicePermissionPending=false;syncComposing();stopVoiceTracks();voiceRecorder=null;resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
 }
 function stopVoice(cancel){
   if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}voiceCancelled=voiceCancelled||cancel;resetVoiceButton();
@@ -1912,12 +1962,12 @@ async function uploadVoice(blob,mime){
 }
 async function finishVoice(){
   const recorder=voiceRecorder;voiceRecorder=null;stopVoiceTracks();resetVoiceButton();
-  if(voiceCancelled){voiceCancelled=false;setBusy(busy);add('notice','录音已取消');return}
+  if(voiceCancelled){voiceCancelled=false;syncComposing();setBusy(busy);add('notice','录音已取消');return}
   const mime=(recorder.mimeType||voiceChunks[0]?.type||'audio/webm').split(';')[0];
   const blob=new Blob(voiceChunks,{type:mime});voiceChunks=[];
-  if(!blob.size){setBusy(busy);add('error','没录到声音，重试');return}
-  if(blob.size>10*1024*1024){setBusy(busy);add('error','录音超过 10 MB，未保存');return}
-  voiceSending=true;setBusy(busy);voiceHold.title='正在发送…';
+  if(!blob.size){syncComposing();setBusy(busy);add('error','没录到声音，重试');return}
+  if(blob.size>10*1024*1024){syncComposing();setBusy(busy);add('error','录音超过 10 MB，未保存');return}
+  voiceSending=true;syncComposing();setBusy(busy);voiceHold.title='正在发送…';
   let savedMedia=null;
   try{
     savedMedia=await uploadVoice(blob,mime);
@@ -1929,7 +1979,7 @@ async function finishVoice(){
     savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
     unsentVoiceBlobs.set(id,{blob,mime});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
-  finally{voiceSending=false;resetVoiceButton();setBusy(busy)}
+  finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
 }
 async function sendVoice(media){
   const text='[voice message]',requestId='voice-send-'+media.id;
@@ -1967,37 +2017,88 @@ async function uploadImage(image){
   if(!r.ok)throw new Error('image upload failed');
   const result=await r.json();image.media=result.media;return image.media;
 }
+async function sendOneImage(image,caption){
+  if(image.cancel)image.cancel.disabled=true;
+  // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
+  // sends the same full payload for the same id; if the server explicitly rejected the request before
+  // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
+  if(!image.requestPayload)image.requestPayload={requestId:'image-'+crypto.randomUUID(),caption};
+  const {requestId,caption:lockedCaption}=image.requestPayload;
+  try{
+    const media=await uploadImage(image);
+    awaitingImages.set(requestId,image);
+    const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
+    let result={};try{result=await r.json()}catch(e){}
+    if(!r.ok){
+      if(result.error==='invalid media')image.media=null;
+      if((r.status===409&&result.error==='busy')||result.error==='invalid media'
+        ||result.error==='storage'||result.error==='media_storage'){
+        image.requestPayload=null;
+      }
+      awaitingImages.delete(requestId);
+      throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image,requestId});
+    }
+    awaitingImages.delete(requestId);
+    if(image.cancel)image.cancel.disabled=false;
+    return result;
+  }catch(e){
+    if(!e.status&&!image.media)image.requestPayload=null;
+    throw Object.assign(e,{image:e.image||image,requestId:e.requestId||requestId});
+  }
+}
 async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
-    if((!text&&!selectedImage)||stopping||stopped||sending||voiceSending||speechIsActive())return;
-  const attachedImage=selectedImage;
-  if(attachedImage&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
-  if(!text)text='[图片]';
+  const attached=selectedImages.slice();
+  if((!text&&!attached.length)||stopping||stopped||sending||voiceSending||speechIsActive())return;
+  if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
-  const payloadKey=text+'\0'+(attachedImage?.key||'');
-  if(fromBox&&!draftRequests.has(payloadKey)){
-    draftRequests.set(payloadKey,crypto.randomUUID());
-  }
-  const requestId=fromBox?draftRequests.get(payloadKey):crypto.randomUUID();
-  if(attachedImage)awaitingImages.set(requestId,attachedImage);
-  if(attachedImage?.cancel)attachedImage.cancel.disabled=true;
+  const payloadKey=text+'\0'+attached.map(item=>item.key).join(',');
+  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||crypto.randomUUID()):crypto.randomUUID();
+  if(!attached.length&&fromBox&&!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);
   sending=true;setBusy(busy);
   try{
-    const media=attachedImage?await uploadImage(attachedImage):null;
-    const r=await api('/api/send',{text,request_id:requestId,media:media?{id:media.id}:undefined});
+    if(attached.length){
+      // P2-1: several photos and the line written after them are one expression. Each photo keeps its
+      // own request id, so retrying after a lost response cannot send the same picture twice.
+      imageUploading=true;syncComposing();
+      let duplicate=false,captionSent=false;
+      try{
+        for(const image of attached){
+          // She may cancel a photo that has not started sending yet; a cancelled photo is never uploaded.
+          if(!selectedImages.includes(image))continue;
+          const remaining=attached.filter(item=>selectedImages.includes(item));
+          const isLast=image===remaining[remaining.length-1];
+          const caption=isLast?(text||'[图片]'):'[图片]';
+          const result=await sendOneImage(image,caption);
+          if(result.duplicate)duplicate=true;
+          if(isLast&&text)captionSent=true;
+          selectedImages=selectedImages.filter(item=>item!==image);
+          if(image.url)URL.revokeObjectURL(image.url);
+          renderImagePreviews();
+        }
+        if(fromBox&&captionSent&&box.value.trim()===draftText){
+          box.value='';resizeBox();
+          reportTyping(false);
+          try{sessionStorage.removeItem(speechDraftKey)}catch(e){}
+          speechDraftActive=false;
+          if(pendingQuote===quote)clearQuote();
+        }
+        if(!selectedImages.length){imageFile.value='';imagePreview.hidden=true;composer.classList.remove('image-drop-active')}
+        if(duplicate)add('notice','已提交过，没有重复发送');
+      }finally{imageUploading=false;syncComposing()}
+      return;
+    }
+    const r=await api('/api/send',{text,request_id:requestId});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){
       awaitingImages.delete(requestId);
-      if(attachedImage&&result.error==='invalid media')attachedImage.media=null;
       const errMsg = r.status===409&&result.error==='busy'
         ?'正在处理上一条消息，没发送'
-        :(result.error==='invalid media'
-          ?'图片读不了，未发送'
-          :((result.error==='storage'||result.error==='media_storage')&&result.message
-            ?'消息没存上，输入已保留'+result.message
-            :'请求没成功，输入已保留'));
+        :((result.error==='storage')&&result.message
+          ?'消息没存上，输入已保留'+result.message
+          :'请求没成功，输入已保留');
       add('error',errMsg,null,null,null,null,requestId);
     }else{
       if(fromBox){
@@ -2010,17 +2111,20 @@ async function send(text){
         }
         draftRequests.delete(payloadKey);
       }
-      if(attachedImage&&result.duplicate){awaitingImages.delete(requestId);if(selectedImage===attachedImage)clearImage()}
       if(result.duplicate)add('notice','已提交过，没有重复发送');
     }
   }catch(e){
-    const errMsg = attachedImage
-      ?'网络未确认，图片仍在发送区'
+    const errMsg = attached.length
+      ?(e.status===409&&e.result?.error==='busy'
+        ?'正在处理上一条消息，没发送'
+        :((e.result?.error==='storage'||e.result?.error==='media_storage')&&e.result?.message
+          ?'消息没存上，输入已保留'+e.result.message
+          :(e.result?.error==='invalid media'?'图片读不了，未发送':'网络未确认，图片仍在发送区')))
       :'结果未确认，输入已保留';
-    add('error',errMsg,null,null,null,null,requestId);
+    add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }
   finally{
-    if(attachedImage?.cancel&&selectedImage===attachedImage)attachedImage.cancel.disabled=false;
+    for(const image of attached)if(image.cancel)image.cancel.disabled=false;
     sending=false;log.scrollTop=log.scrollHeight
   }
 }
@@ -2613,9 +2717,10 @@ refreshRailDate();
 const composerMore=$('composer-more'),composerNode=$('composer');
 const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
 let composerPanel=null,composerFollowingBottom=true;
-function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stickerManage=false;composerNode.classList.toggle('tools-open',panel==='plus');composerNode.classList.toggle('stickers-open',panel==='stickers');composerMore.setAttribute('aria-expanded',String(panel!==null));composerTray.hidden=panel!=='plus';stickerPanel.hidden=panel!=='stickers';$('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'))}
+function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stickerManage=false;composerNode.classList.toggle('tools-open',panel==='plus');composerNode.classList.toggle('stickers-open',panel==='stickers');composerMore.setAttribute('aria-expanded',String(panel!==null));composerTray.hidden=panel!=='plus';stickerPanel.hidden=panel!=='stickers';$('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));syncComposing()}
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
-imageFile.addEventListener('cancel',()=>setComposerPanel(null));
+imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
+window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
 composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
@@ -3041,7 +3146,7 @@ function renderStickers(){
       tile.append(img,name,del);
     }else{
       const label=document.createElement('span');label.textContent=s.name;
-      tile.append(img,label);tile.onclick=()=>{if(selectedImage){stickerSay('先处理发送区里的图片');return}if(stopping||stopped||sending||voiceSending||speechIsActive()){stickerSay('发送或录音中，稍后再点');return}send(`[表情包：${pack.name}/${s.name}]`)};
+      tile.append(img,label);tile.onclick=()=>{if(selectedImages.length){stickerSay('先处理发送区里的图片');return}if(stopping||stopped||sending||voiceSending||speechIsActive()){stickerSay('发送或录音中，稍后再点');return}send(`[表情包：${pack.name}/${s.name}]`);closeStickerPanel()};
     }
     stickerGrid.appendChild(tile);
   }
