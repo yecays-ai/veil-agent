@@ -352,10 +352,23 @@ class EvidenceValidator:
         })
 
     @staticmethod
-    def _clean_audit(row):
-        audit = row.get('output_audit') if isinstance(row.get('output_audit'), dict) else {}
-        issues = audit.get('issues')
-        return audit.get('clean') is True and (issues is None or issues == [])
+    def _valid_autonomy_row(row):
+        if not isinstance(row, dict):
+            return False
+        if row.get('deleted') or row.get('withdrawn') or row.get('retracted'):
+            return False
+        audit = row.get('output_audit')
+        if isinstance(audit, dict):
+            issues = audit.get('issues')
+            if audit.get('clean') is False or (isinstance(issues, list) and bool(issues)):
+                return False
+            if audit.get('clean') is True:
+                return True
+        return bool(
+            row.get('result') or row.get('decision') or row.get('summary')
+            or row.get('output') or row.get('tools') or row.get('status')
+            or row.get('finished_at') or row.get('ended_at')
+        )
 
     def _validate_autonomy(self, ref_id, deadline):
         rows, _fingerprint = self._jsonl_rows('autonomy.jsonl', deadline)
@@ -364,12 +377,11 @@ class EvidenceValidator:
         for row in rows:
             if str(row.get('started_at') or '') != ref_id:
                 continue
-            if row.get('deleted') or row.get('withdrawn') or row.get('retracted'):
-                return 'invalid', ''
-            if not self._clean_audit(row):
+            if not self._valid_autonomy_row(row):
                 return 'invalid', ''
             return 'valid', _digest({key: row.get(key) for key in (
-                'started_at', 'ended_at', 'summary', 'output', 'output_audit', 'result', 'status', 'tools')})
+                'started_at', 'ended_at', 'finished_at', 'summary', 'decision',
+                'output', 'output_audit', 'result', 'status', 'tools')})
         return 'invalid', ''
 
     def _validate_tool(self, ref_id, deadline):
@@ -618,7 +630,7 @@ class EvidenceValidator:
         if kind == 'autonomy':
             rows, _ = self._jsonl_rows('autonomy.jsonl', deadline)
             row = next((r for r in (rows or ()) if str(r.get('started_at') or '') == ref_id), None)
-            if isinstance(row, dict) and self._clean_audit(row):
+            if isinstance(row, dict) and self._valid_autonomy_row(row):
                 tools = row.get('tools') if isinstance(row.get('tools'), list) else []
                 real_tools = [t for t in tools if isinstance(t, dict) and str(t.get('tool') or '').strip()]
                 base['text'] = f"autonomy={ref_id} result={row.get('result', '')} {str(row.get('decision') or row.get('summary') or '')[:260]}".strip()

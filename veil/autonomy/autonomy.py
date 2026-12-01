@@ -1464,10 +1464,11 @@ class AutonomyController:
         finally:
             try:
                 # Never replace this run's own snapshot with Chat's shared live list: a concurrent
-                # chat turn may have moved on. Take the snapshot still held for this run when the
-                # turn failed before the success path read it, so an interrupted run keeps its tools.
-                snaps = getattr(self.chat, '_autonomy_snapshots', None)
-                run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
+                # chat turn may have moved on. Only pop from _autonomy_snapshots if the try-block
+                # failed before capturing run_snap so normal runs preserve run_snap for p7_feedback.
+                if 'run_snap' not in locals() or run_snap is None:
+                    snaps = getattr(self.chat, '_autonomy_snapshots', None)
+                    run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
                 if isinstance(run_snap, dict):
                     record['tools'] = list(run_snap.get('tools') or [])
                 record['lab_files_changed'] = list(dict.fromkeys(
@@ -1517,10 +1518,11 @@ class AutonomyController:
             fb_ledger = getattr(self.chat, 'experience_feedback', None)
             if fb_ledger is not None:
                 try:
+                    from veil.brain.experience_feedback import autonomy_row_clean
                     fb_ledger.record_autonomy_outcome(
                         request_id=str(snap_p7.get('request_id') or ''),
                         autonomy_run_id=started_at,
-                        clean=bool((record.get('output_audit') or {}).get('clean')),
+                        clean=autonomy_row_clean(record),
                         result=str(record.get('result') or ''),
                         tools=record.get('tools') or (),
                         injected_exp_ids=snap_p7.get('p7_injected_ids') or (),

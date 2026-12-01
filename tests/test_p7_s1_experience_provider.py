@@ -443,6 +443,28 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertIn('evidence_reverified_at', row)
         self.assertEqual(result['p7_candidates_checked'], 1)
 
+    def test_autonomy_consolidation_validation_and_delivery_work_without_output_audit(self):
+        from veil.brain.experience_feedback import ExperienceFeedbackLedger
+
+        self.store.append('peter/autonomy.jsonl', {
+            'started_at': 'auto-no-audit', 'finished_at': '2026-12-01T20:00:00+08:00',
+            'result': '完成', 'decision': 'Checked the garden thread.',
+            'tools': [{'tool': 'send_message', 'state': '成功'}],
+        })
+        rows, stats = self.cons._read_autonomy_experiences()
+        self.assertIn('autonomy:auto-no-audit', {r['id'] for r in rows})
+        self.assertEqual(stats['excluded_unaudited'], 0)
+
+        validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
+        cand = self._fingerprinted(_candidate('exp-auto', 'autonomy:auto-no-audit'), validator)
+        self.assertEqual(validator.validate(cand), 'valid')
+        inspected = validator.inspect_ref_tier('autonomy:auto-no-audit')
+        self.assertEqual(inspected['tier'], 'L2_objective_action')
+
+        ledger = ExperienceFeedbackLedger(self.store, self.cfg.id)
+        _, _, delivered_auto = ledger._delivery_truth(set(), {'auto-no-audit'})
+        self.assertEqual(delivered_auto, {'auto-no-audit'})
+
 
 if __name__ == '__main__':
     unittest.main()

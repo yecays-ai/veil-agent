@@ -1,6 +1,19 @@
 # 当前状态
 
-> 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）已在 PR #490 完成第二轮复审修复：放开历史图片单轮截断（最新一次带图表达在发新图前追问均可见）、`_user_content` 非视觉兜底、语音转写纳入 composing、`composing` 超时自动清理与前端 `false` 重试、发图失败保留 `media_storage` 提示并修正 `requestId` 与重试锁定。待 CI、复审与 Lan 验收；不自行合并。P2-1b（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留到 P2-1a 验收通过之后。
+> 更新：2026-12-01 · 记忆系统闭环修复（第一批：确定性断链收口）完成代码与隔离回归，分支 `fix/memory-closure-batch1`，基于最新 `main f3b5b6d`（含 #490）；待 CI、复审与 Lan 体验验收，不自行合并。
+
+> 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）已在 PR #490 合并。
+
+## 记忆系统闭环修复 · 第一批（2026-12-01）
+
+- **真实断链与本批最小修复**：
+  1. **近期经历注入（[veil/brain/experience_memory.py](veil/brain/experience_memory.py)）**：`context()` 单条超长不再整段 `break`，改为按现有 `recent_chars` 预算单条限幅继续遍历后续记忆；仅有 `update` 记录但缺少同批 `entry` 时允许通过 `title_for` 补齐标题。
+  2. **清理旧 `output_audit` 遗留门禁（[veil/brain/cognitive_consolidation.py](veil/brain/cognitive_consolidation.py)、[veil/brain/experience_provider.py](veil/brain/experience_provider.py)、[veil/brain/experience_feedback.py](veil/brain/experience_feedback.py)、[veil/autonomy/autonomy.py](veil/autonomy/autonomy.py)）**：移除对已删除 `output_audit.clean == True` 字段的硬依赖，改为以真实记录状态（排除 `deleted/withdrawn/retracted`、程序中断标记与显式负面旧 `output_audit`）准入巩固、验证 `autonomy:` 证据与结算反馈；`_delivery_truth` 同步识别 `autonomy.jsonl` 里的成功 `send_message` 工具调用。
+  3. **`uncertain` 经验向量缓存与体检口径对齐（[veil/brain/cognitive_consolidation.py](veil/brain/cognitive_consolidation.py)、[veil/brain/p7_console.py](veil/brain/p7_console.py)）**：`cache_experience_embedding` 与语义池口径一致，同时接受 `confirmed` 与 `uncertain` 候选；`p7_console.health_checks` 的 `P7-2` 不再把正常注入的 `uncertain` 经验判为失效误差（仍拦截复核标记、悬置期、已否决或非有效状态）。
+  4. **自主快照二次 `pop`（[veil/autonomy/autonomy.py](veil/autonomy/autonomy.py)）**：`finally` 仅在异常路径尚未取出 `run_snap` 时补取，不再在正常路径二次 `pop` 覆盖为 `None` 而清空 `p7_feedback`。
+  5. **`hold(target_id)` 拒绝原因透传（[veil/brain/memory_native.py](veil/brain/memory_native.py)）**：依据 `EventMemory.revise` 的 `last_revise_status` 如实区分漏掉旧事实（附缺失事实片段）、已关闭/空正文/写入失败与 Lan 修改或锁定。
+- **验证**：定向运行 14 个受影响测试模块，包含新增 6 条闭环回归；未触碰正式 Peter、正式 `data/peter`、正式进程或付费接口。
+- **不在本批**：P7 证据验证对 `tools.jsonl` 全量扫描与记忆演化哈希误判、事件分组核查与 `LearnedContext.growth` 满预算路径（归第二批单独 PR）。
 
 > 更新：2026-12-01 · 第二阶段《聊天与全场景交互连续性》总工单已整理为仓库根目录 `veil.md`，仅文档提交，六张子工单尚未按本总工单施工或验收；待 Lan 审核文档 PR，不自行合并。
 
