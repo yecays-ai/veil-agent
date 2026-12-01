@@ -1090,5 +1090,36 @@ daily_budget_cny = "2"
         self.assertIn('想给你看一张刚截到的有趣图片', handoff_ctx)
 
 
+    def test_deferred_thought_survives_request_failed_and_reaches_glance_experiences(self):
+        from veil.brain.recent_experiences import recent_experience_context, record_glance
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        self.chat.pending_recall_message_id = None
+
+        def fail_after_defer(*args, **kwargs):
+            self.chat.autonomy_mode = True
+            self.chat.send_message(
+                json.dumps({'text': '差点没说出的念头'}),
+                self.chat.autonomy_run_id,
+                'call-defer-fail',
+            )
+            raise RequestFailed('synthetic provider failure')
+
+        self.chat.send = fail_after_defer
+        self.controller.run()
+        self.assertEqual(self.controller.rows[-1].get('deferred_thought'), '差点没说出的念头')
+
+        record_glance(self.store, self.cfg, {
+            'started_at': '2026-12-02T00:00:00+08:00',
+            'foreground': {'application': 'Code', 'title': 'editor'},
+            'decision': '安静离开',
+            'result': '完成',
+            'result_reason': '安静离开',
+            'tools': [],
+            'deferred_thought': '瞄一眼时想问你累不累',
+        })
+        ctx = recent_experience_context(self.store, self.cfg)
+        self.assertIn('瞄一眼时想问你累不累', ctx)
+
 if __name__ == '__main__':
     unittest.main()

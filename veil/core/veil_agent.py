@@ -3082,6 +3082,12 @@ class Chat:
             if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 return 'Autonomous activity yielded before sending this card; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+                thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
+                if thought:
+                    self.autonomy_deferred_thoughts.append(thought)
+                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or

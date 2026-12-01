@@ -1411,9 +1411,6 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
-            deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
-            if deferred:
-                record['deferred_thought'] = '；'.join(deferred)[:500]
             record['decision'] = answer.strip()[:1000]
             record['reason'] = answer.strip()[:1000]
             for line in answer.splitlines():
@@ -1507,6 +1504,9 @@ class AutonomyController:
                 # Ticket 152: which model actually served this wake, for later comparison.
                 provider = getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(provider.get('label') or provider.get('model') or '')
+                deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
+                if deferred:
+                    record['deferred_thought'] = '；'.join(deferred)[:500]
             finally:
                 self.chat.output, self.chat.approval = old_output, old_approval
                 self.chat.autonomy_should_yield = old_yield
@@ -1794,9 +1794,6 @@ class GlanceController:
             row['result_reason'] = row['decision']
             row['result'] = '完成'
             row['tools'] = self.chat.last_tool_summaries
-            deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
-            if deferred:
-                row['deferred_thought'] = '；'.join(deferred)[:500]
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)
         except (RequestFailed, TooLong, UserError) as exc:
@@ -1812,6 +1809,9 @@ class GlanceController:
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
                 row['cost_cny'] = str(max(after - before, Decimal(0)))
                 self._budget_checked_at = 0.0
+                deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
+                if deferred:
+                    row['deferred_thought'] = '；'.join(deferred)[:500]
                 self.chat.store.replace(self.last_path, {'activity': row})
                 record_glance(self.chat.store, self.chat.cfg, row)
                 # Only the legacy one-shot handoff is acknowledged. The new private
