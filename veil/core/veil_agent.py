@@ -75,7 +75,7 @@ PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # P2-1a: keep the newest photo expression readable for the immediate follow-up turn,
 # then fall back to text placeholders so unrelated later chat does not re-send vision tokens.
-HISTORY_PHOTO_TURNS = 1
+HISTORY_PHOTO_TURNS = 3
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 P7_EXPERIENCE_HINTS_MAX_TOKENS = 600
 P7_EXPERIENCE_HINTS_MAX_ITEMS = 4

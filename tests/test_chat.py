@@ -1592,6 +1592,16 @@ output_cny_per_million = "8"
                      for part in message['content'] if part.get('type') == 'image_url')
         self.assertEqual(images, 3)
 
+        for index, follow_up in enumerate(('and what about the third one', 'still talking about the photo'), start=2):
+            follow_model = Mock(return_value=('A fictional reply', 100, 20, 10))
+            follow = Chat(wide, self.store, self.budget, follow_model)
+            follow.send(follow_up)
+            history = follow_model.call_args.args[0][:-1]
+            images = sum(1 for message in history if message['role'] == 'user'
+                         and isinstance(message.get('content'), list)
+                         for part in message['content'] if part.get('type') == 'image_url')
+            self.assertEqual(images, 3, f'turn {index} should still keep all 3 photos')
+
         model_unrelated = Mock(return_value=('A fictional reply', 100, 20, 10))
         unrelated = Chat(wide, self.store, self.budget, model_unrelated)
         unrelated.send('let us talk about dinner tonight')
