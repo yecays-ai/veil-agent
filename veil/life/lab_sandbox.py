@@ -151,33 +151,34 @@ class LabPythonSandbox:
             SimpleNamespace(
                 name="run_lab_python",
                 description=(
-                    "在隔离且断网的容器里运行 Python 脚本，捕获标准输出、标准错误、退出码、耗时和生成的"
-                    "文件。它没有网络，也碰不到 Lab 之外的文件或主机凭据；实验工作区里生成的文件会"
-                    "校验后写回 Lab。"
+                    "Run a Python script in your Lab inside an isolated container with no network. "
+                    "You get stdout, stderr, exit code, duration, and any files it created. It cannot "
+                    "touch the network, files outside Lab, or host credentials; files created in the "
+                    "experiment workspace are checked and saved back to Lab."
                 ),
                 inputSchema={
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Lab 里 Python 脚本的相对路径（例如 'lab/experiment.py' 或 'experiment.py'）。",
+                            "description": "Relative path to a Python script in Lab (e.g. 'lab/experiment.py' or 'experiment.py').",
                         },
                         "args": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "可选，传给脚本的命令行参数。",
+                            "description": "Optional arguments passed to the script.",
                         },
                         "project_files": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "可选，实验需要的其他 Lab 文件路径（辅助模块或数据文件）；"
-                                "不填时会把脚本同目录的文件一起放进去。"
+                                "Optional extra Lab files the experiment needs (e.g. helper modules or "
+                                "data). If omitted, files next to the script are included."
                             ),
                         },
                         "timeout": {
                             "type": "integer",
-                            "description": f"执行超时秒数（默认 {DEFAULT_TIMEOUT_SECONDS}，最大 {MAX_TIMEOUT_SECONDS}）。",
+                            "description": f"Timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, max {MAX_TIMEOUT_SECONDS}).",
                         },
                     },
                     "required": ["path"],

@@ -38,105 +38,116 @@ HOLD = SimpleNamespace(name='hold', inputSchema={
     'type': 'object', 'required': ['content'], 'additionalProperties': False,
     'properties': {
         'content': {'type': 'string', 'description':
-            '整段记忆，用你自己的话写，写清发生的时间（如 11-16）。需要多长就写多长，程序会保留每个阶段供以后读回。'
-            '带 target_id 时整段替换旧内容：留住仍然重要的，删掉重复的。'},
+            'The whole memory in your own words, noting when it happened (e.g. 11-16). Take the length it needs; '
+            'the program keeps every stage to read back. With target_id it replaces the old text '
+            'entirely: keep what still matters, drop repeats.'},
         'title': {'type': 'string', 'description':
-            '简短标题；新建时必填。带 target_id 时新标题替换旧标题。'},
+            'Short title; required for a new memory. With target_id, a new title replaces the old one.'},
         'target_id': {'type': 'string', 'description':
-            '同一件事中已显示过的记忆 ID；会把那段的正文整段重写。'},
+            'ID of a shown memory about the same event; its body is rewritten whole.'},
         'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            '配合 target_id：同一件事的其他重复记忆，会被归档（用户可以恢复）。'},
+            'With target_id: other shown memories that duplicate the same event; they are archived '
+            '(the user can restore them).'},
         'link_to': {'type': 'string', 'description':
-            '只用于新建：这段记忆延续的已显示记忆 ID（同一段经历更早的阶段）。'},
-        'why_remembered': {'type': 'string', 'description': '可选：这件事为什么重要，用第一人称写。'},
+            'New memory only: ID of a shown memory this one continues (an earlier stage of the same experience).'},
+        'why_remembered': {'type': 'string', 'description': 'Optional: why this matters, in first person.'},
         'interpretation': {'type': 'string', 'description':
-            '可选：当时你怎么理解这件事；那是你的理解，不是事实。'},
+            'Optional: how you read it at the time; your own understanding, never a fact.'},
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            '可选，只用于新建：1-10，默认 5；决定打开对话时哪些记忆先出现。'},
+            'Optional, new memory only: 1-10, default 5; decides what surfaces first when a conversation opens.'},
         'pinned': {'type': 'boolean', 'description':
-            '可选，只用于新建：永远排最前的核心记忆。非常稀有：最多只有 '
-            + str(PINNED_LIMIT) + ' 条，且必须写 why_remembered。'},
+            'Optional, new memory only: a permanent core memory that always comes first. Very scarce: at most '
+            + str(PINNED_LIMIT) + ' exist and why_remembered is required.'},
     }}, description=(
-        '你觉得值得留的时候，就把这段经历存成长期记忆，不用等用户说“记住”。适合存：一起经历的事、做的决定和原因、'
-        '关系里的变化、你自己想法的改变，以及聊到你的记忆、能力或升级。不该存：闲聊、游戏记录、待办（用 life_record）、'
-        '状态汇报、聊天原文。用你回想时会用的说法写，第一人称，写清发生了什么、你怎么想。保存成功时可能带出相关记忆；'
-        '以后整段重写同一件事用 target_id，后来接着发生的事用 link_to。只有这个工具成功了，才能说你记住了。'))
+        'Save a lasting memory when YOU judge it worth keeping; the user need not say "remember". Worth keeping: '
+        'shared experiences, decisions and why, the relationship, your own changes of mind, and talk about your '
+        'memory, abilities or upgrades. Not memories: small talk, game records, to-dos (use life_record), status '
+        'reports, transcripts. Write it as you would recall it: first person, what happened and what you '
+        'thought. A successful save may also show related memories; use target_id later to rewrite the same '
+        'event whole, or link_to for a later occasion it leads to. Only say you remembered it if this '
+        'tool succeeded.'))
 SEARCH = SimpleNamespace(name='breath_search', inputSchema={
     'type': 'object', 'required': ['query'], 'additionalProperties': False,
-    'properties': {'query': {'type': 'string', 'description': '想找的内容。'},
-                   'date_from': {'type': 'string', 'description': '可选，YYYY-MM-DD：只看这天及之后创建的记忆。'},
-                   'date_to': {'type': 'string', 'description': '可选，YYYY-MM-DD：只看这天及之前创建的记忆。'}}},
-    description='自动想起没能带出你要的记忆时，再查你存下的记忆。'
-                'date_from / date_to 只找在这段时间里创建的记忆。')
+    'properties': {'query': {'type': 'string', 'description': 'What to look for.'},
+                   'date_from': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or after it.'},
+                   'date_to': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or before it.'}}},
+    description='Look up your saved memories when automatic recall did not bring up what you need. '
+                'date_from / date_to only search memories created in that period.')
 
-DESCRIPTION = ('记忆工具和文件访问是分开的。用 hold 保存值得留下的经历，用 breath_search 找你知道的记忆；'
-               '改动用 trace，看目录和历史用 catalog/timeline 工具。归档或删除的记忆由程序隐藏。 ')
+DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
+               'breath_search to find a known memory; use trace for edits and the catalog/timeline tools '
+               'for library status. Archived or deleted memories are withheld by the program. ')
 TRACE = SimpleNamespace(name='trace', inputSchema={
     'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
     'properties': {
         'bucket_id': {'type': 'string', 'description':
-            '本次对话里显示过的记忆 ID（自动想起或 breath_search 得到的）。'},
+            'ID of a memory shown in this conversation (automatic recall or breath_search).'},
         'content': {'type': 'string', 'description':
-            '用这段文字替换整段正文。用 old_str/new_str 时留空。'},
+            'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
         'old_str': {'type': 'string', 'description':
-            '要替换的一段精确且唯一的原文；和 new_str 一起用。'},
+            'One exact, unique passage to replace; use with new_str.'},
         'new_str': {'type': 'string', 'description':
-            'old_str 的替换文本；传空字符串表示删掉这一段。'},
-        'title': {'type': 'string', 'description': '这条记忆的新标题。'},
+            'Replacement for old_str; an empty string removes the passage.'},
+        'title': {'type': 'string', 'description': 'New title for this memory.'},
         'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            '这条记忆出现的力度（1-10）。'},
+            'How strongly this memory should surface (1-10).'},
         'pinned': {'type': 'boolean', 'description':
-            'true 让它留在开场前排；需要 edit_reason。false 取消置顶。'},
+            'true keeps it in the opening front row; needs edit_reason. false unpins.'},
         'why_remembered': {'type': 'string', 'description':
-            '可选，用第一人称说明为什么重要。'},
+            'Optional first-person note on why this matters.'},
         'edit_reason': {'type': 'string', 'description':
-            '这次修改的简短原因，只记进 VEIL 历史。'},
+            'Short reason for this change, kept in VEIL history.'},
         'merge_into': {'type': 'string', 'description':
-            '把这条重复记忆归档进另一条显示过的记忆。'},
+            'Archive this duplicate memory into another shown memory.'},
         'restore': {'type': 'boolean', 'description':
-            '把已归档的记忆恢复正常想起。'},
+            'Bring an archived memory back into normal recall.'},
         'archive': {'type': 'boolean', 'description':
-            '把这条记忆移到归档列表，不删除。'},
+            'Move this memory to the archived list without deleting it.'},
         'delete': {'type': 'boolean', 'description':
-            '请求用户删除这条记忆；自主活动时变成待批准请求。'},
-        'delete_reason': {'type': 'string', 'description': '为什么该删除这条记忆。'},
+            'Ask the user to delete this memory; during autonomous activity it becomes a pending request.'},
+        'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
     }}, description=(
-        '按精确的 bucket_id 改一条已有记忆；别猜 ID。content 整段替换正文；或用 old_str/new_str 替换其中'
-        '一段精确的文字，两者不能同时用。title 改名。importance 1-10 控制它出现的力度；pinned=true 把它'
-        '放进开场前排（需要 edit_reason 和 why_remembered）。merge_into 把重复记忆归档到另一条；'
-        'restore=true 取消归档；delete=true 请求用户删除（自主活动时变成待批准请求）。'
-        'edit_reason 说明你现在为什么改，只记进 VEIL 历史。'))
+        'Edit one existing memory by its exact bucket_id; never guess an ID. content replaces the whole body; '
+        'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
+        'how strongly it surfaces; pinned=true keeps it in the opening front row (needs edit_reason and '
+        'why_remembered). merge_into archives a duplicate; restore=true unarchives; '
+        'delete=true asks the user (autonomous activity creates a pending request).'
+        ' edit_reason says why you change it now and is kept only in VEIL history.'))
 
 
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema={
     'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
     'properties': {'memory_id': {'type': 'string', 'description':
-        'breath_search 返回的记忆 ID。'}}},
-    description='读这条记忆被 trace 修改或 hold(target_id) 追加前的旧版本原文；隐藏的不可读。' )
+        'Stable memory ID from breath_search.'}}},
+    description='Read the older versions saved before trace edits or hold(target_id) additions; '
+                'hidden memories are unavailable.')
 
 
 MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
-    '列出当前可见记忆的 ID、标题和创建日期，每页 5 条，来自本地元数据。order："id"（默认，按稳定 '
-    'ID 排序）、"newest" 或 "oldest" 按创建时间。created_from / created_to（YYYY-MM-DD，含两端，'
-    '可选）只保留该时段创建的记忆，可用来翻某段时间的旧记忆。结果含 total（全部匹配数）、items 和 '
-    'next_after；把 next_after 当 after、保持同样的 order 和日期继续翻；next_after 为空表示翻完。'
-    '看当前正文用 memory_read；memory_history 只有旧版本。'), inputSchema={
+    'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
+    '(default, stable ID order), "newest" or "oldest" by creation time. created_from / created_to '
+    '(YYYY-MM-DD, inclusive, optional) keep only memories created in that period; use them to walk a time '
+    'span. Each result has total (all matches), items and next_after; pass next_after as after, with the same '
+    'order and dates, to continue; an empty next_after means done. Use memory_read for current text; '
+    'memory_history contains only older versions.'), inputSchema={
         'type': 'object', 'additionalProperties': False, 'properties': {
             'after': {'type': 'string'},
             'order': {'type': 'string', 'enum': ['id', 'newest', 'oldest']},
-            'created_from': {'type': 'string', 'description': 'YYYY-MM-DD，含当天。'},
-            'created_to': {'type': 'string', 'description': 'YYYY-MM-DD，含当天。'}}})
+            'created_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'},
+            'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
 MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
-    '读一段经历：先看完整故事，再一页页看带证据的各阶段。用上一页返回的 next_offset 继续；只读。'),
+    'Read one experience: the whole story, then its stages with evidence, one page at a time. '
+    'Use next_offset from the previous answer to continue; read only.'),
     inputSchema={
         'type': 'object', 'required': ['event_id'], 'additionalProperties': False, 'properties': {
             'event_id': {'type': 'string'},
             'offset': {'type': 'integer', 'minimum': 0},
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
 MEMORY_READ = SimpleNamespace(name='memory_read', description=(
-    '读取当前可见记忆的一段原文及元数据。用 memory_catalog 给的 memory_id；把返回的 next_offset 当作 '
-    'offset 一直翻，直到 next_offset 为 null。offset 按 Unicode 字符计数；后续页带上返回的 version，'
-    '变了就从头重读。只读，不调用向量或模型。'), inputSchema={
+    'Read one exact slice of a current visible memory, with its metadata. Use the memory_id from '
+    'memory_catalog; pass the returned next_offset as offset until next_offset is null. Offsets count '
+    'Unicode characters; send back the version on later pages and restart if it changed. Read only; no '
+    'embeddings or model call.'), inputSchema={
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
 
@@ -162,7 +173,7 @@ def ombre_tool_for_model(tool):
             properties.pop(name, None)
         properties['edit_reason'] = {
             'type': 'string',
-            'description': '可选：你现在为什么做这个修改。只记进 VEIL 历史，不送到记忆库。',
+            'description': 'Optional: why you are making this change now. Kept only in VEIL history, not sent to the memory store.',
         }
     description = OMBRE_DESCRIPTIONS.get(tool.name, tool.description)
     return SimpleNamespace(name=tool.name, inputSchema=schema, description=description)

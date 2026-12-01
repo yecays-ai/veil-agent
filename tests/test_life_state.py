@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.life.life_state import gap_text, state_text, time_separator, return_window
+from veil.life.life_state import gap_text, state_brief, state_text, time_separator, return_window
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 NOW = '2026-11-12T09:00:00+08:00'
@@ -211,6 +211,28 @@ class StateTextTests(unittest.TestCase):
 
     def test_nothing_saved_adds_nothing(self):
         self.assertEqual(state_text(None, (), (), (), '2026-11-12'), '')
+
+
+class StateBriefTests(unittest.TestCase):
+    """Phase 2B: the request tail gets compact lines instead of the JSON field names."""
+
+    def test_active_task_is_now_with_its_next_step(self):
+        text = state_brief(task('active'), (), (), (), '2026-11-12')
+        self.assertIn('now: 整理实验室旧文件 (next: 先列出 2025 年的文件)', text)
+        self.assertIn('Only NOW is current; HOLD and DONE are history.', text)
+        self.assertNotIn('{', text)
+        self.assertNotIn('not_in_progress_paused_or_blocked', text)
+
+    def test_records_are_readable_lines_and_shorter_than_the_json_form(self):
+        text = state_brief(None, (), LIFE, (), '2026-11-12')
+        self.assertIn('now: nothing active', text)
+        self.assertIn('next: ', text)
+        self.assertIn('open to-dos (3)', text)
+        self.assertIn('给多肉浇水', text)
+        self.assertLess(len(text), len(state_text(None, (), LIFE, (), '2026-11-12')))
+
+    def test_nothing_saved_adds_nothing(self):
+        self.assertEqual(state_brief(None, (), (), (), '2026-11-12'), '')
 
 
 class ChatPlacementTests(unittest.TestCase):

@@ -52,7 +52,6 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
     excluded = {item for item in exclude_ids if item}
     last_lan = None
     proactive = []
-    last_index = None
     for index in range(len(rows) - 1, -1, -1):
         row = rows[index]
         if not isinstance(row, dict):
@@ -63,7 +62,6 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
         if row.get('role') == 'user' and not row.get('recalled') and row.get('message_id') not in excluded:
             last_lan = _time(row.get('time'))
             if last_lan is not None:
-                last_index = index
                 break
         elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
             sent = _time(row.get('time'))
@@ -84,17 +82,6 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
         latest = max(proactive).astimezone(current.tzinfo)
         text += ' ' + prompts.fill(prompts.text('life.time_gap.proactive'), {
             'count': len(proactive), 'latest': latest.strftime('%Y-%m-%d %H:%M')})
-    last_messages = []
-    for item in reversed(rows[:last_index + 1]):
-        if not isinstance(item, dict) or item.get('role') != 'user':
-            break
-        if not item.get('recalled') and item.get('message_id') not in excluded:
-            last_messages.append(str(item.get('content') or ''))
-        if len(last_messages) == 3:
-            break
-    original = ' / '.join(reversed(last_messages))[:120]
-    text += ' ' + prompts.fill(prompts.text('life.time_gap.last'),
-                               {'messages': json.dumps(original, ensure_ascii=False)})
     text += ' ' + prompts.text('life.time_guidance')
     return text
 
@@ -161,8 +148,8 @@ def _item(title, status, date, **extra):
     return {'title': _short(title), 'status': status, 'date': str(date or '')[:10], **extra}
 
 
-def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
-    """Structured current task / plans / life records, or '' when there is nothing to show.
+def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
+    """The current task / plans / life records as one dict, or (None, 0) when nothing is saved.
 
     Status comes from the stored records, never from the model. Only items under `in_progress` are
     things Peter is doing now; everything else is history or on hold and is labelled as such."""
@@ -217,7 +204,7 @@ def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moo
                   for r in todos[:MAX_OPEN_TODOS]]
     in_progress = in_progress[:1 + MAX_PLANS]
     if not (in_progress or not_in_progress or finished or events or todos or today_moods):
-        return ''
+        return None, 0
     data = {'in_progress': in_progress,
             'not_in_progress_paused_or_blocked': not_in_progress[:MAX_PLANS],
             'recently_finished_history': finished[:MAX_FINISHED],
@@ -227,9 +214,68 @@ def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moo
             'unchecked_todo_count': len(todos),
             'unchecked_todos': open_todos}
     data = {key: value for key, value in data.items() if value or key == 'unchecked_todo_count'}
+    return data, hidden_events
+
+
+def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
+    """Structured current task / plans / life records, or '' when there is nothing to show."""
+    data, hidden_events = _state_data(task, task_history, life_rows, plans, today, moods)
+    if data is None:
+        return ''
     text = prompts.fill(prompts.text('life.state.frame'),
                         {'data': json.dumps(data, ensure_ascii=False, separators=(',', ':'))})
     text += '\n' + prompts.text('life.state.rules')
     if hidden_events:
         text += ' ' + prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events})
+    return text
+
+
+def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
+    """The same stored state as a few compact lines for the request tail (no JSON field names)."""
+    data, hidden_events = _state_data(task, task_history, life_rows, plans, today, moods)
+    if data is None:
+        return ''
+    lines = []
+    now = data.get('in_progress') or []
+    if now:
+        parts = []
+        for item in now:
+            part = item.get('title') or ''
+            if item.get('next_step'):
+                part += f" (next: {item['next_step']})"
+            elif item.get('kind'):
+                part += f" ({item['kind']})"
+            parts.append(part)
+        lines.append('now: ' + '; '.join(parts))
+    else:
+        lines.append('now: nothing active')
+    hold = data.get('not_in_progress_paused_or_blocked') or []
+    if hold:
+        lines.append('hold: ' + '; '.join(item.get('title') or '' for item in hold))
+    events = data.get('calendar_events_today_and_next_3_days') or []
+    if events:
+        shown = []
+        for item in events:
+            when = str(item.get('date') or '')[5:]
+            if item.get('time'):
+                when += ' ' + str(item['time'])
+            shown.append((when + ' ' + (item.get('title') or '')).strip())
+        lines.append('next: ' + '; '.join(shown))
+    if hidden_events:
+        lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
+    todos = data.get('unchecked_todos') or []
+    if todos:
+        titles = ', '.join(item.get('title') or '' for item in todos[:3])
+        extra = ', …' if len(todos) > 3 else ''
+        lines.append(f"open to-dos ({data.get('unchecked_todo_count', len(todos))}): {titles}{extra}")
+    done = data.get('recently_finished_history') or []
+    if done:
+        last = done[0]
+        date = str(last.get('date') or '')[:10]
+        lines.append(f"done recently: {len(done)} (last: {last.get('title') or ''}{', ' + date if date else ''})")
+    moods = data.get('todays_moods') or {}
+    if moods:
+        lines.append('today: ' + ', '.join(f'{person} {emoji}' for person, emoji in moods.items()))
+    text = prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
+    text += '\n' + prompts.text('life.state.brief.rules')
     return text

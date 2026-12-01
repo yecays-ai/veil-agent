@@ -82,7 +82,8 @@ daily_budget_cny = "2"
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
         text = self.controller._context()
         self.assertIn('about 6 hours', text)
-        self.assertIn('going to sleep', text)
+        # Phase 2B: her last visible messages are already in the included chat history.
+        self.assertNotIn('going to sleep', text)
         self.assertIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
@@ -468,8 +469,8 @@ daily_budget_cny = "2"
         context = controller._context()
 
         self.assertIn('System record | Last autonomous activity | Occurred at: 2099-01-01T00:00:00+00:00', context)
-        self.assertIn('failure recorded here happened during that past activity', context)
-        self.assertIn('do not assume it still exists now', context)
+        self.assertIn('This is historical execution data', context)
+        self.assertIn('do not assume a past failure still exists', context)
         self.assertIn('Synthetic read failure.', context)
 
     def test_long_task_survives_controller_restart_and_is_in_autonomy_status(self):

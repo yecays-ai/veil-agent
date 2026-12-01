@@ -522,14 +522,16 @@ TOOL_NAME = 'stickers'
 
 def tool_schema(library):
     summary = library.pack_summary() if library else ''
-    packs = (f'包（数量）：{summary}。' if summary else '还没有任何包。')
+    packs = (f'Packs (stickers): {summary}. ' if summary else 'There are no packs yet. ')
     return {'type': 'function', 'function': {
         'name': TOOL_NAME,
         'description': (
-            '你的表情包库。' + packs + '先给 pack 列出里面的表情名字，再用 send_message sticker: '
-            '"pack/name" 发一个。名字就说明了画面，不用看图；只有真想看或对方问起时再加 look: 名字。'
-            '保存自己做的表情：给 pack、add: 最多 10 个字符的短名（说明画面），再给 svg（完整 SVG 代码）'
-            '或 file（Lab 里的图片）；用新包名会新建包。'),
+            'Your sticker library. ' + packs + 'Give pack to list the sticker names in it, then send '
+            'one with send_message sticker: "pack/name". The name tells you what it shows, so you '
+            'don\'t need the picture; add look: name only when you really want to see it or the user '
+            'asks what it shows. To save a sticker you made, give pack and add: a short name (up to '
+            '10 characters) saying what it shows, plus either svg (the full SVG code) or file (a '
+            'picture in your Lab); a new pack name creates the pack.'),
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX},
             'look': {'type': 'string', 'maxLength': NAME_MAX},

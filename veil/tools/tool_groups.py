@@ -10,23 +10,24 @@ a tool the program defines is missing here or the text carried on every request 
 """
 
 ALWAYS_ON = frozenset({
-    # talking to Lan
-    'send_message', 'recall_message', 'card_action', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
+    # talking to the user
+    'send_message', 'recall_message', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
-    'profile_append', 'profile_replace', 'capability_history', 'autonomy_history',
-    # ticket 413: Lan wants him to maintain "things not finished yet" himself, so it cannot sit in a
+    'profile_append', 'profile_replace', 'autonomy_history',
+    # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # his own files (lab, notes)
-    'list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files', 'get_file_info',
-    'read_text_file', 'read_multiple_files', 'write_file', 'append_file', 'grant_append', 'create_directory',
-    'move_lab_file', 'edit_file', 'delete_file', 'lab_file_digest', 'preview_lab_page', 'open_lab_game',
-    'run_lab_python',
+    # his everyday workspace files; the rarer viewing/moving tools live in the `lab` group
+    'list_directory', 'search_files', 'read_text_file', 'write_file', 'append_file', 'create_directory',
+    'edit_file', 'delete_file',
+    # kept always-on: long_task_update names fingerprint_file as the evidence path for large files, and
+    # observing one window is core to looking at the screen (chat and glance both use it heavily)
+    'lab_file_digest', 'windows_observe',
     # looking at the screen (read-only) and finding apps
-    'windows_foreground', 'windows_list', 'windows_observe', 'windows_discover_apps',
+    'windows_foreground', 'windows_list',
     # wakes and long tasks: a running long task must always be able to report progress
-    'set_next_wake', 'set_wake_rhythm', 'long_task_status', 'long_task_update',
+    'set_next_wake', 'long_task_status', 'long_task_update',
     # plumbing
     'expand_capability', 'mcp_status',
 })
@@ -35,9 +36,15 @@ GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
     'github': frozenset({'github_read'}),
     'desktop_control': frozenset({'windows_launch', 'windows_manage', 'windows_control_action',
-                                  'windows_canvas_action', 'desktop_icons_arrange', 'desktop_icons_restore'}),
+                                  'windows_canvas_action', 'windows_discover_apps', 'desktop_icons_arrange',
+                                  'desktop_icons_restore'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline', 'experience_reflect'}),
     'build': frozenset({'workbench', 'maintenance', 'delegate'}),
+    # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
+    'lab': frozenset({'run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
+                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
+    # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
+    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history'}),
     'desktop_files': frozenset({'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'desktop_read_image',
                                 'desktop_create_file', 'desktop_move_to_trash', 'desktop_icons_read'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -54,22 +61,28 @@ GROUP_TOOL_PREFIXES = {
     'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
-    'web': '上网：搜一搜、读网页、逛浏览器',
-    'github': '看 GitHub 上的项目',
-    'desktop_control': '操作电脑：打开应用、点按、在画布上画、管理窗口、整理桌面图标',
-    'memory_admin': '管理记忆：改或删一条记忆、翻记忆目录和历史、回看经验',
-    'build': '干活的工作台：跑代码和命令、维护你自己的代码、委派研究',
-    'desktop_files': 'Windows 桌面上的文件：找、读、新建、移到回收站',
-    'garden_forum': 'Galatea 花园论坛：看帖、回帖、通知',
-    'garden_play': '花园里的 Nostos 游戏',
-    'garden_more': '花园的其他部分：漂流瓶、其他游戏、个人资料和头像',
-    'nowhere': 'Nowhere 旅行',
-    'xiaohongshu': '小红书',
-    'other': '还没归类的较新能力',
+    'web': 'getting online: search, reading pages, browsing',
+    'github': 'reading the GitHub project',
+    'desktop_control': 'operating the computer: finding and launching apps, clicking, drawing on the canvas, '
+                       'managing windows, arranging desktop icons',
+    'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
+                    'or reflecting on experience',
+    'build': 'the workbench: running code and commands, maintaining your own code, delegating research',
+    'desktop_files': "files on the user's Windows desktop: finding, reading, creating, moving to the trash",
+    'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
+    'garden_play': 'the Nostos game in the garden',
+    'garden_more': 'the rest of the garden: drift bottles, other games, profile and avatar',
+    'nowhere': 'Nowhere travel',
+    'xiaohongshu': 'Xiaohongshu',
+    'other': 'newer abilities that are not sorted into a group yet',
+    'lab': 'your lab and workspace files: running Python, previewing pages and games you made, '
+           'browsing, moving and inspecting files',
+    'self': 'your own rhythm and records: how often you wake on your own, virtual cards sent to you, '
+            'the dated record of your abilities',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu')
-LEGACY_SUMMARIES = {'social': '小红书、Galatea 花园论坛和漂流瓶、Nowhere 旅行'}
+LEGACY_SUMMARIES = {'social': 'Xiaohongshu, the Galatea garden forum and drift bottle, Nowhere travel'}
 TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an
 # autonomous wake keeps it until that wake ends.
@@ -139,26 +152,27 @@ def summary_of(group):
         return GROUP_SUMMARIES[group]
     if group in LEGACY_SUMMARIES:
         return LEGACY_SUMMARIES[group]
-    return f'{group[len(SERVICE_GROUP_PREFIX):]} 服务里的工具'
+    return f'tools from the {group[len(SERVICE_GROUP_PREFIX):]} service'
 
 
 def expand_schema(hidden):
-    listing = '；'.join(f'{group}（{summary_of(group)}）' for group in hidden)
+    listing = '; '.join(f'{group} ({summary_of(group)})' for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': ('现在能多打开一些能力。可以打开的组：' + listing + '。打开后从下一步就能用；'
-                        '权限和审批都不变。'),
+        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools can be used '
+                        'from your next step. Permissions and approvals stay the same.'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
-            'reason': {'type': 'string', 'description': '可选，写给你自己看。'},
+            'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
 
 
 def announce_text(groups):
-    listing = '、'.join(groups)
-    return ('能力更新：你的工具现在分组了。有些能力（' + listing + '）不在你的工具列表里，要先用 '
-            'expand_capability 打开，它会列出有哪些组。没有移除任何能力，权限也不变。打开的组会一直可用到'
-            '这次自主活动结束，或者接下来几轮聊天。')
+    listing = ', '.join(groups)
+    return ('Capability update: your tools are now grouped. Some abilities (' + listing + ') are not in your tool '
+            'list until you open them with expand_capability, which lists the groups. Nothing was removed and '
+            'permissions are unchanged. An opened group stays available for the rest of an autonomous wake, or for '
+            'a few more chat turns.')
 
 
 def regroup_text(groups):
@@ -169,12 +183,13 @@ def regroup_text(groups):
         return None
     parts = []
     if moved:
-        parts.append('一些你很少用的能力从日常工具列表里移到了用 expand_capability 打开的组：'
-                     + '；'.join(f'{group}（{summary_of(group)}）' for group in moved))
+        parts.append('some abilities you rarely use moved out of your everyday tool list into groups you open '
+                     'with expand_capability: ' + '; '.join(f'{group} ({summary_of(group)})' for group in moved))
     if split:
-        parts.append('原来的 social 组拆成了 ' + '、'.join(split) + '，你可以只打开需要的那部分')
-    return ('能力更新：' + '。另外，'.join(parts) + '。没有移除任何能力，权限也不变。'
-            '保存、搜索、读取记忆，你的 lab 文件，发消息和看屏幕，都照旧在你的列表里。')
+        parts.append('the old social group is now ' + ', '.join(split) + ', so you open only the part you want')
+    return ('Capability update: ' + '. Also, '.join(parts) + '. Nothing was removed and permissions are unchanged. '
+            'Saving, searching and reading memories, your lab files, messages and screen viewing stay in your '
+            'list as before.')
 
 
 def inventory(schemas, configured, aliases=None):

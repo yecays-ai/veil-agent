@@ -338,14 +338,14 @@ class LabPreview:
         self.tools = [type("Tool", (), {
             "name": "preview_lab_page",
             "description": (
-                "在临时隔离的浏览器里渲染你工作区的一个 HTML 页面，结果会附一张给你看的截图，"
-                "并列出 JavaScript 报错和本地资源加载失败。外网请求、本地文件访问、下载、弹窗和"
-                "浏览器配置都会被拦截。每个文件最多 5MB，每次预览最多 128 个请求、共 20MB，"
-                "每轮对话或唤醒最多预览两次。"
+                "Render an HTML page from your workspace in a temporary isolated sandbox. You get a "
+                "screenshot, JavaScript errors, and failed local resources. External requests, local "
+                "files, downloads, popups, and profile data are blocked. Each file is limited to 5 MB, "
+                "each preview to 128 requests/20 MB, and at most two previews per chat turn or wake."
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "工作区内的相对 HTML 路径，例如 lab/game/index.html"}},
+                "properties": {"path": {"type": "string", "description": "Relative HTML path in your workspace, e.g. lab/game/index.html"}},
                 "required": ["path"], "additionalProperties": False,
             },
         })()]

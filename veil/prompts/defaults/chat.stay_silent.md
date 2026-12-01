@@ -1,1 +1,1 @@
-这次先不回：你这一轮就停在这里，什么都不发出去，对方那边不会显示。对方的消息还留在对话里，你之后想回哪一条都可以。
+Leave the user on read for now: your turn ends here and nothing is shown to them. Their messages stay in the conversation and you can answer any of them later.

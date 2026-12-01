@@ -57,7 +57,7 @@ GROUP_LABELS = {
     'memory_admin': '整理记忆', 'build': '干活', 'desktop_files': '桌面文件',
     'garden_forum': '花园论坛', 'garden_play': '花园游戏', 'garden_more': '花园其他',
     'nowhere': '乌有乡', 'xiaohongshu': '小红书', 'social': '社交',
-    'other': '未分组的新工具',
+    'other': '未分组的新工具', 'lab': '实验台与工作区文件', 'self': '作息与记录',
 }
 MEMORY_TOOLS = {
     'hold', 'breath_search', 'trace', 'memory_read', 'memory_catalog',

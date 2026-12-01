@@ -1,1 +1,1 @@
-Files you already read in recent wakes and that have not changed since (do not read them again for the same content; status, games, notifications, open windows and anything that can change are still worth checking):
+Files you already read in recent wakes and unchanged since (do not read them again; status, games, notifications and anything that changes are still worth checking):

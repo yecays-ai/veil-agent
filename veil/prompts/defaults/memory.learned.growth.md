@@ -1,1 +1,1 @@
-RELATIONSHIP GROWTH (what Peter learned from experience; not shared relationship rules):
+RELATIONSHIP GROWTH (what you learned; not shared rules):

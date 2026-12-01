@@ -1801,15 +1801,15 @@ output_cny_per_million = "8"
         request_id, _ = self.budget.reserve(self.cfg)
         self.budget.settle(request_id, self.cfg, 100, 20, 10)
         self.budget.reserve(self.cfg)  # An unresolved earlier request must also be visible.
-        expected_cost = self.budget.display()
-        self.assertIn('/ 3', expected_cost)
-        self.assertIn('/ 80', expected_cost)
+        expected_cost = self.budget.context_line()
+        self.assertIn('Spent today before this reply: CNY', expected_cost)
+        self.assertIn('Pending confirmation', expected_cost)
         chat = Chat(self.cfg, self.store, self.budget, self.model)
         chat.send('What have we spent?')
         facts = sent_facts(self.model.call_args.args[0])
         self.assertIn(expected_cost, facts)
-        self.assertIn('excludes this reply', facts)
-        self.assertNotEqual(self.budget.display(), expected_cost)
+        self.assertIn('/cost includes this reply', facts)
+        self.assertNotEqual(self.budget.context_line(), expected_cost)
 
     def test_self_command_shows_exact_last_sent_facts_without_new_request(self):
         self.budget.clock = lambda: '2026-10-19T09:10:00+08:00'
@@ -1993,12 +1993,11 @@ output_cny_per_million = "8"
         self.budget.clock = lambda: '2026-10-19T23:59:00+08:00'
         request_id, _ = self.budget.reserve(self.cfg)
         self.budget.settle(request_id, self.cfg, 100, 20, 10)
-        expected = self.budget.display()
         clock = Mock(side_effect=['2026-10-19T23:59:59+08:00', '2026-10-20T00:00:00+08:00'])
         self.budget.clock = clock
         facts = build_self_description(self.cfg, self.budget)
         self.assertIn('2026-10-19T23:59:59+08:00', facts)
-        self.assertIn(expected, facts)
+        self.assertIn('Spent today before this reply: CNY', facts)
         self.assertEqual(clock.call_count, 1)
 
     def test_rejected_request_keeps_last_actually_sent_self(self):
