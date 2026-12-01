@@ -6,9 +6,9 @@
 
 - **范围**：只做 `veil.md` P2-1 的第 1–5 项与对应验收场景；第 6、8 项（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留给 P2-1b，P2-1a 验收通过后再开工。
 - **改动文件**：`veil/server/web_agent.py`（批次合并、composing 状态与 `/api/composing`、等待条件、批次气泡先于回复发布）、`veil/core/veil_agent.py`（`_user_content` 有序 parts、`_visible_history_photos` 只跟随最新一次带图表达、删除已无调用的全局折叠）、`desktop/chat.js`/`chat.html`/`chat.css`/`main.cjs`（多图选择与逐张发送、composing 上报与失败重试、选图窗口、取消/重试载荷锁定、表情包发完收面板、待发缩略图样式、接口白名单）、`tests/test_free_reply.py`、`tests/test_chat.py`、`tests/test_desktop_composer_contract.py`。
-- **复审修复（同一 PR #490）**：composing 同步失败会重试且不缓存为已发送；语音上传、录音失败/取消、选图窗口都正确进出 composing；图片首次发送锁定 request id 与完整载荷，重试不冲突不重复；取消的图片不上传不提交，说明文字跟最后一张真正发出的图；历史图片只在新一次带图表达的下一句可重新取得，之后退回占位文字。
-- **验证**：定向 `test_free_reply` 34/34、`test_chat`+`test_web` 197/197、`test_desktop_composer_contract` 4/4（含真实 `send()` 的重试/取消与 composing 重试）、桌面 `node --test` 79/79；全仓在复审修复前一轮为 2,552 例、与干净 `main` 相同的 20 项环境依赖失败、0 新增回归，本轮按 Lan 要求只跑定向。Electron 冒烟由 CI Windows 桌面任务覆盖，本机未跑。
-- **未验证**：真实模型的多图理解、“打开表情包面板停留数秒再发送”的真实时序，以及“最新一次带图表达只跟一句”是否符合她的追问节奏。
+- **复审修复（同一 PR #490）**：composing 同步失败会重试且不缓存为已发送；语音上传、语音转写、录音失败/取消、选图窗口都正确进出 composing（且 `composing` 超时自动清理、页面首次连接同步）；图片首次发送在网络未确认时锁定 request id 与完整载荷，服务端明确拒绝时允许改配文/增删图且保留 `media_storage` 错误提示；取消的图片不上传不提交，说明文字跟最后一张真正发出的图；`_user_content` 非视觉降级不丢图占位；最新一次带图表达在发新图前追问均可见，发新图后旧图退回占位文字。
+- **验证**：定向 `tests.test_free_reply`、`tests.test_chat`、`tests.test_web`、`tests.test_desktop_composer_contract` 共 **235/235** 通过；桌面 `node --test` 78/79（`backend.test.cjs` 1 例受沙盒本地端口限制，CI `Windows desktop` 已过）。
+- **未验证**：真实模型的多图理解、“打开表情包面板停留数秒再发送”的真实时序。
 - **下一步**：推送分支、开 PR、跑 CI，等 Lan 在真实聊天里按 `docs/ACCEPTANCE.md` B-24 验收；只有 Lan 明确同意才合并。合并后另开 P2-1b 分支，从最新 `main` 起。
 - **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；未改权限、预算、记忆与审批。
 

@@ -1095,6 +1095,7 @@ class Hub(ScreenPopMixin):
                             return None
                     with self.cond:
                         self.transcribing_voice = False
+                        self.cond.notify_all()
                 media = self.media_info(media.get('id')) or media
                 transcript = (media.get('transcript') or '').strip()
             if not transcript:
@@ -1139,9 +1140,14 @@ class Hub(ScreenPopMixin):
                     return
                 typing = (self.user_typing and self.typed_at is not None
                           and current - self.typed_at < TYPING_ACTIVE_SECONDS)
-                if current - arrived >= TYPING_GRACE_SECONDS and not typing and not self.composing:
+                if (current - arrived >= TYPING_GRACE_SECONDS and not typing
+                        and not self.composing and not self.transcribing_voice):
                     return
                 if current - arrived >= TYPING_MAX_WAIT_SECONDS:
+                    if self.composing and (self.composing_at is None
+                                          or current - self.composing_at >= TYPING_MAX_WAIT_SECONDS):
+                        self.composing = False
+                        self.composing_at = None
                     return
                 self.cond.wait(0.1)
 

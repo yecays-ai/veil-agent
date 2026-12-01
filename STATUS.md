@@ -1,6 +1,6 @@
 # 当前状态
 
-> 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）已在 PR #490 按复审意见集中修复一轮：composing 同步重试、语音/录音/选图的 composing 边界、图片重试载荷锁定、取消图片不上传、历史图片只跟随最新一次带图表达。待 CI、复审与 Lan 验收；不自行合并。P2-1b（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留到 P2-1a 验收通过之后。
+> 更新：2026-12-01 · P2-1a（完整用户表达、多图与历史图片）已在 PR #490 完成第二轮复审修复：放开历史图片单轮截断（最新一次带图表达在发新图前追问均可见）、`_user_content` 非视觉兜底、语音转写纳入 composing、`composing` 超时自动清理与前端 `false` 重试、发图失败保留 `media_storage` 提示并修正 `requestId` 与重试锁定。待 CI、复审与 Lan 验收；不自行合并。P2-1b（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留到 P2-1a 验收通过之后。
 
 > 更新：2026-12-01 · 第二阶段《聊天与全场景交互连续性》总工单已整理为仓库根目录 `veil.md`，仅文档提交，六张子工单尚未按本总工单施工或验收；待 Lan 审核文档 PR，不自行合并。
 
@@ -13,8 +13,8 @@
 - **参考与最小机制**：[openai-python README](https://github.com/openai/openai-python#readme) 只借“一条 user message 的 content 是有序 parts、多图用多个 image_url part”；[LibreChat message schema](https://github.com/danny-avila/LibreChat/blob/main/packages/data-schemas/src/schema/message.ts) 只借“多部分内容属于消息本体、聊天记录仍以单条消息为权威”；不搬后端架构、存储模型或新消息框架。VEIL 沿用现有 `user_events`、媒体 parts 与聊天日志。
 - **为什么不拆更小的补丁**：连发合并、composing、多图 content parts 与历史图片复取必须同时生效，少任何一项都会继续出现“图文拆轮”或“追问看不到图”；它们是同一条用户表达路径的同一处改造。
 - **复审修复（2026-12-01 · 第二轮，同一 PR）**：① composing 同步失败不再被记成已发送，保留一次有界重试，避免 Peter 卡在等待；② 语音上传期间继续算 composing，结束后解除；③ 空录音、超 10 MB 等提前返回路径也会清除 composing；④ 图片首次发送固定 request id 与完整载荷，重试原样重发，改过说明文字也不会产生冲突或重复；⑤ 逐张发送前检查是否已被取消，取消的图片不上传不提交，说明文字附在最后一张真正发出的图上；⑥ 打开系统选图窗口即进入 composing，选择或取消后（含窗口重新获得焦点）更新；⑦ 历史图片改为“最新一次带图表达 + 仅下一句”，不再每轮重新注入最近三条。
-- **验证**：定向 `tests/test_free_reply.py` 34/34、`tests/test_chat.py` + `tests/test_web.py` 197/197、`tests/test_desktop_composer_contract.py` 4/4（含真实 `send()` 的重试/取消与 composing 重试用例），桌面 `node --test` 79/79。全仓在复审修复前一轮为 2,552 例、与干净 `main 914db8d` 相同的 20 项环境依赖失败、0 新增回归；按 Lan 要求本轮只跑定向，未重跑全仓。Electron 冒烟（多图上传、忙时保留并重试、语音发送）由 CI 的 Windows 桌面任务覆盖，本机未跑。
-- **未验证与风险**：真实模型下的多图理解、表情包面板停留的真实时序，以及“最新一次带图表达只跟一句”是否符合她真实的追问节奏，都只在单测与代码层面成立，需要 Lan 在聊天里实际用一次。
+- **验证**：定向 `tests/test_free_reply.py`、`tests/test_chat.py`、`tests/test_web.py`、`tests/test_desktop_composer_contract.py` 共 **235/235** 通过；桌面 `node --test` 78/79 通过（`backend.test.cjs` 1 例受沙盒本地端口限制，CI `Windows desktop` 已过）。Electron 冒烟由 CI 的 Windows 桌面任务覆盖（覆盖单图忙时重试与语音，多图选择由 `test_desktop_composer_contract` 与 `test_chat` 覆盖）。
+- **未验证与风险**：真实模型下的多图理解、表情包面板停留的真实时序，都只在单测与代码层面成立，需要 Lan 在聊天里实际用一次。
 - **不在本单**：普通回复退出 `send_message` 与程序拆泡、composing 时暂缓自主发言（P2-1b）；气泡视觉、`send_message done` 协议、工具事实跨轮、P2-2 上下文页。
 - **验收入口**：[B-24](docs/ACCEPTANCE.md#b-24-p2-1a-完整用户表达多图与历史图片2026-12-01)。
 

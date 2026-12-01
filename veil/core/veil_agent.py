@@ -73,10 +73,6 @@ LOOP_DEDUP_TOOLS = frozenset({
 LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
 PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
-# P2-1: the photos of the newest expression stay visible to the model for the next user turn, so a
-# follow-up question still reaches the picture instead of only a placeholder. Every older photo costs no
-# vision tokens; one image is bounded by MAX_PHOTO_BYTES and counted as 4096 tokens.
-HISTORY_PHOTO_TURNS = 1
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 P7_EXPERIENCE_HINTS_MAX_TOKENS = 600
 P7_EXPERIENCE_HINTS_MAX_ITEMS = 4
@@ -3804,11 +3800,10 @@ class Chat:
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     def _visible_history_photos(self, photo_indexes):
-        """P2-1: only the newest photo expression is rebuilt, and only for the turn right after it.
+        """P2-1: the newest photo expression stays readable across refresh and follow-up questions.
 
-        Re-reading old photos every turn would spend vision tokens on unrelated chat. The newest expression
-        keeps all of its photos readable; once she has written a further line that is no longer about it,
-        the photos fall back to placeholders and only the answer stays in the text history.
+        Every photo in the newest photo expression (same request_id) is rebuilt until a newer
+        photo expression replaces it; older photo expressions stay as durable text placeholders.
         """
         if not photo_indexes:
             return []
@@ -3816,10 +3811,7 @@ class Chat:
         request_id = self.history_events[newest].get('request_id')
         expression = {index for index in photo_indexes
                       if request_id and self.history_events[index].get('request_id') == request_id}
-        expression = expression or {newest}
-        last = max(expression)
-        turns_after = sum(1 for event in self.history_events[last + 1:] if event['role'] == 'user')
-        return sorted(expression) if turns_after < HISTORY_PHOTO_TURNS else []
+        return sorted(expression or {newest})
 
     def message_record(self, message_id):
         if message_id not in {row.get('message_id') for row in self.history_events}:
@@ -4173,7 +4165,7 @@ class Chat:
                 photo = self._photo_content(content or '[图片]', row_media)
                 if isinstance(photo, list):
                     parts.extend(photo)
-                elif content:
+                elif photo:
                     parts.append({'type': 'text', 'text': photo})
             elif content:
                 parts.append({'type': 'text', 'text': content})

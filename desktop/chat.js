@@ -42,7 +42,7 @@ function pushComposing(value){
     if(composingState!==value)return;      // a newer state already replaced this one
     composingState=null;
     composingFailures+=1;
-    if(composingFailures>=2||composingRetry)return;
+    if(composingFailures>=(value?2:5)||composingRetry)return;
     composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
   };
   api('/api/composing',{composing:value}).then(result=>{
@@ -1811,6 +1811,7 @@ async function poll(){
     else if(!memoryAvailable&&!memoryLoaded){$('memory-list').textContent='没有记忆数据';$('memory-count').textContent='不可用'}
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
     const initial=after===0;pendingApproval=s.pending;
+    if(initial)syncComposing();
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
       try{receiveEvent(e,initial)}catch(err){
@@ -2018,22 +2019,32 @@ async function uploadImage(image){
 }
 async function sendOneImage(image,caption){
   if(image.cancel)image.cancel.disabled=true;
-  // The first attempt fixes the request id and caption. A retry sends the same full payload for the same
-  // id, so a lost response stays idempotent instead of becoming a conflict or a duplicate.
+  // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
+  // sends the same full payload for the same id; if the server explicitly rejected the request before
+  // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
   if(!image.requestPayload)image.requestPayload={requestId:'image-'+crypto.randomUUID(),caption};
   const {requestId,caption:lockedCaption}=image.requestPayload;
-  const media=await uploadImage(image);
-  awaitingImages.set(requestId,image);
-  const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
-  let result={};try{result=await r.json()}catch(e){}
-  if(!r.ok){
-    if(result.error==='invalid media')image.media=null;
+  try{
+    const media=await uploadImage(image);
+    awaitingImages.set(requestId,image);
+    const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
+    let result={};try{result=await r.json()}catch(e){}
+    if(!r.ok){
+      if(result.error==='invalid media')image.media=null;
+      if((r.status===409&&result.error==='busy')||result.error==='invalid media'
+        ||result.error==='storage'||result.error==='media_storage'){
+        image.requestPayload=null;
+      }
+      awaitingImages.delete(requestId);
+      throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image,requestId});
+    }
     awaitingImages.delete(requestId);
-    throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image});
+    if(image.cancel)image.cancel.disabled=false;
+    return result;
+  }catch(e){
+    if(!e.status&&!image.media)image.requestPayload=null;
+    throw Object.assign(e,{image:e.image||image,requestId:e.requestId||requestId});
   }
-  awaitingImages.delete(requestId);
-  if(image.cancel)image.cancel.disabled=false;
-  return result;
 }
 async function send(text){
   const fromBox=!text;
@@ -2106,9 +2117,11 @@ async function send(text){
     const errMsg = attached.length
       ?(e.status===409&&e.result?.error==='busy'
         ?'正在处理上一条消息，没发送'
-        :(e.result?.error==='invalid media'?'图片读不了，未发送':'网络未确认，图片仍在发送区'))
+        :((e.result?.error==='storage'||e.result?.error==='media_storage')&&e.result?.message
+          ?'消息没存上，输入已保留'+e.result.message
+          :(e.result?.error==='invalid media'?'图片读不了，未发送':'网络未确认，图片仍在发送区')))
       :'结果未确认，输入已保留';
-    add('error',errMsg,null,null,null,null,requestId);
+    add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }
   finally{
     for(const image of attached)if(image.cancel)image.cancel.disabled=false;

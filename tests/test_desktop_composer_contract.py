@@ -92,6 +92,7 @@ class DesktopComposerContract(unittest.TestCase):
           api: async (path, body) => {
             posts.push({path, body});
             const next = responses.shift() || {ok: true};
+            if (next instanceof Error) throw next;
             if (next.error) return {ok: false, status: next.status || 409, json: async () => next};
             return {ok: true, status: 200, json: async () => next};
           },
@@ -116,18 +117,31 @@ class DesktopComposerContract(unittest.TestCase):
           const first = photo('a');
           ctx.selectedImages = [first];
           ctx.box.value = 'look at this';
-          responses.push({error: 'busy', status: 409});
+          responses.push(new Error('network timeout'));
           await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 1, 'the busy attempt was not accepted');
+          assert.equal(posts.length, 1, 'the network-lost attempt was posted');
           assert.equal(ctx.selectedImages.length, 1, 'the photo stays in the tray for a retry');
           responses.push({ok: true});
           await vm.runInContext('send()', ctx);
           assert.equal(posts.length, 2, 'the retry submitted the photo');
-          assert.deepEqual(posts[1].body, posts[0].body, 'retry must resend the first full payload');
+          assert.deepEqual(posts[1].body, posts[0].body, 'network retry must resend the first full payload');
           assert.equal(posts[0].body.text, 'look at this');
           assert.ok(posts[0].body.request_id.startsWith('image-'));
           assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
-          assert.ok(errors.some(message => message.includes('正在处理上一条消息')));
+          assert.ok(errors.some(message => message.includes('网络未确认')));
+
+          posts.length = 0; errors.length = 0; responses.length = 0;
+          const rejected = photo('r1');
+          ctx.selectedImages = [rejected];
+          ctx.box.value = 'old caption';
+          responses.push({error: 'media_storage', status: 500, message: '（磁盘满了）'});
+          await vm.runInContext('send()', ctx);
+          assert.ok(errors.some(message => message.includes('消息没存上') && message.includes('磁盘满了')));
+          const extra = photo('r2');
+          ctx.selectedImages.push(extra);
+          ctx.box.value = 'new caption';
+          await vm.runInContext('send()', ctx);
+          assert.deepEqual(posts.slice(1).map(item => item.body.text), ['[图片]', 'new caption']);
 
           posts.length = 0; errors.length = 0; responses.length = 0;
           const one = photo('b'), two = photo('c'), three = photo('d');

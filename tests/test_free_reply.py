@@ -592,6 +592,37 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         self.assertEqual([row['content'] for row in batch.user_events],
                          ['first', '[表情包：fictional/pack]'])
 
+    def test_voice_transcription_holds_wait_and_stale_composing_clears_at_ceiling(self):
+        import threading
+        import time
+        from unittest.mock import patch
+        hub = self.hub()
+        hub.inbox.put(('first', None, None, 'id-1', False))
+        with hub.cond:
+            hub.transcribing_voice = True
+
+        def finish_transcription():
+            time.sleep(0.25)
+            with hub.cond:
+                hub.transcribing_voice = False
+                hub.cond.notify_all()
+            hub.inbox.put(('after voice', None, None, 'id-2', False))
+
+        worker = threading.Thread(target=finish_transcription)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.1):
+            worker.start()
+            batch = hub._input_fn()
+        worker.join()
+        self.assertEqual([row['content'] for row in batch.user_events], ['first', 'after voice'])
+
+        hub2 = self.hub()
+        hub2.inbox.put(('stuck', None, None, 'id-3', False))
+        hub2.set_composing(True)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.05), \
+             patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
+            hub2._input_fn()
+        self.assertFalse(hub2.composing)
+
     def test_request_reply_does_not_wait_for_typing(self):
         import time
         hub = self.hub()
