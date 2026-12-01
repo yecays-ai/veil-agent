@@ -499,6 +499,66 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.store.update_record('peter/autonomy.jsonl', 0, row)
         self.assertEqual(validator.validate(candidate), 'invalid')
 
+    def test_large_tools_jsonl_resolves_within_budget_and_tracks_appends(self):
+        tools_path = self.role / 'tools.jsonl'
+        filler = json.dumps({'request_id': 'pad', 'call_id': 'pad-x', 'tool': 'read_text_file',
+                             'state': '成功', 'summary': 'x' * 220}) + '\n'
+        with tools_path.open('w', encoding='utf-8') as handle:
+            for _ in range(9500):
+                handle.write(filler)
+            handle.write(json.dumps({
+                'request_id': 'req-big', 'call_id': 'call-big-1', 'tool': 'hold', 'state': '成功',
+            }) + '\n')
+        self.assertGreater(tools_path.stat().st_size, 2 * 1024 * 1024)
+        self.store.append('peter/autonomy.jsonl', {
+            'started_at': 'auto-switch', 'output_audit': {'clean': True, 'issues': []},
+        })
+        validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
+        cand = self._fingerprinted(_candidate('exp-big', 'tool:call-big-1'), validator)
+        self.assertEqual(validator.validate(cand, milliseconds=150), 'valid')
+        # Switching to autonomy.jsonl must not evict or invalidate tools.jsonl lookups, and appends stay visible.
+        auto_cand = self._fingerprinted(_candidate('exp-auto', 'autonomy:auto-switch'), validator)
+        self.assertEqual(validator.validate(auto_cand, milliseconds=150), 'valid')
+        with tools_path.open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps({
+                'request_id': 'req-big-2', 'call_id': 'call-big-2', 'tool': 'trace', 'state': '成功',
+            }) + '\n')
+        cand2 = self._fingerprinted(_candidate('exp-big-2', 'tool:call-big-2'), validator)
+        self.assertEqual(validator.validate(cand, milliseconds=150), 'valid')
+        self.assertEqual(validator.validate(cand2, milliseconds=150), 'valid')
+
+    def test_tracked_event_story_evolution_stays_valid_unless_lan_edited(self):
+        validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
+        mem_cand = self._fingerprinted(_candidate('exp-m', 'memory:mem-1'), validator)
+        ev_cand = self._fingerprinted(_candidate('exp-e', 'event:event-1'), validator)
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE memories SET body='fictional export failed\nlater resolved with fix' WHERE id='mem-1'")
+        conn.execute("UPDATE events SET story='fictional export failed\nlater resolved with fix', story_source='tidy' WHERE event_id='event-1'")
+        conn.execute(
+            "INSERT INTO versions(memory_id, time, operation_reason, why_remembered, fields_json, old_content, old_sha256) "
+            "VALUES('mem-1', '2026-12-01T18:54:37+08:00', '事件故事修订', '', '[\"body\"]', 'fictional export failed', 'old')"
+        )
+        conn.execute(
+            "INSERT INTO event_ledger(ledger_seq, kind, source_file, source_seq, at, event_id, memory_id, payload_json) "
+            "VALUES(1, 'event-revision', 'event-revisions.jsonl', 1, '2026-12-01T18:54:37+08:00', 'event-1', 'mem-1', '{}')"
+        )
+        conn.commit()
+        brain_writer.refresh_digest(conn)
+        conn.close()
+        self.assertEqual(validator.validate(mem_cand), 'valid')
+        self.assertEqual(validator.validate(ev_cand), 'valid')
+
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT OR REPLACE INTO sidecar_state(memory_id, locked, lan_edited, links_json, sources_json) "
+            "VALUES('mem-1', 0, 1, '[]', '[]')"
+        )
+        conn.commit()
+        brain_writer.refresh_digest(conn)
+        conn.close()
+        self.assertEqual(validator.validate(mem_cand), 'invalid')
+        self.assertEqual(validator.validate(ev_cand), 'invalid')
+
 
 if __name__ == '__main__':
     unittest.main()

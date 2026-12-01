@@ -614,6 +614,15 @@ class EventMemoryTests(unittest.TestCase):
             native.invoke('hold', {'content': 'A standalone fictional memory.', 'title': 'Standalone'})
         self.assertEqual(len(memory.store.read('fake/events.jsonl')), 0)
 
+    def test_entities_drop_common_english_stopwords_to_preserve_distinctive_topics(self):
+        from veil.brain.event_memory import entities
+        tokens = entities('On Dec 1 she went in to fix it by me for an experiment about splitter lantern')
+        for stop in ('on', 'in', 'to', 'it', 'by', 'me', 'for', 'an'):
+            self.assertNotIn(stop, tokens)
+        self.assertIn('splitter', tokens)
+        self.assertIn('lantern', tokens)
+        self.assertIn('experiment', tokens)
+
 
 if __name__ == '__main__':
     unittest.main()

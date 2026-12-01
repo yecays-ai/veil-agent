@@ -1,5 +1,12 @@
 # HANDOFF
 
+> 更新：2026-12-01 · 记忆系统闭环修复（第二批）已完成并验证，分支 `fix/memory-closure-batch2`，基于 `fix/memory-closure-batch1`。待推送、CI 与 Lan 确认合并；不自行合并。
+
+## 当前停点（记忆系统闭环修复 · 第二批）
+
+- **改动文件**：`veil/brain/experience_provider.py`、`veil/brain/event_memory.py`、`veil/brain/cognitive_consolidation.py`、`veil/brain/learned_context.py`、`veil/prompts/defaults/memory.event.group.md`、`veil/prompts/defaults/memory.consolidation.prompt.md`，及对应回归测试（`tests/test_p7_s1_experience_provider.py`、`tests/test_event_memory.py`、`tests/test_p7_s5_growth_loop.py`）、`STATUS.md`、`HANDOFF.md`。
+- **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；可按先 `batch1` 后 `batch2` 顺序合入 `main`。
+
 > 复审修复：近期经历每轮读取当前正文，编辑/删除无需等整理或跨日；自主送达按发送结果结算，不受随后中断影响。新增回归覆盖编辑生效、删除生效和中断后的已发送消息。
 
 > 更新：2026-12-01 · 记忆系统闭环修复（第一批）已完成并验证，分支 `fix/memory-closure-batch1`，基于最新 `main f3b5b6d`。待推送、CI 与 Lan 确认合并；不自行合并。
@@ -7,7 +14,6 @@
 ## 当前停点（记忆系统闭环修复 · 第一批）
 
 - **改动文件**：`veil/brain/experience_memory.py`、`veil/brain/cognitive_consolidation.py`、`veil/brain/experience_provider.py`、`veil/brain/experience_feedback.py`、`veil/autonomy/autonomy.py`、`veil/brain/p7_console.py`、`veil/brain/memory_native.py`，及对应回归测试（`tests/test_experience_memory.py`、`tests/test_p7_s2_cache_governance.py`、`tests/test_p7_s1_experience_provider.py`、`tests/test_p7_s4_console.py`、`tests/test_autonomy.py`、`tests/test_event_memory.py`）、`STATUS.md`、`HANDOFF.md`。
-- **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；6/7/8/9 项留在第二批独立 PR 处理。
 
 ## 当前停点（P2-1a｜完整用户表达、多图与历史图片）
 

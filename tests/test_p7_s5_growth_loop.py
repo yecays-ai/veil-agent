@@ -700,6 +700,56 @@ class NegativeOutcomeDemotionTests(P7S5GrowthLoopTestBase):
         self.assertTrue(_has_hint_block(reply_model.calls[-1]))
         self.assertIn("exp-neg", [item.get("id") for item in chat._turn_p7_injected])
 
+    def test_tight_growth_budget_runs_revision_before_new_and_collapses_blank_lines(self):
+        self.init_db()
+        _add_memory(self.root, {
+            "id": "mem-tight",
+            "title": "成长区精简整理",
+            "body": "经历整理时当 growth 接近上限，可以先精简合并旧段落，再写入新的成长总结。",
+            "user_quote": "growth 满了要先精简合并再写新的",
+        })
+        filler_old = "Old repeated note: " + ("word " * 340) + "end."
+        filler_tail = "Keep tail: " + ("item " * 20) + "ok."
+        chat, _store, _worker = self.build_chat(model=_ReplyModel("ok"))
+        chat.profile.invoke("profile_append", {"section": "growth", "text": filler_old})
+        chat.profile.invoke("profile_append", {"section": "growth", "text": filler_tail})
+        # Deliberately emit `new` BEFORE `revision` so consolidation must reorder revisions first.
+        new_note = "New lesson: " + ("step " * 25) + "done."
+        compact_old = "Condensed old note: run checks before shipping."
+        payload = {
+            "cognition_updates": [
+                {
+                    "kind": "new",
+                    "section": "growth",
+                    "text": new_note,
+                    "replace_old_text": "",
+                    "reason": "new takeaway needs freed room",
+                    "evidence_refs": ["memory:mem-tight"],
+                    "claim_status": "evidence_backed",
+                },
+                {
+                    "kind": "revision",
+                    "section": "growth",
+                    "text": compact_old,
+                    "replace_old_text": filler_old,
+                    "reason": "compress verbose older paragraph",
+                    "evidence_refs": ["memory:mem-tight"],
+                    "claim_status": "evidence_backed",
+                },
+            ],
+            "experience_candidates": [],
+        }
+        chat.consolidation.model = _CaptureConsolidationModel(payload)
+        chat.consolidation.update_settings({"enabled": True, "min_new_items": 1, "daily_budget_cny": 0.50})
+        res = chat.consolidation.run_once(trigger="manual", force=True)
+        self.assertTrue(res.get("ok"), res)
+        outcomes = {u["kind"]: u["effective_status"] for u in res["results"]["cognition_updates"]}
+        self.assertEqual(outcomes, {"revision": "effective_learned", "new": "effective_learned"}, res["results"])
+        growth_text = chat.profile.status(with_text=True)["sections"]["growth"]["text"]
+        self.assertIn(compact_old, growth_text)
+        self.assertIn(new_note, growth_text)
+        self.assertNotIn("\n\n\n", growth_text)
+
 
 if __name__ == "__main__":
     unittest.main()

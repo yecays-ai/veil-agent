@@ -2270,7 +2270,7 @@ class LearnedContext:
                         f'old_text appears {count} times in {section}; it must appear exactly once. '
                         f'Nothing was changed.'
                     ), '被拒绝', name
-                after = before.replace(old, new).strip()
+                after = re.sub(r'\n{3,}', '\n\n', before.replace(old, new)).strip()
                 old_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', before)}
                 new_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', after)}
                 if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
