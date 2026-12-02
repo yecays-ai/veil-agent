@@ -7149,6 +7149,9 @@ class Chat:
                     if next_reservation:
                         self.budget.settle(next_reservation, next_cfg, 0, 0, 0)
                         next_reservation = None
+                if text_only_recovery and step >= max_steps and summaries and not autonomy:
+                    self.investigation.interrupt('step_limit', request_id, checkpoint_resuming)
+                    checkpoint_interrupted = True
                 if step == max_steps - 1 and summaries:
                     if not autonomy:
                         self.investigation.interrupt('step_limit', request_id, checkpoint_resuming)

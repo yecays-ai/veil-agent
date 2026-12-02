@@ -136,6 +136,8 @@ body{isolation:isolate}
 .msg-file-name{font-size:12px;font-weight:600;overflow-wrap:anywhere}
 .msg-file-size,.msg-file-note{flex:none;color:var(--muted);font-size:11px}
 .msg-file-image-wrap{margin-top:8px}
+.msg-image-button{display:block;max-width:100%;padding:0;border:0;border-radius:10px;background:transparent;text-align:left;cursor:zoom-in}
+.msg-image-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .msg-file-image{display:block;max-width:min(100%,380px);max-height:320px;object-fit:contain;border-radius:10px;cursor:zoom-in}
 .image-lightbox{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;padding:24px;background:rgba(12,10,16,.84);backdrop-filter:blur(4px);cursor:zoom-out}
 .image-lightbox[hidden]{display:none}

@@ -136,7 +136,7 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.memory(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'quantum spreadsheets')
         self.assertEqual(refs, [])
-        self.assertIn('No relevant memories', text)
+        self.assertIn('No memories were recalled for this turn', text)
 
     def test_rollback_restores_the_earlier_mark_not_nothing(self):
         memory = self.memory(recall={'cooldown_turns': 1, 'association_enabled': False})

@@ -392,6 +392,8 @@ max_result_bytes = 500
         self.assertEqual(reply, '刚看完了笔记，跟你说一下')
         self.assertEqual(len(seen_tools), 3)
         self.assertIsNone(seen_tools[2])
+        self.assertEqual(chat.investigation.read()['status'], 'interrupted')
+        self.assertIn('step_limit', chat.investigation.resume_context('继续调查'))
 
 
 if __name__ == '__main__':
