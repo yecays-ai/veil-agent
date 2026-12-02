@@ -70,6 +70,23 @@ class LearnedContextChatTests(unittest.TestCase):
         user_index = next(i for i, m in enumerate(messages) if m.get('role') == 'user')
         self.assertLess(ongoing_index, user_index)
 
+    def test_deleting_only_relationship_source_downgrades_next_request_after_restart(self):
+        chat = self.chat()
+        agreement = '以后别猜我的心情，直接问。'
+        chat.send(agreement, message_id='source1')
+        chat.profile.invoke('profile_append', {'section': 'relationship', 'status': 'confirmed',
+                                               'text': agreement, 'sources': ['chat:source1']})
+        self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+
+        chat.delete_messages(['source1'])
+        reopened = self.chat()
+        self.assertEqual(reopened.profile.relationship_items()[0]['status'], 'uncertain')
+        reopened.send('早。')
+        context = [m['content'] for m in self.prompts[-1][0] if m['role'] == 'system'
+                   and isinstance(m['content'], str) and agreement in m['content']]
+        self.assertTrue(context)
+        self.assertTrue(all('(not confirmed yet) ' + agreement in block for block in context))
+
     def test_persona_reload_applies_next_request(self):
         chat = self.chat()
         chat.send('hello')

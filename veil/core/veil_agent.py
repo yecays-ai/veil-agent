@@ -4110,6 +4110,10 @@ class Chat:
         # has no such cache.
         if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
             self.profile.invalidate_evidence_cache()
+        if any(row.get('role') == 'user' for row in removed):
+            reverify = getattr(getattr(self, 'profile', None), 'reverify_relationship_evidence', None)
+            if callable(reverify):
+                reverify()
         return [{**row, 'message_id': self._message_id(row)} for row in removed]
 
     def edit_message(self, message_id, content):

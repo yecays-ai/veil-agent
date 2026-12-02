@@ -281,13 +281,42 @@ class ExperienceMemory:
     def _cursor(self, rows, events):
         """Index of the first chat row not yet looked at."""
         for event in reversed(events):
-            if event.get('kind') in ('checkpoint', 'start'):
-                message_id, position = event.get('through_message_id'), event.get('through_position')
-                if isinstance(message_id, str):
+            if event.get('kind') not in ('checkpoint', 'start'):
+                continue
+            message_id = event.get('through_message_id')
+            next_id = event.get('next_message_id')
+            position = event.get('through_position')
+            # Use the saved position only when the identity still matches it.
+            if type(position) is int and 0 <= position <= len(rows):
+                if next_id and position < len(rows) and rows[position].get('message_id') == next_id:
+                    return position
+                if message_id and position and rows[position - 1].get('message_id') == message_id:
+                    return position
+            anchors = set(event.get('through_anchors') or [])
+            for wanted, advance in ((next_id, 0), (message_id, 1)):
+                if isinstance(wanted, str):
                     for index in range(len(rows) - 1, -1, -1):
-                        if rows[index].get('message_id') == message_id:
-                            return index + 1
-                return min(position, len(rows)) if type(position) is int and position >= 0 else len(rows)
+                        if rows[index].get('message_id') == wanted:
+                            return index + advance
+            if anchors:
+                # A surviving batch anchor must precede the old boundary.
+                end = min(position, len(rows)) if type(position) is int and position >= 0 else len(rows)
+                for index in range(end - 1, -1, -1):
+                    if rows[index].get('message_id') in anchors:
+                        return index + 1
+            if event.get('kind') == 'start':
+                # A removed start anchor cannot justify skipping any remaining row.
+                # Keep the original bounded backfill, not a new cutoff based on today.
+                started = _when(event.get('time'))
+                if started is None:
+                    return 0
+                cutoff = started - BACKFILL
+                return next((i for i, row in enumerate(rows)
+                             if (stamp := _when(row.get('time'))) is None or stamp >= cutoff), len(rows))
+            # A missing/legacy positional checkpoint isn't safe after deletions.
+            # Revisit from the most recent surviving checkpoint or original backfill.
+        if events and any(event.get('kind') == 'checkpoint' for event in events):
+            return 0
         # First run: only the last few days, never the whole history.
         cutoff = self._now() - BACKFILL
         start = len(rows)
@@ -312,8 +341,7 @@ class ExperienceMemory:
                 continue
             chunks = self._message_chunks(item)
             skip = 0
-            if (progress and progress.get('message_id') == item.get('id')
-                    and progress.get('position') == item.get('position')):
+            if progress and item.get('id') and progress.get('message_id') == item['id']:
                 skip = max(0, int(progress.get('next_chunk') or 0))
             out.extend(chunks[skip:])
         return out
@@ -1460,10 +1488,12 @@ class ExperienceMemory:
                     if int(item.get('chunk') or 0) == int(item.get('chunks') or 1) - 1]
         if complete:
             mark = {'through_message_id': complete[-1]['id'],
-                    'through_position': complete[-1]['position'] + 1}
+                    'through_position': complete[-1]['position'] + 1,
+                    'through_anchors': [item['id'] for item in complete[-8:] if item.get('id')]}
         else:
             # Only part of one long message fits: keep the cursor at that message and remember the chunk.
-            mark = {'through_message_id': None, 'through_position': batch[0]['position']}
+            mark = {'through_message_id': None, 'through_position': batch[0]['position'],
+                    'next_message_id': batch[0]['id']}
         mark.update({'messages': len(batch), 'chars': sum(len(item['text']) for item in batch),
                      'reason': reason,
                      'covers': {'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat()}})

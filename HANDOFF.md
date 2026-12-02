@@ -65,6 +65,8 @@
 
 ## 当前停点（记忆系统闭环修复 · 第二批）
 
+- **复查补漏**：经历整理优先用消息身份和同批锚点恢复，旧记录缺锚时回到最近可辨认的位置；删除用户消息时复用现有关系证据核验。不主动清掉独立记忆或 Lan 自己锁定的约定。
+
 - **改动文件**：`veil/brain/experience_provider.py`、`veil/brain/event_memory.py`、`veil/brain/cognitive_consolidation.py`、`veil/brain/learned_context.py`、`veil/prompts/defaults/memory.event.group.md`、`veil/prompts/defaults/memory.consolidation.prompt.md`，及对应回归测试（`tests/test_p7_s1_experience_provider.py`、`tests/test_event_memory.py`、`tests/test_p7_s5_growth_loop.py`）、`STATUS.md`、`HANDOFF.md`。
 - **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；可按先 `batch1` 后 `batch2` 顺序合入 `main`。
 
