@@ -1778,8 +1778,9 @@ class GlanceController:
                 return
             window_context = str(observed)[:8000]
             transient_image = getattr(observed, 'image_data_uri', None)
-            if isinstance(transient_image, str) and transient_image.startswith('data:image/'):
-                row['visual_status'] = 'seen'
+            captured_image = isinstance(transient_image, str) and transient_image.startswith('data:image/')
+            if captured_image:
+                row['visual_status'] = 'not_sent'
             elif (metadata or {}).get('application') == 'desktop':
                 row['visual_status'] = 'not_applicable'
                 transient_image = None
@@ -1800,13 +1801,15 @@ class GlanceController:
             self.chat.glance_tool_limit = self.max_steps
             self.hub.autonomy_busy = True
             send_kwargs = {'autonomy': True, 'extra_context': context}
-            if transient_image:
+            image_sent = False
+            if captured_image:
                 import inspect
                 try:
                     sig = inspect.signature(self.chat.send)
                     if ('transient_images' in sig.parameters
                             or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):
                         send_kwargs['transient_images'] = [transient_image]
+                        image_sent = True
                 except (TypeError, ValueError):
                     pass
             try:
@@ -1817,8 +1820,11 @@ class GlanceController:
                 # Immediately drop the transient screenshot reference; never persist image bytes.
                 transient_image = None
                 send_kwargs.pop('transient_images', None)
-            if getattr(self.chat, 'last_transient_image_rejected', False):
-                row['visual_status'] = 'rejected_by_model'
+            if image_sent:
+                row['visual_status'] = (
+                    'rejected_by_model' if getattr(self.chat, 'last_transient_image_rejected', False)
+                    else 'seen'
+                )
             row['decision'] = answer.strip()[:1000] or '这次安静离开。'
             row['note'] = row['decision']
             row['result_reason'] = row['decision']

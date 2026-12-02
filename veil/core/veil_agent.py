@@ -5336,7 +5336,8 @@ class Chat:
                 ('状态与权限', runtime_required),
                 ('当前消息（含图片）', [user]),
             ]
-            usage = [f'{name}≈{estimate_message_tokens(items, calibration)}' for name, items in necessary_components]
+            usage = [f'{name}≈{estimate_message_tokens(items, calibration, image_tokens=image_tokens)}'
+                     for name, items in necessary_components]
             schema_bytes = len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
             usage.insert(1, f'工具定义≈{math.ceil(schema_bytes * calibration)}')
             total_est = bound(history, recalled_memories, auxiliary_context)
@@ -5352,7 +5353,7 @@ class Chat:
             components = [
                 ('人设/系统', head), ('记忆', recalled_memories), ('运行上下文', [*auxiliary_context, *runtime_required]),
                 ('历史', history), ('当前消息', [user])]
-            usage = [f'{name}≈{estimate_message_tokens(items, calibration)}'
+            usage = [f'{name}≈{estimate_message_tokens(items, calibration, image_tokens=image_tokens)}'
                      for name, items in components]
             schema_bytes = len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
             usage.insert(3, f'工具定义≈{math.ceil(schema_bytes * calibration)}')
@@ -5478,7 +5479,8 @@ class Chat:
                     sent_messages, snapshot_labels(sent_messages), request_id=request_id, step=step,
                     kind=snapshot_kind, model=self.cfg.provider.get('model'), message_ids=mids, sent=sent,
                     autonomy_run_id=getattr(self, 'autonomy_run_id', None),
-                    estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration),
+                    estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration,
+                                                             image_tokens=image_tokens),
                     cache_prefix=len(head), trim_note=self.trim_note or '',
                     memory_ids=getattr(self, 'turn_memory_refs', []), tools=sent_tools,
                     created_at=now(), sources=sources))
@@ -6448,6 +6450,8 @@ class Chat:
             nonlocal history_count
             removed = False
             while history_count and request_size(offered) > self.cfg.provider['max_input_tokens']:
+                if self._degrade_oldest_history_photo(loop_messages[history_start:history_start + history_count]):
+                    continue
                 end = history_start + 1
                 while end < history_start + history_count and loop_messages[end]['role'] != 'user':
                     end += 1

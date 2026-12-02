@@ -232,6 +232,38 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         last_glance = self.store.read('test/glance-last.json')[-1]['activity']
         self.assertEqual(last_glance['visual_status'], 'seen')
 
+    def test_visual_glance_never_marks_seen_when_model_fails_or_image_not_sent(self):
+        cfg = replace(self.cfg, glance={'enabled': True})
+        observed = WindowsToolResult(
+            '窗口内容已读取。\n{"application":"Chrome","title":"Blog","visual_fallback":"screenshot attached to this request only"}',
+            image_data_uri=TINY_DATA_URI,
+        )
+
+        # Case 1: screenshot captured, but model call fails -> must NOT be marked 'seen'
+        failing_model = Mock(side_effect=RuntimeError('upstream outage'))
+        chat1 = Chat(cfg, self.store, self.budget, failing_model)
+        activity = ActivityState(self.store.root / 'test/resident-state.json')
+        activity.set(True)
+        hub = Hub('Test', activity)
+        glance1 = GlanceController(chat1, hub, clock=object())
+        glance1._observe = Mock(return_value=({'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, observed, None))
+        glance1._desktop_is_open = lambda: True
+        glance1.run()
+        row1 = self.store.read('test/glance-last.json')[-1]['activity']
+        self.assertEqual(row1['result'], '失败')
+        self.assertEqual(row1['visual_status'], 'not_sent')
+
+        # Case 2: screenshot captured, but chat.send signature does not accept transient_images -> 'not_sent'
+        chat2 = Chat(cfg, self.store, self.budget, Mock(return_value=('ok', 100, 20, 0)))
+        chat2.send = lambda text, autonomy=False, extra_context=None: 'text-only answer'
+        glance2 = GlanceController(chat2, hub, clock=object())
+        glance2._observe = Mock(return_value=({'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, observed, None))
+        glance2._desktop_is_open = lambda: True
+        glance2.run()
+        row2 = self.store.read('test/glance-last.json')[-1]['activity']
+        self.assertEqual(row2['result'], '完成')
+        self.assertEqual(row2['visual_status'], 'not_sent')
+
     def test_glance_and_danmaku_keep_causal_link_in_recent_experiences(self):
         stamp = now()
         begin_glance(self.store, self.cfg, stamp)
