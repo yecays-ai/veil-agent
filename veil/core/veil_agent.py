@@ -5619,7 +5619,8 @@ class Chat:
             if not isinstance(reply, str):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             if not reply.strip():
-                if not autonomy and self.tool_mode and not self.force_reply:
+                if (not autonomy and self.tool_mode and not self.force_reply
+                        and (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
                     self.reply_displayed = True
                     reply = ''
                 else:
@@ -6680,7 +6681,10 @@ class Chat:
                 image_prompt=getattr(result, 'image_prompt', ''),
             )
 
-        for step in range(max_steps):
+        force_text_only_reply = False
+        for step in range(max_steps + 1):
+            if step >= max_steps and not force_text_only_reply:
+                break
             self.long_tasks.set_tool_step(step)
             if step > 0:
                 before = len(loop_messages)
@@ -6715,7 +6719,9 @@ class Chat:
                         self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
                     self.budget.settle(pending_reservation, pending_cfg, 0, 0, 0)
                 break
-            offered = (None if step == max_steps - 1 or autonomy_limit_reached or continuation_prefix
+            text_only_recovery = force_text_only_reply
+            force_text_only_reply = False
+            offered = (None if step >= max_steps - 1 or autonomy_limit_reached or continuation_prefix or text_only_recovery
                        else self.tool_schemas())
             # Phase 2: same compact form as the first step inside tool loop steps.
             self._refresh_request_capabilities(loop_messages, offered, include_names=False)
@@ -7050,15 +7056,15 @@ class Chat:
                         'finish_reason': finish[0] if finish else None,
                         'prompt_tokens': prompt, 'completion_tokens': completion,
                         'reasoning_chars': len(reasoning) if isinstance(reasoning, str) else 0})
-                    if not empty_retries and step + 1 < max_steps:
+                    if not empty_retries:
                         try:
-                            next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
-                                self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
+                            next_cfg = self.cfg
                             next_reservation = self.budget.reserve(next_cfg)[0]
                         except BudgetExceeded:
                             next_reservation = None
                         if next_reservation:
                             empty_retries += 1
+                            force_text_only_reply = True
                             self.tool_stop_reason = ''
                             self.output('The model returned an empty reply (Peter did not choose silence); asking once more.')
                             continue
