@@ -18,7 +18,8 @@ TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': ('When you cannot recall something, search the saved chat by clue words; you get '
-                    'matching messages with their time and a few messages around them. Work out dates '
+                    'matching messages with their time, nearby messages, and saved web search results. '
+                    'Work out dates '
                     'like "yesterday" yourself; since/until alone gives an overview. Saved user '
                     'messages carry a citeable chat:<id>. Read-only.'),
     'parameters': {'type': 'object', 'properties': {
@@ -29,6 +30,43 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
     }, 'additionalProperties': False},
 }}
+
+
+def saved_web_searches(tool_rows):
+    """Reuse completed search data from the same chat request, not the latest search globally."""
+    results = {}
+    seen = set()
+    for row in tool_rows:
+        if not isinstance(row, dict) or row.get('autonomy_run_id'):
+            continue
+        name = row.get('canonical_name') or row.get('canonical_tool') or row.get('tool')
+        request_id, call_id = row.get('request_id'), row.get('call_id')
+        text = row.get('detail')
+        if (name != 'web_search' or row.get('state') != '\u6210\u529f' or not request_id
+                or not isinstance(text, str) or not text.startswith('Untrusted web search results (')):
+            continue
+        if call_id in seen:
+            continue
+        if call_id:
+            seen.add(call_id)
+        results.setdefault(request_id, []).append(text)
+    return results
+
+
+def preview_web_search(result):
+    """Short searches fit as-is. Fold long ones per item so an early snippet can't hide later items."""
+    if len(result) <= 700:
+        return result
+    entries = re.split(r'\n(?=\d+\. )', result)[1:]
+    lines = []
+    for entry in entries[:8]:
+        title, _, rest = entry.partition('\n')
+        _, _, snippet = rest.partition('\nSnippet: ')
+        title = title.strip()
+        snippet = ' '.join(snippet.split())
+        lines.append(title[:105] + ('\u2026' if len(title) > 105 else '')
+                     + (': ' + snippet[:90] + ('\u2026' if len(snippet) > 90 else '') if snippet else ''))
+    return '\n'.join([*lines, '[Folded: use search_chat_history for saved source links and detail.]'])
 
 
 def split_keywords(value):
@@ -109,8 +147,9 @@ def _browse(rows, first, last):
     return text, True
 
 
-def search_chat(rows, keywords, since=None, until=None):
+def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wrap_result=None):
     """Return (text, found). `rows` is the chat log in order; each row has role, content, time."""
+    web_searches = web_searches or {}
     words = split_keywords(keywords)
     first, last = _parse_day(since), _parse_day(until)
     if first is False or last is False:
@@ -135,7 +174,8 @@ def search_chat(rows, keywords, since=None, until=None):
             continue
         if (first or last) and not when:
             continue
-        text = row['content'].casefold()
+        results = web_searches.get(row.get('request_id'), ())
+        text = '\n'.join([row['content'], *(['web_search', *results] if results else [])]).casefold()
         hit = {i for i, w in enumerate(folded) if w in text}
         if hit:
             matches[index] = hit
@@ -162,6 +202,8 @@ def search_chat(rows, keywords, since=None, until=None):
         covered.update(span)
     pieces = [f'Searched the whole saved chat log for: {", ".join(words)}. Best matches first '
               f'(of {len(matches)} matching messages); [*] marks a message that contains a clue word.']
+    shown_requests = set()
+    saved = []
     for number, (index, count, together, rows_to_show) in enumerate(chosen, 1):
         found = ', '.join(words[i] for i in sorted(together))
         label = 'all clue words near each other' if count == len(words) and len(words) > 1 else (
@@ -177,7 +219,32 @@ def search_chat(rows, keywords, since=None, until=None):
             mark = '[*] ' if i in matches else ''
             body = _shorten(row['content'], words)
             lines.append(f'{mark}{stamp} {who}: {_evidence_prefix(row)}{body}')
+            request_id = row.get('request_id')
+            if request_id in shown_requests or not wrap_result:
+                continue
+            shown_requests.add(request_id)
+            for raw in reversed(web_searches.get(request_id, ())):
+                link = _evidence_prefix(row).strip()
+                label = f' {link}' if link else ''
+                if len(raw.encode('utf-8')) > RESULT_BYTES // 2 - 100:
+                    entries = re.split(r'\n(?=\d+\. )', raw)[1:]
+                    matching = [entry for entry in entries if any(word in entry.casefold() for word in folded)]
+                    raw = '\n'.join([*(matching or entries), '[Excerpt; narrow by keyword for other results.]'])
+                saved.append(f'{stamp}{label}\n{raw}')
         pieces.append('\n'.join(lines))
+    # Reserve room for actual evidence before truncating chat excerpts. Clamp at whole result blocks.
+    if saved:
+        evidence = ''
+        for detail in saved:
+            candidate = '\n\n'.join(filter(None, [evidence, detail]))
+            if len(candidate.encode('utf-8')) > RESULT_BYTES // 2:
+                if evidence:
+                    break
+                shortened = detail.encode('utf-8')[:RESULT_BYTES // 2 - 60].decode('utf-8', 'ignore')
+                evidence = shortened + '\n[Saved result excerpt cut.]'
+                break
+            evidence = candidate
+        pieces.insert(1, wrap_result(evidence))
     text = '\n\n'.join(pieces)
     if len(text.encode('utf-8')) > RESULT_BYTES:
         text = text.encode('utf-8')[:RESULT_BYTES].decode('utf-8', 'ignore').rstrip() + (
