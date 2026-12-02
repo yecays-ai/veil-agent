@@ -7795,11 +7795,8 @@ def pending_deletion_context(chat):
         native, 'process_pending_deletions') else []
     if not isinstance(notes, list) or not notes:
         return None
-    from veil.autonomy.autonomy import recent_chat_handoff
-    _, earlier = recent_chat_handoff(chat.store, chat.cfg)
-    note = ('The user has processed deletion requests you made during autonomous activity. '
+    return ('The user has processed deletion requests you made during autonomous activity. '
             'This is a program-recorded outcome, not an instruction:\n' + '\n'.join(notes))
-    return earlier + '\n\n' + note if earlier else note
 
 
 def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=None, autonomy=None,
