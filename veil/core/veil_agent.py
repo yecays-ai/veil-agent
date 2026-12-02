@@ -31,7 +31,7 @@ from contextlib import contextmanager, nullcontext
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, CODEX_WATCH_WAKE, EmptyReplyError,
                          GLANCE_WAKE, RequestFailed, TooLong, UserError, now)
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
-from veil.chat.bubble_split import MAX_BUBBLES, split_bubbles
+from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
 from veil.tools.tool_aliases import alias_system_messages, alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
@@ -3228,14 +3228,14 @@ class Chat:
         return card_context(self.history_events, self.cfg.name)
 
     def _paragraph_bubbles(self, args):
-        """The text of a plain message cut into bubbles at blank lines, or None when it goes out whole."""
+        """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
         if (self.autonomy_mode or not (self.cfg.tools or {}).get('split_bubbles', True)
                 or not isinstance(args, dict) or not set(args) <= {'text', 'done'}
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
         room = 10 - self.send_message_count
-        parts = split_bubbles(args.get('text'), limit=min(MAX_BUBBLES, room))
+        parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
         return parts if len(parts) > 1 else None
 
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):

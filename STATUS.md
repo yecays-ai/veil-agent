@@ -1,5 +1,7 @@
 # 当前状态
 
+> 更新：2026-12-02 · P2-1 自然聊天气泡补修（`fix/p2-1-bubble-split-natural`）：普通回复改为“每按一次回车就一个气泡”，移除 P2-1b 留下的 4 泡上限、100 字拆分门槛、18 字短句合并，以及“有代码围栏或引用行就整段不拆”这四项限制；代码块与连续引用保持整块，`send_message` 工具自身的 4 泡条数边界保留。定向 `test_bubble_split` 20、`test_free_reply` 36、`test_chat` 123、`test_web` 73 全过；待 CI 与 Lan 体验验收，不自行合并。
+
 > 更新：2026-12-02 · PR #494（`fix/p2-1a-history-photos`）修复 PR #490 遗留的历史图片同组关联与轮次边界（`HISTORY_PHOTO_TURNS = 3`），过期图片的长期画面描述留给 `P2-4` 复用既有记录承接；待定向测试、CI 与 Lan 确认合并，不自行合并。
 
 > 更新：2026-12-01 · P2-1b（普通回复退出 `send_message`、程序自然拆泡与 `composing` 时暂缓自主发言）完成代码与定向回归，分支 `ticket/p2-1b-bubble-and-autonomy`，基于最新 `main 1ed1f36`（含 #490/#491/#492）；待推送、CI 与 Lan 确认合并，不自行合并。
