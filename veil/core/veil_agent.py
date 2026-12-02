@@ -3785,25 +3785,35 @@ class Chat:
             {'content': str(item), 'message_id': getattr(item, 'message_id', None),
              'media': getattr(item, 'media', None)}]
         with saving():
-            in_history = {row.get('message_id') for row in getattr(self, 'history_events', [])}
+            in_history = {row.get('message_id') for row in self.store.read(self.path)}
+            received = {row.get('message_id'): row.get('time')
+                        for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
+                        if row.get('state') == 'received'}
             for row in events:
                 event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
                          'message_id': row.get('message_id') or uuid.uuid4().hex}
+                if received.get(event['message_id']):
+                    event['time'] = received[event['message_id']]
                 row_media = row.get('media')
                 if isinstance(row_media, dict):
                     event['media'] = {key: row_media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
                                       if isinstance(row_media.get(key), str)}
                 if event['message_id'] not in in_history:
                     self.store.append(self.path, event)
+                    in_history.add(event['message_id'])
+            self.mark_incoming_processing([row.get('message_id') for row in events])
             self.commit_incoming([row.get('message_id') for row in events if row.get('message_id')])
         complete = getattr(item, 'complete', None)
         if callable(complete):
             complete(True)
         # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
         self.send_message_count = 0
-        context = str(item)
+        context = self._user_content(str(item), getattr(item, 'media', None), events)
         if getattr(item, 'runtime_context', None):
-            context += '\n\n' + item.runtime_context
+            if isinstance(context, list):
+                context.append({'type': 'text', 'text': item.runtime_context})
+            else:
+                context += '\n\n' + item.runtime_context
         return {'role': 'user', 'content': context}
 
     def claim_due_reply_later(self):
@@ -4362,13 +4372,20 @@ class Chat:
         if user_index is None:
             raise UserError('找不到这轮回复对应的用户消息。')
         user = dict(rows[user_index])
+        user['user_events'] = [dict(row) for row in rows
+                               if row.get('role') == 'user'
+                               and (row.get('message_id') == user['message_id']
+                                    or user.get('request_id')
+                                    and row.get('request_id') == user['request_id'])]
+        user['content'] = '\n'.join(row['content'] for row in user['user_events'])
         removed = [rows[index]['message_id'] for index in turn_indexes]
         self.regeneration_release_refs = [ref for index in turn_indexes
                                           for ref in (rows[index].get('memory_refs') or []) if isinstance(ref, str)]
         # Keep the old reply durable until the new reply commits. Exclude the
         # current user turn and its assistant output from this request's context.
-        last_user = next((index for index in range(len(self.history) - 1, -1, -1)
-                          if self.history[index].get('role') == 'user'), None)
+        expression_ids = {row['message_id'] for row in user['user_events']}
+        last_user = next((index for index, row in enumerate(self.history_events)
+                          if row.get('message_id') in expression_ids), None)
         if last_user is None:
             raise UserError('找不到这轮回复对应的上下文。')
         self.history = self.history[:last_user]
@@ -4382,6 +4399,8 @@ class Chat:
             raise UserError('重新生成的旧回复记录已变化；新回复已保存，旧回复仍保留。')
         self.store.remove_records(self.path, indexes)
         self.history, self.rounds = self.recent()
+        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
+            self.profile.invalidate_evidence_cache()
         by_id = {row['message_id']: row for row in rows if row['message_id'] in selected}
         return [{'message_id': message_id, 'media': by_id[message_id].get('media')}
                 for message_id in message_ids]
@@ -4822,7 +4841,7 @@ class Chat:
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
-              transient_images=None):
+              transient_images=None, on_input_committed=None):
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted = False
@@ -5122,17 +5141,25 @@ class Chat:
                                 'content': self.current_capability_snapshot(tool_schema, include_names=False)}
             runtime_required.append(capability_state)
             labels[id(capability_state)] = 'capability_state'
-        if not autonomy and persist_user and getattr(self, 'profile', None) and self.tool_mode:
-            current_rows = user_events if isinstance(user_events, list) and user_events else [
-                {'message_id': message_id},
-            ]
-            refs = [row.get('message_id') for row in current_rows if isinstance(row, dict)]
-            if len(refs) <= 8 and refs and all(isinstance(ref, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', ref)
-                                               for ref in refs) and any(
-                    tool.get('function', {}).get('name') == 'profile_append' for tool in (tool_schema or [])):
-                runtime_required.append({'role': 'system', 'content':
-                    prompts.text('memory.relationship.capture') + ' ' + ', '.join('chat:' + ref for ref in refs)})
-                labels[id(runtime_required[-1])] = 'memory.relationship.capture'
+        profile_append_name = self.active_tool_aliases.get('profile_append', 'profile_append')
+        can_capture_relationship = (
+            not autonomy and persist_user and getattr(self, 'profile', None) and self.tool_mode
+            and any(tool.get('function', {}).get('name') == profile_append_name for tool in (tool_schema or []))
+        )
+
+        def capture_relationship(refs):
+            if not (can_capture_relationship and 0 < len(refs) <= 8
+                    and all(isinstance(ref, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', ref) for ref in refs)):
+                return None
+            return {'role': 'system', 'content': prompts.text('memory.relationship.capture')
+                    + ' ' + ', '.join('chat:' + ref for ref in refs)}
+
+        current_rows = user_events if isinstance(user_events, list) and user_events else [{'message_id': message_id}]
+        relationship_capture = capture_relationship([row.get('message_id') for row in current_rows
+                                                     if isinstance(row, dict)])
+        if relationship_capture is not None:
+            runtime_required.append(relationship_capture)
+            labels[id(relationship_capture)] = 'memory.relationship.capture'
         if isinstance(self.pending_capability_event_model, str) and self.pending_capability_event_model and not autonomy:
             runtime_required.append({'role': 'system', 'content':
                 'Program-generated capability update: ' + self.pending_capability_event_model})
@@ -5388,6 +5415,8 @@ class Chat:
                     'batch_id': processing_batch, 'message_ids': [row.get('message_id') for row in rows],
                     'state': 'pending', 'at': now()})
                 self.last_send_persisted = True
+        if self.last_send_persisted and callable(on_input_committed):
+            on_input_committed(True)
         self.refresh_tool_inventory()
         if (p7_experience_hints is not None and p7_experience_hints not in auxiliary_context
                 and p7_debug.get('status') == 'injected'):
@@ -5518,6 +5547,59 @@ class Chat:
             if sent:
                 save_turn_debug(sent_messages)
 
+        current_text = str(text)
+
+        def refresh_input(sent_messages, item):
+            nonlocal current_text, recalled_memories, background_message, relationship_capture
+            current_text += '\n' + str(item)
+            new_ids = [row.get('message_id') for row in (getattr(item, 'user_events', None) or [])
+                       if row.get('message_id') and row.get('message_id') not in mids]
+            mids.extend(new_ids)
+            if new_ids and can_capture_relationship:
+                updated_capture = capture_relationship(mids)
+                if relationship_capture in sent_messages:
+                    index = sent_messages.index(relationship_capture)
+                    if updated_capture is None:
+                        sent_messages.pop(index)
+                    else:
+                        sent_messages[index] = updated_capture
+                elif updated_capture is not None:
+                    sent_messages.insert(len(sent_messages) - 1, updated_capture)
+                relationship_capture = updated_capture
+                if updated_capture is not None:
+                    labels[id(updated_capture)] = 'memory.relationship.capture'
+            if processing_batch and new_ids:
+                self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
+                    'batch_id': processing_batch, 'message_ids': list(mids), 'state': 'pending', 'at': now()})
+            # Re-evaluate only input-dependent context, not the whole preparation pipeline.
+            old_context = {id(message) for message in recalled_memories}
+            old_context.update(id(message) for message in (background_message,)
+                               if message is not None)
+            sent_messages[:] = [message for message in sent_messages if id(message) not in old_context]
+            background_message, _details = background_context(self.cfg.background, current_text, self.history)
+            if background_message:
+                labels[id(background_message)] = 'background'
+                sent_messages.insert(len(sent_messages) - 1, background_message)
+            if self.memory and not skip_recall:
+                if not self.sent_messages:
+                    self.memory.rollback_recall()
+                recalled_memories = list(self.memory.context(
+                    current_text, include_opening=opening_turn, recent=self.history[-8:],
+                    **recall_context_kwargs, **recall_mode))
+                if defer_recall:
+                    space = max(0, limit - estimate_request_tokens(
+                        sent_messages, tool_schema, calibration, image_tokens=image_tokens))
+                    recalled_memories = self.memory.finish_recall(
+                        space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
+                        calibration=calibration)
+                for message in recalled_memories:
+                    labels[id(message)] = 'memory.recalled'
+                    sent_messages.insert(len(sent_messages) - 1, message)
+                refs = getattr(self.memory, 'last_context_refs', [])
+                kinds = getattr(self.memory, 'last_context_kinds', {})
+                self.turn_memory_refs = list(refs) if isinstance(refs, list) else []
+                self.turn_memory_kinds = dict(kinds) if isinstance(kinds, dict) else {}
+
         if self.tool_mode:
             snapshot_step(1, messages, tool_schema, sent=False)
         try:
@@ -5533,62 +5615,107 @@ class Chat:
                                                             checkpoint_goal=self.investigation.goal_for(text),
                                                             checkpoint_resuming=bool(resume_context),
                                                             has_transient_glance=bool(valid_transient),
-                                                            has_user_uploaded_photo=has_user_uploaded_photo)
+                                                            has_user_uploaded_photo=has_user_uploaded_photo,
+                                                            refresh_input=refresh_input)
                 finally:
                     save_turn_debug()
                 self._capture_work_checkpoint(autonomy)
             else:
-                try:
+                claim = getattr(self, 'claim_prepared_input', None) if not autonomy else None
+                reservation = request_id
+                step = sent_bytes = 0
+
+                def append_input(item):
+                    nonlocal has_user_uploaded_photo
+                    incoming = self.accept_steer(item, request_id)
+                    has_user_uploaded_photo |= self._message_has_image(incoming)
+                    prior, extra = user['content'], incoming['content']
+                    user['content'] = [
+                        *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
+                        *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
+                    refresh_input(messages, item)
+
+                def ask():
+                    nonlocal step, sent_bytes
+                    step += 1
                     sent_bytes = request_byte_size(messages)
-                    self.budget.mark_dispatched(request_id)
-                    snapshot_step(1, messages, tool_schema)
+                    snapshot_step(step, messages, tool_schema)
                     save_turn_debug(messages)
-                    reply, prompt, completion, cached = self._model_call(messages)
-                    usage_status = usage_status_for(prompt, sent_bytes)
-                except RequestNotSent:
-                    self.budget.release_not_sent(request_id)
-                    raise
-                except UserError:
-                    raise
-                except Exception as exc:
-                    has_non_user_images = (
-                        bool(valid_transient)
-                        or (not has_user_uploaded_photo and any(self._message_has_image(m) for m in history))
-                    )
-                    if has_non_user_images and self._is_image_input_rejection(exc):
+                    return self._model_call(messages)
+
+                # Without the tool loop, allow one fresh draft before handing the
+                # still-unsent expression back to Request Reply.
+                for attempt in range(2):
+                    try:
+                        while callable(claim) and (prepared := claim()) is not None:
+                            append_input(prepared)
+                        if not autonomy and self.user_stop.is_set():
+                            raise RequestNotSent('已停止：本轮没有发送模型请求。')
+                        if estimate_request_tokens(messages, calibration=calibration,
+                                                   image_tokens=image_tokens) > limit:
+                            raise TooLong('当前输入及必要上下文超过长度上限，未发送请求。')
+                    except (RequestNotSent, TooLong):
+                        self.budget.release_not_sent(reservation)
+                        raise
+                    self.budget.mark_dispatched(reservation)
+                    try:
+                        reply, prompt, completion, cached = ask()
+                    except RequestNotSent:
+                        self.budget.release_not_sent(reservation)
+                        raise
+                    except UserError:
+                        raise
+                    except Exception as exc:
+                        has_non_user_images = (
+                            bool(valid_transient)
+                            or (not has_user_uploaded_photo and any(self._message_has_image(m) for m in history))
+                        )
+                        if not has_non_user_images or not self._is_image_input_rejection(exc):
+                            # The provider may have received the request even though its response was lost.
+                            raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
                         for msg in history:
                             self._degrade_message_images(msg)
-                        if valid_transient:
+                        if valid_transient and not has_user_uploaded_photo:
                             self._degrade_message_images(
                                 user, placeholder='[Screen screenshot unavailable: current model rejected image input]')
                             self.last_transient_image_rejected = True
-                        messages = [*head, *history, *tail, {
+                        messages.insert(len(messages) - 1, {
                             'role': 'system',
                             'content': ('Runtime fact: the selected model does not support image input. '
                                         'Earlier photos or transient screenshots are shown as placeholders; '
                                         'you have not visually seen them in this request.'),
-                        }, user]
+                        })
                         try:
-                            sent_bytes = request_byte_size(messages)
-                            snapshot_step(2, messages, tool_schema)
-                            save_turn_debug(messages)
-                            reply, prompt, completion, cached = self._model_call(messages)
-                            usage_status = usage_status_for(prompt, sent_bytes)
+                            reply, prompt, completion, cached = ask()
                         except RequestNotSent:
-                            self.budget.release_not_sent(request_id)
+                            self.budget.release_not_sent(reservation)
                             raise
                         except UserError:
                             raise
                         except Exception as retry_exc:
                             raise self._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
-                    else:
-                        # Keep the reservation pending: the provider may have received
-                        # the request even when its response was lost.
-                        raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
+                    usage_status = usage_status_for(prompt, sent_bytes)
+                    can_claim = callable(claim) and not self.user_stop.is_set()
+                    steered = claim() if can_claim else None
+                    # A response that already won the model/exit race remains saveable.
+                    stopped = can_claim and self.user_stop.is_set()
+                    if steered is None and not stopped:
+                        if not isinstance(reply, str) or not reply.strip():
+                            raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                        break
+                    self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                                       tolerate_over_bound=True, usage_status=usage_status)
+                    if steered is not None:
+                        append_input(steered)
+                    if stopped:
+                        raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
+                    if attempt:
+                        raise RequestFailed('已保留补充，没有发送旧回复。')
+                    reservation = self.budget.reserve(self.cfg)[0]
         except (KeyboardInterrupt, EOFError):
             self._capability_request_active = False
             raise
-        except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded) as exc:
+        except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded, EmptyReplyError) as exc:
             self._capability_request_active = False
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else
@@ -5598,7 +5725,8 @@ class Chat:
                 self.fail_incoming(mids, reason=str(exc))
             if processing_batch:
                 self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
-                    'batch_id': processing_batch, 'state': 'failed', 'at': now()})
+                    'batch_id': processing_batch, 'state': 'failed', 'at': now(),
+                    'request_id': request_id, 'reason': str(exc)})
             # The failed message may already be persisted (provider failure or a
             # tool-mode length failure). Keep this live session aligned with a
             # reopened one; recent() also fails closed on corrupt chat records.
@@ -5646,7 +5774,7 @@ class Chat:
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if not self.tool_mode:
-                self.budget.settle(request_id, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
             # The event was included in the successful normal-chat request above.
             # Do not mark it delivered before the provider returns usable text:
@@ -6295,12 +6423,42 @@ class Chat:
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
                    p7_experience_hints=None, capability_compact=False,
-                   has_transient_glance=False, has_user_uploaded_photo=False):
+                   has_transient_glance=False, has_user_uploaded_photo=False, refresh_input=None):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS, display_call
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from veil.windows.windows_observer import observation_image_message
         summaries = []
         self.last_tool_summaries = summaries
+        regeneration_checkpoint = None
+        regeneration_tools = {}
+        if not autonomy and self.regeneration_parent_message_id:
+            parent = next((row for row in self.history_events
+                           if row.get('message_id') == self.regeneration_parent_message_id), None)
+            recorded = self.investigation.read()
+            if parent and recorded and recorded.get('request_id') == parent.get('request_id'):
+                regeneration_checkpoint = recorded
+            if parent:
+                for row in self.store.read(f'{self.cfg.id}/tools.jsonl'):
+                    if (row.get('request_id') == parent.get('request_id')
+                            or row.get('regeneration_parent_message_id') == self.regeneration_parent_message_id):
+                        if row.get('call_id'):
+                            regeneration_tools.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+
+        def replay_guard(name, arguments, canonical_name, side_effect):
+            from veil.autonomy.long_tasks import READ_ONLY_TOOLS
+            if side_effect is None:
+                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+            if side_effect and regeneration_tools:
+                arguments_hash = tool_arguments_hash(json.dumps(arguments))
+                for row in regeneration_tools.values():
+                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
+                            and row.get('arguments_hash') == arguments_hash
+                            and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
+                        return ('This side effect was already completed or has an unconfirmed outcome in an '
+                                'earlier reply version; check the recorded result before doing anything else. '
+                                + str(row.get('detail') or row.get('path') or '')[:600])
+            return (self.investigation.resume_guard(name, arguments, recorded=regeneration_checkpoint)
+                    if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
         self._trace_request_id, self._trace_started = request_id, time.monotonic()
         loop_messages = list(messages)
         snapshot_step_no = 1
@@ -6344,6 +6502,9 @@ class Chat:
             path = path if isinstance(path, str) else name
             row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
                    'time': now()}
+            row['canonical_name'] = self._resolve_tool_name(name, offered) or name
+            if not autonomy and self.regeneration_parent_message_id:
+                row['regeneration_parent_message_id'] = self.regeneration_parent_message_id
             if call_id:
                 row['call_id'] = call_id
             if detail:
@@ -6643,7 +6804,7 @@ class Chat:
                         and step + 1 < max_steps and not self.user_stop.is_set() and pending())
 
         def take_steer(steered):
-            nonlocal steer_sent_boundary
+            nonlocal steer_sent_boundary, has_user_uploaded_photo
             if getattr(steered, 'action', None) == 'request_reply':
                 self.force_reply = True
                 pending_later = self.pending_reply_later_context(cancel=True)
@@ -6651,7 +6812,21 @@ class Chat:
                     'Lan pressed Request Reply: she wants an actual reply now. reply_later is unavailable.',
                     pending_later) if x)})
             else:
-                loop_messages.append(self.accept_steer(steered, request_id))
+                incoming = self.accept_steer(steered, request_id)
+                has_user_uploaded_photo |= self._message_has_image(incoming)
+                if loop_messages[-1].get('role') == 'user':
+                    prior, extra = loop_messages[-1]['content'], incoming['content']
+                    if isinstance(prior, str) and isinstance(extra, str):
+                        incoming['content'] = prior + '\n' + extra
+                    else:
+                        incoming['content'] = [
+                            *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
+                            *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
+                    loop_messages[-1] = incoming
+                else:
+                    loop_messages.append(incoming)
+                if refresh_input:
+                    refresh_input(loop_messages, steered)
             # Text written after her new message answers her; it is not a restatement of earlier bubbles.
             self.reply_displayed = False
             steer_sent_boundary = len(mixed_sent_messages)
@@ -6686,6 +6861,10 @@ class Chat:
             if step >= max_steps and not force_text_only_reply:
                 break
             self.long_tasks.set_tool_step(step)
+            if step == 0 and not autonomy:
+                claim = getattr(self, 'claim_prepared_input', None)
+                while callable(claim) and (prepared := claim()) is not None:
+                    take_steer(prepared)
             if step > 0:
                 before = len(loop_messages)
                 loop_messages[:] = [message for message in loop_messages if not empty_memory_notice(message)]
@@ -6924,6 +7103,24 @@ class Chat:
                 else:
                     final = end_turn_here()
                 break
+            if not autonomy and not mixed_sent_messages and callable(self.steer_pending) and self.steer_pending():
+                # Even the last step must not publish a draft written before a supplement.
+                # On that step only claim user input; control actions keep their place.
+                can_continue = step + 1 < max_steps
+                claim = self.claim_steer if can_continue else getattr(self, 'claim_prepared_input', None)
+                steered = claim() if callable(claim) else None
+                if steered is not None:
+                    take_steer(steered)
+                    if not can_continue:
+                        raise RequestFailed('已保留补充，没有发送旧回复。')
+                    next_cfg = self.cfg if step + 1 == max_steps - 1 else replace(
+                        self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
+                    next_reservation = self.budget.reserve(next_cfg)[0]
+                    continuation_prefix = ''
+                    continue
+                if self.user_stop.is_set():
+                    final = end_turn_here()
+                    break
             if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 final = 'Autonomous activity yielded after the model request to let chat or a control action proceed.'
@@ -7126,29 +7323,18 @@ class Chat:
                         next_reservation = self.budget.reserve(next_cfg)[0]
                     except BudgetExceeded:
                         next_reservation = None
-                    unsent = final if final.strip() and final not in mixed_sent_messages[steer_sent_boundary:] else ''
-                    delivered = not unsent
-                    if next_reservation and unsent:
-                        # His plain reply is shown now as a message, so her newer words can follow it.
-                        sent_before = len(self.sent_messages)
-                        _result, sent_state, _label = self.send_message(
-                            json.dumps({'text': unsent}), request_id, f'{step}:reply')
-                        delivered = sent_state == '成功' and len(self.sent_messages) > sent_before
-                        if delivered:
-                            mixed_sent_messages.extend(self.sent_messages[sent_before:])
-                    steered = self.claim_steer() if next_reservation and delivered else None
+                    steered = self.claim_steer() if next_reservation else None
                     if steered is not None:
-                        record = message.model_dump(exclude_none=True)
-                        reasoning = getattr(message, 'reasoning_content', None)
-                        if reasoning is not None:
-                            record['reasoning_content'] = reasoning
-                        loop_messages.append(record)
+                        # Unsent text is an obsolete draft, not a message she has already received.
                         final = ''
                         take_steer(steered)
                         continue
                     if next_reservation:
                         self.budget.settle(next_reservation, next_cfg, 0, 0, 0)
                         next_reservation = None
+                    if self.user_stop.is_set():
+                        final = end_turn_here()
+                        break
                 if text_only_recovery and step >= max_steps and summaries and not autonomy:
                     self.investigation.interrupt('step_limit', request_id, checkpoint_resuming)
                     checkpoint_interrupted = True
@@ -7270,13 +7456,13 @@ class Chat:
                             summary = call.function.name
                         except (ValueError, TypeError):
                             args, summary = {}, call.function.name
-                        log_tool(call.function.name, summary, '进行中', call_id=call_id)
+                        log_tool(call.function.name, summary, '进行中', call_id=call_id,
+                                 arguments_hash=tool_arguments_hash(call.function.arguments))
                         checkpoint_name = self._resolve_tool_name(call.function.name, offered) or call.function.name
                         mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                                     else call.function.name if call.function.name.startswith('mcp__') else None)
                         mcp_side_effect = self.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-                        replay_block = (self.investigation.resume_guard(call.function.name, args)
-                                        if not autonomy and checkpoint_resuming else None)
+                        replay_block = replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
                         if replay_block:
                             execution = _ToolExecution(replay_block, '被拒绝', summary)
                         else:
@@ -7307,7 +7493,8 @@ class Chat:
                         self._record_tool_result(
                             call, execution, execution.state, execution.result, summaries,
                             lambda name, path, state, **metadata:
-                            log_tool(name, path, state, call_id=call_id, detail=execution.result, **metadata))
+                            log_tool(name, path, state, call_id=call_id, detail=execution.result,
+                                     arguments_hash=tool_arguments_hash(call.function.arguments), **metadata))
                     if sent_in_this_step or mixed_sent_messages:
                         self.budget.settle(next_reservation, next_cfg, 0, 0, 0)
                         self.reply_displayed = True
@@ -7350,8 +7537,7 @@ class Chat:
                         summary = call.function.name
                     log_tool(call.function.name, summary, '进行中', call_id=call_id,
                              arguments_hash=tool_arguments_hash(call.function.arguments))
-                    replay_block = (self.investigation.resume_guard(call.function.name, args)
-                                    if not autonomy and checkpoint_resuming else None)
+                    replay_block = replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
                     if replay_block:
                         execution = _ToolExecution(replay_block, '被拒绝', summary)
                     else:
@@ -7829,13 +8015,25 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if action == 'request_reply':
                 try:
                     pending_later = chat.pending_reply_later_context(cancel=True)
+                    processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
+                    current_request = chat.history_events[-1].get('request_id') if chat.history_events else None
+                    failed_batch = (processing[-1] if processing and current_request
+                                    and processing[-1].get('state') == 'failed'
+                                    and processing[-1].get('request_id') == current_request else None)
+                    checkpoint = chat.investigation.read()
+                    resume = (chat.investigation.resume_context('continue investigation')
+                              if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
                     reply = chat.send(
-                        'Lan pressed Request Reply.', persist_user=False, force_reply=True,
+                        'continue investigation' if resume else 'Lan pressed Request Reply.',
+                        persist_user=False, force_reply=True,
                         extra_context='\n\n'.join(x for x in (
                             'Lan pressed Request Reply: she wants an actual reply now.', pending_later) if x))
                     chat.emit_reply_bubbles(output, reply)
+                    if failed_batch:
+                        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
+                            'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
                 except (TooLong, RequestFailed, UserError) as exc:
-                    output(str(exc))
+                    output(ChatOutput(str(exc), is_error=True))
                 continue
             if action == 'reply_later_due':
                 due = raw_text.payload
@@ -7912,6 +8110,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 try:
                     reply = chat.send(user['content'], extra_context=pending_deletion_context(chat),
                                       media=user.get('media'), persist_user=False,
+                                      user_events=user.get('user_events'),
                                       regeneration_parent_message_id=user.get('message_id'))
                     chat.apply_pending_recall()
                     removed = chat.finish_regeneration(raw_text.payload['remove_ids'])
@@ -7982,6 +8181,16 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             elif text:
                 # Storage and accounting errors stop the session rather than
                 # permitting a subsequent request on uncertain local state.
+                completed = False
+
+                def complete(committed):
+                    nonlocal completed
+                    if not completed:
+                        completed = True
+                        callback = getattr(raw_text, 'complete', None)
+                        if callable(callback):
+                            callback(committed)
+
                 try:
                     chat.last_send_persisted = False
                     try:
@@ -7991,13 +8200,12 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         chat.pending_calendar_context = None
                         reply = chat.send(text, extra_context='\n\n'.join(x for x in contexts if x), media=media,
                                           message_id=message_id,
-                                          user_events=getattr(raw_text, 'user_events', None))
+                                          user_events=getattr(raw_text, 'user_events', None),
+                                          on_input_committed=complete)
                     finally:
                         # Every exit (including storage errors and interrupts)
                         # releases the adapter's transaction exactly once.
-                        complete = getattr(raw_text, 'complete', None)
-                        if callable(complete):
-                            complete(chat.last_send_persisted)
+                        complete(chat.last_send_persisted)
                     chat.apply_pending_recall()
                 except TooLong as exc:
                     output(ChatOutput(str(exc), request_id=message_id, is_error=True))

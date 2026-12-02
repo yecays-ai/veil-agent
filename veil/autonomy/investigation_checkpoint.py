@@ -100,10 +100,10 @@ class InvestigationCheckpoint:
             return task['goal']
         return text
 
-    def resume_guard(self, name, arguments):
+    def resume_guard(self, name, arguments, recorded=None):
         """Keep a continuation from silently replaying known work."""
-        task = self.read()
-        if not task or task['status'] not in ('active', 'interrupted'):
+        task = recorded if recorded is not None else self.read()
+        if not task or (recorded is None and task['status'] not in ('active', 'interrupted')):
             return None
         call = _signature(name, arguments)
         item = next((row for row in reversed(task['evidence']) if row.get('call') == call), None)

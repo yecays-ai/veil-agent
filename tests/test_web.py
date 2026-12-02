@@ -1281,9 +1281,15 @@ output_cny_per_million = "8"
         saved = self.store.read('test/chat.jsonl')
         self.assertEqual([m['content'] for m in saved], ['你好 hello', 'A fictional reply'])
 
-    def test_second_message_while_busy_is_queued(self):
+    def test_second_message_while_busy_replaces_unsent_plain_draft(self):
         gate = threading.Event()
-        self.model.side_effect = lambda *a, **k: (gate.wait(5), ('slow', 10, 5, 0))[1]
+        def model(messages, **kwargs):
+            if self.model.call_count == 1:
+                gate.wait(5)
+                return 'obsolete draft', 10, 5, 0
+            return 'answer to both', 10, 5, 0
+
+        self.model.side_effect = model
 
         def scenario(result):
             self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
@@ -1297,15 +1303,17 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
             result['late_duplicate'] = self.call('/api/send', {'text': 'one', 'request_id': 'one'})[0]
             result['retry'] = self.call('/api/send', {'text': 'two', 'request_id': 'two'})[0]
-            self.assertTrue(self.wait(lambda: sum(e['kind'] == 'assistant'
-                                                  for e in self.call('/api/events')[1]['events']) == 2))
+            self.assertTrue(self.wait(lambda: any(e['text'] == 'answer to both'
+                                                  for e in self.call('/api/events')[1]['events'])))
 
         result = self.run_loop(scenario)
         self.assertEqual((result['first'], result['duplicate'], result['conflict'], result['second'],
                           result['late_duplicate'], result['retry']), (200, 200, 409, 200, 200, 200))
         self.assertEqual(self.model.call_count, 2)
-        self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')
-                          if m['role'] == 'user'], ['one', 'two'])
+        self.assertEqual([p['text'] for p in self.model.call_args.args[0][-1]['content']], ['one', 'two'])
+        self.assertEqual([(m['role'], m['content']) for m in self.store.read('test/chat.jsonl')],
+                         [('user', 'one'), ('user', 'two'), ('assistant', 'answer to both')])
+        self.assertEqual([e['text'] for e in self.hub.events if e['kind'] == 'assistant'], ['answer to both'])
 
     def test_provider_failure_does_not_stop_web_chat_or_retry(self):
         self.model.side_effect = [RuntimeError('private provider detail'),
@@ -1326,6 +1334,50 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')
                           if m['role'] == 'user'], ['first', 'second'])
         self.assertTrue(recovered_spend(Budget(self.store).store))
+
+    def test_request_reply_recovers_failure_without_resending_user_message(self):
+        self.model.side_effect = [RuntimeError('private provider detail'),
+                                  ('Recovered reply', 100, 20, 10)]
+
+        def scenario(result):
+            self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
+            self.call('/api/send', {'text': 'first', 'request_id': 'first'})
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error'
+                                                  for e in self.call('/api/events')[1]['events'])))
+            self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
+            result['retry'] = self.call('/api/request-reply', {})[0]
+            self.assertTrue(self.wait(lambda: any(e['text'] == 'Recovered reply'
+                                                  for e in self.call('/api/events')[1]['events'])))
+
+        self.assertEqual(self.run_loop(scenario)['retry'], 202)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl') if m['role'] == 'user'], ['first'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+
+    def test_empty_plain_reply_is_recoverable_after_restart(self):
+        from veil.core.agent_types import EmptyReplyError
+
+        initial = Chat(self.cfg, self.store, Budget(self.store), Mock(return_value=('', 10, 2, 0)))
+        with self.assertRaises(EmptyReplyError):
+            initial.send('first', message_id='first')
+        failure = self.store.read('test/message-processing.jsonl')[-1]
+        self.assertEqual(failure['state'], 'failed')
+        self.assertEqual(failure['request_id'], initial.history_events[-1]['request_id'])
+
+        def scenario(result):
+            # run_loop opens a fresh Chat over the same durable store.
+            self.assertTrue(self.wait(lambda: any(
+                e['kind'] == 'error' and '接口没有返回文字回复' in e['text']
+                for e in self.call('/api/events')[1]['events'])))
+            result['retry'] = self.call('/api/request-reply', {})[0]
+            self.assertTrue(self.wait(lambda: any(
+                e['text'] == 'A fictional reply' for e in self.call('/api/events')[1]['events'])))
+
+        self.assertEqual(self.run_loop(scenario)['retry'], 202)
+        self.model.assert_called_once()
+        self.assertEqual([(row['role'], row['content']) for row in self.store.read('test/chat.jsonl')],
+                         [('user', 'first'), ('assistant', 'A fictional reply')])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
 
     def test_concurrent_distinct_sends_have_one_atomic_winner(self):
         gate = threading.Event()
