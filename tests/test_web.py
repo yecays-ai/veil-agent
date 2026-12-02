@@ -1327,6 +1327,25 @@ output_cny_per_million = "8"
                           if m['role'] == 'user'], ['first', 'second'])
         self.assertTrue(recovered_spend(Budget(self.store).store))
 
+    def test_request_reply_recovers_failure_without_resending_user_message(self):
+        self.model.side_effect = [RuntimeError('private provider detail'),
+                                  ('Recovered reply', 100, 20, 10)]
+
+        def scenario(result):
+            self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
+            self.call('/api/send', {'text': 'first', 'request_id': 'first'})
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error'
+                                                  for e in self.call('/api/events')[1]['events'])))
+            self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
+            result['retry'] = self.call('/api/request-reply', {})[0]
+            self.assertTrue(self.wait(lambda: any(e['text'] == 'Recovered reply'
+                                                  for e in self.call('/api/events')[1]['events'])))
+
+        self.assertEqual(self.run_loop(scenario)['retry'], 202)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl') if m['role'] == 'user'], ['first'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+
     def test_concurrent_distinct_sends_have_one_atomic_winner(self):
         gate = threading.Event()
         self.model.side_effect = lambda *a, **k: (gate.wait(5), ('slow', 10, 5, 0))[1]

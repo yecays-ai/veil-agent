@@ -1123,7 +1123,7 @@ class Hub(ScreenPopMixin):
         text = item[0] if isinstance(item, tuple) else item
         return isinstance(text, str) and text.lstrip().startswith('/')
 
-    def _wait_for_complete_expression(self):
+    def _wait_for_complete_expression(self, *, interruptible=False):
         # Ticket 150 + P2-1: Peter starts only once Lan has finished one expression. Typing follows her
         # keystrokes; a sticker panel, a recording, or attaching and uploading a photo holds him too.
         # No composing signal means he starts right away, and the ceiling only guards a stuck signal.
@@ -1131,6 +1131,8 @@ class Hub(ScreenPopMixin):
         queued = None
         with self.cond:
             while not (self.stopping or self.stopped):
+                if interruptible and self.chat is not None and self.chat.user_stop.is_set():
+                    return
                 current = time.monotonic()
                 with self.inbox.mutex:
                     if len(self.inbox.queue) != queued:
@@ -1343,7 +1345,8 @@ class Hub(ScreenPopMixin):
                     return
                 if request_id:
                     self.emitted_error_requests.add(request_id)
-            self.push('error', text, **({'request_id': request_id} if request_id else {}))
+            self.push('error', text + ' 可点“请求回复”继续；已送达的消息和已确认的工具结果会保留。',
+                      **({'request_id': request_id} if request_id else {}))
         elif text.startswith('接上了'):
             self.push('notice', text.split('。')[0] + '。')   # drop the terminal-only command hints
         else:
@@ -1926,6 +1929,10 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if self.stopping or self.stopped:
                 return False
+            with self.inbox.mutex:
+                if any(isinstance(item, ChatAction) and item.action == 'request_reply'
+                       for item in self.inbox.queue):
+                    return True
             self.inbox.put(ChatAction('request_reply', {}))
             if self.autonomy_busy:
                 self.autonomy_interrupted.set()
@@ -1939,6 +1946,12 @@ class Hub(ScreenPopMixin):
 
     def claim_steer(self):
         with self.inbox.mutex:
+            first = self.inbox.queue[0] if self.inbox.queue else None
+        if first is not None and not isinstance(first, ChatAction) and not self._is_command(first):
+            self._wait_for_complete_expression(interruptible=True)
+            if self.chat is not None and self.chat.user_stop.is_set():
+                return None
+        with self.inbox.mutex:
             if not self.inbox.queue:
                 return None
             if self._is_command(self.inbox.queue[0]):
@@ -1948,6 +1961,14 @@ class Hub(ScreenPopMixin):
         if isinstance(first, ChatAction):
             return first
         return self._chat_batch(first)
+
+    def claim_prepared_input(self):
+        # Control actions keep their own place in the queue; only text/media joins the expression.
+        with self.inbox.mutex:
+            first = self.inbox.queue[0] if self.inbox.queue else None
+            if first is None or isinstance(first, ChatAction) or self._is_command(first):
+                return None
+        return self.claim_steer()
 
     def events_after(self, after):
         """Events with id greater than `after`; a cursor older than the kept window gets the whole window."""
@@ -4108,12 +4129,14 @@ def start_server(hub, token, port):
 
 
 def serve_chat(chat, hub, channels=(), acceptance=False):
+    from veil.core.veil_agent import ChatOutput
     hub.chat = chat
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()  # before any poll; later refreshed by each request
     chat.sticker_library = hub.sticker_library
     chat.claim_steer = hub.claim_steer
     chat.steer_pending = hub.steer_pending
+    chat.claim_prepared_input = hub.claim_prepared_input
     if getattr(chat.cfg, 'models', None) is not None:
         background = chat.cfg.models.startup_choice('background')
         hub.background_running = background[0] if background else None
@@ -4225,6 +4248,12 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
                  **({'media': media} if media else {}),
                  **({'virtual_card': message['virtual_card']} if isinstance(message.get('virtual_card'), dict) else {}),
                  **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))
+    processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
+    latest = processing[-1] if processing else {}
+    if (latest.get('state') == 'failed' and latest.get('request_id')
+            and chat.history_events and chat.history_events[-1].get('request_id') == latest['request_id']):
+        hub.output(ChatOutput(latest.get('reason') or '上一轮未完成回复。',
+                              request_id=latest['request_id'], is_error=True))
     # The UI history is a bounded window; replay decisions must use the durable
     # full chat log or an older successful voice send looks pending on restart.
     completed_voice_ids = {
