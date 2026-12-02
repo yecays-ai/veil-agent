@@ -26,11 +26,25 @@ LIFE_TOOL = SimpleNamespace(name='life_record', description=(
             'remind':{'type':'boolean'},'remind_before':{'type':'integer','enum':[0,15,30]}},
         'required':['action']})
 
+def _local_day(value):
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    try:
+        from datetime import datetime
+        parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+        if parsed.tzinfo is not None:
+            return parsed.astimezone().date().isoformat()
+    except ValueError:
+        pass
+    return text[:10]
+
+
 def effective(row, today=None):
     """Daily to-dos show as unchecked again once their completion day has passed."""
     today=today or now()[:10]
     if (isinstance(row,dict) and row.get('repeat')=='daily' and row.get('state')=='completed'
-            and str(row.get('completed_at') or '')[:10]!=today):
+            and _local_day(row.get('completed_at'))!=today):
         return {**row,'state':'active','completed_at':None,'last_completed_at':row.get('completed_at')}
     return row
 

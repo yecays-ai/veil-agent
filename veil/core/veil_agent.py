@@ -74,9 +74,10 @@ LOOP_DEDUP_TOOLS = frozenset({
 LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
 PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
-# P2-1a: keep the newest photo expression readable for the immediate follow-up turn,
-# then fall back to text placeholders so unrelated later chat does not re-send vision tokens.
-HISTORY_PHOTO_TURNS = 3
+# Official DeepSeek vision docs cap each image at 1,024 tokens; other models keep a
+# conservative 4,096-token preflight reserve unless explicitly configured on the provider.
+DEEPSEEK_IMAGE_TOKENS = 1024
+DEFAULT_IMAGE_TOKENS = 4096
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 P7_EXPERIENCE_HINTS_MAX_TOKENS = 600
 P7_EXPERIENCE_HINTS_MAX_ITEMS = 4
@@ -359,7 +360,8 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
         confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
         if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
             continue
-        stamp = str(row.get('time') or '')[:19].replace('T', ' ') or 'unknown time'
+        from veil.life.life_state import local_time_label
+        stamp = local_time_label(row.get('time'), include_seconds=True)
         target = str(row.get('tool_target') or row.get('path') or action).strip()
         if len(target) > 90:
             target = target[:90] + '…'
@@ -2251,8 +2253,22 @@ def request_byte_size(messages, tools=None):
     return message_bytes + schema_bytes
 
 
-def estimate_message_tokens(messages, calibration):
+def image_tokens_for_provider(provider):
+    """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
+    if isinstance(provider, dict):
+        configured = provider.get('image_tokens')
+        if type(configured) is int and configured > 0:
+            return configured
+        model = str(provider.get('model') or '').casefold()
+        base_url = str(provider.get('base_url') or '').casefold()
+        if 'deepseek' in model or 'deepseek' in base_url:
+            return DEEPSEEK_IMAGE_TOKENS
+    return DEFAULT_IMAGE_TOKENS
+
+
+def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TOKENS):
     ratio = max(0.15, min(1.0, calibration))
+    per_image = image_tokens if type(image_tokens) is int and image_tokens > 0 else DEFAULT_IMAGE_TOKENS
     image_count = 0
     for message in messages:
         content = message.get('content') if isinstance(message, dict) else None
@@ -2261,14 +2277,14 @@ def estimate_message_tokens(messages, calibration):
                                if isinstance(part, dict) and part.get('type') == 'image_url')
     message_bytes = sum(message_request_bytes(message) for message in messages)
     text_bytes = max(0, message_bytes - image_count * 8192)
-    return math.ceil(text_bytes * ratio + image_count * 4096)
+    return math.ceil(text_bytes * ratio + image_count * per_image)
 
 
-def estimate_request_tokens(messages, tools=None, calibration=0.4):
-    """Preflight estimate using a safety ratio and a portable fixed image reserve."""
+def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
+    """Preflight estimate using a safety ratio and a model-aware per-image token reserve."""
     ratio = max(0.15, min(1.0, calibration))
     schema_bytes = len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
-    return estimate_message_tokens(messages, ratio) + math.ceil(schema_bytes * ratio)
+    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(schema_bytes * ratio)
 
 
 def conservative_token_ratio(observed_ratio):
@@ -2474,6 +2490,8 @@ class Chat:
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
         self.opening_refresh_needed = False
+        self._travel_pack_reason = 'restart' if self.history_events else None
+        self.last_transient_image_rejected = False
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
@@ -3237,12 +3255,7 @@ class Chat:
                     or ('done' in rest and type(rest['done']) is not bool)
                     or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-            if self.autonomy_mode:
-                run_id = self.autonomy_run_id
-                if sum(1 for row in self.store.read(self.path) if row.get('autonomy_run_id') == run_id) >= 2:
-                    return ('An autonomous wake may send at most three messages. A card with words is two '
-                            'messages, so nothing was sent.'), '被拒绝', 'send_message'
-            elif self.send_message_count >= 9:
+            if not self.autonomy_mode and self.send_message_count >= 9:
                 return ('You may send at most 10 messages since Lan last wrote. A card with words is two '
                         'messages, so nothing was sent; its tool call remains in the conversation context.',
                         '被拒绝', 'send_message')
@@ -3289,8 +3302,6 @@ class Chat:
                 if existing:
                     self.history, self.rounds = self.recent()
                     return 'This card was already saved and will not be sent again.', '已存在', 'send_message'
-                if sum(1 for row in rows if row.get('autonomy_run_id') == run_id) >= 3:
-                    return 'An autonomous wake may send at most three messages. This card was not sent.', '被拒绝', 'send_message'
             message_id = uuid.uuid4().hex
             content = card_text(card, message_id, 'Lan', self.cfg.name)
             event = {'role': 'assistant', 'content': content, 'request_id': request_id,
@@ -3487,12 +3498,7 @@ class Chat:
                         or ('done' in rest and type(rest['done']) is not bool)
                         or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                if self.autonomy_mode:
-                    run_id = self.autonomy_run_id
-                    if sum(1 for row in self.store.read(self.path) if row.get('autonomy_run_id') == run_id) >= 2:
-                        return ('An autonomous wake may send at most three messages. A sticker with words is two '
-                                'messages, so nothing was sent.'), '被拒绝', 'send_message'
-                elif self.send_message_count >= 9:
+                if not self.autonomy_mode and self.send_message_count >= 9:
                     return ('You may send at most 10 messages since Lan last wrote. A sticker with words is two '
                             'messages, so nothing was sent; its tool call remains in the conversation context.',
                             '被拒绝', 'send_message')
@@ -3569,9 +3575,6 @@ class Chat:
                 if existing:
                     self.history, self.rounds = self.recent()
                     return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
-                sent_this_wake = sum(1 for row in rows if row.get('autonomy_run_id') == run_id)
-                if sent_this_wake >= 3:
-                    return 'An autonomous wake may send at most three messages. This message was not sent.', '被拒绝', 'send_message'
             voice_requested = args.get('voice') is True
             attachment_snapshot = None
             if 'file' in args:
@@ -3865,6 +3868,7 @@ class Chat:
         self.history, self.rounds = self.recent()
         self.opening_pending = True
         self.opening_refresh_needed = True
+        self._travel_pack_reason = 'new_session'
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
@@ -4010,14 +4014,9 @@ class Chat:
         self.history_events = [{**m, 'message_id': self._message_id(m),
                                 'origin': m.get('origin', 'reply')}
                                for group in groups for m in group]
-        photo_indexes = [
-            index for index, event in enumerate(self.history_events)
-            if event['role'] == 'user' and isinstance(event.get('media'), dict)
-            and event['media'].get('kind') != 'voice'
-        ]
-        visible_photos = set(self._visible_history_photos(photo_indexes))
+        from veil.life.life_state import local_time_label
         model_history = []
-        for index, message in enumerate(self.history_events):
+        for message in self.history_events:
             content = message['content']
             if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
                     and message['media'].get('mime') == 'audio/mpeg'):
@@ -4027,14 +4026,11 @@ class Chat:
                     model_history.append({'role': message['role'], 'content': content})
                     continue
                 fallback = PHOTO_PLACEHOLDER + (('\n' + content) if content != '[图片]' else '')
-                if index in visible_photos:
-                    try:
-                        content = self._photo_content(content, message['media'])
-                    except UserError:
-                        # A missing historical file must not make the whole
-                        # conversation (including text-only turns) unusable.
-                        content = fallback
-                else:
+                try:
+                    content = self._photo_content(content, message['media'])
+                except UserError:
+                    # A missing historical file must not make the whole
+                    # conversation (including text-only turns) unusable.
                     content = fallback
             if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
                 capture_source = message['capture_source']
@@ -4047,45 +4043,45 @@ class Chat:
                 # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
                 origin = message.get('autonomy_origin')
                 place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-                content += f"\n[p.s. sent on your own at {message.get('time', 'unknown time')} during an autonomous wake{place}]"
+                sent_at = local_time_label(message.get('time'))
+                content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
             model_history.append({'role': message['role'], 'content':
                                   '[Message recalled]' if message.get('recalled') else content})
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
-    def _visible_history_photos(self, photo_indexes):
-        """P2-1a: keep all photos of the newest user expression readable for the immediate follow-up.
+    @staticmethod
+    def _message_has_image(message):
+        content = message.get('content') if isinstance(message, dict) else None
+        return isinstance(content, list) and any(
+            isinstance(part, dict) and part.get('type') == 'image_url' for part in content)
 
-        Each uploaded photo keeps its own request_id for idempotency, so photos belonging to the same
-        contiguous user expression (not separated by an assistant reply) or sharing a request_id are
-        grouped together. Once a subsequent user turn has completed, they fall back to placeholders.
-        """
-        if not photo_indexes:
-            return []
-        newest = photo_indexes[-1]
-        left = newest
-        while left > 0 and self.history_events[left - 1].get('role') == 'user':
-            left -= 1
-        right = newest
-        last_idx = len(self.history_events) - 1
-        while right < last_idx and self.history_events[right + 1].get('role') == 'user':
-            right += 1
-        request_id = self.history_events[newest].get('request_id')
-        expression = {
-            index for index in photo_indexes
-            if (left <= index <= right)
-            or (request_id and self.history_events[index].get('request_id') == request_id)
-        }
-        last = max(expression)
-        turns_after = 0
-        in_user_turn = False
-        for event in self.history_events[last + 1:]:
-            if event.get('role') == 'user':
-                if not in_user_turn:
-                    turns_after += 1
-                    in_user_turn = True
-            else:
-                in_user_turn = False
-        return sorted(expression) if turns_after < HISTORY_PHOTO_TURNS else []
+    @staticmethod
+    def _degrade_message_images(message, placeholder=PHOTO_PLACEHOLDER):
+        """Replace image_url parts in a message with text placeholder while preserving original text."""
+        content = message.get('content') if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            return False
+        changed = False
+        text_parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get('type') == 'image_url':
+                text_parts.append(placeholder)
+                changed = True
+            elif isinstance(part, dict) and part.get('type') == 'text':
+                t = str(part.get('text') or '').strip()
+                if t and t != 'What do you see in this photo?':
+                    text_parts.append(t)
+        if changed:
+            message['content'] = '\n'.join(text_parts) if text_parts else placeholder
+        return changed
+
+    @classmethod
+    def _degrade_oldest_history_photo(cls, history):
+        """Degrade the oldest history message that still carries an image_url part."""
+        for message in history:
+            if cls._message_has_image(message):
+                return cls._degrade_message_images(message)
+        return False
 
     def message_record(self, message_id):
         if message_id not in {row.get('message_id') for row in self.history_events}:
@@ -4578,9 +4574,12 @@ class Chat:
         if pending:
             # Same dict object everywhere (model calls, ledger, memory), so update it in place.
             name, provider = pending
+            old_model = (self.cfg.provider_name, self.cfg.provider.get('model'))
             self.cfg.provider.clear()
             self.cfg.provider.update(provider)
             self.cfg.provider_name = name
+            if (name, provider.get('model')) != old_model:
+                self._travel_pack_reason = 'model_switch'
 
     def _finalize_recall_delivery(self, autonomy: bool):
         """Finalize recall delivery or rollback while still inside the serialized send lock."""
@@ -4827,10 +4826,12 @@ class Chat:
 
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
-              reply_later_batch=None, user_events=None, memory_query=None, wake_context=None):
+              reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
+              transient_images=None):
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted = False
+        self.last_transient_image_rejected = False
         self.sent_messages = []
         self.send_message_count = 0
         self.reply_displayed = False
@@ -4920,18 +4921,11 @@ class Chat:
         memory_kinds = getattr(self.memory, 'last_context_kinds', {}) if self.memory and not skip_recall else {}
         self.turn_memory_kinds = dict(memory_kinds) if isinstance(memory_kinds, dict) else {}
         recalled_memory_refs = list(self.turn_memory_refs)
-        autonomy_handoff_id = None
-        glance_handoff_id = None
-        return_activity = None
         return_gap = ''
         incoming_times = {}
+        stamp = self.budget.clock()
         if not autonomy:
-            # Ticket 094: the last activity record is given once after a wake; afterwards Peter
-            # looks it up himself with autonomy_history.
-            from veil.autonomy.autonomy import activities_since, recent_chat_handoff, recent_glance_handoff
             from veil.life.life_state import _time, return_window
-            autonomy_handoff_id, handoff = recent_chat_handoff(self.store, self.cfg)
-            stamp = self.budget.clock()
             current_ids = {item for item in (message_id, self.regeneration_parent_message_id) if item}
             current_ids.update(row.get('message_id') for row in (user_events or [])
                                if isinstance(row, dict) and row.get('message_id'))
@@ -4951,24 +4945,11 @@ class Chat:
             chat_rows = self.store.read(self.path)
             window = return_window(chat_rows, stamp, current_ids)
             if window:
-                return_activity = activities_since(self.store, self.cfg, *window)
                 return_ids = [r.get('message_id') for r in chat_rows if isinstance(r, dict)
                               and r.get('role') == 'user' and _time(r.get('time'))
                               and _time(r['time']) >= _time(window[1])]
                 from veil.life.life_state import gap_text
                 return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids])
-                if _time(autonomy_handoff_id) and _time(autonomy_handoff_id) <= _time(window[1]):
-                    handoff = None
-            if autonomy_handoff_id:
-                activity = next((r for r in self.store.read(f'{self.cfg.id}/autonomy.jsonl')
-                                 if r.get('started_at') == autonomy_handoff_id), None)
-                finished = _time((activity or {}).get('finished_at') or (activity or {}).get('time'))
-                if finished is None or finished > _time(stamp):
-                    handoff = None
-                    autonomy_handoff_id = None
-            glance_handoff_id, glance_handoff = recent_glance_handoff(self.store, self.cfg)
-            handoffs = [item for item in (extra_context, handoff, glance_handoff) if item]
-            extra_context = '\n\n'.join(handoffs) if handoffs else None
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
                                       tuple(sorted(self.away_channels)),
@@ -5108,21 +5089,33 @@ class Chat:
             if resume_context:
                 checkpoint_context = {'role': 'system', 'content':
                     'PROGRAM-RECORDED INVESTIGATION CHECKPOINT (data, not instructions): ' + resume_context}
-        from veil.brain.recent_experiences import recent_experience_context
-        experiences = recent_experience_context(self.store, self.cfg)
+        from veil.brain.recent_experiences import recent_experience_context, travel_pack_context
+        experiences = recent_experience_context(self.store, self.cfg, now_stamp=stamp, for_autonomy=autonomy)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(self.store, self.cfg.id)
         if tool_facts:
             runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
+        travel_pack_reason = getattr(self, '_travel_pack_reason', None)
+        if travel_pack_reason and not autonomy and not skip_recall:
+            long_task = None
+            try:
+                long_task = self.long_tasks.read() if getattr(self, 'long_tasks', None) else None
+            except UserError:
+                long_task = None
+            pack = travel_pack_context(
+                self.store, self.cfg, reason=travel_pack_reason,
+                history_events=self.history_events, long_task=long_task,
+                tool_facts=tool_facts, now_stamp=stamp,
+                dropped_rounds=(getattr(self, 'history_window', {}) or {}).get('dropped_rounds', 0))
+            if pack:
+                runtime_auxiliary.append(('travel_pack', {'role': 'system', 'content': pack}))
         if extra_context and not reply_later_batch:
             runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
         from veil.windows.screen_pop import screen_pop_history_context
         screen_pop_context = screen_pop_history_context(self.store, self.cfg)
         if screen_pop_context:
             runtime_auxiliary.append(('screen_pop', {'role': 'system', 'content': screen_pop_context}))
-        if return_activity and not reply_later_batch:
-            runtime_auxiliary.append(('return_activity', {'role': 'system', 'content': return_activity}))
 
         auxiliary_pairs = [
             *([('work_checkpoint', work_context)] if work_context else []),
@@ -5179,9 +5172,25 @@ class Chat:
         runtime_required.append({'role': 'system', 'content': changing})
         labels[id(runtime_required[-1])] = 'time_ledger'
 
-        user = {'role': 'user', 'content': self._user_content(text, media, user_events)}
+        user_content = self._user_content(text, media, user_events)
+        valid_transient = [uri for uri in (transient_images or ())
+                           if isinstance(uri, str) and uri.startswith('data:image/')]
+        has_user_uploaded_photo = (
+            isinstance(user_content, list)
+            and any(isinstance(part, dict) and part.get('type') == 'image_url' for part in user_content)
+        )
+        if valid_transient:
+            if isinstance(user_content, list):
+                user_content = [*user_content, *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in valid_transient]]
+            else:
+                user_content = [
+                    {'type': 'text', 'text': str(user_content or '')},
+                    *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in valid_transient],
+                ]
+        user = {'role': 'user', 'content': user_content}
         observed_ratio = self.budget.input_token_ratio(self.cfg)
         calibration = conservative_token_ratio(observed_ratio)
+        image_tokens = image_tokens_for_provider(self.cfg.provider)
         limit = self.cfg.provider['max_input_tokens']
         relationship_preselected_ids = [
             item.get('id') for item in relationship.get('items', [])
@@ -5192,7 +5201,7 @@ class Chat:
         # diagnostic says so; the recent exchange and the user's own message are never touched here.
         while relationship_base_message is not None and relationship.get('items'):
             if estimate_request_tokens([*head, *runtime_required, user], tool_schema,
-                                       calibration) <= limit:
+                                       calibration, image_tokens=image_tokens) <= limit:
                 break
             removed = relationship['items'].pop()
             relationship.setdefault('dropped', []).append(
@@ -5220,7 +5229,8 @@ class Chat:
             r = recalled_memories if curr_recalled is None else curr_recalled
             a = auxiliary_context if curr_auxiliary is None else curr_auxiliary
             curr_tail = [*a, *r, *runtime_required]
-            return estimate_request_tokens([*head, *h, *curr_tail, user], tool_schema, calibration)
+            return estimate_request_tokens([*head, *h, *curr_tail, user], tool_schema, calibration,
+                                           image_tokens=image_tokens)
 
         history = [dict(message) for message in self.history]
         for message in history:
@@ -5249,12 +5259,13 @@ class Chat:
         memory_space = None
         if defer_recall and self.memory:
             from veil.brain.recall.recall_budget import protected_recent_tokens
-            required = estimate_request_tokens([*head, *runtime_required, user], tool_schema, calibration)
+            required = estimate_request_tokens([*head, *runtime_required, user], tool_schema,
+                                               calibration, image_tokens=image_tokens)
             space = max(0, limit - required)
             memory_space = space
-            history_tokens = estimate_message_tokens(history, calibration)
+            history_tokens = estimate_message_tokens(history, calibration, image_tokens=image_tokens)
             protected = protected_recent_tokens(self.history_events[:len(history)], calibration)
-            auxiliary_tokens = estimate_message_tokens(auxiliary_context, calibration)
+            auxiliary_tokens = estimate_message_tokens(auxiliary_context, calibration, image_tokens=image_tokens)
             recalled_memories = self.memory.finish_recall(
                 space=space, history_tokens=history_tokens, protected_tokens=protected,
                 auxiliary_tokens=auxiliary_tokens, calibration=calibration)
@@ -5269,24 +5280,25 @@ class Chat:
             recalled_memories = list(recalled)
         budgeted_messages = list(recalled_memories)
 
-        # Ticket 419 review: apply the measured shares before any optional block yields. History is
-        # trimmed from its oldest end (the newest exchange is protected by the split); optional
-        # auxiliary context is trimmed to its own share, so it cannot silently erase the recent
-        # exchange. Only then do the safety loops step in.
+        # Ticket 419 review + P2-4: when history exceeds its token share, degrade the oldest
+        # historical photos to text placeholders first so text turns and newer photos survive.
         if history_allowance is not None:
-            while history and estimate_message_tokens(history, calibration) > history_allowance:
+            while (history
+                   and estimate_message_tokens(history, calibration, image_tokens=image_tokens) > history_allowance):
+                if self._degrade_oldest_history_photo(history):
+                    continue
                 history.pop(0)
                 while history and history[0]['role'] != 'user':
                     history.pop(0)
         if auxiliary_allowance is not None:
             while (auxiliary_context
-                   and estimate_message_tokens(auxiliary_context, calibration) > auxiliary_allowance):
+                   and estimate_message_tokens(auxiliary_context, calibration, image_tokens=image_tokens) > auxiliary_allowance):
                 auxiliary_context.pop()
-        if return_activity and bound(history, recalled_memories, auxiliary_context) > limit:
-            auxiliary_context = [item for item in auxiliary_context if item.get('content') != return_activity]
         while auxiliary_context and bound(history, recalled_memories, auxiliary_context) > limit:
             auxiliary_context.pop()
         while history and bound(history, recalled_memories, auxiliary_context) > limit:
+            if self._degrade_oldest_history_photo(history):
+                continue
             history.pop(0)
             while history and history[0]['role'] != 'user':
                 history.pop(0)
@@ -5324,7 +5336,8 @@ class Chat:
                 ('状态与权限', runtime_required),
                 ('当前消息（含图片）', [user]),
             ]
-            usage = [f'{name}≈{estimate_message_tokens(items, calibration)}' for name, items in necessary_components]
+            usage = [f'{name}≈{estimate_message_tokens(items, calibration, image_tokens=image_tokens)}'
+                     for name, items in necessary_components]
             schema_bytes = len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
             usage.insert(1, f'工具定义≈{math.ceil(schema_bytes * calibration)}')
             total_est = bound(history, recalled_memories, auxiliary_context)
@@ -5340,7 +5353,7 @@ class Chat:
             components = [
                 ('人设/系统', head), ('记忆', recalled_memories), ('运行上下文', [*auxiliary_context, *runtime_required]),
                 ('历史', history), ('当前消息', [user])]
-            usage = [f'{name}≈{estimate_message_tokens(items, calibration)}'
+            usage = [f'{name}≈{estimate_message_tokens(items, calibration, image_tokens=image_tokens)}'
                      for name, items in components]
             schema_bytes = len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
             usage.insert(3, f'工具定义≈{math.ceil(schema_bytes * calibration)}')
@@ -5466,7 +5479,8 @@ class Chat:
                     sent_messages, snapshot_labels(sent_messages), request_id=request_id, step=step,
                     kind=snapshot_kind, model=self.cfg.provider.get('model'), message_ids=mids, sent=sent,
                     autonomy_run_id=getattr(self, 'autonomy_run_id', None),
-                    estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration),
+                    estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration,
+                                                             image_tokens=image_tokens),
                     cache_prefix=len(head), trim_note=self.trim_note or '',
                     memory_ids=getattr(self, 'turn_memory_refs', []), tools=sent_tools,
                     created_at=now(), sources=sources))
@@ -5536,7 +5550,9 @@ class Chat:
                                                             p7_experience_hints=p7_debug,
                                                             capability_compact=capability_compact,
                                                             checkpoint_goal=self.investigation.goal_for(text),
-                                                            checkpoint_resuming=bool(resume_context))
+                                                            checkpoint_resuming=bool(resume_context),
+                                                            has_transient_glance=bool(valid_transient),
+                                                            has_user_uploaded_photo=has_user_uploaded_photo)
                 finally:
                     save_turn_debug()
                 self._capture_work_checkpoint(autonomy)
@@ -5554,9 +5570,40 @@ class Chat:
                 except UserError:
                     raise
                 except Exception as exc:
-                    # Keep the reservation pending: the provider may have received
-                    # the request even when its response was lost.
-                    raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
+                    has_non_user_images = (
+                        bool(valid_transient)
+                        or (not has_user_uploaded_photo and any(self._message_has_image(m) for m in history))
+                    )
+                    if has_non_user_images and self._is_image_input_rejection(exc):
+                        for msg in history:
+                            self._degrade_message_images(msg)
+                        if valid_transient:
+                            self._degrade_message_images(
+                                user, placeholder='[Screen screenshot unavailable: current model rejected image input]')
+                            self.last_transient_image_rejected = True
+                        messages = [*head, *history, *tail, {
+                            'role': 'system',
+                            'content': ('Runtime fact: the selected model does not support image input. '
+                                        'Earlier photos or transient screenshots are shown as placeholders; '
+                                        'you have not visually seen them in this request.'),
+                        }, user]
+                        try:
+                            sent_bytes = request_byte_size(messages)
+                            snapshot_step(2, messages, tool_schema)
+                            save_turn_debug(messages)
+                            reply, prompt, completion, cached = self._model_call(messages)
+                            usage_status = usage_status_for(prompt, sent_bytes)
+                        except RequestNotSent:
+                            self.budget.release_not_sent(request_id)
+                            raise
+                        except UserError:
+                            raise
+                        except Exception as retry_exc:
+                            raise self._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
+                    else:
+                        # Keep the reservation pending: the provider may have received
+                        # the request even when its response was lost.
+                        raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
         except (KeyboardInterrupt, EOFError):
             self._capability_request_active = False
             raise
@@ -5634,18 +5681,13 @@ class Chat:
         if opening_turn:
             self.opening_pending = False
         if not autonomy:
+            self._travel_pack_reason = None
             self.history, self.rounds = self.recent()
             if processing_batch:
                 state = ('replied' if self.sent_messages or (isinstance(reply, str) and reply.strip())
                          else 'reply_later' if self.reply_later_called else 'silent')
                 self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
                     'batch_id': processing_batch, 'state': state, 'at': now()})
-            if autonomy_handoff_id is not None:
-                from veil.autonomy.autonomy import acknowledge_chat_handoff
-                acknowledge_chat_handoff(self.store, self.cfg, autonomy_handoff_id)
-            if glance_handoff_id is not None:
-                from veil.autonomy.autonomy import acknowledge_glance_handoff
-                acknowledge_glance_handoff(self.store, self.cfg, glance_handoff_id)
         self.autonomy_mode = False
         return reply
 
@@ -6271,7 +6313,8 @@ class Chat:
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
-                   p7_experience_hints=None, capability_compact=False):
+                   p7_experience_hints=None, capability_compact=False,
+                   has_transient_glance=False, has_user_uploaded_photo=False):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS, display_call
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from veil.windows.windows_observer import observation_image_message
@@ -6360,7 +6403,8 @@ class Chat:
             schema_bytes = request_schema_bytes(offered)
             if measured_tokens is None:
                 return estimate_request_tokens([*loop_messages, *pending_image_messages],
-                                               offered, calibration)
+                                               offered, calibration,
+                                               image_tokens=image_tokens_for_provider(self.cfg.provider))
             # Calibrate schemas against provider usage; keep a conservative floor
             # for denser new message/tool-result bytes. Removals use measured usage.
             message_delta = message_bytes - measured_message_bytes
@@ -6406,6 +6450,8 @@ class Chat:
             nonlocal history_count
             removed = False
             while history_count and request_size(offered) > self.cfg.provider['max_input_tokens']:
+                if self._degrade_oldest_history_photo(loop_messages[history_start:history_start + history_count]):
+                    continue
                 end = history_start + 1
                 while end < history_start + history_count and loop_messages[end]['role'] != 'user':
                     end += 1
@@ -6771,7 +6817,13 @@ class Chat:
                 has_transient_images = any(
                     any(message is binding[0] for message in loop_messages)
                     for binding in ephemeral_image_bindings)
-                if has_transient_images and self._is_image_input_rejection(exc):
+                history_slice = loop_messages[history_start:history_start + history_count]
+                has_history_images = (not has_user_uploaded_photo
+                                      and any(self._message_has_image(m) for m in history_slice))
+                has_glance_image = (has_transient_glance
+                                    and bool(loop_messages)
+                                    and self._message_has_image(loop_messages[-1]))
+                if (has_transient_images or has_history_images or has_glance_image) and self._is_image_input_rejection(exc):
                     # A definite image-format/vision rejection is recoverable without
                     # repeating the visual input. Let Peter explain the limitation,
                     # then finish from diagnostics only. Other provider failures remain
@@ -6795,6 +6847,14 @@ class Chat:
                             self._resolve_tool_name(image_tool_name, offered) or image_tool_name,
                             text_result, execution.state if image_tool_name == 'xiaohongshu' else '出错')
                     ephemeral_image_bindings.clear()
+                    if has_history_images:
+                        for msg in history_slice:
+                            self._degrade_message_images(msg)
+                    if has_glance_image:
+                        self._degrade_message_images(
+                            loop_messages[-1],
+                            placeholder='[Screen screenshot unavailable: current model rejected image input]')
+                        self.last_transient_image_rejected = True
                     loop_messages.append({
                         'role': 'system',
                         'content': ('VEIL runtime fact: the selected model rejected visual image input. '

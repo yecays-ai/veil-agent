@@ -26,11 +26,9 @@ e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:1419 The rewrite could
 a545e3fc81d4 feedback:runtime veil/brain/recall/recall_judge.py:289 , EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.sta
 f1e9aa7880b9 feedback:runtime veil/core/veil_agent.py:323 true also sends this message to the user by email, for when they are away from t
 1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:2671 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
-d4196477b101 feedback:runtime veil/core/veil_agent.py:3054 An autonomous wake may send at most three messages. A card with words is two mes
 8db5e44e5398 feedback:runtime veil/core/veil_agent.py:3057 You may send at most 10 messages since Lan last wrote. A card with words is two 
 e7a01d0863ad feedback:runtime veil/core/veil_agent.py:3076 You may send at most 10 messages since Lan last wrote. This card was not sent; i
 e8597b445fe9 feedback:runtime veil/core/veil_agent.py:3127  That was your 10th message since Lan last wrote, so your turn ends here. Anythi
-6da7c45bbda9 feedback:runtime veil/core/veil_agent.py:3290 An autonomous wake may send at most three messages. A sticker with words is two 
 9203788a7818 feedback:runtime veil/core/veil_agent.py:3293 You may send at most 10 messages since Lan last wrote. A sticker with words is t
 c19f750bf1ac feedback:runtime veil/core/veil_agent.py:3315 This email reply already has three attachments. This file was not sent; continue
 ba353725e8b9 feedback:runtime veil/core/veil_agent.py:3328 You may send at most 10 messages since Lan last wrote. This message was not sent
@@ -39,6 +37,7 @@ c9f252a65a62 feedback:runtime veil/core/veil_agent.py:3341 Lan is composing a me
 f008b66a78f7 feedback:runtime veil/core/veil_agent.py:3937 Internal recall candidates for your recall_message tool only. Never show these I
 46f9d438331d feedback:runtime veil/core/veil_agent.py:5769 ; VEIL will commit, push and create/update the PR after your report. Do not run 
 eaff14068bdb feedback:runtime veil/core/veil_agent.py:5771 . Host Git metadata is intentionally hidden; the container has a disposable snap
+b34be3ac1986 feedback:runtime veil/core/veil_agent.py:5584 Runtime fact: the selected model does not support image input. Earlier photos or
 a9bd2e73b885 feedback:runtime veil/core/veil_agent.py:6486 VEIL runtime fact: the selected model rejected visual image input. Peter has not
 182c2bc0ba9a feedback:runtime veil/core/veil_agent.py:6594 Your last response hit the output token limit. NONE of the tool calls in that re
 8be52f7c7a17 feedback:runtime veil/core/veil_agent.py:6629 Your reply reached the output limit. Continue from the exact end of your previou

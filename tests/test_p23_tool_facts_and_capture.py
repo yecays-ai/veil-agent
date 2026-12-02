@@ -127,13 +127,15 @@ max_result_bytes = 500
             'path': 'send_message', 'state': '成功', 'time': '2026-12-02T10:05:00+08:00',
         })
 
+        from datetime import datetime
+        local_ts = lambda iso: datetime.fromisoformat(iso).astimezone().strftime('%Y-%m-%d %H:%M:%S')
         facts = recent_tool_facts_context(self.store, 'test')
         self.assertNotIn('bubble_up', facts)
-        self.assertIn('[confirmed] 2026-12-02 10:00:02 | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
+        self.assertIn(f'[confirmed] {local_ts("2026-12-02T10:00:02+08:00")} | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
         self.assertIn('lab/big.md | status: partial', facts)
-        self.assertIn('[unconfirmed] 2026-12-02 10:02:00 | mcp__galatea_garden__create_reply | status: unconfirmed', facts)
-        self.assertIn('[unconfirmed] 2026-12-02 10:03:00 | mcp__galatea_garden__interact', facts)
-        self.assertIn('[confirmed] 2026-12-02 10:04:00 | write_file | target: lab/blocked.txt', facts)
+        self.assertIn(f'[unconfirmed] {local_ts("2026-12-02T10:02:00+08:00")} | mcp__galatea_garden__create_reply | status: unconfirmed', facts)
+        self.assertIn(f'[unconfirmed] {local_ts("2026-12-02T10:03:00+08:00")} | mcp__galatea_garden__interact', facts)
+        self.assertIn(f'[confirmed] {local_ts("2026-12-02T10:04:00+08:00")} | write_file | target: lab/blocked.txt', facts)
 
         seen_chat = []
         chat = Chat(self.cfg, self.store, self.budget,

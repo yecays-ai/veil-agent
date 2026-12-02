@@ -1358,9 +1358,11 @@ async function approve(card,status,answer,id){
 }
 function activityDetails(record){
   const lines=[record.started_at+' → '+record.finished_at,
-    '结果：'+record.result+'；'+record.result_reason,
-    '决定/结束信息：'+record.decision,
-    '已留存文件：'+((record.lab_files_changed||[]).join('、')||'无')];
+    '结果：'+record.result+'；'+record.result_reason];
+  const note=record.note||record.decision;
+  if(note)lines.push('当时想法/记录：'+note);
+  if(record.deferred_thought)lines.push('未送出念头：'+record.deferred_thought);
+  lines.push('已留存文件：'+((record.lab_files_changed||[]).join('、')||'无'));
   for(const item of record.tools||[])lines.push(item.tool+' | '+item.path+' | '+item.state+
     (item.result_state==='已截断'?'；结果截断，只给部分':
       item.result_state==='结果过长'?'；结果过长，没给模型':''));

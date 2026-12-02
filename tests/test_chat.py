@@ -1625,6 +1625,7 @@ output_cny_per_million = "8"
                          for part in message['content'] if part.get('type') == 'image_url')
             self.assertEqual(images, 3, f'turn {index} should still keep all 3 photos')
 
+        # P2-4: fixed 3-turn expiry is removed; within budget all 3 photos stay visible across turns.
         model_unrelated = Mock(return_value=('A fictional reply', 100, 20, 10))
         unrelated = Chat(wide, self.store, self.budget, model_unrelated)
         unrelated.send('let us talk about dinner tonight')
@@ -1632,11 +1633,7 @@ output_cny_per_million = "8"
         images = sum(1 for message in history if message['role'] == 'user'
                      and isinstance(message.get('content'), list)
                      for part in message['content'] if part.get('type') == 'image_url')
-        self.assertEqual(images, 0)
-        placeholders = [message['content'] for message in history if message['role'] == 'user'
-                        and isinstance(message.get('content'), str)
-                        and message['content'].startswith(PHOTO_PLACEHOLDER)]
-        self.assertEqual(len(placeholders), 3)
+        self.assertEqual(images, 3)
 
     def test_ctrl_c_at_prompt_keeps_displayed_reply(self):
         output = []
