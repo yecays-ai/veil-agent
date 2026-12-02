@@ -126,6 +126,28 @@ class Fixture(unittest.TestCase):
 
 
 class TriggerTests(Fixture):
+    def test_deleting_digest_anchor_does_not_skip_the_next_user_message(self):
+        for anchors in (None, ['12-old', '12-anchor']):
+            with self.subTest(anchors=anchors):
+                existing = self.store.read('fake/chat.jsonl')
+                if existing:
+                    self.store.remove_records('fake/chat.jsonl', list(range(len(existing))))
+                self.add([
+                    row(DAY1, '09:01', 'user', 'Reviewed', 'old'),
+                    row(DAY1, '09:02', 'assistant', 'Last reviewed', 'anchor'),
+                    row(DAY1, '09:03', 'user', 'New detail', 'new'),
+                    row(DAY1, '09:04', 'assistant', 'New reply', 'answer'),
+                ])
+                checkpoint = {'kind': 'checkpoint', 'through_position': 2, 'through_message_id': '12-anchor'}
+                if anchors is not None:
+                    checkpoint['through_anchors'] = anchors
+                self.store.append(self.feature.path, checkpoint)
+                self.store.remove_records('fake/chat.jsonl', [1])
+                pending = [item['id'] for item in self.make().pending()]
+                self.assertEqual(pending[-2:], ['12-new', '12-answer'])
+                if anchors is not None:
+                    self.assertNotIn('12-old', pending)
+
     def test_a_day_without_chat_writes_nothing(self):
         self.clock[0] = f'{DAY1}T23:55:00+08:00'
         self.assertEqual(self.feature.run_if_due(), 'not_due')

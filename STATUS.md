@@ -42,6 +42,8 @@
 
 ## 记忆系统闭环修复 · 第二批（2026-12-01）
 
+> 复查补漏：删掉已整理的游标消息，不跳过下一条新消息；删掉关系约定的唯一原始证据后，下一轮不再作为已确认事实注入。
+
 - **核查结论与本批最小修复**：
   1. **P7 证据大文件扫描与切文件缓存抖动（[veil/brain/experience_provider.py](veil/brain/experience_provider.py)）**：`_source_cache` 改为按文件名保留最近多个文件并支持增量追加解析；超过 2MB 的追加型日志（如 `tools.jsonl`）改用二进制子串预筛选加按 key 增量命中缓存，避免在 150ms 预算内反复全量 `json.loads` 24MB+ 文件。
   2. **记忆正常演化导致 `evidence_invalid`（[veil/brain/experience_provider.py](veil/brain/experience_provider.py)）**：当 `memory:`/`event:` 指纹变化时，核验记录仍存活、未归档、未被 `sidecar_state` 标为 `lan_edited/locked/merged_into`，且最新版本理由属于受控系统事件/经历更新（`事件故事*`、`经历整理*`、`hold(target_id)*`）时保持 `valid`；手工或绕过账本的改写仍失效拦截。
