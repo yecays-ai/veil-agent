@@ -333,18 +333,57 @@ function formatAttachmentSize(size){
   if(size<1024*1024)return `${(size/1024).toFixed(1)} KB`;
   return `${(size/(1024*1024)).toFixed(1)} MB`;
 }
+let imageLightboxEl=null;
+function closeImageLightbox(){
+  if(!imageLightboxEl)return;
+  imageLightboxEl.hidden=true;
+  const img=imageLightboxEl.querySelector('img');
+  if(img)img.removeAttribute('src');
+}
+function openImageLightbox(src,alt){
+  if(!src)return;
+  if(!imageLightboxEl){
+    imageLightboxEl=document.createElement('div');
+    imageLightboxEl.id='image-lightbox';
+    imageLightboxEl.className='image-lightbox';
+    imageLightboxEl.setAttribute('role','dialog');
+    imageLightboxEl.setAttribute('aria-modal','true');
+    imageLightboxEl.setAttribute('aria-label','查看大图');
+    const closeBtn=document.createElement('button');
+    closeBtn.type='button';
+    closeBtn.className='image-lightbox-close';
+    closeBtn.setAttribute('aria-label','关闭大图');
+    closeBtn.textContent='×';
+    closeBtn.onclick=closeImageLightbox;
+    const img=document.createElement('img');
+    img.className='image-lightbox-img';
+    img.onclick=event=>event.stopPropagation();
+    imageLightboxEl.append(closeBtn,img);
+    imageLightboxEl.onclick=closeImageLightbox;
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&imageLightboxEl&&!imageLightboxEl.hidden)closeImageLightbox()});
+    document.body.appendChild(imageLightboxEl);
+  }
+  const img=imageLightboxEl.querySelector('img');
+  img.src=src;
+  img.alt=alt||'图片';
+  imageLightboxEl.hidden=false;
+}
 function createAttachmentCard(attachment){
   if(!attachment||typeof attachment.id!=='string'||!/^[0-9a-f]{32}$/.test(attachment.id))return null;
+  if(attachment.view==='image'&&['image/png','image/jpeg','image/gif','image/webp'].includes(attachment.mime)){
+    const wrap=document.createElement('div');wrap.className='msg-file-image-wrap';
+    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';image.title='点击查看大图';image.loading='lazy';
+    image.onclick=()=>{if(image.src)openImageLightbox(image.src,image.alt)};
+    if(canLoadChatMedia)window.veilDesktop.mediaUrl(attachment.filename).then(url=>{image.src=url}).catch(()=>{image.alt='图片附件读不了'});
+    wrap.appendChild(image);
+    return wrap;
+  }
   const card=document.createElement('section');card.className='msg-file-card';
   const heading=document.createElement('div');heading.className='msg-file-heading';
   const name=document.createElement('span');name.className='msg-file-name';name.textContent=attachment.name||'附件';
   const size=document.createElement('span');size.className='msg-file-size';size.textContent=formatAttachmentSize(attachment.size);
   heading.append(name,size);card.appendChild(heading);
-  if(attachment.view==='image'&&['image/png','image/jpeg','image/gif','image/webp'].includes(attachment.mime)){
-    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';image.loading='lazy';
-    if(canLoadChatMedia)window.veilDesktop.mediaUrl(attachment.filename).then(url=>{image.src=url}).catch(()=>{image.alt='图片附件读不了'});
-    card.appendChild(image);
-  }else if(attachment.view==='html'&&attachment.mime==='text/html'){
+  if(attachment.view==='html'&&attachment.mime==='text/html'){
     const open=document.createElement('button');open.type='button';open.className='msg-file-open';open.textContent='在浏览器中打开';
     open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
     card.appendChild(open);

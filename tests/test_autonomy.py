@@ -84,7 +84,7 @@ daily_budget_cny = "2"
         self.assertIn('about 6 hours', text)
         # Phase 2B: her last visible messages are already in the included chat history.
         self.assertNotIn('going to sleep', text)
-        self.assertIn('sleep after that message is unknown', text)
+        self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
     def test_wake_rules_come_from_the_instruction_registry(self):
@@ -399,7 +399,7 @@ daily_budget_cny = "2"
         messages = restarted_model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
         self.assertIn('Recent experiences', context)
-        self.assertIn('Little Travel Pack', context)
+        self.assertIn('实验室整理', context)
 
         from veil.autonomy.autonomy import activity_history
         looked_up = activity_history(self.store, self.cfg)

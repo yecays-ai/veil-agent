@@ -355,6 +355,11 @@ class BrowserTools:
                                              -600 if args['direction'] == 'up' else 600)
                 elif action == 'capture':
                     url = public_url(self.page.url)
+                    if hasattr(self.page, 'wait_for_load_state'):
+                        try:
+                            await self.page.wait_for_load_state('load', timeout=4000)
+                        except Exception:
+                            pass
                     title = await self.page.title()
                     png = await self.page.screenshot(type='png')
                     return {'_capture_png': png, 'captured': True, 'url': url, 'title': str(title or '')[:200]}
