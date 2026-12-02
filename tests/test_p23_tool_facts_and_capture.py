@@ -366,6 +366,35 @@ max_result_bytes = 500
         media_files = [p for p in media_dir.iterdir() if p.is_file() and p.name != 'index.json']
         self.assertEqual(media_files, [])
 
+    def test_empty_reply_on_final_tool_step_recovers_with_text_only_call(self):
+        from dataclasses import replace
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'max_output_tokens': 200})
+        seen_tools = []
+
+        def model(_messages, tools=None, **_kwargs):
+            seen_tools.append(tools)
+            if len(seen_tools) == 1:
+                return self.message([self.tool_call('read_text_file', '{"path":"lab/a.md"}', 'r1')]), 90, 15, 0
+            if len(seen_tools) == 2:
+                # Final step (step == max_steps - 1) returns empty content
+                return self.message(content=''), 110, 15, 0
+            return self.message(content='刚看完了笔记，跟你说一下'), 120, 20, 0
+
+        fake_tools = Mock(
+            tools=[SimpleNamespace(name='read_text_file', description='r',
+                                   inputSchema={'type': 'object', 'properties': {'path': {'type': 'string'}}})],
+            capability_event=None,
+        )
+        fake_tools.invoke = Mock(return_value=('note body', '成功', 'lab/a.md'))
+        fake_tools.permission_for = lambda _: 'allow'
+        chat = Chat(cfg, self.store, self.budget, model, tools=fake_tools, output=lambda _: None)
+        reply = chat.send('今晚在忙什么？')
+        self.assertEqual(reply, '刚看完了笔记，跟你说一下')
+        self.assertEqual(len(seen_tools), 3)
+        self.assertIsNone(seen_tools[2])
+        self.assertEqual(chat.investigation.read()['status'], 'interrupted')
+        self.assertIn('step_limit', chat.investigation.resume_context('继续调查'))
+
 
 if __name__ == '__main__':
     unittest.main()

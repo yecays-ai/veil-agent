@@ -84,7 +84,7 @@ daily_budget_cny = "2"
         self.assertIn('about 6 hours', text)
         # Phase 2B: her last visible messages are already in the included chat history.
         self.assertNotIn('going to sleep', text)
-        self.assertIn('sleep after that message is unknown', text)
+        self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
     def test_wake_rules_come_from_the_instruction_registry(self):

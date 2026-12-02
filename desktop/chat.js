@@ -372,10 +372,11 @@ function createAttachmentCard(attachment){
   if(!attachment||typeof attachment.id!=='string'||!/^[0-9a-f]{32}$/.test(attachment.id))return null;
   if(attachment.view==='image'&&['image/png','image/jpeg','image/gif','image/webp'].includes(attachment.mime)){
     const wrap=document.createElement('div');wrap.className='msg-file-image-wrap';
-    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';image.title='点击查看大图';image.loading='lazy';
-    image.onclick=()=>{if(image.src)openImageLightbox(image.src,image.alt)};
+    const button=document.createElement('button');button.type='button';button.className='msg-image-button';
+    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';button.title='点击查看大图';button.setAttribute('aria-label',`查看大图：${image.alt}`);image.loading='lazy';
+    button.onclick=()=>{if(!multiSelect&&image.src)openImageLightbox(image.src,image.alt)};
     if(canLoadChatMedia)window.veilDesktop.mediaUrl(attachment.filename).then(url=>{image.src=url}).catch(()=>{image.alt='图片附件读不了'});
-    wrap.appendChild(image);
+    button.appendChild(image);wrap.appendChild(button);
     return wrap;
   }
   const card=document.createElement('section');card.className='msg-file-card';
@@ -528,7 +529,8 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }else if(media&&media.id&&media.mime?.startsWith('audio/')){
       d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media&&media.id){
-      const image=document.createElement('img');image.className='msg-image';if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{image.src=url}).catch(()=>{});image.alt=media.name||'图片';image.loading='lazy';d.appendChild(image);
+      const button=document.createElement('button');button.type='button';button.className='msg-image-button';
+      const image=document.createElement('img');image.className='msg-image';if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{image.src=url}).catch(()=>{});image.alt=media.name||'图片';button.title='点击查看大图';button.setAttribute('aria-label',`查看大图：${image.alt}`);image.loading='lazy';button.onclick=()=>{if(!multiSelect&&image.src)openImageLightbox(image.src,image.alt)};button.appendChild(image);d.appendChild(button);
       if(text&&text!=='[图片]'){const caption=document.createElement('div');caption.innerHTML=render(text);d.appendChild(caption)}
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
     else if(virtualCardEvent)renderVirtualCardEvent(d,virtualCardEvent);
@@ -2856,7 +2858,7 @@ document.querySelectorAll('[data-cmd="/cost"]').forEach(button=>button.onclick=(
 col.addEventListener('click',event=>{
   if(multiSelect){
     const message=event.target.closest('.msg[data-message-id]');
-    if(message&&!event.target.closest('button,a,input')){
+    if(message&&(!event.target.closest('button,a,input')||event.target.closest('.msg-image-button'))){
       event.preventDefault();
       if(selectedMessageIds.has(message.dataset.messageId))selectedMessageIds.delete(message.dataset.messageId);
       else selectedMessageIds.add(message.dataset.messageId);

@@ -229,7 +229,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_every_visible_hit_is_provenanced_and_nohit(self):
         empty = self.memory.context('something new')
-        self.assertIn('do not claim to remember', empty[-1]['content'])
+        self.assertIn('No memories were recalled for this turn', empty[-1]['content'])
         self.assertIn('not newly said', empty[-1]['content'])
         self.assertNotRegex('\n'.join(item['content'] for item in empty), r'[\u3400-\u9fff]')
         for i in range(5):

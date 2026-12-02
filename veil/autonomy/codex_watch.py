@@ -418,7 +418,7 @@ class CodexWatchController:
                 'daily_budget_cny', Decimal('1')))
             with self.chat.budget.glancing(self.chat.cfg.id, glance_budget):
                 reply = self.chat.send(
-                    f'Codex 在「{event["project"]}」{status_text}。请根据事件信息给 Lan 发一条简短提醒。',
+                    f'Codex project: {event["project"]}. Confirmed status: {status_text}. Tell the user in your usual voice and language.',
                     autonomy=True, extra_context=context)
             reply = reply.strip()[:2000]
             if not reply:
