@@ -523,6 +523,7 @@ class GardenCaptureTests(unittest.TestCase):
                 call=Mock(return_value=json.dumps({
                     'id': 12,
                     'title': '午后闲聊 <script>alert(1)</script>',
+                    'body': '帖子正文要一起分享',
                     'author_id': 'peter',
                     'reply_total': 2,
                     'replies': [
@@ -554,6 +555,7 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertEqual(payload.data, fake_png)
             self.assertEqual(payload.source, 'garden:thread=12:floor=2')
             self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', rendered_htmls[0])
+            self.assertIn('帖子正文要一起分享', rendered_htmls[0])
             self.assertNotIn('<script>', rendered_htmls[0])
 
             # Missing floor cannot produce a forged capture.

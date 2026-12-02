@@ -201,7 +201,8 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
     if not selected:
         selected = replies[:4]
 
-    cards = []
+    opening = html.escape(str(thread_data.get('body') or '')[:900]).replace('\n', '<br>')
+    cards = [f'<div class="reply focus"><div class="reply-body">{opening}</div></div>'] if opening else []
     for item in selected:
         floor = item.get('floor')
         is_focus = capture_floor is not None and floor == capture_floor
@@ -218,8 +219,7 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
             f'</div>'
         )
     if not cards:
-        opening = html.escape(str(thread_data.get('body') or '（暂无可见回复）')[:900]).replace('\n', '<br>')
-        cards.append(f'<div class="reply focus"><div class="reply-body">{opening}</div></div>')
+        cards.append('<div class="reply focus"><div class="reply-body">（暂无可见内容）</div></div>')
 
     tag_html = ''.join(f'<span class="tag">{tag}</span>' for tag in tags)
     meta_parts = [f'楼主: {author}']
