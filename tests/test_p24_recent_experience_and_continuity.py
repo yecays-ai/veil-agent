@@ -290,34 +290,19 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('That ramen looks amazing!', ctx)
         self.assertIn('Ramen Video', ctx)
 
-    def test_model_switch_emits_little_travel_pack_and_records_snapshot_title(self):
+    def test_model_switch_preserves_history_and_recent_experiences_without_duplicate_travel_pack(self):
         self.store.append(self.chat.path, {'role': 'user', 'content': 'We were discussing garden posts', 'message_id': 'u1'})
         self.store.append(self.chat.path, {'role': 'assistant', 'content': 'Yes, floor 7 was funny', 'message_id': 'a1'})
         chat = Chat(self.cfg, self.store, self.budget, self.model)
         chat.send('continue before switch')
-        # Switch model -> triggers Little Travel Pack on the very next turn
         chat.switch_model('other', {**self.cfg.provider, 'model': 'other-model'})
         self.model.reset_mock()
         chat.send('still remember what we were talking about?')
 
         sent = self.model.call_args.args[0]
-        joined = '\n'.join(str(m.get('content')) for m in sent if m.get('role') == 'system')
-        self.assertIn('Little Travel Pack (model switched', joined)
+        joined = '\n'.join(str(m.get('content')) for m in sent)
         self.assertIn('continue before switch', joined)
-
-        # Verify request snapshot labels it as '小旅行包'
-        snaps = request_snapshots.recent(self.store.root, self.cfg.id)
-        self.assertTrue(snaps)
-        latest = request_snapshots.get(self.store.root, self.cfg.id, snaps[0]['request_id'])
-        titles = [b.get('title') for b in latest.get('blocks', [])]
-        self.assertIn('小旅行包', titles)
-
-        # Consumed after successful turn
-        self.model.reset_mock()
-        chat.send('next turn after switch')
-        sent2 = self.model.call_args.args[0]
-        joined2 = '\n'.join(str(m.get('content')) for m in sent2 if m.get('role') == 'system')
-        self.assertNotIn('Little Travel Pack', joined2)
+        self.assertNotIn('Little Travel Pack', joined)
 
 
 if __name__ == '__main__':

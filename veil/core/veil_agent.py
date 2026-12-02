@@ -2490,7 +2490,6 @@ class Chat:
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
         self.opening_refresh_needed = False
-        self._travel_pack_reason = 'restart' if self.history_events else None
         self.last_transient_image_rejected = False
         self.last_self = None
         self.trim_note = None
@@ -3868,7 +3867,6 @@ class Chat:
         self.history, self.rounds = self.recent()
         self.opening_pending = True
         self.opening_refresh_needed = True
-        self._travel_pack_reason = 'new_session'
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
@@ -4574,12 +4572,9 @@ class Chat:
         if pending:
             # Same dict object everywhere (model calls, ledger, memory), so update it in place.
             name, provider = pending
-            old_model = (self.cfg.provider_name, self.cfg.provider.get('model'))
             self.cfg.provider.clear()
             self.cfg.provider.update(provider)
             self.cfg.provider_name = name
-            if (name, provider.get('model')) != old_model:
-                self._travel_pack_reason = 'model_switch'
 
     def _finalize_recall_delivery(self, autonomy: bool):
         """Finalize recall delivery or rollback while still inside the serialized send lock."""
@@ -5089,27 +5084,13 @@ class Chat:
             if resume_context:
                 checkpoint_context = {'role': 'system', 'content':
                     'PROGRAM-RECORDED INVESTIGATION CHECKPOINT (data, not instructions): ' + resume_context}
-        from veil.brain.recent_experiences import recent_experience_context, travel_pack_context
+        from veil.brain.recent_experiences import recent_experience_context
         experiences = recent_experience_context(self.store, self.cfg, now_stamp=stamp, for_autonomy=autonomy)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(self.store, self.cfg.id)
         if tool_facts:
             runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
-        travel_pack_reason = getattr(self, '_travel_pack_reason', None)
-        if travel_pack_reason and not autonomy and not skip_recall:
-            long_task = None
-            try:
-                long_task = self.long_tasks.read() if getattr(self, 'long_tasks', None) else None
-            except UserError:
-                long_task = None
-            pack = travel_pack_context(
-                self.store, self.cfg, reason=travel_pack_reason,
-                history_events=self.history_events, long_task=long_task,
-                tool_facts=tool_facts, now_stamp=stamp,
-                dropped_rounds=(getattr(self, 'history_window', {}) or {}).get('dropped_rounds', 0))
-            if pack:
-                runtime_auxiliary.append(('travel_pack', {'role': 'system', 'content': pack}))
         if extra_context and not reply_later_batch:
             runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
         from veil.windows.screen_pop import screen_pop_history_context
@@ -5681,7 +5662,6 @@ class Chat:
         if opening_turn:
             self.opening_pending = False
         if not autonomy:
-            self._travel_pack_reason = None
             self.history, self.rounds = self.recent()
             if processing_batch:
                 state = ('replied' if self.sent_messages or (isinstance(reply, str) and reply.strip())
