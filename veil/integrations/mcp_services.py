@@ -993,7 +993,7 @@ class MCPServices:
         replies = data.get('replies') if isinstance(data.get('replies'), list) else []
         if capture_floor is not None and not any(isinstance(r, dict) and r.get('floor') == capture_floor for r in replies):
             return f'帖子中未找到第 {capture_floor} 楼，请确认楼层范围后再截取。', '出错', name
-        decoded = decode_image_data_uri(data.get('image_data_uri')) if data.get('image_data_uri') else None
+        decoded = decode_image_data_uri(data.get('image_data_uri')) if capture_floor is None else None
         if decoded is not None:
             suffix, raw = decoded
         else:

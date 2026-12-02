@@ -1,3 +1,4 @@
+import base64
 import sys
 import tempfile
 import time
@@ -524,6 +525,7 @@ class GardenCaptureTests(unittest.TestCase):
                     'id': 12,
                     'title': '午后闲聊 <script>alert(1)</script>',
                     'body': '帖子正文要一起分享',
+                    'image_data_uri': 'data:image/png;base64,' + base64.b64encode(fake_png).decode('ascii'),
                     'author_id': 'peter',
                     'reply_total': 2,
                     'replies': [
