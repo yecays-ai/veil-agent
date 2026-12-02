@@ -225,7 +225,7 @@ test('live context view shows request activity and can be detached read-only', a
   // The voice-style editor is tall: it must keep its own height, or the next card is drawn over its on/off and save buttons.
   assert.match(css, /#voice-style-block\{flex:0 0 auto;min-height:auto\}/);
   assert.match(js, /renderLiveContext\(s\.live_context\)/);
-  assert.match(main, /detachedView === 'context' && !body && pathname\?\.startsWith\('\/api\/events\?'\)/);
+  assert.match(main, /detachedView === 'context' && !body && \(pathname\?\.startsWith\('\/api\/events\?'\) \|\| pathname\?\.startsWith\('\/api\/request-snapshot'\)\)/);
   assert.match(js, /api\('\/api\/voice-style'/);
   assert.match(main, /'\/api\/voice-style', '\/api\/peter-page', '\/api\/pending-approvals', '\/api\/instructions'\]\.includes\(pathname\)/);
   assert.match(main, /url\.pathname === '\/api\/peter-page'/);

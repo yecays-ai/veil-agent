@@ -3430,7 +3430,7 @@ def make_handler(hub, token):
                 return
             raw = (query.get('limit') or ['12'])[0]
             limit = max(1, min(40, int(raw))) if str(raw).isdigit() else 12
-            self._send(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit)})
+            self._send(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
 
         def _get_request_snapshot(self, query):
             if not self._guard(self.headers.get('X-Token')):
@@ -3459,10 +3459,22 @@ def make_handler(hub, token):
             elif not request_id:
                 self._send(400, {'error': '缺少 id 或 message_id。'})
                 return
-            bundle = request_snapshots.for_request(chat.store.root, chat.cfg.id, request_id)
+            from veil.system import diagnostics
+            failure = next((row for row in reversed(diagnostics._rows(
+                diagnostics.provider_path(chat.store.root, chat.cfg.id), 400))
+                if row.get('request_id') == request_id), None)
+            failure = (diagnostics._redact(str(failure.get('type') or '') + ' · ' +
+                       str(failure.get('status') or '') + ' · ' + str(failure.get('detail') or ''))
+                       if failure else '')
+            bundle = request_snapshots.for_request(chat.store.root, chat.cfg.id, request_id, include_unsent=True)
             if not bundle:
-                self._send(404, {'error': '还没有这一轮的快照；更新后发一句话就会生成。'})
+                self._send(404, {'error': '没有这一轮的快照：可能未生成、已清理或记录失败；无法还原当时的请求。'
+                                        + (' 模型失败记录：' + failure if failure else '')})
                 return
+            bundle['failure'] = failure
+            previous = request_snapshots.previous_request(chat.store.root, chat.cfg.id, bundle['steps'][0])
+            for record in bundle['steps']:
+                record['comparison'] = request_snapshots.comparison(record, previous)
             self._send(200, bundle)
 
         # ---- ticket 432: read-only developer diagnostics ----

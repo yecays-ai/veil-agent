@@ -104,6 +104,7 @@
   </section>
   <section id="context-view" class="page" data-page-view="context" hidden>
     <div class="page-heading"><div><h2>实时上下文</h2></div></div>
+    <div id="context-snapshots"></div>
     <section class="surface context-block" id="work-checkpoint-block" hidden><h3>工作断点 <small id="work-checkpoint-summary" class="muted"></small></h3><div id="work-checkpoint" class="context-list" aria-live="polite"></div><button id="work-checkpoint-close" class="menu_button" hidden>结束这个断点</button></section>
     <section class="surface context-block"><h3>聊天时活动 <small class="muted">最近 10 次请求</small></h3><div id="context-turns" class="context-list" aria-live="polite"><p class="muted">还没有记录。</p></div></section>
     <section class="surface context-block" id="voice-style-block" hidden><h3>他平时怎么说话 <small id="voice-style-summary" class="muted"></small></h3><p class="muted">「&gt;」是你，其余每行一个气泡，空行分段。改完保存，下一句生效。</p><textarea id="voice-style-text" class="voice-style-text" spellcheck="false" rows="14"></textarea><div class="memory-footer"><span id="voice-style-note" class="muted"></span><div><button id="voice-style-toggle" type="button"></button> <button id="voice-style-save" type="button">保存</button></div></div></section>
@@ -122,6 +123,7 @@
     <div id="instructions-list" class="instructions-list" aria-live="polite"><p class="muted">读取中…</p></div>
     </div>
     <div id="instructions-pane-snapshots" hidden>
+      <button id="snapshots-refresh" type="button">刷新最近请求</button>
       <p class="instructions-intro">这是程序真记下来的请求：哪一轮、带了哪些指令、记忆和运行时内容，顺序和真正发出去的一致。点开一条看全文。</p>
       <div id="snapshot-list" class="snapshot-list" aria-live="polite"><p class="muted">读取中…</p></div>
       <div id="snapshot-detail" hidden></div>

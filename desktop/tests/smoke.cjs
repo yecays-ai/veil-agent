@@ -28,6 +28,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const token = 'fictional_token_123456789';
   let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false, quotedSendStarted = false;
   const requests = [], approvalBodies = [];
+  let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
   let previewWorkbench = { enabled: true, project_roots: ['E:/Peter-Agent/VEIL'], allowed_hosts: ['github.com'] };
   let mcpRevision = 0;
@@ -62,6 +63,23 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         busy: false, ready: true, stopped: false, stopping: false, pending,
         live_context: { turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
+    } else if (url.pathname === '/api/request-snapshots') {
+      if(contextMode==='error'){json(res,{error:'Fictional snapshot read failure'},500);return;}
+      json(res,{items:contextMode==='empty'?[]:Array.from({length:10},(_,index)=>({request_id:'context-'+index,kind:'chat',model:'fake',steps:1}))});
+    } else if (url.pathname === '/api/request-snapshot') {
+      const id=url.searchParams.get('id');
+      if(id==='missing'){json(res,{error:'Fictional missing snapshot'},404);return;}
+      if(id==='context-0')await new Promise(resolve=>setTimeout(resolve,120));
+      json(res,{request_id:id,steps:[{kind:'chat',model:'fake',sent:true,complete:true,tools_complete:true,
+        comparison:{request_id:'previous',changes:['变化','未变'],removed:[],tools_changed:false},
+        blocks:[{role:'system',label:'system.facts',title:'Fictional system instruction',text:instructionText,
+          chars:instructionText.length,bytes:instructionText.length,source:instructionOverridden?'persona/instructions/system.facts.md':'veil/prompts/defaults/system.facts.md',instruction_id:'system.facts'},
+          {role:'system',label:'memory.learned',title:'Fictional Brain memory',text:'Fictional memory',chars:16,source:'Brain',instruction_id:null}]}]});
+    } else if (url.pathname === '/api/instructions') {
+      if(contextMode==='error'){json(res,{error:'Fictional instruction read failure'},500);return;}
+      if(req.method==='POST'){const body=await readBody(req);instructionText=body.text;instructionOverridden=true;}
+      const page={categories:[{title:'Identity',entries:[{id:'system.facts',title:'Fictional system instruction',kind:'text',editable:true,text:instructionText,source:instructionOverridden?'persona/instructions/system.facts.md':'veil/prompts/defaults/system.facts.md',overridden:instructionOverridden}]}]};
+      json(res,req.method==='POST'?{page}:page);
     } else if (url.pathname === '/api/config/overview') {
       assert.equal(req.method, 'GET');
       json(res, { schema_version: 1, entries: [{ label: 'Fictional background',
@@ -250,6 +268,43 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     console.log('PREVIEW READY: keeping isolated workspace preview open until closed.');
     return;
   }
+  // P2-2: use the workspace navigation, not the old sidebar click-only loader.
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("instructions")');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#instructions-list").textContent.includes("Fictional system instruction")'),'instructions stuck loading from workspace navigation');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelectorAll("#snapshot-list button").length===10 && document.querySelector("#snapshot-detail").textContent.includes("context-0")'),'real-time context did not load');
+  for(let index=0;index<10;index++){
+    await chat.webContents.executeJavaScript(`document.querySelectorAll('#snapshot-list button')[${index}].click()`);
+    await wait(()=>chat.webContents.executeJavaScript(`document.querySelector('#snapshot-detail').textContent.includes('请求 context-${index} ·')`),'snapshot did not finish loading');
+  }
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("#snapshot-detail .snap-block[open]").length'),0,'context modules should start collapsed');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("#snapshot-detail .snap-block")[1].querySelector("button")===null'),true,'Brain memory must stay read-only');
+  await chat.webContents.executeJavaScript('document.querySelector("#snapshot-detail .snap-block button").click()');
+  await wait(()=>chat.webContents.executeJavaScript('!!document.querySelector(".instr-editor")'),'instruction edit link did not open existing editor');
+  await chat.webContents.executeJavaScript('document.querySelector(".instr-editor").value="Fictional edited context instruction.";document.querySelector(".instr-editor").parentElement.querySelector("button").click()');
+  await wait(()=>instructionOverridden,'instruction edit not saved');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#snapshot-detail").textContent.includes("persona/instructions/system.facts.md")'),'override provenance missing');
+  if(process.env.VEIL_CONTEXT_SCREENSHOT)await fs.writeFile(process.env.VEIL_CONTEXT_SCREENSHOT,(await chat.webContents.capturePage()).toPNG());
+  contextMode='empty';
+  await chat.webContents.executeJavaScript('document.querySelector("#snapshots-refresh").click()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#snapshot-list").textContent.includes("还没有")'),'snapshot empty state missing');
+  contextMode='error';
+  await chat.webContents.executeJavaScript('document.querySelector("#snapshots-refresh").click();window.veilWorkspace.go("instructions")');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#snapshot-list").textContent.includes("Fictional snapshot read failure") && document.querySelector("#instructions-list").textContent.includes("Fictional instruction read failure")'),'load errors did not replace loading placeholders');
+  contextMode='ready';
+  assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("context",{x:800,y:400})'),true);
+  let snapshotWindow;
+  await wait(()=>{snapshotWindow=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view=context'));return snapshotWindow?.webContents.executeJavaScript('document.querySelector("#snapshot-detail").textContent.includes("请求 context-0 ·")')},async()=> 'detached context did not load: '+await snapshotWindow?.webContents.executeJavaScript('JSON.stringify({page:document.body.dataset.currentPage,list:document.querySelector("#snapshot-list").textContent,detail:document.querySelector("#snapshot-detail").textContent})'));
+  assert.equal(await snapshotWindow.webContents.executeJavaScript('document.querySelector("#context-snapshots").scrollWidth<=document.querySelector("#context-snapshots").clientWidth'),true,'snapshot source summaries must fit the narrow window');
+  await snapshotWindow.webContents.executeJavaScript('document.querySelector("#snapshot-detail .snap-block button").click()');
+  let instructionsWindow;
+  await wait(()=>{instructionsWindow=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view=instructions'));return instructionsWindow?.webContents.executeJavaScript('document.body.dataset.currentPage==="instructions" && document.querySelector("#instructions-list").textContent.includes("Fictional system instruction")')},'detached instruction editor did not load');
+  await instructionsWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
+  await wait(()=>instructionsWindow.isDestroyed(),'instructions window did not merge');
+  await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
+  await wait(()=>snapshotWindow.isDestroyed(),'context window did not merge');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("chat")');
   assert.equal(await chat.webContents.executeJavaScript('getComputedStyle(document.querySelector("#voice-hold")).position'), 'absolute', 'voice-message control must sit inside the input field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").getBoundingClientRect().width >= 30'), true, 'voice-message control must remain visible');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").parentElement.classList.contains("chat-input-shell")'),true,'voice-message control must stay attached to the text field');

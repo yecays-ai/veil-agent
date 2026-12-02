@@ -5207,6 +5207,21 @@ class Chat:
 
         def snapshot_step(step, sent_messages, sent_tools, sent=True):
             try:
+                sources = {
+                    'identity.persona': {'source': 'persona/' + Path(self.cfg.persona_path).name
+                                        if self.cfg.persona_path else '角色配置 · persona'},
+                    'history': {'source': self.cfg.id + '/chat.jsonl · 当前有效历史'},
+                    'user': {'source': '本次用户输入'},
+                    'tool_result': {'source': '本轮实际工具返回'},
+                }
+                if getattr(self, 'user_persona', None):
+                    sources['identity.user'] = {
+                        **request_snapshots._source('identity.user_frame'),
+                        'source': 'persona/' + self.user_persona.path.name + '；' +
+                                  request_snapshots._source('identity.user_frame')['source']}
+                if getattr(self.cfg, 'voice_style', None):
+                    sources['voice.frame'] = {'source': request_snapshots._source('voice.frame')['source'] +
+                                             '；persona/' + Path(self.cfg.voice_style).name}
                 request_snapshots.save(self.store.root, self.cfg.id, request_snapshots.build(
                     sent_messages, snapshot_labels(sent_messages), request_id=request_id, step=step,
                     kind=snapshot_kind, model=self.cfg.provider.get('model'), message_ids=mids, sent=sent,
@@ -5214,7 +5229,7 @@ class Chat:
                     estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration),
                     cache_prefix=len(head), trim_note=self.trim_note or '',
                     memory_ids=getattr(self, 'turn_memory_refs', []), tools=sent_tools,
-                    created_at=now()))
+                    created_at=now(), sources=sources))
             except Exception:
                 pass
 

@@ -86,6 +86,39 @@ output_cny_per_million = "8"
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
+        from veil.system import request_snapshots
+        self.assertEqual(self.call('/api/request-snapshots')[0], 503)
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.assertEqual(self.call('/api/request-snapshots', token='wrong')[0], 403)
+        self.assertEqual(self.call('/api/request-snapshots')[1]['items'], [])
+        status, missing = self.call('/api/request-snapshot?id=missing')
+        self.assertEqual(status, 404)
+        self.assertIn('无法还原', missing['error'])
+        for index in range(10):
+            record = request_snapshots.build([{'role': 'system', 'content': 'fixed'},
+                                              {'role': 'user', 'content': str(index)}],
+                                             ['system.facts', 'user'], request_id=f'r{index}',
+                                             kind='chat', model='fake')
+            self.assertTrue(request_snapshots.save(self.store.root, 'test', record))
+        self.assertEqual(len(self.call('/api/request-snapshots?limit=10')[1]['items']), 10)
+        for index in range(10):
+            status, bundle = self.call(f'/api/request-snapshot?id=r{index}')
+            self.assertEqual(status, 200)
+            record = bundle['steps'][0]
+            self.assertTrue(record['sent'])
+            self.assertEqual(record['blocks'][-1]['text'], str(index))
+            self.assertEqual(record['comparison']['changes'], ['未变', '变化'] if index else ['无上一轮'] * 2)
+        preflight = request_snapshots.build([], [], request_id='unsent', kind='chat', model='fake', sent=False)
+        request_snapshots.save(self.store.root, 'test', preflight)
+        self.assertFalse(self.call('/api/request-snapshot?id=unsent')[1]['steps'][0]['sent'])
+        self.assertEqual(self.call('/api/request-snapshots')[1]['items'][0]['steps'], 0)
+        self.store.append('test/provider-errors.jsonl', {'request_id': 'unsent', 'type': 'TimeoutError',
+                                                       'detail': 'Fictional timeout password=hidden-value'})
+        failure = self.call('/api/request-snapshot?id=unsent')[1]['failure']
+        self.assertIn('TimeoutError', failure)
+        self.assertNotIn('hidden-value', failure)
+
     def test_life_page_reports_service_not_ready_instead_of_empty_records(self):
         status, body = self.call('/api/life')
         self.assertEqual(status, 503)

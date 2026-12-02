@@ -18,8 +18,8 @@ from datetime import datetime
 from pathlib import Path
 
 KEEP_REQUESTS = 40
-BLOCK_CHARS = 12000
 TOTAL_CHARS = 300000
+BLOCK_CHARS = TOTAL_CHARS
 TOOLS_CHARS = 120000
 DIR = 'request-snapshots'
 
@@ -110,13 +110,20 @@ def _redact(text):
 
 def _tools(schemas):
     """The tool definitions as sent, with a size ceiling. Returns (tools, complete, bytes)."""
+    from veil import prompts
     tools = []
+    overrides = prompts.tool_overrides()
     for schema in schemas or []:
         function = schema.get('function') if isinstance(schema, dict) else None
         if not isinstance(function, dict):
             continue
-        tools.append({'name': function.get('name'), 'description': function.get('description'),
-                      'parameters': function.get('parameters')})
+        name = function.get('name')
+        entry_id = prompts.registry.TEXT_TOOL_IDS.get(name)
+        source = _source(entry_id) if entry_id else {
+            'source': 'persona/instructions/tool.' + str(name) + '.md' if name in overrides else '工具定义 · 代码默认',
+            'instruction_id': 'tool.' + str(name), 'overridden': name in overrides}
+        tools.append({'name': name, 'description': function.get('description'),
+                      'parameters': function.get('parameters'), **source})
     size = len(json.dumps(tools, ensure_ascii=False))
     if size <= TOOLS_CHARS:
         return tools, True, size
@@ -128,9 +135,31 @@ def _tools(schemas):
     return tools[:40], False, len(json.dumps(tools[:40], ensure_ascii=False))
 
 
+def _source(label):
+    from veil import prompts
+    data_sources = {
+        'memory.learned': 'Brain 习得认知 · learned-context',
+        'memory.experience': '近期经历 · experience-memory.jsonl + 当前记忆正文',
+        'relationship_base': 'Brain 关系底座 · learned-context',
+        'background': '本轮匹配的背景资料',
+        'assistant': '本轮 assistant 消息与工具调用',
+        'tool_result': '本轮实际工具返回',
+    }
+    if label in data_sources:
+        return {'source': data_sources[label], 'instruction_id': None}
+    entry = next((item for item in prompts.entries()
+                  if item.id == label or (item.kind == 'marker' and item.marker == label)), None)
+    if entry and entry.kind == 'text':
+        overridden = prompts.store().overridden(entry.id)
+        return {'source': ('persona/instructions/' if overridden else 'veil/prompts/defaults/') + entry.id + '.md',
+                'overridden': overridden, 'instruction_id': entry.id if entry.editable else None}
+    return {'source': ('程序生成 · ' + entry.site) if entry else '请求组装 · ' + (label or '未标注'),
+            'instruction_id': None}
+
+
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True):
+          created_at=None, sent=True, sources=None):
     blocks = []
     total = 0
     redacted = 0
@@ -139,6 +168,9 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
+        original_chars, original_bytes = len(text), len(text.encode('utf-8'))
+        fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
+                                               default=str).encode('utf-8')).hexdigest()
         module_chars[label or 'unlabelled'] = module_chars.get(label or 'unlabelled', 0) + len(text)
         text, hidden = _redact(text)
         redacted += hidden
@@ -154,14 +186,17 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             truncated += 1
         blocks.append({'role': _safe(message.get('role')), 'label': _safe(label),
                        'title': title_of(label), 'chars': len(text), 'text': text,
+                       'original_chars': original_chars, 'bytes': original_bytes,
+                       'sha256': fingerprint, 'sent': bool(sent),
+                       **_source(label), **((sources or {}).get(label) or {}),
                        'truncated': was_cut})
-    tool_list, tools_complete, tools_bytes = _tools(tools)
+    tool_list, tools_complete, _ = _tools(tools)
     prefix_count = max(0, min(len(messages), int(cache_prefix or 0)))
     prefix_data = json.dumps(messages[:prefix_count], ensure_ascii=False, separators=(',', ':'), default=str)
     message_data = json.dumps(messages, ensure_ascii=False, separators=(',', ':'), default=str)
     tool_data = json.dumps(tools or [], ensure_ascii=False, separators=(',', ':'), default=str)
     record = {
-        'version': 4,
+        'version': 5,
         'sent': bool(sent),
         'request_id': str(request_id),
         'step': int(step),
@@ -183,7 +218,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         'memory_ids': [str(item) for item in memory_ids if item],
         'tools': tool_list,
         'tools_complete': bool(tools_complete),
-        'tools_bytes': int(tools_bytes),
+        'tools_bytes': len(tool_data.encode('utf-8')),
         'truncated_blocks': truncated,
         'redacted': redacted,
         'complete': truncated == 0 and tools_complete,
@@ -286,7 +321,7 @@ def get(root, role, request_id, step=None, *, include_unsent=False):
     return next((row for row in steps if row.get('step') == int(step)), None)
 
 
-def recent(root, role, limit=12):
+def recent(root, role, limit=12, *, include_unsent=False):
     try:
         files = sorted(folder(root, role).glob('*.json'),
                        key=lambda item: item.stat().st_mtime, reverse=True)
@@ -296,10 +331,10 @@ def recent(root, role, limit=12):
     for path in files:
         request_id = _request_of(path)
         if request_id not in grouped:
+            if len(grouped) >= max(1, limit):
+                continue
             grouped[request_id] = []
         grouped[request_id].append(path)
-        if len(grouped) >= max(1, limit):
-            break
     rows = []
     for request_id, paths in grouped.items():
         records = [record for record in (_read(path) for path in paths) if record]
@@ -307,18 +342,57 @@ def recent(root, role, limit=12):
             continue
         records.sort(key=lambda item: item.get('step') or 0)
         sent = [item for item in records if _sent(item)]
-        if not sent:
+        if not sent and not include_unsent:
             continue
-        latest = sent[-1]
+        latest = (sent or records)[-1]
         rows.append({'request_id': request_id, 'kind': latest.get('kind'),
                      'model': latest.get('model'), 'created_at': latest.get('created_at'),
-                     'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in sent),
+                     'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in (sent or records)),
                      'steps': len(sent), 'unsent': len(records) - len(sent),
                      'blocks': len(latest.get('blocks') or []),
                      'truncated_blocks': sum(int(item.get('truncated_blocks') or 0) for item in sent),
                      'redacted': sum(int(item.get('redacted') or 0) for item in sent),
-                     'complete': all(item.get('complete') for item in sent)})
+                     'complete': all(item.get('complete') for item in (sent or records))})
     return rows
+
+
+def previous_request(root, role, record):
+    """Find the preceding request once, including requests created within the same second."""
+    directory = folder(root, role)
+    current_paths = list(directory.glob(str(record['request_id']) + '.*.json'))
+    cutoff = min((path.stat().st_mtime_ns for path in current_paths), default=0)
+    files = sorted(directory.glob('*.json'), key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    for path in files:
+        if _request_of(path) == record.get('request_id') or path.stat().st_mtime_ns >= cutoff:
+            continue
+        previous = _read(path)
+        if previous and _sent(previous) and previous.get('kind') == record.get('kind'):
+            return previous
+    return None
+
+
+def comparison(record, previous):
+    before = _block_keys(previous.get('blocks', [])) if previous else {}
+    changes = []
+    for key, block in _block_keys(record.get('blocks', [])).items():
+        old = before.pop(key, None)
+        # Legacy snapshots have no original fingerprint; compare only their recorded range.
+        same = (block['sha256'] == old['sha256'] if old and block.get('sha256') and old.get('sha256')
+                else bool(old) and block.get('text') == old.get('text'))
+        changes.append('无上一轮' if previous is None else '新增' if old is None else '未变' if same else '变化')
+    return {'request_id': previous['request_id'] if previous else None, 'changes': changes,
+            'removed': [item.get('title') or item.get('label') for item in before.values()],
+            'tools_changed': (record.get('tool_schema_sha256') != previous.get('tool_schema_sha256'))
+                             if previous else None}
+
+
+def _block_keys(blocks):
+    counts, result = {}, {}
+    for block in blocks:
+        pair = (block.get('label'), block.get('role'))
+        counts[pair] = counts.get(pair, 0) + 1
+        result[(*pair, counts[pair])] = block
+    return result
 
 
 def digest(record):

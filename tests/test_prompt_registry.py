@@ -176,6 +176,7 @@ class RegistryTests(unittest.TestCase):
                 row = instructions.save('chat.stay_silent', 'A much shorter line.')
                 self.assertEqual(row['text'], 'A much shorter line.')
                 self.assertTrue(row['overridden'])
+                self.assertEqual(row['source'], 'persona/instructions/chat.stay_silent.md')
                 self.assertEqual(instructions.page()['categories'][0]['entries'][0]['kind'], 'text')
             finally:
                 prompts._store = old

@@ -596,7 +596,7 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
   const detachedAllowed = !detachedView || detachedView === 'chat' ||
     (detachedView === 'activity' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/pending-approvals')) || (body && ['/api/activity', '/api/glance', '/api/codex-watch', '/api/quiet-hours', '/api/pending-approvals'].includes(pathname)))) ||
-    (detachedView === 'context' && !body && pathname?.startsWith('/api/events?')) ||
+    (detachedView === 'context' && !body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/request-snapshot'))) ||
     (detachedView === 'mcp' && ((!body && pathname?.startsWith('/api/events?')) || pathname === '/api/mcp' || (!body && pathname === '/api/mcp?retry=1'))) ||
     (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview' || pathname?.startsWith('/api/brain/memory-') || pathname?.startsWith('/api/brain/experience-') || pathname?.startsWith('/api/brain/p7-recall'))) ||
       (body && (MEMORY_POSTS.includes(pathname) || pathname?.startsWith('/api/brain/memory-') || pathname?.startsWith('/api/brain/experience-'))))) ||

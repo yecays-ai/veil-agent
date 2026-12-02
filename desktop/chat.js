@@ -81,6 +81,16 @@ function setPage(name){
   });
   document.querySelectorAll('[data-page-view]').forEach(page=>{page.hidden=page.dataset.pageView!==name});
   window.veilWorkspace?.onPage?.(name);
+  if(name==='instructions'){
+    $('instructions-view').appendChild($('instructions-pane-snapshots'));
+    setInstructionsTab(instructionsTab);
+    return loadInstructions();
+  }
+  if(name==='context'){
+    $('context-snapshots').appendChild($('instructions-pane-snapshots'));
+    $('instructions-pane-snapshots').hidden=false;
+    loadSnapshots(true);
+  }
 }
 function saveSpeechDraft(value){try{sessionStorage.setItem(speechDraftKey,value)}catch(e){}}
 function resizeBox(){box.style.height='auto';box.style.height=Math.min(box.scrollHeight,200)+'px'}
@@ -2463,14 +2473,19 @@ function instructionEditor(row){
   return box;
 }
 async function loadInstructions(){
+  $('instructions-status').textContent='正在读取指令…';
   try{
     const response=await api('/api/instructions');
     const data=await response.json();
-    if(!response.ok){$('instructions-status').textContent='读取失败：'+((data&&data.error)||response.status);return}
+    if(!response.ok)throw new Error((data&&data.error)||response.status);
     renderInstructions(data);
-  }catch(error){$('instructions-status').textContent='读取失败：'+error.message}
+  }catch(error){
+    instructionsData=null;
+    $('instructions-status').textContent='读取失败';
+    $('instructions-list').textContent='读取失败：'+error.message+'。重新打开此页可重试。';
+  }
 }
-let instructionsTab='list',snapshotBundle=null,snapshotStepIndex=-1;
+let instructionsTab='list',snapshotBundle=null,snapshotStepIndex=-1,snapshotLoad=0,snapshotListLoad=0;
 function setInstructionsTab(tab){
   instructionsTab=tab==='snapshots'?'snapshots':'list';
   const list=$('instructions-pane-list'),snaps=$('instructions-pane-snapshots');
@@ -2482,21 +2497,25 @@ function setInstructionsTab(tab){
   if(instructionsTab==='snapshots')loadSnapshots();
 }
 function snapshotKind(kind){return {chat:'聊天',autonomy:'自主活动',glance:'瞄一眼',qq:'QQ',codex:'Codex'}[kind]||kind||'请求'}
-async function loadSnapshots(){
+async function loadSnapshots(openLatest=false){
   const box=$('snapshot-list');if(!box)return;
+  const load=++snapshotListLoad;
+  box.textContent='正在读取最近请求…';
   try{
     const response=await api('/api/request-snapshots?limit=12');const data=await response.json();
+    if(load!==snapshotListLoad)return;
     if(!response.ok){box.textContent='读取失败：'+((data&&data.error)||response.status);return}
     box.replaceChildren();
     const items=Array.isArray(data.items)?data.items:[];
-    if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有快照；更新后发一句话就会生成。';box.appendChild(p);return}
+    if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有请求快照；发出新请求后可刷新。';box.appendChild(p);$('snapshot-detail').hidden=true;return}
     for(const item of items){
       const button=document.createElement('button');button.type='button';button.className='snapshot-row';
       const kind=document.createElement('strong');kind.textContent=snapshotKind(item.kind);
       const when=document.createElement('span');when.textContent=shortTime(item.created_at)||item.created_at||'';
       const model=document.createElement('span');model.textContent=item.model||'';
       const extra=[];
-      extra.push(Number(item.steps||1)+' 次请求');
+      extra.push(Number(item.steps??1)+' 次已发起请求');
+      if(item.unsent)extra.push(item.unsent+' 次未发送预检');
       extra.push('约 '+Number(item.estimated_tokens||0)+' token');
       if(item.truncated_blocks)extra.push('截断 '+item.truncated_blocks+' 段');
       if(item.redacted)extra.push('打码 '+item.redacted+' 处');
@@ -2505,16 +2524,30 @@ async function loadSnapshots(){
       button.onclick=()=>openSnapshot(item.request_id);
       box.appendChild(button);
     }
-  }catch(error){box.textContent='读取失败：'+error.message}
+    if(openLatest)await openSnapshot(items[0].request_id);
+  }catch(error){if(load===snapshotListLoad)box.textContent='读取失败：'+error.message+'。点击刷新最近请求重试。'}
 }
 async function openSnapshot(requestId,messageId){
+  const load=++snapshotLoad,detail=$('snapshot-detail');
+  detail.hidden=false;detail.textContent='正在读取这一轮请求…';
   const url=messageId?('/api/request-snapshot?message_id='+encodeURIComponent(messageId)):('/api/request-snapshot?id='+encodeURIComponent(requestId||''));
   try{
     const response=await api(url);const data=await response.json();
-    if(!response.ok){notify((data&&data.error)||'没有这一轮的快照','error');return false}
+    if(load!==snapshotLoad)return false;
+    if(!response.ok)throw new Error((data&&data.error)||'没有这一轮的快照');
     snapshotBundle=data;snapshotStepIndex=(data.steps||[]).length-1;
     renderSnapshot();return true;
-  }catch(error){notify('读取快照失败：'+error.message,'error');return false}
+  }catch(error){if(load===snapshotLoad){snapshotBundle=null;detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
+}
+async function editSnapshotInstruction(id){
+  if(detachedView&&detachedView!=='instructions'){
+    await window.veilDesktop.detachView('instructions',{x:window.screenX+80,y:window.screenY+80});return;
+  }
+  await setPage('instructions');setInstructionsTab('list');
+  if(!instructionsData)return;
+  instructionsQuery='';$('instructions-search').value='';
+  instructionsOpen=id;instructionsEditing=id;renderInstructions(instructionsData);
+  $('instructions-list').querySelector('details[open]')?.scrollIntoView({block:'start'});
 }
 function renderSnapshot(){
   const box=$('snapshot-detail'),bundle=snapshotBundle;if(!box||!bundle)return;
@@ -2523,11 +2556,18 @@ function renderSnapshot(){
   if(!steps.length){const p=document.createElement('p');p.className='muted';p.textContent='这一轮没有记录。';box.appendChild(p);return}
   const index=Math.max(0,Math.min(snapshotStepIndex,steps.length-1));
   const record=steps[index];
+  const comparison=record.comparison||{};
   const head=document.createElement('article');head.className='surface snapshot-head';
   const title=document.createElement('h3');title.textContent=snapshotKind(record.kind)+' · '+(shortTime(record.created_at)||record.created_at||'');
   const meta=document.createElement('p');meta.className='muted';
   meta.textContent=(record.model||'')+' · 约 '+Number(record.estimated_tokens||0)+' token · 第 '+(index+1)+'/'+steps.length+' 次请求'+(record.trim_note?'　'+record.trim_note:'');
   head.append(title,meta);
+  const provenance=document.createElement('p');provenance.className='muted';
+  provenance.textContent='请求 '+bundle.request_id+' · '+(record.sent===false?'未发送：仅组装预检，不能当作模型已收到':'已发起模型请求（不代表模型成功回复）')
+    +' · '+(comparison.request_id?'对比上一轮 '+comparison.request_id:'没有可对比的上一轮')
+    +((comparison.removed||[]).length?' · 上轮有、本轮未发送：'+comparison.removed.join('、'):'');
+  head.appendChild(provenance);
+  if(bundle.failure){const failure=document.createElement('p');failure.className='instr-error';failure.textContent='本轮模型失败记录：'+bundle.failure;head.appendChild(failure)}
   if((record.memory_ids||[]).length){
     const ids=document.createElement('p');ids.className='muted';
     ids.textContent='自动想起的记忆：'+record.memory_ids.length+' 条（'+record.memory_ids.slice(0,6).join('、')+'）';
@@ -2557,36 +2597,41 @@ function renderSnapshot(){
   }
   if(tools.length){
     const toolsBox=document.createElement('details');toolsBox.className='snap-tools';
-    const summary=document.createElement('summary');summary.textContent='这一轮发给模型的工具定义 · '+tools.length+' 个';
+    const summary=document.createElement('summary');summary.textContent='工具能力 · '+tools.length+' 个 · '+Number(record.tools_bytes||0)+' 字节 · '+(comparison.tools_changed===null||comparison.tools_changed===undefined?'无上一轮':comparison.tools_changed?'变化':'未变')+' · 来源：工具定义 / 本地覆盖';
     toolsBox.appendChild(summary);
     for(const tool of tools){
       const item=document.createElement('details');item.className='snap-tool';
       const line=document.createElement('summary');line.textContent=tool.name||'';
       item.appendChild(line);
       const pre=document.createElement('pre');pre.className='instr-text';
-      pre.textContent='说明：'+(tool.description||'（空）')+'\n参数：'+JSON.stringify(tool.parameters||{},null,1);
+      pre.textContent='来源：'+(tool.source||'旧快照未记录来源')+'\n说明：'+(tool.description||'（空）')+'\n参数：'+JSON.stringify(tool.parameters||{},null,1);
       item.appendChild(pre);toolsBox.appendChild(item);
+      if(tool.instruction_id){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑工具说明（下一轮生效）';edit.onclick=()=>editSnapshotInstruction(tool.instruction_id);item.appendChild(edit)}
     }
     box.appendChild(toolsBox);
   }
-  if(index===0&&Array.isArray(record.blocks)&&record.blocks.length){
-    // step 1 carries the stable prefix; later steps repeat it, so the marker is shown once
-  }
   const blocks=Array.isArray(record.blocks)?record.blocks:[];
   blocks.forEach((block,blockIndex)=>{
-    if(blockIndex===Number(record.cache_prefix||0)){
+    if(record.cache_prefix>0&&blockIndex===Number(record.cache_prefix)){
       const line=document.createElement('p');line.className='snap-boundary';
-      line.textContent='── 以上是固定前缀（会命中缓存）；以下是这一轮的历史与临时内容 ──';
+      line.textContent='以上是固定前缀（是否命中缓存取决于供应商）；以下是历史与临时内容';
       box.appendChild(line);
     }
     const details=document.createElement('details');details.className='snap-block';
     const summary=document.createElement('summary');
     const label=document.createElement('strong');label.textContent='#'+(blockIndex+1)+' '+block.title;
     const meta2=document.createElement('span');meta2.className='muted';
-    meta2.textContent=' '+block.role+' · '+block.chars+' 字'+(block.label?' · '+block.label:'')+(block.truncated?' · 已截断':'');
+    meta2.textContent=' '+block.role+' · '+(block.original_chars??block.chars)+' 字符'+(block.bytes!==undefined?' / '+block.bytes+' 字节':'')
+      +' · '+(record.sent===false?'未发送':'已发起请求')+' · '+(comparison.changes?.[blockIndex]||'旧快照未对比')
+      +' · 来源：'+(block.source||'旧快照未记录来源')
+      +(block.label?' · '+block.label:'')+(block.truncated?' · 显示原文已截断':'')
+      +' · '+(block.instruction_id?'可编辑指令':'只读');
     summary.append(label,meta2);details.appendChild(summary);
     const pre=document.createElement('pre');pre.className='instr-text';pre.textContent=block.text||'（空）';details.appendChild(pre);
-    if(block.role==='user')details.open=true;
+    if(block.instruction_id){
+      const edit=document.createElement('button');edit.type='button';edit.textContent='编辑指令（下一轮生效，保留本轮快照）';
+      edit.onclick=()=>editSnapshotInstruction(block.instruction_id);details.appendChild(edit);
+    }
     box.appendChild(details);
   });
 }
@@ -2596,6 +2641,7 @@ async function openSnapshotForMessage(messageId){
 }
 $('instr-tab-list').onclick=()=>setInstructionsTab('list');
 $('instr-tab-snapshots').onclick=()=>setInstructionsTab('snapshots');
+$('snapshots-refresh').onclick=()=>loadSnapshots(document.body.dataset.currentPage==='context');
 
 $('instructions-search').addEventListener('input',event=>{
   instructionsQuery=String(event.target.value||'').trim().toLocaleLowerCase();
@@ -2656,7 +2702,6 @@ document.querySelectorAll('[data-page]').forEach(button=>button.onclick=async()=
   if(button.dataset.page==='mcp')loadMCP();
   if(button.dataset.page==='life')loadLife();
   if(button.dataset.page==='peter'&&window.peterLoadPage)window.peterLoadPage();
-  if(button.dataset.page==='instructions')loadInstructions();
   if(button.dataset.page==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 });
 document.querySelectorAll('[data-rail-page]').forEach(button=>button.onclick=()=>{
@@ -2808,9 +2853,9 @@ document.querySelectorAll('[data-page]').forEach(tab=>{tab.addEventListener('poi
 window.veilDesktop.onShowActivity(()=>setPage('activity'));
 window.veilDesktop.onShowView(view=>{setPage(view);if(view==='life')loadLife()});
 window.veilDesktop.onShowSettings(()=>setPage('more'));
-if(detachedView&&['chat','activity','context','memory','life','mcp','more'].includes(detachedView)){
+if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more'].includes(detachedView)){
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
-  $('detached-title').textContent='Peter · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]);setPage(detachedView);
+  $('detached-title').textContent='Peter · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]);setPage(detachedView);
 }else{setPage('chat');box.focus()}
 setBusy(true);poll();
 
