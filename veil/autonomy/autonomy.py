@@ -1222,32 +1222,40 @@ class AutonomyController:
         if previous is None:
             previous_text = 'System record | Last autonomous activity | No previous activity record.'
         else:
+            prev_payload = {
+                'note_then': previous.get('note') or previous.get('decision') or '',
+                'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
+                'successful_tools': [{**item, 'state': 'succeeded'} for item in previous.get('tools', [])
+                                     if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
+                'successful_tool_count': sum(1 for item in previous.get('tools', [])
+                                             if item.get('state') == '成功'),
+                'unconfirmed_tools': [item for item in previous.get('tools', [])
+                                      if item.get('state') == '结果未确认'][:12],
+                'saved_files': previous.get('lab_files_changed', []),
+            }
+            if previous.get('deferred_thought'):
+                prev_payload['unsent_thought'] = previous.get('deferred_thought')
+            if previous.get('current_focus'):
+                prev_payload['earlier_focus'] = previous.get('current_focus')
+            if previous.get('next_step'):
+                prev_payload['earlier_next_step'] = previous.get('next_step')
             previous_text = (
                 prompts.fill(prompts.text('autonomy.previous.frame'),
                              {'started_at': previous.get('started_at', 'unknown')}) + '\n'
-                + json.dumps({
-                    'decision': previous.get('decision'), 'reason': previous.get('reason'),
-                    'current_focus': previous.get('current_focus'), 'next_step': previous.get('next_step'),
-                    'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-                    'successful_tools': [{**item, 'state': 'succeeded'} for item in previous.get('tools', [])
-                                         if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
-                    'successful_tool_count': sum(1 for item in previous.get('tools', [])
-                                                 if item.get('state') == '成功'),
-                    'unconfirmed_tools': [item for item in previous.get('tools', [])
-                                          if item.get('state') == '结果未确认'][:12],
-                    'saved_files': previous.get('lab_files_changed', [])},
-                    ensure_ascii=False))
+                + json.dumps(prev_payload, ensure_ascii=False))
         earlier_text = ''
         if len(self.rows) > 1:
             earlier = []
             for row in reversed(self.rows[-1 - EARLIER_ACTIVITY_COUNT:-1]):
                 row = activity_view(row)
-                earlier.append(json.dumps({
+                item = {
                     'started_at': _short_context_value(row.get('started_at'), 40),
-                    'decision': _short_context_value(row.get('decision'), 120),
-                    'current_focus': _short_context_value(row.get('current_focus'), 90),
-                    'result': _short_context_value(row.get('result'), 20)},
-                    ensure_ascii=False, separators=(',', ':')))
+                    'note_then': _short_context_value(row.get('note') or row.get('decision'), 120),
+                    'result': _short_context_value(row.get('result'), 20),
+                }
+                if row.get('current_focus'):
+                    item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
+                earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
             earlier_text = (prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n')
         task = self.chat.long_tasks.read()
         task_text = ''
@@ -1300,7 +1308,7 @@ class AutonomyController:
             + f'{self.wake_count_text()}\n'
             f'{missed_text}'
             + (f'{approvals_text}\n' if approvals_text else '') +
-            prompts.text('autonomy.wake.rules') + '\n' + prompts.text('autonomy.wake.protocol'))
+            prompts.text('autonomy.wake.rules'))
         if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and reads_text:
             text = text.replace(reads_text, '')
         if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and earlier_text:
@@ -1411,21 +1419,10 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
-            record['decision'] = answer.strip()[:1000]
-            record['reason'] = answer.strip()[:1000]
-            for line in answer.splitlines():
-                key, separator, value = line.partition('：')
-                if not separator:
-                    key, separator, value = line.partition(':')
-                key = key.strip().casefold()
-                if separator and key in ('决定', 'decided', 'decision'):
-                    record['decision'] = value.strip()[:300]
-                elif separator and key in ('当前关注', '关注', 'focus', 'currently focused on', 'current focus'):
-                    record['current_focus'] = value.strip()[:300]
-                elif separator and key in ('下一步', '下一步计划', 'next', 'next step'):
-                    record['next_step'] = value.strip()[:300]
-                elif separator and key in ('原因', 'reason'):
-                    record['reason'] = value.strip()[:500]
+            note = answer.strip()[:1000]
+            record['note'] = note
+            record['decision'] = note[:300]
+            record['reason'] = ''
             record['lab_files_changed'] = [item.get('path') for item in record['tools']
                                            if item.get('state') == '成功' and self.chat.canonical_tool_name(item.get('tool')) in
                                            ('write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file')]
@@ -1496,8 +1493,6 @@ class AutonomyController:
                     record['result'] = '部分完成' if successful else '失败'
                     record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
                         item['tool'] + '（' + tool_state(item) + '）' for item in failures)
-                if record['result'] in ('失败', '部分完成') and not record['next_step']:
-                    record['next_step'] = '如有结果未确认的操作，先核实它；工具已返回成功的操作不必重读。不要重复写入。'
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id))
                 record['finished_at'] = now()
                 record['cost_cny'] = str(max(after - before, 0)) if before is not None else '0'
@@ -1731,12 +1726,21 @@ class GlanceController:
                 raise ValueError
         except (ValueError, TypeError, KeyError):
             return None, None, '无法安全确认当前前台窗口。'
+        if callable(getattr(tools, 'begin_request', None)):
+            tools.begin_request()
+        import inspect
+        invoke_kwargs = {'should_stop': self.should_yield}
+        try:
+            if 'allow_browser_visual' in inspect.signature(tools.invoke).parameters:
+                invoke_kwargs['allow_browser_visual'] = True
+        except (TypeError, ValueError):
+            pass
         observed, state, _ = tools.invoke(
-            'windows_observe', {'window_id': window_id, 'visual_fallback': 'never'},
-            should_stop=self.should_yield)
+            'windows_observe', {'window_id': window_id, 'visual_fallback': 'force'},
+            **invoke_kwargs)
         if state != '成功':
-            # Window known but its contents unreadable (games, canvases): keep the glance
-            # going with the application name and title only.
+            # Window known but its contents unreadable (games, canvases, or protected):
+            # keep the glance going with the application name and title only, never faking sight.
             return metadata, (
                 f"Lan's front window is {metadata.get('application')!s:.80} titled "
                 f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}"), None
@@ -1773,6 +1777,15 @@ class GlanceController:
                 row['result_reason'] = error
                 return
             window_context = str(observed)[:8000]
+            transient_image = getattr(observed, 'image_data_uri', None)
+            if isinstance(transient_image, str) and transient_image.startswith('data:image/'):
+                row['visual_status'] = 'seen'
+            elif (metadata or {}).get('application') == 'desktop':
+                row['visual_status'] = 'not_applicable'
+                transient_image = None
+            else:
+                row['visual_status'] = 'unavailable'
+                transient_image = None
             context = (prompts.text('autonomy.glance.rules') + '\n' + window_context)
             context += ('\n' + prompts.text('autonomy.glance.note'))
             self.chat.output = lambda *_: None
@@ -1786,11 +1799,28 @@ class GlanceController:
             self.chat.glance_mode = True
             self.chat.glance_tool_limit = self.max_steps
             self.hub.autonomy_busy = True
-            with self.chat.budget.glancing(self.chat.cfg.id, self.daily_budget):
-                answer = self.chat.send(
-                    'Take a brief look at what Lan is doing now.', autonomy=True,
-                    extra_context=context)
+            send_kwargs = {'autonomy': True, 'extra_context': context}
+            if transient_image:
+                import inspect
+                try:
+                    sig = inspect.signature(self.chat.send)
+                    if ('transient_images' in sig.parameters
+                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):
+                        send_kwargs['transient_images'] = [transient_image]
+                except (TypeError, ValueError):
+                    pass
+            try:
+                with self.chat.budget.glancing(self.chat.cfg.id, self.daily_budget):
+                    answer = self.chat.send(
+                        'Take a brief look at what Lan is doing now.', **send_kwargs)
+            finally:
+                # Immediately drop the transient screenshot reference; never persist image bytes.
+                transient_image = None
+                send_kwargs.pop('transient_images', None)
+            if getattr(self.chat, 'last_transient_image_rejected', False):
+                row['visual_status'] = 'rejected_by_model'
             row['decision'] = answer.strip()[:1000] or '这次安静离开。'
+            row['note'] = row['decision']
             row['result_reason'] = row['decision']
             row['result'] = '完成'
             row['tools'] = self.chat.last_tool_summaries

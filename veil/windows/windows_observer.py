@@ -69,6 +69,13 @@ SENSITIVE_LABEL = re.compile(
     r'|(?:密码|口令|凭据|验证码|安全密钥|身份验证|两步验证|恢复码|私钥|访问令牌|api密钥)',
     re.IGNORECASE,
 )
+SENSITIVE_WINDOW_TITLE = re.compile(
+    r'(?<![a-z0-9])(?:online[\s_-]*bank(?:ing)?|internet[\s_-]*bank(?:ing)?|'
+    r'bank[\s_-]*(?:login|sign[\s_-]*in|account|transfer|portal)|'
+    r'payment[\s_-]*checkout|incognito|inprivate)(?![a-z0-9])'
+    r'|(?:网银|网上银行|手机银行|银行登录|银行账户|银行卡|支付宝|微信支付|收银台|付款确认|无痕模式|隐私窗口)',
+    re.IGNORECASE,
+)
 VEIL_PROCESSES = frozenset({'veil.exe'})
 BLANK_DOMINANT_SHARE = 0.995
 BLANK_SAMPLE_PIXELS = 20000
@@ -189,7 +196,9 @@ def cancel_synchronous_io(thread):
 def _is_protected_window(window):
     process = str(window.get('process', '')).casefold()
     title = str(window.get('title', ''))
-    return process in PROTECTED_PROCESSES or bool(SENSITIVE_LABEL.search(title))
+    return (process in PROTECTED_PROCESSES
+            or bool(SENSITIVE_LABEL.search(title))
+            or bool(SENSITIVE_WINDOW_TITLE.search(title)))
 
 
 def _is_veil_window(window):
@@ -344,7 +353,7 @@ class WindowsObservationTools:
                 return self._window_summaries.get(window_id, 'selected application window')
         return name
 
-    def invoke(self, name, args, *, should_stop=None):
+    def invoke(self, name, args, *, should_stop=None, allow_browser_visual=False):
         summary = self.preview_summary(name, args)
         if not self.enabled or not self.platform_enabled or not self.handles(name):
             return WindowsToolResult(
@@ -401,7 +410,8 @@ class WindowsObservationTools:
 
         def worker():
             try:
-                result, state, actual_summary = self._operate(name, args, stopped)
+                result, state, actual_summary = self._operate(
+                    name, args, stopped, allow_browser_visual=allow_browser_visual)
                 result_queue.put_nowait((result, state, actual_summary, None))
             except BaseException as exc:
                 try:
@@ -521,7 +531,7 @@ class WindowsObservationTools:
             self._unresponsive.pop(window_key, None)
             return False
 
-    def _operate(self, name, args, stopped):
+    def _operate(self, name, args, stopped, *, allow_browser_visual=False):
         if stopped():
             raise ObservationPaused('The autonomous activity was paused.')
         windows = self.backend.list_windows(stopped)
@@ -630,7 +640,15 @@ class WindowsObservationTools:
                 if stopped():
                     raise ObservationPaused('The autonomous activity was paused.')
                 try:
-                    image = self.backend.capture_window(selected, stopped)
+                    if allow_browser_visual:
+                        import inspect
+                        params = inspect.signature(self.backend.capture_window).parameters
+                        if 'allow_browser' in params:
+                            image = self.backend.capture_window(selected, stopped, allow_browser=True)
+                        else:
+                            image = self.backend.capture_window(selected, stopped)
+                    else:
+                        image = self.backend.capture_window(selected, stopped)
                     visual_note = 'screenshot attached to this request only'
                 except (ProtectedWindow, ObservationPaused):
                     raise
@@ -1084,9 +1102,9 @@ class WindowsDesktopBackend:
                 pass
         return ''
 
-    def capture_window(self, selected, stopped):
+    def capture_window(self, selected, stopped, *, allow_browser=False):
         current = self._revalidate(selected, stopped)
-        if current.get('process') in BROWSER_PROCESSES:
+        if not allow_browser and current.get('process') in BROWSER_PROCESSES:
             raise ObservationError('A browser window is not captured as a visual fallback.')
         if current.get('state') and 'minimized' in current['state']:
             raise ObservationError('The selected window is minimized; it was not activated for capture.')

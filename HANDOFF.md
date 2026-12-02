@@ -1,5 +1,13 @@
 # HANDOFF
 
+> 更新：2026-12-02 · P2-4 在 `ticket/p2-4-recent-experience-projection` 完成（基于最新 `origin/main ae25631`，含 #497）；独立 PR，等待 CI 与 Lan 体验验收，不合并、不部署。
+
+## 当前停点（P2-4｜聊天、自主醒来、瞄一眼与花园的近期经历投影）
+
+- **改动文件**：`veil/brain/recent_experiences.py`（统一只读近期经历投影、瞄一眼-弹幕因果关联 `said_because_of_glance`、非消费式自主/花园/未送出念头投影与 `travel_pack_context` 小旅行包）、`veil/core/veil_agent.py`（取消一次消费交接与自主三条消息上限、接入 `recent_experiences` 与 `travel_pack`、支持瞄一眼短暂图片 `transient_images`、取消 `HISTORY_PHOTO_TURNS = 3` 改为多批次历史图片+按模型 `image_tokens_for_provider` 预检+预算压力先降级最旧图片+非视觉模型历史图降级占位、工具事实与自主 p.s. 本地时间统一）、`veil/autonomy/autonomy.py`（移除 `autonomy.wake.protocol` 与强制四行解析、记录自然 `note`、打通真实视觉瞄一眼与 `visual_status`）、`veil/windows/windows_observer.py`（新增银行/支付/无痕窗口标题硬拦截、瞄一眼显式允许普通浏览器短暂截屏）、`veil/life/life_state.py`（`time_separator` 覆盖跨午夜短间隔、`local_time_label` 统一本地时间与今/昨表达）、`veil/life/life_records.py`（每日待办按本地日历日重置）、`veil/system/request_snapshots.py`（登记「小旅行包」与「近期经历」）、`veil/prompts/registry.py`、`veil/prompts/defaults/memory.recent_experiences.frame.md`、`veil/prompts/defaults/autonomy.previous.frame.md`、`veil/prompts/inline_feedback_allowlist.txt`、删除 `veil/prompts/defaults/autonomy.wake.protocol.md`、`desktop/chat.js`（兼容展示 `note`/`deferred_thought` 及历史 `current_focus`/`next_step`）、`tests/test_p24_recent_experience_and_continuity.py` 及受影响测试更新。
+- **验证**：Python 受影响与新增回归 **369/369**（含 `test_p24_recent_experience_and_continuity`、`test_life_state`、`test_glance_continuity`、`test_windows_observer`、`test_autonomy`、`test_chat`、`test_p23_tool_facts_and_capture`、`test_request_snapshots`、`test_free_reply`、`test_prompt_registry`、`test_tool_budget`）、`test_web` **73/73**、桌面 `node --test` **79/79**、`compileall` 0 错误。全程隔离测试，未动正式 Peter、正式 `data/peter` 或付费模型。
+- **跨工单边界交接**：提示词主动性收口归 **P2-5**；连发准备窗口并批、首泡前补充重算与插话恢复归 **P2-6**；真实视觉瞄一眼与多模型长对话手感需在 Lan 授权后的隔离实测或真机体验中最终确认。
+
 > 更新：2026-12-02 · P2-3 在 `ticket/p2-3-tool-facts-and-capture` 完成（基于 `origin/main 113d1b0`，含 #496）；独立 PR，等待 CI、CodeRabbit 复审与 Lan 体验，不合并、不部署。
 
 ## 当前停点（P2-3｜工具执行事实跨轮留痕、自然收尾与自主浏览捕获分享）

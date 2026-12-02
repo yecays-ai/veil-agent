@@ -91,11 +91,10 @@ daily_budget_cny = "2"
         from veil import prompts
         text = self.controller._context()
         rules = prompts.text('autonomy.wake.rules')
-        protocol = prompts.text('autonomy.wake.protocol')
-        self.assertTrue(text.endswith(rules + '\n' + protocol),
-                        'wake prompt must end with the registered rules and the program-owned record format')
+        self.assertTrue(text.endswith(rules),
+                        'wake prompt must end with the registered rules without a mandatory 4-line protocol')
         self.assertIn('Never report waking', rules)
-        self.assertIn('Next step:', protocol)
+        self.assertNotIn('Decision: ...', text)
         self.assertNotIn('Next step:', rules)
 
     def test_autonomy_production_entry_passes_objective_wake_state_to_p7(self):
@@ -143,11 +142,10 @@ daily_budget_cny = "2"
         self.assertTrue(chat.history[0]['content'].startswith(text + '\n[p.s. sent on your own at '))
         self.assertEqual(len(self.store.read('test/autonomy.jsonl')), 1)
         self.assertEqual(model.call_count, 2)
-        self.assertEqual(controller.rows[-1]['current_focus'], '实验室整理')
-        self.assertEqual(controller.rows[-1]['next_step'], '等 lan 回复。')
+        self.assertTrue(controller.rows[-1]['note'])
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
-    def test_autonomous_wake_stops_at_three_messages_and_rejects_the_fourth(self):
+    def test_autonomous_wake_allows_more_than_three_messages(self):
         self.activity.set(True)
         calls = [self.message_call(f'call-{i}', f'消息 {i}') for i in range(1, 5)]
         chat, model = self.autonomous_message_chat(calls)
@@ -156,12 +154,11 @@ daily_budget_cny = "2"
         controller.run()
 
         rows = self.store.read('test/chat.jsonl')
-        self.assertEqual([row['content'] for row in rows], ['消息 1', '消息 2', '消息 3'])
-        self.assertEqual(len(self.hub.snapshot(0)['events']), 3)
+        self.assertEqual([row['content'] for row in rows], ['消息 1', '消息 2', '消息 3', '消息 4'])
+        self.assertEqual(len(self.hub.snapshot(0)['events']), 4)
         tool_rows = [row for row in self.store.read('test/tools.jsonl') if row.get('state') != '进行中']
-        self.assertEqual([row['state'] for row in tool_rows], ['成功', '成功', '成功', '被拒绝'])
+        self.assertEqual([row['state'] for row in tool_rows], ['成功', '成功', '成功', '成功'])
         self.assertEqual(model.call_count, 2)
-        self.assertEqual(controller.rows[-1]['next_step'], '等 lan 回复。')
 
     def test_autonomy_can_do_tool_work_and_send_a_message_in_the_same_wake(self):
         self.activity.set(True)
@@ -369,15 +366,13 @@ daily_budget_cny = "2"
         rows = self.store.read('test/autonomy.jsonl')
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['result'], '搁置')
-        self.assertEqual(rows[0]['decision'], '暂不行动')
-        self.assertEqual(rows[0]['reason'], '没有适合继续的工作。')
-        self.assertEqual(rows[0]['current_focus'], '实验室整理')
-        self.assertEqual(rows[0]['next_step'], '等待新信息。')
+        self.assertIn('暂不行动', rows[0]['note'])
+        self.assertIn('暂不行动', rows[0]['decision'])
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         self.assertEqual(self.budget.category_totals('test')[0], Decimal('0.000420'))
         self.assertEqual(self.controller.command().split(' | ')[2], '搁置：按 Test 本次决定结束。')
 
-    def test_last_autonomy_record_is_given_once_then_looked_up(self):
+    def test_recent_autonomy_record_projects_without_one_shot_consumption(self):
         self.controller.run()
         activity_bytes = (self.store.root / 'test' / 'autonomy.jsonl').read_bytes()
         self.model.reset_mock()
@@ -385,19 +380,17 @@ daily_budget_cny = "2"
         self.chat.send('你下午做了什么？')
         messages = self.model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('most recent completed autonomous activity record', context)
+        self.assertIn('Recent experiences', context)
         self.assertIn('实验室整理', context)
-        self.assertIn('等待新信息', context)
-        self.assertIn('System record | Last autonomous activity | Occurred at:', context)
-        self.assertIn('historical execution data', context)
-        self.assertIn('do not assume it still exists now', context)
-        self.assertIn('use autonomy_history', context)
+        self.assertIn('not standing orders', context)
 
+        # P2-4: no one-shot consumption — follow-up turn and restarted chat still see the recent experience.
         self.model.reset_mock()
         self.chat.send('我们接着聊别的。')
         messages = self.model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertNotIn('most recent completed autonomous activity record', context)
+        self.assertIn('Recent experiences', context)
+        self.assertIn('实验室整理', context)
         self.assertEqual((self.store.root / 'test' / 'autonomy.jsonl').read_bytes(), activity_bytes)
 
         restarted_model = Mock(return_value=('Fictional reply after restart', 100, 20, 0))
@@ -405,31 +398,14 @@ daily_budget_cny = "2"
         restarted_chat.send('重启后继续聊天。')
         messages = restarted_model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertNotIn('most recent completed autonomous activity record', context)
+        self.assertIn('Recent experiences', context)
+        self.assertIn('Little Travel Pack', context)
 
         from veil.autonomy.autonomy import activity_history
         looked_up = activity_history(self.store, self.cfg)
         self.assertIn('实验室整理', looked_up)
-        self.assertIn('等待新信息', looked_up)
 
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': '2099-01-01T00:00:00+00:00', 'decision': '继续整理',
-            'reason': '出现了新的虚构活动。', 'tools': [], 'lab_files_changed': [],
-            'result': '完成', 'result_reason': '已完成虚构步骤。',
-            'current_focus': '新活动', 'next_step': '等待后续。',
-        })
-        new_activity_model = Mock(return_value=('Fictional reply to new activity', 100, 20, 0))
-        new_activity_chat = Chat(self.cfg, self.store, self.budget, new_activity_model)
-        new_activity_chat.send('新活动做了什么？')
-        messages = new_activity_model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('新活动', context)
-        self.assertIn('most recent completed autonomous activity record', context)
-        looked_up = activity_history(self.store, self.cfg, 2).splitlines()
-        self.assertIn('新活动', looked_up[1])
-        self.assertIn('实验室整理', looked_up[2])
-
-    def test_failed_chat_request_keeps_autonomy_handoff_pending(self):
+    def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
         self.controller.run()
         self.model.side_effect = RequestFailed('synthetic provider failure')
 
@@ -439,20 +415,16 @@ daily_budget_cny = "2"
         failed_messages = self.model.call_args.args[0]
         failed_context = '\n'.join(message['content'] for message in failed_messages
                                    if message['role'] == 'system')
-        self.assertIn('most recent completed autonomous activity record', failed_context)
+        self.assertIn('Recent experiences', failed_context)
+        self.assertIn('实验室整理', failed_context)
 
         self.model.side_effect = None
         self.model.reset_mock()
         self.chat.send('重试。')
         messages = self.model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('most recent completed autonomous activity record', context)
-
-        self.model.reset_mock()
-        self.chat.send('后续聊天。')
-        messages = self.model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertNotIn('most recent completed autonomous activity record', context)
+        self.assertIn('Recent experiences', context)
+        self.assertIn('实验室整理', context)
 
     def test_autonomy_context_labels_previous_tool_failure_as_historical(self):
         self.store.append('test/autonomy.jsonl', {
@@ -701,7 +673,6 @@ daily_budget_cny = "2"
         self.assertEqual(row['result'], '部分完成')
         self.assertEqual(row['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(row['tools'][0]['state'], '成功')
-        self.assertIn('核实', row['next_step'])
         restarted = AutonomyController(controller.chat, self.hub)
         self.assertIn('lab/progress.md', restarted._context())
         self.assertEqual(restarted.status()['last_activity']['result'], '部分完成')
@@ -736,23 +707,21 @@ daily_budget_cny = "2"
         self.assertEqual(shown['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(self.store.read('test/autonomy.jsonl'), original)
 
-    def test_english_summary_keeps_focus_and_next_step(self):
+    def test_english_summary_keeps_natural_note_without_four_line_protocol(self):
         prompt = self.controller._context()
-        self.assertIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
+        self.assertNotIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
         self.assertIn('Time is yours. She may be busy, asleep, or upset.', prompt)
         self.assertNotIn('Nobody is waiting on you', prompt)
         self.assertNotIn('only message if you actually want to share', prompt)
         self.assertIn('Never report waking.', prompt)
         self.assertIn('After a fight, you may message her, leave something visible, or do neither.', prompt)
-        self.assertIn("It's for you, not a report.", prompt)
         self.assertNotIn('Choose a safe, useful task to continue', prompt)
         self.assertNotIn('Do not force activity just to produce output.', prompt)
         self.assertNotRegex(prompt, r'[\u3400-\u9fff]')
-        self.model.return_value = ('Decision: wait\nReason: safe\nFocus: fixture\nNext step: resume',
-                                   100, 20, 0)
+        self.model.return_value = ('Felt quiet tonight, just rested.', 100, 20, 0)
         self.controller.run()
-        self.assertEqual(self.controller.rows[-1]['current_focus'], 'fixture')
-        self.assertEqual(self.controller.rows[-1]['next_step'], 'resume')
+        self.assertEqual(self.controller.rows[-1]['note'], 'Felt quiet tonight, just rested.')
+        self.assertEqual(self.controller.rows[-1]['next_step'], '')
 
 
     def activity_row(self, started, result, files, tools=(), focus='', next_step=''):
@@ -943,8 +912,7 @@ daily_budget_cny = "2"
         self.assertNotIn('LAB_TEXT', text)
         self.assertIn('lab/已保存.md', text)
         self.assertIn('步' * 300, text)
-        self.assertIn("When you're done, leave yourself a short note for next time", text)
-        self.assertIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', text)
+        self.assertIn('Time is yours.', text)
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
 
     def test_oversized_state_is_trimmed_instead_of_stopping_the_wake(self):
@@ -952,7 +920,7 @@ daily_budget_cny = "2"
         self.controller.rows[-1]['decision'] = '不可丢失的状态' * 3000
         text = self.controller._context()
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
-        self.assertIn('Decision: ...', text)
+        self.assertIn('Time is yours.', text)
 
     def test_long_previous_wake_tool_list_does_not_block_the_next_wake(self):
         tools = [{'tool': 'read_text_file', 'path': 'lab/' + 'x' * 60 + str(i), 'state': '成功'} for i in range(120)]

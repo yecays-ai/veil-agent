@@ -86,16 +86,39 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
     return text
 
 
+def local_time_label(value, reference=None, *, include_seconds=False):
+    """Format an ISO timestamp in local time, distinguishing today/yesterday when reference is given."""
+    stamp = _time(value)
+    if stamp is None:
+        return 'unknown time'
+    ref = _time(reference) if reference is not None else None
+    tz = ref.tzinfo if ref is not None else None
+    local = stamp.astimezone(tz)
+    time_fmt = '%H:%M:%S' if include_seconds else '%H:%M'
+    if ref is not None:
+        local_ref = ref.astimezone(tz)
+        days = (local_ref.date() - local.date()).days
+        if days == 0:
+            return f'today {local.strftime(time_fmt)}'
+        if days == 1:
+            return f'yesterday {local.strftime(time_fmt)}'
+    return local.strftime(f'%Y-%m-%d {time_fmt}')
+
+
 def time_separator(previous, current):
     """A historical boundary from message timestamps, without changing stored messages."""
     before, after = _time(previous), _time(current)
     if before is None or after is None:
         return ''
     minutes = (after - before).total_seconds() / 60
-    if minutes < GAP_NOTE_MINUTES:
+    local_after = after.astimezone()
+    local_before = before.astimezone(local_after.tzinfo)
+    crossed_day = local_after.date() != local_before.date()
+    if minutes < GAP_NOTE_MINUTES and not crossed_day:
         return ''
-    local = after.astimezone()
-    return f'— {_rough(minutes)} later · {local.strftime("%a %Y-%m-%d %H:%M")} —'
+    if minutes < GAP_NOTE_MINUTES and crossed_day:
+        return f'— next day ({_rough(minutes)} later) · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
+    return f'— {_rough(minutes)} later · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
 
 
 def return_window(rows, stamp, exclude_ids=(), followups=2):
