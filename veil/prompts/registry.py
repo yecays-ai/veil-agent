@@ -136,6 +136,10 @@ ENTRIES = (
           '上轮在最后一条已保存回复后仍有工具结果时，下一轮作为系统消息追加',
           max_bytes=1600, editable=False, placeholders=('actions',),
           note='只列程序日志确认的动作，防止中断后否认自己刚做过的事。'),
+    _text('tool.facts.frame', 'runtime', '跨轮工具执行事实投影',
+          '普通聊天与自主醒来每轮由 tools.jsonl 投影最近程序确认的工具动作',
+          max_bytes=2400, editable=False, placeholders=('facts',),
+          note='区分程序确认事实与模型口头声称，未确认结果一律不标成功。'),
 
     # ---------- 背景资料 ----------
     _text('background.note', 'background', '背景段落的开头说明',

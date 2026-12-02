@@ -41,9 +41,9 @@ TOOL = SimpleNamespace(
         'observe only re-reads the current page. '
         'click navigates an anchor URL; no buttons/forms, login, accounts, social actions or downloads. '
         'Only page/link text and measured video state are evidence: page ready does NOT mean video playing. '
-        'Stop/pause, 20 steps and 5 minutes take priority. close releases your browser.'),
+        'Stop/pause, 20 steps and 5 minutes take priority. capture screenshots the open page for send_message. close releases your browser.'),
     inputSchema={'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['open', 'observe', 'click', 'scroll', 'close']},
+        'action': {'type': 'string', 'enum': ['open', 'observe', 'click', 'scroll', 'capture', 'close']},
         'url': {'type': 'string'}, 'link_id': {'type': 'string'},
         'direction': {'type': 'string', 'enum': ['up', 'down']},
         'show': {'type': 'boolean', 'description': 'open only: put the browser on Lan\'s screen for her to see.'},
@@ -353,6 +353,11 @@ class BrowserTools:
                 elif action == 'scroll':
                     await self.page.evaluate('(dy) => window.scrollBy(0, dy)',
                                              -600 if args['direction'] == 'up' else 600)
+                elif action == 'capture':
+                    url = public_url(self.page.url)
+                    title = await self.page.title()
+                    png = await self.page.screenshot(type='png')
+                    return {'_capture_png': png, 'captured': True, 'url': url, 'title': str(title or '')[:200]}
                 elif action in {'fill', 'submit'}:
                     source, control = self.controls.get(args['control_id'], (None, None))
                     if source != self.page.url or control is None:
@@ -414,7 +419,7 @@ class BrowserTools:
             if self.quarantined and action != 'close':
                 raise ValueError('Browser cleanup is incomplete; restart VEIL before browsing again.')
             required = {'open': {'url'}, 'observe': set(), 'click': {'link_id'},
-                        'scroll': {'direction'}, 'fill': {'control_id', 'text'},
+                        'scroll': {'direction'}, 'capture': set(), 'fill': {'control_id', 'text'},
                         'submit': {'control_id'}, 'close': set()}.get(action)
             if action == 'open' and 'show' in args:
                 if not isinstance(args['show'], bool):
@@ -461,6 +466,20 @@ class BrowserTools:
             while True:
                 try:
                     data = future.result(timeout=0.1)
+                    if isinstance(data, dict) and '_capture_png' in data:
+                        raw = data.pop('_capture_png')
+                        from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, inspect_attachment
+                        inspect_attachment('page-capture.png', raw)
+                        title = str(data.get('title') or data.get('url') or '网页截图')[:120]
+                        payload = CapturePayload(
+                            filename='page-capture.png',
+                            data=raw,
+                            source=f"browser:{str(data.get('url') or '')[:160]}",
+                            summary=title,
+                        )
+                        return CaptureToolResult(
+                            json.dumps(data, ensure_ascii=False), capture_payload=(payload,)
+                        ), '成功', summary
                     return json.dumps(data, ensure_ascii=False), '成功', summary
                 except concurrent.futures.TimeoutError:
                     if future.done():

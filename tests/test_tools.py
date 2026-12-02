@@ -1372,7 +1372,7 @@ max_result_bytes = 200
         tools.invoke.assert_not_called()
 
     def test_length_stop_returns_already_sent_message_without_raising(self):
-        first = self.message([self.tool_call('send_message', '{"text":"Found one source."}', 'send')])
+        first = self.message([self.tool_call('send_message', '{"text":"Found one source.","done":false}', 'send')])
         second = self.message([self.tool_call('read_text_file', '{"path":"x"}', 'read')],
                               reasoning='r' * 30000)
         model = Mock(side_effect=[(first, 100, 20, 0), (second, 100, 20, 0)])
@@ -1601,7 +1601,7 @@ class MultiMessageTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         run_chat(chat, Mock(side_effect=['hello', '/quit']), output.append)
         self.assertEqual([s for s in output if s.startswith('Peter: ')], ['Peter: ' + t for t in texts])
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(model.call_count, 1)
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows], ['hello', *texts])
         self.assertTrue(all(r['origin'] == 'reply' for r in rows[1:]))
@@ -1658,17 +1658,17 @@ class MultiMessageTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['read', '先看一下。', '我看完了。'])
 
-    def test_a_lone_message_does_not_end_the_turn(self):
-        # Peter can open with one line and keep going in the next step.
+    def test_a_lone_message_with_done_false_continues_the_turn(self):
+        # Peter can open with one line and explicitly continue with done=false.
         model = Mock(side_effect=[
-            (self.message([self.tool_call('send_message', '{"text":"ok. honest answer."}', 'one')]), 100, 20, 0),
+            (self.message([self.tool_call('send_message', '{"text":"ok. honest answer.","done":false}', 'one')]), 100, 20, 0),
             (self.message([self.tool_call('send_message', '{"text":"it was me, not a bug."}', 'two')]), 120, 20, 0),
             (self.message(content=''), 140, 5, 0)])
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('what happened?'), 'it was me, not a bug.')
         self.assertTrue(chat.reply_displayed)
-        self.assertEqual(model.call_count, 3)
+        self.assertEqual(model.call_count, 2)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['what happened?', 'ok. honest answer.', 'it was me, not a bug.'])
         self.assertEqual(self.budget.totals()[2], 0)

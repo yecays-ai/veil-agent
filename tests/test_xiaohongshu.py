@@ -546,6 +546,24 @@ class XiaohongshuTests(unittest.TestCase):
         self.assertEqual(self.sidecar.request.call_count, 2)
         self.assertNotIn('PRIVATE_XSEC', json.dumps(seen))
 
+    def test_detail_capture_packages_capture_payload_alongside_images(self):
+        import base64
+        fake_png = b'\x89PNG\r\n\x1a\nXHS'
+        uri = 'data:image/png;base64,' + base64.b64encode(fake_png).decode('ascii')
+        self.tools.refs['ref-1'] = ('a' * 24, 'tok', self.now)
+        self.sidecar.request.side_effect = [
+            {'is_logged_in': True, 'user_id': 'dedicated'},
+            {'data': {'note': {'title': '笔记标题', 'desc': '正文内容', 'imageList': [{'urlDefault': 'https://ci.xiaohongshu.com/a.png'}]}, 'comments': {'list': []}}},
+        ]
+        with patch('veil.integrations.xiaohongshu_tools.MIN_INTERVAL', 0), \
+             patch('veil.integrations.xiaohongshu_tools.fetch_images', return_value=[uri]):
+            res, state, _ = self.tools.invoke('xiaohongshu', {'action': 'detail', 'note_ref': 'ref-1', 'capture': True})
+        self.assertEqual(state, '成功')
+        self.assertEqual(getattr(res, 'image_data_uris', None), [uri])
+        self.assertTrue(getattr(res, 'capture_payload', ()))
+        self.assertEqual(res.capture_payload[0].data, fake_png)
+        self.assertEqual(res.capture_payload[0].source, 'xiaohongshu:ref-1')
+
 
 if __name__ == '__main__':
     unittest.main()
