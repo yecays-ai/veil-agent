@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from veil.system import request_snapshots
 
@@ -132,6 +133,24 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(previous['step'], 2)
         self.assertEqual(previous['request_id'], before['request_id'])
         self.assertEqual(previous, final)
+
+    def test_previous_request_skips_a_file_removed_while_listing(self):
+        before = self.save('before', 1)
+        self.save('dust', 1)
+        current = self.save('current', 1)
+        directory = request_snapshots.folder(self.root, 'role')
+        for index, name in enumerate(['before.01.json', 'dust.01.json', 'current.01.json']):
+            os.utime(directory / name, ns=(1000000000 + index * 1000000,) * 2)
+        original = Path.stat
+
+        def removed(path, *args, **kwargs):
+            if path.name == 'dust.01.json':
+                raise FileNotFoundError(str(path))
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'stat', removed):
+            previous = request_snapshots.previous_request(self.root, 'role', current)
+        self.assertEqual(previous['request_id'], before['request_id'])
 
     def test_prune_keeps_newest_requests(self):
         for index in range(request_snapshots.KEEP_REQUESTS + 5):

@@ -300,6 +300,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await snapshotWindow.webContents.executeJavaScript('document.querySelector("#snapshot-detail .snap-block button").click()');
   let instructionsWindow;
   await wait(()=>{instructionsWindow=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('view=instructions'));return instructionsWindow?.webContents.executeJavaScript('document.body.dataset.currentPage==="instructions" && document.querySelector("#instructions-list").textContent.includes("Fictional system instruction")')},'detached instruction editor did not load');
+  await wait(()=>instructionsWindow?.webContents.executeJavaScript('!!document.querySelector("#instructions-list details[open] .instr-editor")'),'the detached instructions window did not open the chosen instruction');
+  assert.equal(await instructionsWindow.webContents.executeJavaScript('document.querySelector("#instructions-list details[open] .instr-editor").value.includes("Fictional")'),true,'the detached window must edit the instruction the snapshot named');
   await instructionsWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
   await wait(()=>instructionsWindow.isDestroyed(),'instructions window did not merge');
   await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');

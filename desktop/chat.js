@@ -2539,16 +2539,24 @@ async function openSnapshot(requestId,messageId){
     renderSnapshot();return true;
   }catch(error){if(load===snapshotLoad){snapshotBundle=null;detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
 }
-async function editSnapshotInstruction(id){
-  if(detachedView&&detachedView!=='instructions'){
-    await window.veilDesktop.detachView('instructions',{x:window.screenX+80,y:window.screenY+80});return;
-  }
-  await setPage('instructions');setInstructionsTab('list');
+async function openInstructionEdit(id){
+  if(!instructionsData||document.body.dataset.currentPage!=='instructions')await setPage('instructions');
+  setInstructionsTab('list');
   if(!instructionsData)return;
   instructionsQuery='';$('instructions-search').value='';
   instructionsOpen=id;instructionsEditing=id;renderInstructions(instructionsData);
   $('instructions-list').querySelector('details[open]')?.scrollIntoView({block:'start'});
 }
+async function editSnapshotInstruction(id){
+  if(detachedView&&detachedView!=='instructions'){
+    // P2-2 review: the chosen instruction must open in the instructions window too, not only its list.
+    if(await window.veilDesktop.detachView('instructions',{x:window.screenX+80,y:window.screenY+80}))
+      await window.veilDesktop.openInstruction?.(id);
+    return;
+  }
+  await openInstructionEdit(id);
+}
+window.veilDesktop?.onOpenInstruction?.(id=>{if(typeof id==='string')openInstructionEdit(id)});
 function renderSnapshot(){
   const box=$('snapshot-detail'),bundle=snapshotBundle;if(!box||!bundle)return;
   box.hidden=false;box.replaceChildren();

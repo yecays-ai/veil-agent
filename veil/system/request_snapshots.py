@@ -356,14 +356,28 @@ def recent(root, role, limit=12, *, include_unsent=False):
     return rows
 
 
+def _mtime_ns(path):
+    # Review P2-2: save() prunes old snapshots while a page may be listing them, so a file
+    # seen by glob() can already be gone by the time we ask for its mtime. Skip it instead
+    # of failing the whole snapshot request.
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def previous_request(root, role, record):
     """Find the preceding request once, including requests created within the same second."""
     directory = folder(root, role)
     current_paths = list(directory.glob(str(record['request_id']) + '.*.json'))
-    cutoff = min((path.stat().st_mtime_ns for path in current_paths), default=0)
-    files = sorted(directory.glob('*.json'), key=lambda path: path.stat().st_mtime_ns, reverse=True)
-    for path in files:
-        if _request_of(path) == record.get('request_id') or path.stat().st_mtime_ns >= cutoff:
+    stamps = {}
+    for path in directory.glob('*.json'):
+        stamp = _mtime_ns(path)
+        if stamp is not None:
+            stamps[path] = stamp
+    cutoff = min((stamps[path] for path in current_paths if path in stamps), default=0)
+    for path in sorted(stamps, key=stamps.get, reverse=True):
+        if _request_of(path) == record.get('request_id') or stamps[path] >= cutoff:
             continue
         previous = _read(path)
         if previous and _sent(previous) and previous.get('kind') == record.get('kind'):

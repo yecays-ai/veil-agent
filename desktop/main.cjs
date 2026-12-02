@@ -961,6 +961,15 @@ ipcMain.handle('life:open-record', (event, id) => {
   if (!target) return false;
   target.show(); target.focus(); target.webContents.send('desktop:open-life-record', id); return true;
 });
+// P2-2 review: the instruction chosen in a context window opens the same entry in whichever
+// window shows the instructions page; the renderer only names an entry, never a URL or command.
+ipcMain.handle('view:open-instruction', (event, id) => {
+  if (!fromChatPage(event) || typeof id !== 'string' || !/^[\w:.-]{1,160}$/.test(id)) return false;
+  const detached = detachedWindows.get('instructions');
+  const target = detached && !detached.isDestroyed() ? detached : chat && !chat.isDestroyed() ? chat : null;
+  if (!target) return false;
+  target.show(); target.focus(); target.webContents.send('desktop:open-instruction', id); return true;
+});
 ipcMain.handle('view:states', event => fromChatPage(event) ? detachedViewNames() : []);
 ipcMain.on('desktop:collapse', () => { if (chat) chat.hide(); });
 ipcMain.handle('chat:reconnect', event => reconnectChat(event));
