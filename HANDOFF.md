@@ -1,5 +1,14 @@
 # HANDOFF
 
+> 更新：2026-12-02 · P2-1 自然聊天气泡补修完成代码与定向回归，分支 `fix/p2-1-bubble-split-natural`，基于最新 `main 4b49019`（含 #493/#494）。普通回复不再由程序判断句读：Peter 按一次回车就是一次气泡，2/6/10 行分别显示 2/6/10 泡，不设上限、不合并短句、不看总字数；代码围栏整块保留、连续引用行整块保留，其余普通行照常分泡。`send_message` 工具为保护单轮发送条数，仍保留 4 泡上限并把余量并入最后一条。待 CI 与 Lan 体验验收，不自行合并。
+
+## 当前停点（P2-1 自然聊天气泡补修）
+
+- **改动文件**：`veil/chat/bubble_split.py`（改为按行分泡，代码块/引用块整块保留）、`veil/core/veil_agent.py`（`MAX_BUBBLES` 更名为 `MAX_TOOL_BUBBLES`，仅 `send_message` 使用；普通回复 `split_bubbles(reply)` 不传上限）、`tests/test_bubble_split.py`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
+- **验证**：定向 `tests.test_bubble_split` 20/20、`tests.test_free_reply` 36/36、`tests.test_chat` 123/123、`tests.test_web` 73/73 通过；刷新一致性由“重新打开 Chat 后按存储行读取”覆盖。
+- **未验证**：真实模型输出中使用换行的自然程度，以及桌面端真实刷新的肉眼效果，需 Lan 体验。
+- **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；未改气泡视觉样式。
+
 > 更新：2026-12-02 · PR #494（`fix/p2-1a-history-photos`，基于最新 `main 1ed1f36`）修复 PR #490 遗留的两个历史图片 Bug：不同 `request_id` 的同组多图按连续 `user` 表达关联；最近可见轮数设为 `HISTORY_PHOTO_TURNS = 3`（连续 3 轮内可见同组原图，第 4 轮起退回占位文字）。待 CI 与 Lan 确认合并，不自行合并。
 
 ## 留给 P2-4 的历史图片长期描述约定
