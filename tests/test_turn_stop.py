@@ -69,13 +69,13 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(self.assistant_rows(), ['night', 'sleep well'])
         self.assertTrue(self.balanced())
 
-    def test_without_done_he_keeps_going_until_he_stops(self):
+    def test_without_done_successful_send_ends_naturally(self):
         model = Mock(side_effect=[(sends({'text': 'one'}), 100, 20, 0),
                                   (sends({'text': 'two'}, step=1), 100, 20, 0),
                                   (SimpleNamespace(content='', tool_calls=[]), 100, 5, 0)])
         Chat(self.cfg, self.store, self.budget, model, output=[].append).send('fictional')
-        self.assertEqual(model.call_count, 3)
-        self.assertEqual(self.assistant_rows(), ['one', 'two'])
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(self.assistant_rows(), ['one'])
 
     def test_done_must_be_boolean(self):
         model = Mock(side_effect=[(sends({'text': 'x', 'done': 'yes'}), 100, 20, 0),
@@ -90,7 +90,7 @@ class TurnStopTests(unittest.TestCase):
             if model.calls == 1:
                 chat.user_stop.set()  # Lan presses stop while the second step is running
             model.calls += 1
-            return sends({'text': f'bubble {model.calls}'}, step=model.calls), 100, 20, 0
+            return sends({'text': f'bubble {model.calls}', 'done': False}, step=model.calls), 100, 20, 0
         model.calls = 0
         chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
         reply = chat.send('fictional')
