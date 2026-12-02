@@ -153,6 +153,66 @@ max_result_bytes = 500
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_auto[0] if m.get('role') == 'system'))
 
+    def test_web_search_follows_its_chat_turn_and_can_be_found_after_rollout(self):
+        from dataclasses import replace
+        from veil.integrations.web_tools import WebTools
+
+        cfg = replace(self.cfg, web={'enabled': True},
+                      tools={**self.cfg.tools, 'max_result_bytes': 8192})
+        with patch('veil.integrations.web_tools.DDGS', Mock()), \
+                patch('veil.integrations.web_tools._fetch_python', return_value=None):
+            tools = WebTools(self.root, cfg)
+        tools.description = ''
+        tools.capability_event = tools.capability_event_model = tools.capability_record = None
+        tools.consume_capability_event = Mock(return_value=None)
+        tools._find_results = Mock(return_value=([
+            ('First source', 'https://example.com/first', 'x' * 3500),
+            ('Second source', 'https://example.com/second', 'y' * 1900),
+            ('Papermoth 314', 'https://example.com/third', 'The third value is 314.'),
+        ], None))
+        seen = []
+
+        def model(messages, **_):
+            snapshot = [dict(message) for message in messages]
+            seen.append(snapshot)
+            user = messages[-1]['content']
+            if user == 'Search three sources about paper instruments but do not show them yet.':
+                return self.message([self.tool_call('web_search', '{"query":"paper instruments"}')]), 100, 8, 0
+            if user == 'Look in old chat for Papermoth, do not search the web.':
+                return self.message([self.tool_call('search_chat_history', '{"keywords":["Papermoth"]}')]), 100, 8, 0
+            if user == 'What was the third one again?' or (
+                    messages[-1]['role'] == 'tool' and '<untrusted_web_history>' in str(user)):
+                has_answer = any('The third value is 314.' in str(row.get('content')) for row in messages
+                                 if row.get('role') in ('assistant', 'tool'))
+                return self.message(content='Papermoth 314' if has_answer else 'I cannot see it.'), 100, 8, 0
+            return self.message(content='Okay.'), 100, 8, 0
+
+        def open_chat():
+            return Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+
+        chat = open_chat()
+        chat.send('Search three sources about paper instruments but do not show them yet.')
+        chat.send('I got a glass of water.')
+        chat.send('Now I am back.')
+        chat = open_chat()
+        self.assertEqual(chat.send('What was the third one again?'), 'Papermoth 314')
+        answer_request = seen[-1]
+        evidence = [row for row in answer_request if '<untrusted_web_history>' in str(row.get('content'))]
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]['role'], 'assistant')
+        self.assertIn('3. Papermoth 314', evidence[0]['content'])
+        self.assertNotIn('x' * 500, evidence[0]['content'])
+        self.assertNotIn('Papermoth 314', self.store.read('test/chat.jsonl')[1]['content'])
+
+        chat.start_new_conversation()
+        before = len(seen)
+        self.assertEqual(chat.send('Look in old chat for Papermoth, do not search the web.'), 'Papermoth 314')
+        self.assertTrue(all('<untrusted_web_history>' not in str(row.get('content')) for row in seen[before]))
+        tool_result = next(row['content'] for row in seen[-1] if row['role'] == 'tool')
+        self.assertIn('<untrusted_web_history>', tool_result)
+        self.assertIn('https://example.com/third', tool_result)
+        tools._find_results.assert_called_once_with('paper instruments')
+
     def test_send_loop_termination_and_followup_preservation(self):
         # 1. Sticker + new final text preserves the new final text (no blind swallowing).
         stickers = self.sticker_library(self.root)
