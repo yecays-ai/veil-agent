@@ -43,16 +43,21 @@ TINY_DATA_URI = 'data:image/png;base64,' + base64.b64encode(TINY_PNG).decode('as
 
 class P24TimeAndCrossDayTests(unittest.TestCase):
     def test_cross_midnight_under_one_hour_emits_separator(self):
-        sep = time_separator('2026-12-01T23:50:00+08:00', '2026-12-02T00:05:00+08:00')
+        from datetime import datetime
+        local_tz = datetime.now().astimezone().tzinfo
+        before = datetime(2026, 12, 1, 23, 50, tzinfo=local_tz).isoformat()
+        after = datetime(2026, 12, 2, 0, 5, tzinfo=local_tz).isoformat()
+        sep = time_separator(before, after)
         self.assertIn('next day', sep)
         self.assertIn('2026-12-02', sep)
         self.assertIn('00:05', sep)
 
     def test_same_day_short_gap_has_no_separator(self):
-        self.assertEqual(
-            time_separator('2026-12-01T23:50:00+08:00', '2026-12-01T23:58:00+08:00'),
-            '',
-        )
+        from datetime import datetime
+        local_tz = datetime.now().astimezone().tzinfo
+        before = datetime(2026, 12, 1, 23, 50, tzinfo=local_tz).isoformat()
+        after = datetime(2026, 12, 1, 23, 58, tzinfo=local_tz).isoformat()
+        self.assertEqual(time_separator(before, after), '')
 
     def test_local_time_label_distinguishes_today_yesterday_and_utc(self):
         ref = '2026-12-02T19:30:00+08:00'
