@@ -138,7 +138,7 @@ class RecallJudgeTests(unittest.TestCase):
         memory = self.memory(model=FakeJudgeModel(pick=[]))
         refs, text = self.recall(memory)
         self.assertEqual([], refs)
-        self.assertIn('No relevant memories this turn', text)
+        self.assertIn('No memories were recalled for this turn', text)
         self.assertEqual('empty', memory.judge.last['kind'])
         self.assertEqual('empty', memory.judge.last_choice['status'])
         self.assertEqual([], memory.judge.last_choice['picked'])

@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 更新：2026-12-02 · P2-5 在 `ticket/p2-5-prompt-agency` 收口实际生效的压制性默认提示和 Codex 提醒语言，基于 `origin/main 0a0ae83`；未修改本地覆盖或正式数据。定向回归 240/240。真实模型 A/B 未授权，需在隔离 Lab 另做；P2-6 继续处理首泡前补充与插话。
+
 > 更新：2026-12-02 · P2-4 在 `ticket/p2-4-recent-experience-projection` 完成（基于最新 `origin/main ae25631`，含 #497）；独立 PR，等待 CI 与 Lan 体验验收，不合并、不部署。
 
 ## 当前停点（P2-4｜聊天、自主醒来、瞄一眼与花园的近期经历投影）

@@ -1,1 +1,1 @@
-No relevant memories this turn; do not claim to remember any.
+No memories were recalled for this turn. Other chat history and recent experiences remain available if present.

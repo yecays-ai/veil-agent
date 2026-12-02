@@ -56,8 +56,8 @@ class GapTextTests(unittest.TestCase):
         text = gap_text(chat_rows('2026-11-12T06:00:00+08:00'), NOW)
         self.assertIn('about 3 hours', text)
         self.assertIn('her last message was today at 06:00', text)
-        self.assertIn('may state the duration', text)
-        self.assertIn('Her silence may mean busy, asleep, or upset.', text)
+        self.assertIn('mention the time gap naturally', text)
+        self.assertIn('do not infer what she was doing', text)
         self.assertNotIn('does not mean she was upset', text)
 
     def test_two_days(self):
@@ -82,7 +82,7 @@ class GapTextTests(unittest.TestCase):
         text = gap_text(rows, NOW)
         self.assertIn('about 6 hours', text)
         self.assertIn('on your own 5 time(s)', text)
-        self.assertIn('sleep after that message is unknown', text)
+        self.assertIn('Her activity after that message is unknown', text)
 
     def test_current_message_is_excluded(self):
         rows = chat_rows('2026-11-10T08:30:00+08:00') + [
@@ -348,7 +348,7 @@ class ChatPlacementTests(unittest.TestCase):
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
         self.assertIn('Earlier in this conversation, when she returned', prompt)
         self.assertIn('about 6 hours', prompt)
-        self.assertIn('sleep after that message is unknown', prompt)
+        self.assertIn('Her activity after that message is unknown', prompt)
 
     def test_queued_message_uses_received_time_even_after_long_lock_wait(self):
         chat = self.chat('2026-11-12T08:50:00+08:00')

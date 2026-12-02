@@ -85,8 +85,7 @@ tool_groups = ["web", "github"]
         self.assertNotIn('web_search', names)
         self.assertNotIn('github_read', names)
         expand = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0]
-        self.assertIn('never open a group just to prove you can act', expand['function']['description'])
-        self.assertIn('do not broaden what Lan asked', expand['function']['description'])
+        self.assertIn('Open a group when you choose an action that needs it', expand['function']['description'])
         self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
                          ['web', 'github'])
         self.assertIn('web (', expand['function']['description'])
