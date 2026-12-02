@@ -399,7 +399,7 @@ daily_budget_cny = "2"
         messages = restarted_model.call_args.args[0]
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
         self.assertIn('Recent experiences', context)
-        self.assertIn('Little Travel Pack', context)
+        self.assertIn('实验室整理', context)
 
         from veil.autonomy.autonomy import activity_history
         looked_up = activity_history(self.store, self.cfg)

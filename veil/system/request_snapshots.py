@@ -52,7 +52,6 @@ TITLES = {
     'investigation_checkpoint': '调查断点',
     'background': '背景资料（本轮命中）',
     'recent_experiences': '近期经历',
-    'travel_pack': '小旅行包',
     'extra': '本轮附加说明',
     'screen_pop': '弹幕与屏幕消息记录',
     'return_activity': '你回来期间他做了什么',
@@ -148,7 +147,6 @@ def _source(label):
         'tool_result': '本轮实际工具返回',
         'tool_facts': 'tools.jsonl · 最近程序确认的工具执行事实',
         'recent_experiences': '近期经历投影 · 瞄一眼/弹幕/自主活动/花园/未送出念头',
-        'travel_pack': '小旅行包 · 切模型/重启/新会话紧凑承接',
     }
     if label in data_sources:
         return {'source': data_sources[label], 'instruction_id': None}
