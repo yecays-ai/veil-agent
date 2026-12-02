@@ -4372,13 +4372,20 @@ class Chat:
         if user_index is None:
             raise UserError('找不到这轮回复对应的用户消息。')
         user = dict(rows[user_index])
+        user['user_events'] = [dict(row) for row in rows
+                               if row.get('role') == 'user'
+                               and (row.get('message_id') == user['message_id']
+                                    or user.get('request_id')
+                                    and row.get('request_id') == user['request_id'])]
+        user['content'] = '\n'.join(row['content'] for row in user['user_events'])
         removed = [rows[index]['message_id'] for index in turn_indexes]
         self.regeneration_release_refs = [ref for index in turn_indexes
                                           for ref in (rows[index].get('memory_refs') or []) if isinstance(ref, str)]
         # Keep the old reply durable until the new reply commits. Exclude the
         # current user turn and its assistant output from this request's context.
-        last_user = next((index for index in range(len(self.history) - 1, -1, -1)
-                          if self.history[index].get('role') == 'user'), None)
+        expression_ids = {row['message_id'] for row in user['user_events']}
+        last_user = next((index for index, row in enumerate(self.history_events)
+                          if row.get('message_id') in expression_ids), None)
         if last_user is None:
             raise UserError('找不到这轮回复对应的上下文。')
         self.history = self.history[:last_user]
@@ -5595,8 +5602,7 @@ class Chat:
             else:
                 try:
                     claim = getattr(self, 'claim_prepared_input', None)
-                    prepared = claim() if not autonomy and callable(claim) else None
-                    if prepared is not None:
+                    while not autonomy and callable(claim) and (prepared := claim()) is not None:
                         incoming = self.accept_steer(prepared, request_id)
                         prior, extra = user['content'], incoming['content']
                         user['content'] = [
@@ -6373,12 +6379,35 @@ class Chat:
         summaries = []
         self.last_tool_summaries = summaries
         regeneration_checkpoint = None
+        regeneration_tools = {}
         if not autonomy and self.regeneration_parent_message_id:
             parent = next((row for row in self.history_events
                            if row.get('message_id') == self.regeneration_parent_message_id), None)
             recorded = self.investigation.read()
             if parent and recorded and recorded.get('request_id') == parent.get('request_id'):
                 regeneration_checkpoint = recorded
+            if parent:
+                for row in self.store.read(f'{self.cfg.id}/tools.jsonl'):
+                    if (row.get('request_id') == parent.get('request_id')
+                            or row.get('regeneration_parent_message_id') == self.regeneration_parent_message_id):
+                        if row.get('call_id'):
+                            regeneration_tools.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+
+        def replay_guard(name, arguments, canonical_name, side_effect):
+            from veil.autonomy.long_tasks import READ_ONLY_TOOLS
+            if side_effect is None:
+                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+            if side_effect and regeneration_tools:
+                arguments_hash = tool_arguments_hash(json.dumps(arguments))
+                for row in regeneration_tools.values():
+                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
+                            and row.get('arguments_hash') == arguments_hash
+                            and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
+                        return ('This side effect was already completed or has an unconfirmed outcome in an '
+                                'earlier reply version; check the recorded result before doing anything else. '
+                                + str(row.get('detail') or row.get('path') or '')[:600])
+            return (self.investigation.resume_guard(name, arguments, recorded=regeneration_checkpoint)
+                    if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
         self._trace_request_id, self._trace_started = request_id, time.monotonic()
         loop_messages = list(messages)
         snapshot_step_no = 1
@@ -6422,6 +6451,9 @@ class Chat:
             path = path if isinstance(path, str) else name
             row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
                    'time': now()}
+            row['canonical_name'] = self._resolve_tool_name(name, offered) or name
+            if not autonomy and self.regeneration_parent_message_id:
+                row['regeneration_parent_message_id'] = self.regeneration_parent_message_id
             if call_id:
                 row['call_id'] = call_id
             if detail:
@@ -6780,8 +6812,7 @@ class Chat:
             self.long_tasks.set_tool_step(step)
             if step == 0 and not autonomy:
                 claim = getattr(self, 'claim_prepared_input', None)
-                prepared = claim() if callable(claim) else None
-                if prepared is not None:
+                while callable(claim) and (prepared := claim()) is not None:
                     take_steer(prepared)
             if step > 0:
                 before = len(loop_messages)
@@ -7370,14 +7401,13 @@ class Chat:
                             summary = call.function.name
                         except (ValueError, TypeError):
                             args, summary = {}, call.function.name
-                        log_tool(call.function.name, summary, '进行中', call_id=call_id)
+                        log_tool(call.function.name, summary, '进行中', call_id=call_id,
+                                 arguments_hash=tool_arguments_hash(call.function.arguments))
                         checkpoint_name = self._resolve_tool_name(call.function.name, offered) or call.function.name
                         mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                                     else call.function.name if call.function.name.startswith('mcp__') else None)
                         mcp_side_effect = self.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-                        replay_block = (self.investigation.resume_guard(
-                            call.function.name, args, recorded=regeneration_checkpoint)
-                            if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
+                        replay_block = replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
                         if replay_block:
                             execution = _ToolExecution(replay_block, '被拒绝', summary)
                         else:
@@ -7408,7 +7438,8 @@ class Chat:
                         self._record_tool_result(
                             call, execution, execution.state, execution.result, summaries,
                             lambda name, path, state, **metadata:
-                            log_tool(name, path, state, call_id=call_id, detail=execution.result, **metadata))
+                            log_tool(name, path, state, call_id=call_id, detail=execution.result,
+                                     arguments_hash=tool_arguments_hash(call.function.arguments), **metadata))
                     if sent_in_this_step or mixed_sent_messages:
                         self.budget.settle(next_reservation, next_cfg, 0, 0, 0)
                         self.reply_displayed = True
@@ -7451,9 +7482,7 @@ class Chat:
                         summary = call.function.name
                     log_tool(call.function.name, summary, '进行中', call_id=call_id,
                              arguments_hash=tool_arguments_hash(call.function.arguments))
-                    replay_block = (self.investigation.resume_guard(
-                        call.function.name, args, recorded=regeneration_checkpoint)
-                        if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
+                    replay_block = replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
                     if replay_block:
                         execution = _ToolExecution(replay_block, '被拒绝', summary)
                     else:
@@ -8025,6 +8054,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 try:
                     reply = chat.send(user['content'], extra_context=pending_deletion_context(chat),
                                       media=user.get('media'), persist_user=False,
+                                      user_events=user.get('user_events'),
                                       regeneration_parent_message_id=user.get('message_id'))
                     chat.apply_pending_recall()
                     removed = chat.finish_regeneration(raw_text.payload['remove_ids'])

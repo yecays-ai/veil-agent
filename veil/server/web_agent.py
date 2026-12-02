@@ -1942,12 +1942,14 @@ class Hub(ScreenPopMixin):
     def steer_pending(self):
         # Ticket 150: a cheap look, without taking anything, at whether Lan's words are waiting.
         with self.inbox.mutex:
-            return bool(self.inbox.queue) and not self._is_command(self.inbox.queue[0])
+            first = self.inbox.queue[0] if self.inbox.queue else None
+        return not self._is_command(first) and self.is_user_composing()
 
     def claim_steer(self):
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
-        if first is not None and not isinstance(first, ChatAction) and not self._is_command(first):
+        if (not isinstance(first, ChatAction) and not self._is_command(first)
+                and self.is_user_composing()):
             self._wait_for_complete_expression(interruptible=True)
             if self.chat is not None and self.chat.user_stop.is_set():
                 return None
@@ -1966,7 +1968,7 @@ class Hub(ScreenPopMixin):
         # Control actions keep their own place in the queue; only text/media joins the expression.
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
-            if first is None or isinstance(first, ChatAction) or self._is_command(first):
+            if isinstance(first, ChatAction) or self._is_command(first):
                 return None
         return self.claim_steer()
 

@@ -1,6 +1,8 @@
 import copy
 import json
 import unittest
+from dataclasses import replace
+from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from tests import test_free_reply as helpers
@@ -71,6 +73,93 @@ class ConversationConsistencyTests(unittest.TestCase):
         parts = prompts[0][-1]['content']
         self.assertEqual([part['type'] for part in parts], ['text', 'text', 'image_url', 'text'])
         self.assertEqual(parts[-1]['text'], 'compare these')
+
+    def test_input_during_refreshed_context_still_joins_first_dispatch(self):
+        import veil.core.veil_agent as agent
+        for tools_enabled in (True, False):
+            with self.subTest(tools_enabled=tools_enabled):
+                self.cfg = replace(self.cfg, tools={'enabled': tools_enabled, 'max_steps': 20})
+                prompts = []
+                chat, hub, shown = self.make_chat(
+                    lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('complete'), 10, 2, 0))
+                original = agent.background_context
+                queries = []
+
+                def background(config, text, history):
+                    queries.append(text)
+                    if len(queries) < 3:
+                        hub.submit('second' if len(queries) == 1 else 'third',
+                                   'second' if len(queries) == 1 else 'third')
+                    return original(config, text, history)
+
+                with patch.object(agent, 'background_context', side_effect=background):
+                    chat.send('first')
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(queries, ['first', 'first\nsecond', 'first\nsecond\nthird'])
+                self.assertIn('third', str(prompts[0][-1]['content']))
+                self.assertTrue(hub.inbox.empty())
+
+    def test_composing_without_queued_message_waits_before_dispatch_or_delivery(self):
+        for phase in ('preparing', 'generating'):
+            for state in ('composing', 'typing', 'transcribing'):
+                with self.subTest(phase=phase, state=state):
+                    prompts, seen_while_active = [], []
+                    waiting, finished = Event(), Event()
+                    active = [False]
+
+                    def signal(value):
+                        active[0] = value
+                        if state == 'typing':
+                            hub.set_typing(value)
+                        elif state == 'composing':
+                            hub.set_composing(value)
+                        else:
+                            with hub.cond:
+                                hub.transcribing_voice = value
+                                hub.cond.notify_all()
+
+                    def model(messages, **kwargs):
+                        prompts.append(copy.deepcopy(messages))
+                        if phase == 'generating' and len(prompts) == 1:
+                            signal(True)
+                        else:
+                            seen_while_active.append(active[0])
+                        return _text_message('obsolete' if len(prompts) == 1 and phase == 'generating' else 'complete'), 10, 2, 0
+
+                    chat, hub, shown = self.make_chat(model)
+                    original = chat.p7_experience_hints_context
+
+                    def prepare(*args, **kwargs):
+                        if phase == 'preparing':
+                            signal(True)
+                        return original(*args, **kwargs)
+
+                    chat.p7_experience_hints_context = prepare
+
+                    def wait(**kwargs):
+                        waiting.set()
+                        return Hub._wait_for_complete_expression(hub, **kwargs)
+
+                    hub._wait_for_complete_expression.side_effect = wait
+
+                    def complete_input():
+                        if waiting.wait(2):
+                            hub.submit('supplement', 'supplement-' + phase + '-' + state)
+                            signal(False)
+                            finished.set()
+
+                    worker = Thread(target=complete_input)
+                    worker.start()
+                    try:
+                        self.assertEqual(chat.send('first'), 'complete')
+                    finally:
+                        worker.join(3)
+                    self.assertTrue(finished.is_set())
+                    self.assertFalse(worker.is_alive())
+                    self.assertFalse(any(seen_while_active))
+                    self.assertIn('supplement', str(prompts[-1][-1]['content']))
+                    self.assertEqual(len(prompts), 1 if phase == 'preparing' else 2)
+                    self.assertFalse(any(r.get('content') == 'obsolete' for r in self.store.read(chat.path)))
 
     def test_generation_time_supplement_discards_old_draft_and_unexecuted_tool(self):
         prompts = []
@@ -195,6 +284,83 @@ class ConversationConsistencyTests(unittest.TestCase):
         reopened = Chat(self.cfg, self.store, Budget(self.store), Mock())
         self.assertNotIn('old wording', str(reopened.history))
         self.assertIn('new wording', str(reopened.history))
+
+    def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
+        from veil.core.veil_agent import _ToolExecution
+        execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
+        calls = iter([
+            _tool_message(('a', 'profile_append', {'text': 'fact A'})), _text_message('version one'),
+            _tool_message(('b', 'profile_append', {'text': 'fact B'})), _text_message('version two'),
+            _tool_message(('a-again', 'profile_append', {'text': 'fact A'})), _text_message('version three'),
+        ])
+        model = lambda *a, **k: (next(calls), 10, 2, 0)
+        chat, hub, shown = self.make_chat(model)
+        chat._execute_tool_call = execute
+        chat.send('save facts')
+        for _ in range(2):
+            chat, hub, shown = self.make_chat(model)
+            chat._execute_tool_call = execute
+            parent, removed = chat.prepare_regeneration(chat.history_events[-1]['message_id'])
+            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        self.assertEqual(execute.call_count, 2)
+        self.assertEqual([json.loads(c.args[0].function.arguments)['text'] for c in execute.call_args_list],
+                         ['fact A', 'fact B'])
+        self.assertNotIn('version one', str(chat.history))
+        self.assertNotIn('version two', str(chat.history))
+        self.assertIn('version three', str(chat.history))
+
+    def test_regeneration_restores_all_text_sticker_and_image_parts(self):
+        self.cfg.provider['input_modalities'] = ['text', 'image']
+        self.cfg.provider['max_input_tokens'] = 20000
+        prompts = []
+        chat, hub, shown = self.make_chat(
+            lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('answer'), 10, 2, 0))
+        media_dir = self.store.root / 'test/media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        (media_dir / 'fake.png').write_bytes(b'fictional image')
+        events = [
+            {'content': 'compare this', 'message_id': 'one',
+             'media': {'id': 'photo', 'filename': 'fake.png', 'mime': 'image/png'}},
+            {'content': '[sticker: fictional/hello]', 'message_id': 'two'},
+            {'content': 'and the lower right corner', 'message_id': 'three'},
+        ]
+        chat.send('compare this\n[sticker: fictional/hello]\nand the lower right corner', user_events=events)
+        original_parts = prompts[0][-1]['content']
+        for _ in range(2):
+            parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+            self.assertEqual(prompts[-1][-1]['content'], original_parts)
+            self.assertEqual(sum(m['role'] == 'user' for m in prompts[-1]), 1)
+        self.assertEqual([r['message_id'] for r in self.store.read(chat.path) if r['role'] == 'user'],
+                         ['one', 'two', 'three'])
+
+    def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
+        from veil.core.veil_agent import tool_arguments_hash
+        for state in ('进行中', '结果未知'):
+            with self.subTest(state=state):
+                arguments = {'text': 'unconfirmed fact'}
+                calls = iter([_text_message('old wording'),
+                              _tool_message(('repeat', 'profile_append', arguments)),
+                              _text_message('check the earlier result first')])
+                chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
+                execute = Mock()
+                chat._execute_tool_call = execute
+                chat.send('save a fact')
+                self.store.append('test/tools.jsonl', {
+                    'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
+                    'tool': 'profile_append', 'state': '进行中',
+                    'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
+                if state == '结果未知':
+                    self.store.append('test/tools.jsonl', {
+                        'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
+                        'tool': 'profile_append', 'state': state, 'detail': 'interrupted during execution'})
+                parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+                inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+                run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+                execute.assert_not_called()
+                self.assertIn('check the earlier result first', str(chat.history))
 
 
 if __name__ == '__main__':
