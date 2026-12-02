@@ -207,7 +207,7 @@ max_result_bytes = 500
         self.assertEqual(chat_fail.send('发个表情'), '那换一句话跟你说')
         self.assertEqual(model_fail.call_count, 2)
 
-        # 5. Steer arriving during send_message continues to answer the new message.
+        # 5. Before delivery, queued input replaces the draft; delivered bubbles stay real.
         steered = [True]
         model_steer = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"先回你这句"}', 's1')]), 100, 20, 0),
@@ -218,6 +218,7 @@ max_result_bytes = 500
         chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句')
         self.assertEqual(chat_steer.send('第一句'), '收到你刚补的那句了')
         self.assertEqual(model_steer.call_count, 2)
+        self.assertFalse(any(row.get('content') == '先回你这句' for row in self.store.read('test/chat.jsonl')))
 
         steered_repeat = [True]
         model_repeat = Mock(side_effect=[
@@ -228,6 +229,19 @@ max_result_bytes = 500
         chat_repeat.steer_pending = lambda: steered_repeat[0]
         chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答')
         self.assertEqual(chat_repeat.send('可以吗'), '可以')
+        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['收到你刚补的那句了', '可以'])
+
+        delivered_model = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"可以","done":false}', 'sent')]), 100, 20, 0),
+            (self.message(content='可以'), 130, 20, 0),
+        ])
+        chat_delivered = Chat(self.cfg, self.store, self.budget, delivered_model, output=lambda _: None)
+        pending = []
+        chat_delivered.output = lambda text: pending.append('请再说一次刚才的回答') if str(text).startswith('Test: 可以') else None
+        chat_delivered.steer_pending = lambda: bool(pending)
+        chat_delivered.claim_steer = lambda: pending.pop(0) if pending else None
+        chat_delivered.send('可以吗')
+        self.assertEqual(delivered_model.call_count, 2)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['可以', '可以'])
 
         # 6. Non-bool done returns clear error hint.

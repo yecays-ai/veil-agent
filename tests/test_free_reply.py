@@ -480,14 +480,16 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         self.assertEqual(chat.send('so, 一言难尽'), 'oh, the money. sorry')
         self.assertEqual(len(prompts), 2)
         self.assertIn('wait, my money!!', prompts[1][-1]['content'])
-        self.assertEqual(self.assistant_rows(), ['about dragons', 'oh, the money. sorry'])
+        self.assertEqual(self.assistant_rows(), ['oh, the money. sorry'])
 
-    def test_plain_reply_is_shown_then_her_new_message_is_answered(self):
+    def test_unsent_plain_reply_is_replaced_by_answer_to_complete_expression(self):
         chat, prompts = self.chat_with([_text_message('first thought'), _text_message('and to that: yes')],
                                        ['also this'])
         self.assertEqual(chat.send('hi'), 'and to that: yes')
         self.assertEqual(len(prompts), 2)
-        self.assertEqual(self.assistant_rows(), ['first thought', 'and to that: yes'])
+        self.assertEqual(self.assistant_rows(), ['and to that: yes'])
+        self.assertNotIn('first thought', str(prompts[1]))
+        self.assertEqual(prompts[1][-1]['content'], 'hi\nalso this')
         users = [row['content'] for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
         self.assertEqual(users, ['hi', 'also this'])
 
@@ -497,7 +499,7 @@ class LanWroteMeanwhileTests(unittest.TestCase):
             _text_message('answer to the new thing'),
         ], ['new thing'])
         self.assertEqual(chat.send('hi'), 'answer to the new thing')
-        self.assertEqual(self.assistant_rows(), ['bubble one', 'answer to the new thing'])
+        self.assertEqual(self.assistant_rows(), ['answer to the new thing'])
 
     def test_silence_is_reconsidered_when_she_writes_again(self):
         chat, prompts = self.chat_with([
