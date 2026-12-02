@@ -6304,6 +6304,7 @@ class Chat:
         empty_retries = 0
         fake_sticker_retries = 0
         mixed_sent_messages = []
+        steer_sent_boundary = 0
         result_summaries = {}
         result_call_ids = {}
         masked_tool_messages = set()
@@ -6615,6 +6616,7 @@ class Chat:
                         and step + 1 < max_steps and not self.user_stop.is_set() and pending())
 
         def take_steer(steered):
+            nonlocal steer_sent_boundary
             if getattr(steered, 'action', None) == 'request_reply':
                 self.force_reply = True
                 pending_later = self.pending_reply_later_context(cancel=True)
@@ -6625,6 +6627,7 @@ class Chat:
                 loop_messages.append(self.accept_steer(steered, request_id))
             # Text written after her new message answers her; it is not a restatement of earlier bubbles.
             self.reply_displayed = False
+            steer_sent_boundary = len(mixed_sent_messages)
 
         def register_turn_captures(result):
             payloads = getattr(result, 'capture_payload', None)
@@ -7059,14 +7062,14 @@ class Chat:
                     if not autonomy and not final.strip() and not self.force_reply:
                         self.reply_displayed = True
                     if not autonomy and mixed_sent_messages:
-                        filtered = _filter_delivered_restatement(final, mixed_sent_messages)
+                        filtered = _filter_delivered_restatement(final, mixed_sent_messages[steer_sent_boundary:])
                         if not filtered.strip():
                             # Peter finished after sending his messages; no new text remains beyond
                             # what was already delivered, so do not show or save a duplicate bubble.
                             final = mixed_sent_messages[-1]
                         else:
                             final = filtered
-                    if not autonomy and final in mixed_sent_messages:
+                    if not autonomy and final in mixed_sent_messages[steer_sent_boundary:]:
                         # This exact message is already visible from send_message.
                         self.reply_displayed = True
                 if (isinstance(content, str) and not raw_tool_format
@@ -7077,15 +7080,16 @@ class Chat:
                         next_reservation = self.budget.reserve(next_cfg)[0]
                     except BudgetExceeded:
                         next_reservation = None
-                    unsent = final if final.strip() and final not in mixed_sent_messages else ''
+                    unsent = final if final.strip() and final not in mixed_sent_messages[steer_sent_boundary:] else ''
                     delivered = not unsent
                     if next_reservation and unsent:
                         # His plain reply is shown now as a message, so her newer words can follow it.
+                        sent_before = len(self.sent_messages)
                         _result, sent_state, _label = self.send_message(
                             json.dumps({'text': unsent}), request_id, f'{step}:reply')
-                        delivered = sent_state == '成功' and bool(self.sent_messages)
+                        delivered = sent_state == '成功' and len(self.sent_messages) > sent_before
                         if delivered:
-                            mixed_sent_messages.append(self.sent_messages[-1])
+                            mixed_sent_messages.extend(self.sent_messages[sent_before:])
                     steered = self.claim_steer() if next_reservation and delivered else None
                     if steered is not None:
                         record = message.model_dump(exclude_none=True)
@@ -7197,6 +7201,7 @@ class Chat:
                     for call_index, call in enumerate(message.tool_calls):
                         if self._resolve_tool_name(call.function.name, offered) != 'send_message':
                             continue
+                        sent_before = len(self.sent_messages)
                         call_id = f'{request_id}:{step}:{getattr(call, "id", None) or call_index}'
                         if autonomy and autonomy_tool_steps >= autonomy_tool_limit:
                             self.autonomy_step_limited = True
@@ -7248,7 +7253,7 @@ class Chat:
                                                           execution.state, execution.summary, execution.result,
                                                           checkpoint_resuming, mcp_side_effect, checkpoint_name)
                         if execution.state == '成功' and self.sent_messages:
-                            mixed_sent_messages.append(self.sent_messages[-1])
+                            mixed_sent_messages.extend(self.sent_messages[sent_before:])
                             sent_in_this_step = True
                         self._record_tool_result(
                             call, execution, execution.state, execution.result, summaries,
@@ -7267,6 +7272,7 @@ class Chat:
                 batch_summary_start = len(summaries)
                 groups_before_batch = set(self.expanded_groups)
                 for call_index, call in enumerate(message.tool_calls):
+                    sent_before = len(self.sent_messages)
                     if autonomy and autonomy_tool_steps >= autonomy_tool_limit:
                         self.autonomy_step_limited = True
                         final = f'Autonomous activity reached the {autonomy_tool_limit}-tool-step limit for this run.'
@@ -7373,7 +7379,7 @@ class Chat:
                     state = execution.state
                     raw_execution_result = execution.result
                     if canonical_name == 'send_message' and state == '成功' and self.sent_messages:
-                        mixed_sent_messages.append(self.sent_messages[-1])
+                        mixed_sent_messages.extend(self.sent_messages[sent_before:])
                     if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
                         execution = replace(execution, result=register_turn_captures(execution.result))
                     display_detail, result_state = append_tool_result(

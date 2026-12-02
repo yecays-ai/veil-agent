@@ -180,6 +180,16 @@ max_result_bytes = 500
         final_dup = chat_dup.send('还有呢')
         self.assertEqual(final_dup, '再补充一句刚刚想到的')
 
+        model_multi = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"第一句\\n\\n第二句","done":false}', 'multi')]), 100, 20, 0),
+            (self.message(content='第一句\n\n第二句'), 120, 20, 0),
+        ])
+        chat_multi = Chat(self.cfg, self.store, self.budget, model_multi, output=lambda _: None)
+        before_multi = len(self.store.read('test/chat.jsonl'))
+        chat_multi.send('分两段说')
+        multi_rows = [r['content'] for r in self.store.read('test/chat.jsonl')[before_multi:] if r.get('role') == 'assistant']
+        self.assertEqual(multi_rows, ['第一句', '第二句'])
+
         # 4. Failed send_message continues so Peter can recover.
         model_fail = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"sticker":"missing/no"}', 'bad')]), 100, 20, 0),
@@ -201,6 +211,17 @@ max_result_bytes = 500
         chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句')
         self.assertEqual(chat_steer.send('第一句'), '收到你刚补的那句了')
         self.assertEqual(model_steer.call_count, 2)
+
+        steered_repeat = [True]
+        model_repeat = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"可以","done":false}', 'first')]), 100, 20, 0),
+            (self.message(content='可以'), 130, 20, 0),
+        ])
+        chat_repeat = Chat(self.cfg, self.store, self.budget, model_repeat, output=lambda _: None)
+        chat_repeat.steer_pending = lambda: steered_repeat[0]
+        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答')
+        self.assertEqual(chat_repeat.send('可以吗'), '可以')
+        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['可以', '可以'])
 
         # 6. Non-bool done returns clear error hint.
         bad_res, bad_state, _ = chat_fail.send_message(json.dumps({'text': 'hi', 'done': 'true'}), 'r-bad')

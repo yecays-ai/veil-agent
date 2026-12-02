@@ -230,6 +230,7 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
     if capture_floor is not None:
         meta_parts.append(f'截取 #{html.escape(str(capture_floor))} 楼')
 
+    tags_block = f'<div class="tags">{tag_html}</div>' if tag_html else ''
     html_doc = (
         '<!doctype html><html><head><meta charset="utf-8"><style>'
         'body{margin:0;padding:24px;background:#f4efe6;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#2c2520;}'
@@ -249,7 +250,7 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
         '<div class="kicker">Galatea Garden</div>'
         f'<h1>{title}</h1>'
         f'<div class="head-meta">{" · ".join(meta_parts)}</div>'
-        f'{f"<div class=\"tags\">{tag_html}</div>" if tag_html else ""}'
+        f'{tags_block}'
         f'{"".join(cards)}'
         '</div></body></html>'
     )
