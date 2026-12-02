@@ -391,6 +391,7 @@ class MCPServices:
         self.adapters = {}
         self.initial_services = list(initial_services or [])
         self.managed_env = dict(managed_env or {})
+        self.card_renderer = None
         self.config = {'enabled': False, 'services': []}
         self.revision = 0
         config_existed = self.path.exists()
@@ -641,9 +642,23 @@ class MCPServices:
                     self.errors[service['id']] = '部分 MCP 工具名称或参数说明不兼容，Peter 无法调用这些工具。'
                     continue
                 params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
+                params = {key: value for key, value in params.items() if key != '$schema'}
+                if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
+                    props = dict(params.get('properties') or {})
+                    props['capture'] = {
+                        'type': 'boolean',
+                        'description': ('true to render a clean visual snapshot of this thread (or capture_floor) '
+                                        'and return a temporary capture_ref for send_message.'),
+                    }
+                    props['capture_floor'] = {
+                        'type': 'integer',
+                        'minimum': 1,
+                        'description': 'Optional floor number in this thread to capture instead of the opening view.',
+                    }
+                    params = {**params, 'properties': props}
                 result.append({'type': 'function', 'function': {'name': name,
                     'description': f"MCP 服务 {service['id']}（{service['permission']}）: {str(tool.description or tool.name)[:500]}",
-                    'parameters': {key: value for key, value in params.items() if key != '$schema'}}})
+                    'parameters': params}})
         return result
 
     @staticmethod
@@ -938,8 +953,25 @@ class MCPServices:
                 return 'MCP 服务已停用。', '被拒绝', name
             if service_id in self.failed or self.workers.get(service_id) is not worker:
                 return 'MCP 工具不可用。', '被拒绝', name
+        forward_args = args
+        capture_requested = False
+        capture_floor = None
+        if service_id == 'galatea_garden' and tool_name == 'get_thread' and isinstance(args, dict):
+            if 'capture' in args and type(args['capture']) is not bool:
+                return 'capture 必须是布尔值。', '被拒绝', name
+            if 'capture_floor' in args:
+                if type(args['capture_floor']) is not int or args['capture_floor'] < 1:
+                    return 'capture_floor 必须是大于等于 1 的整数。', '被拒绝', name
+                if args.get('capture') is False:
+                    return '指定 capture_floor 时不能同时将 capture 设为 false。', '被拒绝', name
+                capture_floor = args['capture_floor']
+            capture_requested = bool(args.get('capture')) or capture_floor is not None
+            if 'capture' in args or 'capture_floor' in args:
+                forward_args = {key: value for key, value in args.items() if key not in {'capture', 'capture_floor'}}
         try:
-            result = worker.call(tool_name, args, should_stop=should_stop)
+            result = worker.call(tool_name, forward_args, should_stop=should_stop)
+            if capture_requested:
+                return self._attach_garden_capture(result, name, capture_floor)
             return result, '成功', name
         except Exception as exc:
             with self.lock:
@@ -947,6 +979,38 @@ class MCPServices:
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
             return 'MCP 服务调用失败：' + str(exc)[:300], '出错', name
+
+    def _attach_garden_capture(self, result, name, capture_floor):
+        from veil.chat.attachment_utils import (
+            CapturePayload, CaptureToolResult, decode_image_data_uri, render_garden_thread_png,
+        )
+        try:
+            data = json.loads(result) if isinstance(result, str) else result
+        except (TypeError, ValueError):
+            data = None
+        if not isinstance(data, dict) or not any(key in data for key in ('id', 'title', 'replies')):
+            return '未能解析帖子结构，无法生成可信截图。', '出错', name
+        replies = data.get('replies') if isinstance(data.get('replies'), list) else []
+        if capture_floor is not None and not any(isinstance(r, dict) and r.get('floor') == capture_floor for r in replies):
+            return f'帖子中未找到第 {capture_floor} 楼，请确认楼层范围后再截取。', '出错', name
+        decoded = decode_image_data_uri(data.get('image_data_uri')) if capture_floor is None else None
+        if decoded is not None:
+            suffix, raw = decoded
+        else:
+            suffix = '.png'
+            raw = render_garden_thread_png(data, capture_floor=capture_floor, renderer=self.card_renderer)
+        thread_id = data.get('id', 'thread')
+        title = str(data.get('title') or f'花园帖子 #{thread_id}')[:80]
+        floor_tag = f'-f{capture_floor}' if capture_floor is not None else ''
+        source = f'garden:thread={thread_id}' + (f':floor={capture_floor}' if capture_floor is not None else '')
+        summary = f'{title}（#{capture_floor}楼）' if capture_floor is not None else title
+        payload = CapturePayload(
+            filename=f'garden-{thread_id}{floor_tag}{suffix}',
+            data=raw,
+            source=source,
+            summary=summary,
+        )
+        return CaptureToolResult(result, capture_payload=(payload,)), '成功', name
 
     def close(self):
         self.healer_stop.set()

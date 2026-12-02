@@ -1,5 +1,19 @@
 # HANDOFF
 
+> 更新：2026-12-02 · P2-3 在 `ticket/p2-3-tool-facts-and-capture` 完成（基于 `origin/main 113d1b0`，含 #496）；独立 PR，等待 CI、CodeRabbit 复审与 Lan 体验，不合并、不部署。
+
+## 当前停点（P2-3｜工具执行事实跨轮留痕、自然收尾与自主浏览捕获分享）
+
+- **改动文件**：`veil/prompts/store.py`（兼容剥离旧版 `chat.send_message` / `voice.frame` 本地覆盖中的过期逐泡协议句同时保留用户定制）、`veil/prompts/defaults/chat.send_message.md`、`veil/prompts/defaults/tool.facts.frame.md`、`veil/prompts/registry.py`、`veil/tools/tools_agent.py`、`veil/system/request_snapshots.py`（登记 `tool_facts` 来源与标题）、`veil/chat/attachment_utils.py`（`CapturePayload`/`CaptureToolResult`、无 JS/断网静态 HTML→PNG 卡片渲染与 base64 图片校验）、`veil/integrations/mcp_services.py`（`mcp__galatea_garden__get_thread` 的 `capture`/`capture_floor`）、`veil/integrations/browser_tools.py`（`browser` 的 `capture` 动作）、`veil/integrations/xiaohongshu_tools.py`（`detail` 的 `capture`/`capture_index`）、`veil/core/veil_agent.py`（`tool_activity_metadata`、`recent_tool_facts_context`、请求内 `_turn_captures` 注册/清理、`send_message(capture_ref=...)` 与 `capture_source` 持久化/历史还原/撤回清理、`_filter_delivered_restatement` 与纯 `send_message` 自然结束单轮推理）、`tests/test_p23_tool_facts_and_capture.py` 及受影响测试更新。
+- **12 月 2 日双次无工具模型调用取证与 P2-6 明确交接**：
+  - 核查本机 12 月 2 日三次真实快照与请求时间线（`tools.jsonl` 均无工具调用，`01.json` 均为 `sent=False` 预检，`02.json` / `03.json` 为 `step 0` / `step 1` 两次真实 `sent=True` 调用）：
+    1. **11:59**（`request_id: 69457b9b0bb348c5bcc2edb9fb8669ff`）：首条消息于 `11:59:05.891` 进入 `processing`/`step 0`，在模型尚未返回前的 `11:59:09.129` 收到用户第二条补充；`step 0` 于 `11:59:10.378` 返回普通正文后，`_tool_chat` 在 `lan_wrote_meanwhile(0)` 立即放出 3 泡并通过 `claim_steer` 触发 `step 1`（再回 2 泡）。
+    2. **12:06**（`request_id: ce8e41e0a8a746b8b7a1f87f4c84420b`）：首条消息于 `12:06:11.880` 入队，随后表情包于 `12:06:19.280` 入队——**比该批在 `_send()` 中真正完成准备并标记 `processing`/发出 `step 0`（`12:06:26.997`）早 7.7 秒**。根因是 `web_agent.py` 的 `_wait_for_complete_expression()`/`_chat_batch()` 在进入 `_send()` 前已完成一次出队，随后 `_send()` 耗费 ~8 秒做记忆召回/判官/经历与上下文组装，期间新进 `inbox` 的表情包没有在 `step 0` 发车前合入同一轮请求，只能等到 `step 0` 返回后才走 `claim_steer` 触发 `step 1`。
+    3. **13:02**（`request_id: 5ff764b57117464193af0e650e2edc39`）：两段文字合并后，第三条补充文字于 `13:02:22.423` 入队——同样**比 `step 0` 发车（`13:02:28.300`）早 5.9 秒**，触发完全相同的 `step 0` + `step 1` 两次推理。
+  - **归位结论**：发送收尾与未重复补话已在本单（P2-3）闭环；上述“进入 `_send()` 前置上下文准备窗口期间新到达的连续输入未合入首轮表达”及“模型尚未送达首条气泡前的并发插话在安全点重算”，严格按 `veil.md` 边界交由 **P2-6** 处理。
+- **跨工单边界确认**：时间与跨日/历史图片长期描述/取消 `autonomy.wake.protocol` 归 **P2-4**；压制主动性提示词收口与真实请求盘点归 **P2-5**；连发前准备窗口并批、第一泡前补充重算与完整插话恢复归 **P2-6**。本单均未顺带修改，已在 `veil.md` 与本文明确归位，保证七天模拟前完整收口。
+- **未验证与风险**：真实付费模型长对谈手感、真实在线 Galatea Garden / 公共网页 Playwright 真渲染视觉美观度需在隔离验收环境中通过 Lan 体验确认（单测以假模型与可注入 HTML→PNG 渲染函数验证隔离闭环）。正式 Peter、正式 `data/peter`、`persona/instructions/` 均未改动。
+
 > 更新：2026-12-02 · P2-2 在 `ticket/p2-2-context` 完成，基于 `main f691399`；独立 PR，等待 CI 和 Lan 确认，不合并、不部署。
 
 ## 当前停点（P2-2｜实时上下文、来源与可编辑指令）

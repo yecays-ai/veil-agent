@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import signal
 import sys
 import time
@@ -238,6 +239,183 @@ def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
     return metadata
 
 
+_MCP_TARGET_KEYS = (
+    'thread_id', 'reply_id', 'bottle_id', 'post_id', 'note_id', 'id',
+    'floor', 'capture_floor', 'view', 'action', 'query', 'keyword',
+    'url', 'repo', 'owner', 'issue_number', 'pull_number',
+)
+_MCP_RESULT_KEYS = (
+    'id', 'thread_id', 'reply_id', 'bottle_id', 'post_id', 'floor',
+    'reply_to', 'title', 'status', 'ok', 'liked',
+)
+_TOOL_FACTS_SKIP_SUCCESS = frozenset({'send_message', 'stay_silent', 'reply_later', 'expand_capability', 'breath_search'})
+_TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'breath_search', 'stay_silent', 'reply_later'})
+_STICKER_MARKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')
+
+
+def _format_scalar_fields(mapping, keys, *, max_value_len=48, limit=140):
+    if not isinstance(mapping, dict):
+        return ''
+    parts = []
+    for key in keys:
+        value = mapping.get(key)
+        if value is None or isinstance(value, (dict, list)):
+            continue
+        rendered = str(value).strip().replace('\n', ' ')
+        if not rendered:
+            continue
+        if len(rendered) > max_value_len:
+            rendered = rendered[:max_value_len] + '…'
+        parts.append(f'{key}={rendered}')
+    if not parts:
+        return ''
+    return safe_tool_activity_detail(', '.join(parts), limit=limit)
+
+
+def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
+    """Extract sanitized target and result identifiers for MCP tool calls."""
+    name = str(canonical_name or '')
+    if not name.startswith('mcp__'):
+        return {}
+    metadata = {}
+    if logged_name and logged_name != canonical_name:
+        metadata['canonical_tool'] = canonical_name
+    target = _format_scalar_fields(args, _MCP_TARGET_KEYS, limit=140)
+    if target:
+        metadata['tool_target'] = target
+    if state == '成功':
+        parsed = None
+        if isinstance(result, str):
+            try:
+                parsed = json.loads(result)
+            except (TypeError, ValueError):
+                parsed = None
+        elif isinstance(result, dict):
+            parsed = result
+        payload = parsed.get('data') if isinstance(parsed, dict) and isinstance(parsed.get('data'), dict) else parsed
+        result_id = _format_scalar_fields(payload, _MCP_RESULT_KEYS, limit=140)
+        if result_id:
+            metadata['result_id'] = result_id
+    return metadata
+
+
+def tool_activity_metadata(canonical_name, logged_name, args, result, state):
+    metadata = nowhere_activity_metadata(canonical_name, logged_name, args, result, state)
+    metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state))
+    return metadata
+
+
+def _classify_tool_fact_row(row, *, orphaned=False):
+    if orphaned:
+        return '[unconfirmed]', 'unconfirmed'
+    state = str(row.get('state') or '')
+    result_state = str(row.get('result_state') or '')
+    detail = str(row.get('detail') or '')
+    if state == '成功':
+        if result_state in ('已截断', '结果过长'):
+            return '[confirmed]', 'partial'
+        return '[confirmed]', 'succeeded'
+    if state == '已存在':
+        return '[confirmed]', 'succeeded'
+    if state == '已暂缓':
+        return '[confirmed]', 'partial'
+    if state == '结果未知':
+        return '[unconfirmed]', 'unconfirmed'
+    if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
+        return '[unconfirmed]', 'unconfirmed'
+    return '[confirmed]', 'failed'
+
+
+def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
+    """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
+    rows = store.read_tail(f'{character}/tools.jsonl', 400)
+    if not rows:
+        return ''
+    calls = {}
+    order = []
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        call_id = row.get('call_id') or f'_legacy_{idx}'
+        entry = calls.get(call_id)
+        if entry is None:
+            entry = {'start': None, 'terminal': None}
+            calls[call_id] = entry
+            order.append(call_id)
+        if row.get('state') == '进行中':
+            entry['start'] = row
+        else:
+            entry['terminal'] = row
+    facts = []
+    for call_id in order:
+        entry = calls[call_id]
+        row = entry['terminal'] or entry['start']
+        if not row:
+            continue
+        action = str(row.get('canonical_tool') or row.get('tool') or '')
+        if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
+            continue
+        orphaned = entry['terminal'] is None
+        confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
+        if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
+            continue
+        stamp = str(row.get('time') or '')[:19].replace('T', ' ') or 'unknown time'
+        target = str(row.get('tool_target') or row.get('path') or action).strip()
+        if len(target) > 90:
+            target = target[:90] + '…'
+        bits = [f'- {confirmed_tag} {stamp} | {action}']
+        if target and target != action:
+            bits.append(f'target: {target}')
+        result_id = str(row.get('result_id') or '').strip()
+        tool_input = str(row.get('tool_input') or '').strip()
+        if result_id:
+            bits.append(f'result: {result_id}')
+        elif tool_input:
+            bits.append(f'input: {tool_input[:80]}')
+        elif status in ('failed', 'unconfirmed', 'partial') and row.get('detail'):
+            note = ' '.join(str(row.get('detail')).split())[:90]
+            if note and note != action:
+                bits.append(f'note: {note}')
+        bits.append(f'status: {status}')
+        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220))
+    if not facts:
+        return ''
+    recent_lines = []
+    total = 0
+    for line in reversed(facts[-limit:]):
+        if recent_lines and total + len(line) + 1 > max_chars - 260:
+            break
+        recent_lines.append(line)
+        total += len(line) + 1
+    if not recent_lines:
+        return ''
+    return fill(prompts.text('tool.facts.frame'), {'facts': '\n'.join(recent_lines)})
+
+
+def _filter_delivered_restatement(content, sent_messages):
+    """Preserve genuine new text while dropping exact duplicates of already-delivered text bubbles."""
+    if not isinstance(content, str) or not content.strip():
+        return ''
+    delivered = {
+        item.strip()
+        for item in (sent_messages or [])
+        if isinstance(item, str) and item.strip() and not _STICKER_MARKER_RE.fullmatch(item.strip())
+    }
+    if not delivered:
+        return content
+    stripped = content.strip()
+    if stripped in delivered:
+        return ''
+    paragraphs = [part.strip() for part in re.split(r'\r?\n\s*\r?\n+', stripped) if part.strip()]
+    if len(paragraphs) > 1:
+        kept = [part for part in paragraphs if part not in delivered]
+        if not kept:
+            return ''
+        if len(kept) < len(paragraphs):
+            return '\n\n'.join(kept)
+    return content
+
+
 def capability_model_notice(tools):
     # A capability update is one program-generated event.  The display and the
     # model must receive the same body; never substitute a short model summary.
@@ -330,7 +508,7 @@ AWAY_CHANNEL_PARAMETERS = {
 }
 
 
-def send_message_schema(voice=False, channels=(), files=False, stickers=False):
+def send_message_schema(voice=False, channels=(), files=False, stickers=False, captures=False):
     schema = json.loads(json.dumps(SEND_MESSAGE))
     schema['function']['description'] = prompts.text('chat.send_message')
     properties = schema['function']['parameters']['properties']
@@ -362,6 +540,11 @@ def send_message_schema(voice=False, channels=(), files=False, stickers=False):
                             '"lab/game.html". The program rejects paths outside it, links, unsupported '
                             'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot. '
                             'If replying to email, attach at most three files in the whole response.')}
+    if captures:
+        schema['function']['parameters']['properties']['capture_ref'] = {
+            'type': 'string', 'minLength': 1, 'maxLength': 80,
+            'description': ('Optional capture_ref token returned by a browsing tool in this turn to send that '
+                            'captured view as a chat image (do not combine with file).')}
     if voice:
         schema['function']['parameters']['properties']['voice'] = {
             'type': 'boolean',
@@ -2296,6 +2479,7 @@ class Chat:
         self.trim_noted = False
         self.memory = memory
         self.tools, self.approval, self.output, self.voice = tools, approval, output, voice
+        self._turn_captures = {}
         self.tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None))
         self.active_tool_aliases = {}
         from veil.integrations.mcp_services import MCPServices
@@ -2413,6 +2597,7 @@ class Chat:
         self.reply_later_batch = None
         self.reply_later_called = False
         self.silent_chosen = False
+        self._turn_captures = {}
         self.last_reply_message_id = None
         self.last_reply_request_id = None
         self.last_reply_bubbles = []
@@ -2528,7 +2713,8 @@ class Chat:
         messaging = [send_message_schema(self.voice is not None, tuple(self.away_channels),
                                          files=callable(self.attachment_reader)
                                          and callable(self.attachment_saver),
-                                         stickers=self.sticker_library is not None),
+                                         stickers=self.sticker_library is not None,
+                                         captures=callable(self.attachment_saver)),
                      with_text(RECALL_MESSAGE, 'chat.recall_message')] if (
             (self.cfg.tools and self.cfg.tools.get('enabled', True))
             or (self.tools and self.tools.tools)) else []
@@ -3260,11 +3446,15 @@ class Chat:
         allowed.update(self.away_channels)
         if callable(self.attachment_reader) and callable(self.attachment_saver):
             allowed.add('file')
+        if callable(self.attachment_saver):
+            allowed.add('capture_ref')
         if self.sticker_library is not None:
             allowed.add('sticker')
-        if isinstance(args, dict) and ('transfer' in args or 'gift' in args):
+        if not isinstance(args, dict):
+            return 'send_message requires non-empty text inside a JSON object.', '被拒绝', 'send_message'
+        if 'transfer' in args or 'gift' in args:
             return self._send_virtual_card_message(args, allowed, request_id, tool_call_id)
-        if isinstance(args, dict) and 'sticker' in args and self.sticker_library is not None:
+        if 'sticker' in args and self.sticker_library is not None:
             # Ticket 222: a sticker is sent as the plain-text marker the chat window draws as a picture.
             if args.get('voice') is True:
                 return 'A sticker cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
@@ -3283,13 +3473,17 @@ class Chat:
                 return ('No sticker "' + str(sticker_ref)[:80] + '"; nothing was sent. Use the stickers tool to list a '
                         'pack and copy "pack/name" exactly.' + hint), '被拒绝', 'send_message'
             from veil.chat import stickers as sticker_module
-            if isinstance(args.get('text'), str) and args['text'].strip():
-                # Ticket 223: a sticker is always its own bubble. Words sent with it go out as the next message.
-                # Check everything for both bubbles first so a refusal never leaves only the sticker sent.
+            if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
+                # Ticket 223: a sticker is always its own bubble. Words or attachments sent with it go next.
                 rest = {k: v for k, v in args.items() if k != 'sticker'}
-                if (not set(rest).issubset(allowed) or 'text' not in rest or not isinstance(rest['text'], str)
+                rest.setdefault('text', '')
+                if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
+                        or ('file' in rest and 'capture_ref' in rest)
                         or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
                                                 or len(rest['file']) > 240))
+                        or ('capture_ref' in rest and (not isinstance(rest['capture_ref'], str)
+                                                       or not rest['capture_ref'].strip()
+                                                       or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
                         or ('done' in rest and type(rest['done']) is not bool)
                         or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
@@ -3302,8 +3496,6 @@ class Chat:
                     return ('You may send at most 10 messages since Lan last wrote. A sticker with words is two '
                             'messages, so nothing was sent; its tool call remains in the conversation context.',
                             '被拒绝', 'send_message')
-                # Away channels (QQ/email) carry plain text only and cannot draw the sticker marker, so the
-                # channel flags stay on the text message.
                 first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
                                           tool_call_id)
                 if first[1] in ('被拒绝', '出错'):
@@ -3313,24 +3505,40 @@ class Chat:
             args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
             del args['sticker']
             arguments = json.dumps(args, ensure_ascii=False)
-        if (not isinstance(args, dict) or not set(args).issubset(allowed) or 'text' not in args or
-                not isinstance(args['text'], str) or not args['text'].strip()):
-            return 'send_message requires non-empty text.', '被拒绝', 'send_message'
-        if 'file' in args and (not isinstance(args['file'], str) or
-                               not args['file'].strip() or len(args['file']) > 240):
-            return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        if ('file' in args and callable(self.email_attachment_admission)
-                and self.email_attachment_admission() is False):
-            return ('This email reply already has three attachments. This file was not sent; continue without it '
-                    'or send it in a separate message.'), '被拒绝', 'send_message'
+        if not set(args).issubset(allowed):
+            unknown = sorted(set(args) - allowed)
+            return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'
+        if 'file' in args and 'capture_ref' in args:
+            return 'Use either file or capture_ref in one send_message call, not both.', '被拒绝', 'send_message'
+        if 'done' in args and type(args['done']) is not bool:
+            return 'send_message done must be a boolean (true or false).', '被拒绝', 'send_message'
         if 'voice' in args and type(args['voice']) is not bool:
             return 'send_message voice must be a boolean.', '被拒绝', 'send_message'
-        if 'done' in args and type(args['done']) is not bool:
-            return 'send_message done must be a boolean.', '被拒绝', 'send_message'
         for name in self.away_channels:
             if name in args and type(args[name]) is not bool:
                 return f'send_message {name} must be a boolean.', '被拒绝', 'send_message'
-        text = args['text']
+        capture_payload = None
+        if 'capture_ref' in args:
+            ref = args['capture_ref']
+            if not isinstance(ref, str) or not ref.strip() or len(ref) > 80:
+                return 'send_message capture_ref must be the token returned by a browsing tool.', '被拒绝', 'send_message'
+            capture_payload = (getattr(self, '_turn_captures', None) or {}).get(ref.strip())
+            if capture_payload is None:
+                return ('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.'), '被拒绝', 'send_message'
+            if args.get('voice') is True:
+                return 'A captured image cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
+            if 'text' in args and not isinstance(args['text'], str):
+                return 'send_message text must be a string.', '被拒绝', 'send_message'
+        elif ('text' not in args or not isinstance(args['text'], str) or not args['text'].strip()):
+            return 'send_message requires non-empty text (or sticker/capture_ref).', '被拒绝', 'send_message'
+        if 'file' in args and (not isinstance(args['file'], str) or
+                               not args['file'].strip() or len(args['file']) > 240):
+            return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
+        if (('file' in args or capture_payload is not None) and callable(self.email_attachment_admission)
+                and self.email_attachment_admission() is False):
+            return ('This email reply already has three attachments. This file was not sent; continue without it '
+                    'or send it in a separate message.'), '被拒绝', 'send_message'
+        text = args.get('text', '')
         autonomy = self.autonomy_mode
         if not autonomy:
             if self.send_message_count >= 10:
@@ -3373,15 +3581,30 @@ class Chat:
                     return ('The Lab file was rejected or could not be copied safely; nothing was sent. '
                             'Use an ordinary supported file inside your own Lab, no larger than 5 MB.',
                             '被拒绝', 'send_message')
+            elif capture_payload is not None:
+                try:
+                    from veil.chat.attachment_utils import inspect_attachment
+                    meta = inspect_attachment(capture_payload.filename, capture_payload.data)
+                    attachment_snapshot = {
+                        'name': meta['name'],
+                        'mime': meta['mime'],
+                        'view': meta['view'],
+                        'size': meta['size'],
+                        'data': capture_payload.data,
+                    }
+                except ValueError:
+                    return 'The captured image could not be validated; nothing was sent.', '被拒绝', 'send_message'
             attachment = None
             if attachment_snapshot is not None:
                 try:
                     attachment = self.attachment_saver(attachment_snapshot)
                     if not isinstance(attachment, dict):
-                        return 'The Lab file could not be saved as an attachment; nothing was sent.', '出错', 'send_message'
+                        msg = ('The captured image could not be saved as an attachment; nothing was sent.'
+                               if capture_payload is not None else
+                               'The Lab file could not be saved as an attachment; nothing was sent.')
+                        return msg, '出错', 'send_message'
                 except (OSError, ValueError, UserError):
-                    return ('The Lab file was rejected or could not be copied safely; nothing was sent. '
-                            'Use an ordinary supported file inside your own Lab, no larger than 5 MB.',
+                    return ('The attachment was rejected or could not be saved safely; nothing was sent.',
                             '被拒绝', 'send_message')
             media = None
             voice_failure = None
@@ -3409,6 +3632,11 @@ class Chat:
                 event['media'] = media
             if attachment:
                 event['attachments'] = [attachment]
+            if capture_payload is not None:
+                event['capture_source'] = {
+                    'source': capture_payload.source,
+                    'summary': capture_payload.summary,
+                }
             if autonomy:
                 event.update({'autonomy_run_id': run_id,
                               'autonomy_tool_call_id': tool_call_id})
@@ -3808,6 +4036,13 @@ class Chat:
                         content = fallback
                 else:
                     content = fallback
+            if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
+                capture_source = message['capture_source']
+                parts = [str(capture_source.get(key) or '').strip() for key in ('summary', 'source')]
+                parts = [part for part in parts if part]
+                if parts:
+                    marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
+                    content = (content + '\n' + marker) if content.strip() else marker
             if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
                 # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
                 origin = message.get('autonomy_origin')
@@ -3937,7 +4172,8 @@ class Chat:
         index, row = self.check_recallable(message_id, role)
         self.store.update_record(self.path, index, {
             'message_id': message_id, 'content': '[Message recalled]', 'recalled': True,
-            'media': None, 'attachments': [], 'virtual_card': None, 'virtual_card_event': None,
+            'media': None, 'attachments': [], 'capture_source': None,
+            'virtual_card': None, 'virtual_card_event': None,
         })
         self.history, self.rounds = self.recent()
         # Keep the learned-context evidence cache honest: it resolves chat: references and would
@@ -4604,6 +4840,7 @@ class Chat:
         self.reply_later_batch = reply_later_batch
         self.reply_later_called = False
         self.silent_chosen = False
+        self._turn_captures = {}
         processing_batch = None
         persisted_ids = [row.get('message_id') for row in (user_events or []) if row.get('persisted')]
         if persisted_ids:
@@ -4875,6 +5112,9 @@ class Chat:
         experiences = recent_experience_context(self.store, self.cfg)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
+        tool_facts = recent_tool_facts_context(self.store, self.cfg.id)
+        if tool_facts:
+            runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
         if extra_context and not reply_later_batch:
             runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
         from veil.windows.screen_pop import screen_pop_history_context
@@ -5339,6 +5579,8 @@ class Chat:
         except BaseException:
             self._capability_request_active = False
             raise
+        finally:
+            self._turn_captures = {}
         self._capability_request_active = False
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
@@ -5638,6 +5880,8 @@ class Chat:
                                 autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
                             result, state, summary = self.mcp_services.invoke(
                                 call.function.name, args, self.approval, should_stop=should_stop)
+                            if state == '出错' and '执行结果未知' in str(result):
+                                state = '结果未知'
                             if checkpoint_started:
                                 self.long_tasks.finish_tool(call.function.name, target, state, result)
                         self.long_tasks.observe_tool_result(call.function.name, target, state, result)
@@ -6060,7 +6304,7 @@ class Chat:
         empty_retries = 0
         fake_sticker_retries = 0
         mixed_sent_messages = []
-        work_since_message = False  # a non-message tool ran after the last sent message
+        steer_sent_boundary = 0
         result_summaries = {}
         result_call_ids = {}
         masked_tool_messages = set()
@@ -6372,7 +6616,7 @@ class Chat:
                         and step + 1 < max_steps and not self.user_stop.is_set() and pending())
 
         def take_steer(steered):
-            nonlocal work_since_message
+            nonlocal steer_sent_boundary
             if getattr(steered, 'action', None) == 'request_reply':
                 self.force_reply = True
                 pending_later = self.pending_reply_later_context(cancel=True)
@@ -6382,8 +6626,33 @@ class Chat:
             else:
                 loop_messages.append(self.accept_steer(steered, request_id))
             # Text written after her new message answers her; it is not a restatement of earlier bubbles.
-            work_since_message = True
             self.reply_displayed = False
+            steer_sent_boundary = len(mixed_sent_messages)
+
+        def register_turn_captures(result):
+            payloads = getattr(result, 'capture_payload', None)
+            if not payloads:
+                return result
+            if not isinstance(getattr(self, '_turn_captures', None), dict):
+                self._turn_captures = {}
+            notes = []
+            for payload in payloads:
+                token = 'cap_' + secrets.token_urlsafe(9)
+                while len(self._turn_captures) >= 8:
+                    self._turn_captures.pop(next(iter(self._turn_captures)), None)
+                self._turn_captures[token] = payload
+                notes.append(
+                    f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
+                    f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'
+                )
+            from veil.chat.attachment_utils import CaptureToolResult
+            return CaptureToolResult(
+                str(result) + '\n' + '\n'.join(notes),
+                capture_payload=payloads,
+                activity_detail=getattr(result, 'activity_detail', None),
+                image_data_uris=getattr(result, 'image_data_uris', ()),
+                image_prompt=getattr(result, 'image_prompt', ''),
+            )
 
         for step in range(max_steps):
             self.long_tasks.set_tool_step(step)
@@ -6792,11 +7061,15 @@ class Chat:
                     final = content
                     if not autonomy and not final.strip() and not self.force_reply:
                         self.reply_displayed = True
-                    if not autonomy and mixed_sent_messages and (not final.strip() or not work_since_message):
-                        # Peter finished after sending his messages; they are the reply. Text written
-                        # right after them only restates them, so it is not shown or sent again.
-                        final = mixed_sent_messages[-1]
-                    if not autonomy and final in mixed_sent_messages:
+                    if not autonomy and mixed_sent_messages:
+                        filtered = _filter_delivered_restatement(final, mixed_sent_messages[steer_sent_boundary:])
+                        if not filtered.strip():
+                            # Peter finished after sending his messages; no new text remains beyond
+                            # what was already delivered, so do not show or save a duplicate bubble.
+                            final = mixed_sent_messages[-1]
+                        else:
+                            final = filtered
+                    if not autonomy and final in mixed_sent_messages[steer_sent_boundary:]:
                         # This exact message is already visible from send_message.
                         self.reply_displayed = True
                 if (isinstance(content, str) and not raw_tool_format
@@ -6807,15 +7080,16 @@ class Chat:
                         next_reservation = self.budget.reserve(next_cfg)[0]
                     except BudgetExceeded:
                         next_reservation = None
-                    unsent = final if final.strip() and final not in mixed_sent_messages else ''
+                    unsent = final if final.strip() and final not in mixed_sent_messages[steer_sent_boundary:] else ''
                     delivered = not unsent
                     if next_reservation and unsent:
                         # His plain reply is shown now as a message, so her newer words can follow it.
+                        sent_before = len(self.sent_messages)
                         _result, sent_state, _label = self.send_message(
                             json.dumps({'text': unsent}), request_id, f'{step}:reply')
-                        delivered = sent_state == '成功' and bool(self.sent_messages)
+                        delivered = sent_state == '成功' and len(self.sent_messages) > sent_before
                         if delivered:
-                            mixed_sent_messages.append(self.sent_messages[-1])
+                            mixed_sent_messages.extend(self.sent_messages[sent_before:])
                     steered = self.claim_steer() if next_reservation and delivered else None
                     if steered is not None:
                         record = message.model_dump(exclude_none=True)
@@ -6927,6 +7201,7 @@ class Chat:
                     for call_index, call in enumerate(message.tool_calls):
                         if self._resolve_tool_name(call.function.name, offered) != 'send_message':
                             continue
+                        sent_before = len(self.sent_messages)
                         call_id = f'{request_id}:{step}:{getattr(call, "id", None) or call_index}'
                         if autonomy and autonomy_tool_steps >= autonomy_tool_limit:
                             self.autonomy_step_limited = True
@@ -6978,7 +7253,7 @@ class Chat:
                                                           execution.state, execution.summary, execution.result,
                                                           checkpoint_resuming, mcp_side_effect, checkpoint_name)
                         if execution.state == '成功' and self.sent_messages:
-                            mixed_sent_messages.append(self.sent_messages[-1])
+                            mixed_sent_messages.extend(self.sent_messages[sent_before:])
                             sent_in_this_step = True
                         self._record_tool_result(
                             call, execution, execution.state, execution.result, summaries,
@@ -6992,9 +7267,12 @@ class Chat:
                     raise RequestFailed(refusal)
                 batch_new_info = False
                 sent_in_this_step = False
+                step_all_send_message = True
+                step_explicit_continue = False
                 batch_summary_start = len(summaries)
                 groups_before_batch = set(self.expanded_groups)
                 for call_index, call in enumerate(message.tool_calls):
+                    sent_before = len(self.sent_messages)
                     if autonomy and autonomy_tool_steps >= autonomy_tool_limit:
                         self.autonomy_step_limited = True
                         final = f'Autonomous activity reached the {autonomy_tool_limit}-tool-step limit for this run.'
@@ -7004,6 +7282,8 @@ class Chat:
                         autonomy_tool_steps += 1
                     call_id = f'{request_id}:{step}:{getattr(call, "id", None) or call_index}'
                     canonical_name = self._resolve_tool_name(call.function.name, offered)
+                    if canonical_name != 'send_message':
+                        step_all_send_message = False
                     checkpoint_name = canonical_name or call.function.name
                     mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                                 else call.function.name if call.function.name.startswith('mcp__') else None)
@@ -7011,6 +7291,8 @@ class Chat:
                     args = {}
                     try:
                         args = json.loads(call.function.arguments or '{}')
+                        if canonical_name == 'send_message' and isinstance(args, dict) and args.get('done') is False:
+                            step_explicit_continue = True
                         preview_name = canonical_name
                         summary = (self.tools.preview_summary(preview_name, args)
                                    if self.tools and preview_name not in (None, 'send_message')
@@ -7035,8 +7317,10 @@ class Chat:
                                 f'{step}:{getattr(call, "id", None) or call_index}', autonomy, offered)
                         except BaseException as exc:
                             note = self._internal_note(call.function.name, exc, args)
-                            log_tool(call.function.name, summary, '出错', call_id=call_id,
-                                     detail=note)
+                            uncertain = bool(mcp_side_effect or self.long_tasks.is_side_effect(checkpoint_name))
+                            log_tool(call.function.name, summary,
+                                     '结果未知' if uncertain else '出错',
+                                     call_id=call_id, detail=note)
                             if not autonomy:
                                 self.investigation.record(checkpoint_goal, request_id, call.function.name, args,
                                                           '结果未知', summary, note,
@@ -7093,11 +7377,11 @@ class Chat:
                     elif not duplicate_result and not same_failure:
                         batch_new_info = True
                     state = execution.state
+                    raw_execution_result = execution.result
                     if canonical_name == 'send_message' and state == '成功' and self.sent_messages:
-                        mixed_sent_messages.append(self.sent_messages[-1])
-                        work_since_message = False
-                    elif canonical_name != 'send_message':
-                        work_since_message = True
+                        mixed_sent_messages.extend(self.sent_messages[sent_before:])
+                    if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
+                        execution = replace(execution, result=register_turn_captures(execution.result))
                     display_detail, result_state = append_tool_result(
                         call, execution, next_offered)
                     if compact:
@@ -7128,9 +7412,9 @@ class Chat:
                         # Ticket 415: the funnel already wrote the real reason, the
                         # arguments received and, only when known, the correction.
                         log_detail = execution.failure_detail
-                    activity_metadata = nowhere_activity_metadata(
+                    activity_metadata = tool_activity_metadata(
                         canonical_name or call.function.name, call.function.name,
-                        args, execution.result, state)
+                        args, raw_execution_result, state)
                     self._record_tool_result(call, execution, result_state, display_detail,
                                              summaries, lambda name, path, state, **metadata:
                                              log_tool(name, path, state, call_id=call_id,
@@ -7146,6 +7430,16 @@ class Chat:
                         final = 'Autonomous activity yielded after this step to let chat or a control action proceed.'
                         break
                 batch_rows = summaries[batch_summary_start:]
+                if (not autonomy and not self.user_stop.is_set() and not self.autonomy_interrupted
+                        and not self.autonomy_step_limited and not self.reply_later_called
+                        and not self.silent_chosen and not self.turn_done
+                        and step_all_send_message and batch_rows
+                        and all(item.get('state') == '成功' for item in batch_rows)
+                        and not step_explicit_continue and mixed_sent_messages):
+                    # Supplement 3 / Item 7: a send_message-only batch that succeeded cleanly without
+                    # explicit done=false finishes naturally in this step instead of forcing a second inference.
+                    self.turn_done = True
+                    self.message_turn_done = True
                 expanded_now = sorted(set(self.expanded_groups) - groups_before_batch)
                 failures = [item for item in batch_rows if item.get('state') != '成功']
                 p7_state = p7_experience_hints if isinstance(p7_experience_hints, dict) else {}

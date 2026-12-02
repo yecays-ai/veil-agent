@@ -55,6 +55,7 @@ TITLES = {
     'extra': '本轮附加说明',
     'screen_pop': '弹幕与屏幕消息记录',
     'return_activity': '你回来期间他做了什么',
+    'tool_facts': '最近工具执行事实',
     'p7.experience_hints': '情境经验提示（P7）',
     'capability_state': '当前可用能力',
     'capability_event': '能力更新',
@@ -144,6 +145,7 @@ def _source(label):
         'background': '本轮匹配的背景资料',
         'assistant': '本轮 assistant 消息与工具调用',
         'tool_result': '本轮实际工具返回',
+        'tool_facts': 'tools.jsonl · 最近程序确认的工具执行事实',
     }
     if label in data_sources:
         return {'source': data_sources[label], 'instruction_id': None}

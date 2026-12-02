@@ -1,0 +1,369 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
+from veil.chat.stickers import StickerLibrary
+from veil.core.veil_agent import (
+    Budget,
+    Chat,
+    Store,
+    load_character,
+    recent_tool_facts_context,
+    tool_activity_metadata,
+)
+from veil.server.web_agent import Hub
+
+
+FAKE_PNG = (
+    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01'
+    b'\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00'
+    b'\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82'
+)
+
+
+class P23ToolFactsAndCaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'characters' / 'test').mkdir(parents=True)
+        (self.root / 'persona').mkdir()
+        (self.root / 'persona' / 'test.md').write_text('test persona', encoding='utf-8')
+        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Peter"
+provider = "fake"
+persona = "persona/test.md"
+max_output_tokens = 200
+[providers.fake]
+model = "fake"
+base_url = "https://example.invalid/v1"
+api_key_env = "FAKE_KEY"
+max_input_tokens = 12000
+input_cny_per_million = "2"
+cached_input_cny_per_million = "1"
+output_cny_per_million = "8"
+[tools]
+enabled = true
+max_steps = 4
+max_result_bytes = 500
+''', encoding='utf-8')
+        self.cfg = load_character(self.root, 'test')
+        self.store = Store(self.root / 'data')
+        self.budget = Budget(self.store)
+
+    @staticmethod
+    def message(calls=None, content=None):
+        serialized = [{
+            'id': c.id,
+            'type': 'function',
+            'function': {'name': c.function.name, 'arguments': c.function.arguments},
+        } for c in (calls or [])]
+        payload = {'role': 'assistant', 'content': content, 'tool_calls': serialized}
+        return SimpleNamespace(
+            content=content,
+            tool_calls=calls or [],
+            reasoning_content='thinking',
+            model_dump=lambda **_: dict(payload),
+        )
+
+    @staticmethod
+    def tool_call(name, arguments='{}', call_id='call-1'):
+        return SimpleNamespace(id=call_id, type='function', function=SimpleNamespace(name=name, arguments=arguments))
+
+    @staticmethod
+    def sticker_library(root):
+        lib = StickerLibrary(root / 'stickers')
+        lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
+        return lib
+
+    def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):
+        # Sanitized MCP metadata never preserves secrets/bodies.
+        meta = tool_activity_metadata(
+            'mcp__galatea_garden__create_reply',
+            'mcp__galatea_garden__create_reply',
+            {'thread_id': 42, 'body': 'SECRET_LONG_BODY', 'token': 'sk-1234567890abcdef'},
+            json.dumps({'id': 88, 'thread_id': 42, 'floor': 7}),
+            '成功',
+        )
+        self.assertIn('thread_id=42', meta['tool_target'])
+        self.assertNotIn('SECRET_LONG_BODY', meta['tool_target'])
+        self.assertNotIn('sk-1234567890', json.dumps(meta))
+        self.assertIn('floor=7', meta['result_id'])
+
+        # Ledger with completed MCP write, interrupted orphan in-progress call, unknown external timeout, and refusal.
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': 'mcp__galatea_garden__create_reply',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': '2026-12-02T10:00:00+08:00',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': 'mcp__galatea_garden__create_reply',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '成功', 'time': '2026-12-02T10:00:02+08:00',
+            'tool_target': 'thread_id=42', 'result_id': 'id=88, thread_id=42, floor=7',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r2', 'call_id': 'r2:0:1', 'tool': 'read_text_file',
+            'path': 'lab/big.md', 'state': '成功', 'result_state': '已截断', 'time': '2026-12-02T10:01:00+08:00',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r3', 'call_id': 'r3:0:1', 'tool': 'mcp__galatea_garden__create_reply',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': '2026-12-02T10:02:00+08:00',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r4', 'call_id': 'r4:0:1', 'tool': 'mcp__galatea_garden__interact',
+            'path': 'mcp__galatea_garden__interact', 'state': '出错',
+            'detail': 'MCP 工具调用超时，执行结果未知。', 'time': '2026-12-02T10:03:00+08:00',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r5', 'call_id': 'r5:0:1', 'tool': 'write_file',
+            'path': 'lab/blocked.txt', 'state': '被拒绝', 'detail': 'permission denied',
+            'time': '2026-12-02T10:04:00+08:00',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r6', 'call_id': 'r6:0:1', 'tool': 'bubble_up',
+            'path': 'send_message', 'state': '成功', 'time': '2026-12-02T10:05:00+08:00',
+        })
+
+        facts = recent_tool_facts_context(self.store, 'test')
+        self.assertNotIn('bubble_up', facts)
+        self.assertIn('[confirmed] 2026-12-02 10:00:02 | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
+        self.assertIn('lab/big.md | status: partial', facts)
+        self.assertIn('[unconfirmed] 2026-12-02 10:02:00 | mcp__galatea_garden__create_reply | status: unconfirmed', facts)
+        self.assertIn('[unconfirmed] 2026-12-02 10:03:00 | mcp__galatea_garden__interact', facts)
+        self.assertIn('[confirmed] 2026-12-02 10:04:00 | write_file | target: lab/blocked.txt', facts)
+
+        seen_chat = []
+        chat = Chat(self.cfg, self.store, self.budget,
+                    lambda msgs, **_: (seen_chat.append(msgs) or (self.message(content='ok'), 50, 10, 0)),
+                    output=lambda _: None)
+        chat.send('刚才做成功了吗')
+        self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
+                            for m in seen_chat[0] if m.get('role') == 'system'))
+
+        seen_auto = []
+        auto_chat = Chat(self.cfg, self.store, self.budget,
+                         lambda msgs, **_: (seen_auto.append(msgs) or (self.message(content='决定：继续\n原因：测试\n当前关注：无\n下一步：继续'), 50, 10, 0)),
+                         output=lambda _: None)
+        auto_chat._send('wake', autonomy=True, persist_user=False)
+        self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
+                            for m in seen_auto[0] if m.get('role') == 'system'))
+
+    def test_send_loop_termination_and_followup_preservation(self):
+        # 1. Sticker + new final text preserves the new final text (no blind swallowing).
+        stickers = self.sticker_library(self.root)
+        model = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"sticker":"pack/wave","done":false}', 's1')]), 100, 20, 0),
+            (self.message(content='刚看完觉得超像我们昨晚聊的那个梗'), 120, 20, 0),
+        ])
+        outputs = []
+        chat = Chat(self.cfg, self.store, self.budget, model, output=outputs.append)
+        chat.sticker_library = stickers
+        reply = chat.send('在干嘛')
+        self.assertEqual(reply, '刚看完觉得超像我们昨晚聊的那个梗')
+        self.assertEqual(model.call_count, 2)
+        rows = [r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant']
+        self.assertEqual(rows, ['[表情包：pack/wave]', '刚看完觉得超像我们昨晚聊的那个梗'])
+
+        # 2. Pure sticker without done=false finishes cleanly in 1 model call.
+        model_one = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"sticker":"pack/wave"}', 's1')]), 100, 20, 0),
+        ])
+        chat_one = Chat(self.cfg, self.store, self.budget, model_one, output=lambda _: None)
+        chat_one.sticker_library = stickers
+        chat_one.send('hello')
+        self.assertEqual(model_one.call_count, 1)
+
+        # 3. Partial overlap deduplicates only already-delivered paragraph while keeping new lines.
+        model_dup = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"先发第一句","done":false}', 's1')]), 100, 20, 0),
+            (self.message(content='先发第一句\n\n再补充一句刚刚想到的'), 120, 20, 0),
+        ])
+        chat_dup = Chat(self.cfg, self.store, self.budget, model_dup, output=lambda _: None)
+        final_dup = chat_dup.send('还有呢')
+        self.assertEqual(final_dup, '再补充一句刚刚想到的')
+
+        model_multi = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"第一句\\n\\n第二句","done":false}', 'multi')]), 100, 20, 0),
+            (self.message(content='第一句\n\n第二句'), 120, 20, 0),
+        ])
+        chat_multi = Chat(self.cfg, self.store, self.budget, model_multi, output=lambda _: None)
+        before_multi = len(self.store.read('test/chat.jsonl'))
+        chat_multi.send('分两段说')
+        multi_rows = [r['content'] for r in self.store.read('test/chat.jsonl')[before_multi:] if r.get('role') == 'assistant']
+        self.assertEqual(multi_rows, ['第一句', '第二句'])
+
+        # 4. Failed send_message continues so Peter can recover.
+        model_fail = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"sticker":"missing/no"}', 'bad')]), 100, 20, 0),
+            (self.message(content='那换一句话跟你说'), 120, 20, 0),
+        ])
+        chat_fail = Chat(self.cfg, self.store, self.budget, model_fail, output=lambda _: None)
+        chat_fail.sticker_library = stickers
+        self.assertEqual(chat_fail.send('发个表情'), '那换一句话跟你说')
+        self.assertEqual(model_fail.call_count, 2)
+
+        # 5. Steer arriving during send_message continues to answer the new message.
+        steered = [True]
+        model_steer = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"先回你这句"}', 's1')]), 100, 20, 0),
+            (self.message(content='收到你刚补的那句了'), 130, 20, 0),
+        ])
+        chat_steer = Chat(self.cfg, self.store, self.budget, model_steer, output=lambda _: None)
+        chat_steer.steer_pending = lambda: steered[0]
+        chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句')
+        self.assertEqual(chat_steer.send('第一句'), '收到你刚补的那句了')
+        self.assertEqual(model_steer.call_count, 2)
+
+        steered_repeat = [True]
+        model_repeat = Mock(side_effect=[
+            (self.message([self.tool_call('send_message', '{"text":"可以","done":false}', 'first')]), 100, 20, 0),
+            (self.message(content='可以'), 130, 20, 0),
+        ])
+        chat_repeat = Chat(self.cfg, self.store, self.budget, model_repeat, output=lambda _: None)
+        chat_repeat.steer_pending = lambda: steered_repeat[0]
+        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答')
+        self.assertEqual(chat_repeat.send('可以吗'), '可以')
+        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['可以', '可以'])
+
+        # 6. Non-bool done returns clear error hint.
+        bad_res, bad_state, _ = chat_fail.send_message(json.dumps({'text': 'hi', 'done': 'true'}), 'r-bad')
+        self.assertEqual(bad_state, '被拒绝')
+        self.assertIn('boolean', bad_res)
+
+    def test_garden_capture_to_send_message_history_and_cleanup_end_to_end(self):
+        media_dir = self.root / 'data' / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        hub = Hub('Test', SimpleNamespace(is_active=lambda: False), media_root=media_dir)
+
+        payload = CapturePayload(
+            filename='garden-12-f2.png',
+            data=FAKE_PNG,
+            source='garden:thread=12:floor=2',
+            summary='午后闲聊（#2楼）',
+        )
+        captured_result = CaptureToolResult(
+            json.dumps({'id': 12, 'title': '午后闲聊', 'replies': [{'floor': 2, 'body': '二楼内容'}]}),
+            capture_payload=(payload,),
+        )
+
+        # Model browses with get_thread -> sees capture_ref token -> calls send_message(capture_ref=..., done=false)
+        # -> adds a follow-up plain reply.
+        seen_tools_msg = []
+
+        def model(messages, **_kwargs):
+            step = len(seen_tools_msg)
+            seen_tools_msg.append(messages)
+            if step == 0:
+                return self.message([self.tool_call(
+                    'mcp__galatea_garden__get_thread',
+                    '{"thread_id":12,"capture":true,"capture_floor":2}',
+                    'c1',
+                )]), 100, 20, 0
+            if step == 1:
+                tool_text = next(m['content'] for m in reversed(messages) if m.get('role') == 'tool')
+                token = tool_text.split('[capture_ref: ', 1)[1].split(' |', 1)[0].strip()
+                return self.message([self.tool_call(
+                    'send_message',
+                    json.dumps({'capture_ref': token, 'text': '刚逛花园看到这楼', 'done': False}),
+                    'c2',
+                )]), 140, 25, 0
+            return self.message(content='特意截给你看'), 160, 20, 0
+
+        tools = Mock()
+        tools.tools = []
+        tools.capability_event = None
+        tools.invoke = Mock()
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        chat.attachment_saver = hub.save_attachment
+        chat.mcp_services = SimpleNamespace(
+            schemas=lambda: [{'type': 'function', 'function': {
+                'name': 'mcp__galatea_garden__get_thread',
+                'description': 'Read thread',
+                'parameters': {'type': 'object', 'properties': {'thread_id': {'type': 'integer'}}},
+            }}],
+            permission_for=lambda _: 'allow',
+            has_stateful_services=lambda: False,
+            needs_checkpoint=lambda _: False,
+            invoke=Mock(return_value=(captured_result, '成功', 'mcp__galatea_garden__get_thread')),
+            problem_note=lambda: None,
+        )
+
+        final = chat.send('花园今天有什么好玩帖子')
+        self.assertEqual(final, '特意截给你看')
+        self.assertEqual(len(seen_tools_msg), 3)
+
+        # Saved chat.jsonl preserves attachment + capture_source metadata.
+        assistant_rows = [r for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant']
+        self.assertEqual(len(assistant_rows), 2)
+        att_row = assistant_rows[0]
+        self.assertEqual(att_row['content'], '刚逛花园看到这楼')
+        self.assertEqual(len(att_row['attachments']), 1)
+        self.assertEqual(att_row['capture_source']['source'], 'garden:thread=12:floor=2')
+        saved_file = media_dir / att_row['attachments'][0]['filename']
+        self.assertTrue(saved_file.is_file())
+
+        # tools.jsonl must NOT contain raw binary/PNG image bytes.
+        tools_text = (self.root / 'data' / 'test' / 'tools.jsonl').read_text(encoding='utf-8')
+        self.assertNotIn('\\x89PNG', tools_text)
+        self.assertNotIn('iVBOR', tools_text)
+
+        # Cross-turn / restarted Chat sees Shared captured image marker in history.
+        reopened = Chat(self.cfg, self.store, self.budget, Mock())
+        self.assertTrue(any('garden:thread=12:floor=2' in m['content'] for m in reopened.history))
+
+        # Forged or expired capture_ref is rejected cleanly, and unsent captures leave 0 disk files.
+        res_forged, st_forged, _ = chat.send_message(json.dumps({'capture_ref': 'cap_forged'}), 'r-f')
+        self.assertEqual(st_forged, '被拒绝')
+        self.assertIn('invalid', res_forged)
+
+        # Combining file and capture_ref is rejected cleanly.
+        chat.attachment_reader = Mock(return_value={'name': 'a.txt', 'mime': 'text/plain', 'view': 'text', 'size': 2, 'data': b'hi'})
+        chat._turn_captures = {'cap_temp': payload}
+        res_both, st_both, _ = chat.send_message(
+            json.dumps({'capture_ref': 'cap_temp', 'file': 'lab/a.txt', 'text': 'hi'}), 'r-b'
+        )
+        self.assertEqual(st_both, '被拒绝')
+        self.assertIn('not both', res_both)
+        chat._turn_captures.clear()
+
+        # Recall clears capture_source & attachments and hub cleanup deletes media file.
+        hub.chat = reopened
+        recalled = reopened.recall_message(att_row['message_id'], role='assistant')
+        self.assertEqual(recalled['attachments'][0]['id'], att_row['attachments'][0]['id'])
+        hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
+        self.assertFalse(saved_file.exists())
+
+    def test_unsent_capture_is_discarded_at_turn_end_without_touching_disk(self):
+        media_dir = self.root / 'data' / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        hub = Hub('Test', SimpleNamespace(is_active=lambda: False), media_root=media_dir)
+        payload = CapturePayload(filename='garden-9.png', data=FAKE_PNG, source='garden:thread=9', summary='帖子9')
+        captured_result = CaptureToolResult('{"id":9}', capture_payload=(payload,))
+
+        def model(_messages, **_kwargs):
+            if not getattr(model, 'called', False):
+                model.called = True
+                return self.message([self.tool_call('mcp__galatea_garden__get_thread', '{"thread_id":9,"capture":true}', 'c1')]), 90, 15, 0
+            return self.message(content='看完了，不发图只文字说说'), 110, 15, 0
+
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
+        chat.attachment_saver = hub.save_attachment
+        chat.mcp_services = SimpleNamespace(
+            schemas=lambda: [{'type': 'function', 'function': {'name': 'mcp__galatea_garden__get_thread', 'description': 'r', 'parameters': {'type': 'object', 'properties': {}}}}],
+            permission_for=lambda _: 'allow',
+            has_stateful_services=lambda: False,
+            needs_checkpoint=lambda _: False,
+            invoke=Mock(return_value=(captured_result, '成功', 'mcp__galatea_garden__get_thread')),
+            problem_note=lambda: None,
+        )
+        self.assertEqual(chat.send('看看9号贴'), '看完了，不发图只文字说说')
+        self.assertEqual(chat._turn_captures, {})
+        media_files = [p for p in media_dir.iterdir() if p.is_file() and p.name != 'index.json']
+        self.assertEqual(media_files, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

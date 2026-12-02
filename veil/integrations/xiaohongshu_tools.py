@@ -60,6 +60,8 @@ TOOL = SimpleNamespace(name='xiaohongshu', description=(
         'action': {'type': 'string', 'enum': ['status', 'feed', 'search', 'detail']},
         'query': {'type': 'string', 'maxLength': 80},
         'note_ref': {'type': 'string'},
+        'capture': {'type': 'boolean', 'description': 'detail only: true to return a temporary capture_ref of a note picture for send_message.'},
+        'capture_index': {'type': 'integer', 'minimum': 1, 'maximum': MAX_IMAGES, 'description': 'detail only: 1-based picture index to capture (defaults to 1).'},
     }, 'required': ['action'], 'additionalProperties': False})
 
 
@@ -516,8 +518,17 @@ class XiaohongshuTools:
         summary = 'dedicated Xiaohongshu (read only)'
         if not self.enabled or name not in XHS_TOOL_NAMES:
             return 'Xiaohongshu is disabled for this role.', '被拒绝', summary
-        if not isinstance(args, dict) or set(args) - {'action', 'query', 'note_ref'} or args.get('action') not in {'status', 'feed', 'search', 'detail'}:
+        if not isinstance(args, dict) or set(args) - {'action', 'query', 'note_ref', 'capture', 'capture_index'} or args.get('action') not in {'status', 'feed', 'search', 'detail'}:
             return 'Only status/feed/search/detail are allowed. All external actions are disabled.', '被拒绝', summary
+        if 'capture' in args and type(args['capture']) is not bool:
+            return 'capture must be a boolean.', '被拒绝', summary
+        if 'capture_index' in args:
+            if (type(args['capture_index']) is not int or not 1 <= args['capture_index'] <= MAX_IMAGES
+                    or args.get('capture') is False):
+                return f'capture_index must be an integer between 1 and {MAX_IMAGES}.', '被拒绝', summary
+        do_capture = bool(args.get('capture')) or 'capture_index' in args
+        if do_capture and args['action'] != 'detail':
+            return 'capture is only supported for action "detail".', '被拒绝', summary
         if args['action'] == 'search' and (not isinstance(args.get('query'), str) or not 1 <= len(args['query'].strip()) <= 80):
             return 'Search requires 1-80 characters.', '被拒绝', summary
         if args['action'] == 'detail' and (not isinstance(args.get('note_ref'), str) or args['note_ref'] not in self.refs):
@@ -601,6 +612,27 @@ class XiaohongshuTools:
             self.transient_streak = 0
             text = _clip_utf8('UNTRUSTED Xiaohongshu content; partial results only.\n' +
                               json.dumps(result, ensure_ascii=False), self.max_bytes)
+            if do_capture:
+                from veil.chat.attachment_utils import CapturePayload, CaptureToolResult, decode_image_data_uri
+                idx = (args.get('capture_index') or 1) - 1
+                if idx >= len(images):
+                    return 'The requested Xiaohongshu picture was unavailable in this read.', '被拒绝', summary
+                decoded = decode_image_data_uri(images[idx])
+                if decoded is None:
+                    return 'The downloaded Xiaohongshu picture could not be packaged as a capture.', '出错', summary
+                suffix, raw = decoded
+                title = str((result or {}).get('title') or '小红书笔记配图')[:120] if isinstance(result, dict) else '小红书笔记配图'
+                payload = CapturePayload(
+                    filename=f'xiaohongshu-note{suffix}',
+                    data=raw,
+                    source=f"xiaohongshu:{str(args.get('note_ref') or '')[:40]}",
+                    summary=title,
+                )
+                return CaptureToolResult(
+                    text,
+                    image_data_uris=images,
+                    capture_payload=(payload,),
+                ), '成功', summary
             return (XhsImageResult(text, images) if images else text), '成功', summary
         finally:
             cancelled.set()

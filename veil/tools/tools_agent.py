@@ -513,10 +513,12 @@ class FilesystemTools:
                 old_messaging = previous.get('messaging', False) if previous else False
                 messaging = None
                 if core['messaging'] and not old_messaging:
-                    messaging = ('Added send_message: you may send up to three separate short messages in one '
-                                 'turn, or send only one; each is saved and displayed separately.')
+                    messaging = ('Added send_message: use it only for side-effect deliveries (stickers, files, '
+                                 'captured views, voice, cards, or cross-channel messages); ordinary chat replies '
+                                 'still go straight into your normal reply.')
                 elif old_messaging and not core['messaging']:
-                    messaging = 'Removed send_message: you may send only one reply at a time.'
+                    messaging = ('Removed send_message: side-effect deliveries are paused; write ordinary replies '
+                                 'directly.')
                 if changes or not messaging:
                     self.capability_event = self._capability_event(core, changes or ['The capability manifest was initialized.'])
                     if messaging:

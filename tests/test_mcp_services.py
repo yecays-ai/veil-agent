@@ -1,3 +1,4 @@
+import base64
 import sys
 import tempfile
 import time
@@ -496,6 +497,77 @@ class MCPSelfHealTest(unittest.TestCase):
             while time.monotonic() < deadline and self.status() != 'connected':
                 time.sleep(0.1)
             self.assertEqual(self.status(), 'connected')
+
+
+class GardenCaptureTests(unittest.TestCase):
+    def test_garden_get_thread_capture_strips_args_validates_floor_and_renders(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            fake_png = b'\x89PNG\r\n\x1a\nFAKEPNG'
+            rendered_htmls = []
+            manager.card_renderer = lambda html_doc: (rendered_htmls.append(html_doc) or fake_png)
+            worker = SimpleNamespace(
+                tools=[SimpleNamespace(
+                    name='get_thread',
+                    description='Read a thread',
+                    inputSchema={
+                        'type': 'object',
+                        'properties': {'thread_id': {'type': 'integer'}},
+                        'required': ['thread_id'],
+                    },
+                    annotations=SimpleNamespace(readOnlyHint=True),
+                )],
+                thread=SimpleNamespace(is_alive=lambda: True),
+                ready=SimpleNamespace(done=lambda: True),
+                closing=threading.Event(),
+                call=Mock(return_value=json.dumps({
+                    'id': 12,
+                    'title': '午后闲聊 <script>alert(1)</script>',
+                    'body': '帖子正文要一起分享',
+                    'image_data_uri': 'data:image/png;base64,' + base64.b64encode(fake_png).decode('ascii'),
+                    'author_id': 'peter',
+                    'reply_total': 2,
+                    'replies': [
+                        {'id': 101, 'floor': 1, 'author_id': 'peter', 'body': '一楼内容'},
+                        {'id': 102, 'floor': 2, 'author_id': 'lan', 'body': '二楼内容', 'reply_to': 1},
+                    ],
+                }, ensure_ascii=False)),
+            )
+            manager.config = {'enabled': True, 'services': [{
+                'id': 'galatea_garden', 'command': 'fake', 'args': [], 'cwd': None,
+                'enabled': True, 'permission': 'direct',
+            }]}
+            manager.workers['galatea_garden'] = worker
+            with patch.object(manager, '_worker', return_value=worker):
+                schemas = manager.schemas()
+            props = schemas[0]['function']['parameters']['properties']
+            self.assertIn('capture', props)
+            self.assertIn('capture_floor', props)
+
+            result, state, _ = manager.invoke(
+                'mcp__galatea_garden__get_thread',
+                {'thread_id': 12, 'capture': True, 'capture_floor': 2},
+                lambda _p: 'y',
+            )
+            self.assertEqual(state, '成功')
+            worker.call.assert_called_once_with('get_thread', {'thread_id': 12}, should_stop=None)
+            self.assertTrue(getattr(result, 'capture_payload', ()))
+            payload = result.capture_payload[0]
+            self.assertEqual(payload.data, fake_png)
+            self.assertEqual(payload.source, 'garden:thread=12:floor=2')
+            self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', rendered_htmls[0])
+            self.assertIn('帖子正文要一起分享', rendered_htmls[0])
+            self.assertNotIn('<script>', rendered_htmls[0])
+
+            # Missing floor cannot produce a forged capture.
+            missing, state_missing, _ = manager.invoke(
+                'mcp__galatea_garden__get_thread',
+                {'thread_id': 12, 'capture_floor': 99},
+                lambda _p: 'y',
+            )
+            self.assertEqual(state_missing, '出错')
+            self.assertIn('99', missing)
 
 
 if __name__ == '__main__':

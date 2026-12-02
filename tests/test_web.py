@@ -1452,7 +1452,7 @@ output_cny_per_million = "8"
 
         self.assertEqual(self.run_loop(scenario)['messages'], texts)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')][1:], texts)
-        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.model.call_count, 1)
 
     def test_startup_recovers_uncommitted_incoming_submissions(self):
         self.store.append('test/incoming-submissions.jsonl', {

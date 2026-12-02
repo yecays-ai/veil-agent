@@ -190,6 +190,20 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertIsNone(request_snapshots.for_request(self.root, 'role', '../secret'))
         self.assertIsNone(request_snapshots.get(self.root, 'role', 'a/b'))
 
+    def test_tool_facts_block_has_title_and_source(self):
+        record = request_snapshots.build(
+            [{'role': 'system', 'content': 'Recent program-confirmed tool actions'}],
+            ['tool_facts'],
+            request_id='facts1',
+            step=1,
+            kind='chat',
+            model='fake',
+        )
+        block = record['blocks'][0]
+        self.assertEqual(block['label'], 'tool_facts')
+        self.assertEqual(block['title'], '最近工具执行事实')
+        self.assertIn('tools.jsonl', block['source'])
+
 
 if __name__ == '__main__':
     unittest.main()

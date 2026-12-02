@@ -344,6 +344,49 @@ class BrowserSafetyTests(unittest.TestCase):
         self.assertIn('视频页面', result)
         self.assertIn('untrusted_browser', result)
 
+    def test_capture_rejects_without_open_page_and_packages_screenshot_when_open(self):
+        def run_coro(coro):
+            try:
+                while True:
+                    coro.send(None)
+            except StopIteration as done:
+                return done.value
+
+        browser = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
+        fake_png = b'\x89PNG\r\n\x1a\nBROWSER'
+        async def scenario():
+            b = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
+            b.page = None
+            with self.assertRaisesRegex(ValueError, 'Open a public page first'):
+                await b._operate({'action': 'capture'}, lambda: False)
+            b.page = SimpleNamespace(
+                is_closed=lambda: False,
+                url='https://example.com/article',
+                title=AsyncMock(return_value='Example Article'),
+                screenshot=AsyncMock(return_value=fake_png),
+            )
+            return await b._operate({'action': 'capture'}, lambda: False)
+        out = run_coro(scenario())
+        self.assertEqual(out['_capture_png'], fake_png)
+        self.assertEqual(out['url'], 'https://example.com/article')
+
+        browser.loop = Mock()
+        fake_future = Mock()
+        fake_future.result.return_value = {
+            '_capture_png': fake_png, 'captured': True, 'url': 'https://example.com/article', 'title': 'Example Article',
+        }
+        def fake_submit(coro, _loop):
+            coro.close()
+            return fake_future
+        with patch.object(browser, '_operate', Mock(return_value='sentinel')), \
+             patch('veil.integrations.browser_tools.asyncio.wait_for', side_effect=lambda value, _timeout: value), \
+             patch('veil.integrations.browser_tools.asyncio.run_coroutine_threadsafe', lambda _value, _loop: fake_future):
+            res, st, _ = browser.invoke('browser', {'action': 'capture'})
+        self.assertEqual(st, '成功')
+        self.assertTrue(getattr(res, 'capture_payload', ()))
+        self.assertEqual(res.capture_payload[0].data, fake_png)
+        self.assertEqual(res.capture_payload[0].source, 'browser:https://example.com/article')
+
 
 class BrowserLoopIntegrationTests(unittest.TestCase):
     def test_chat_and_wake_offer_browser_keep_evidence_and_forward_stop(self):
