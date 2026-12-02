@@ -182,6 +182,29 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['answer to both'])
 
+    def test_relationship_capture_gets_the_real_supplement_source(self):
+        self.cfg = replace(self.cfg, profile={'file': 'learned-context.json', 'learned': True},
+                           tool_aliases={'profile_append': 'jot_about_lan'})
+        self.cfg.provider['max_input_tokens'] = 32000
+        sources = []
+
+        def model(messages, **kwargs):
+            self.assertIn('jot_about_lan', {tool['function']['name'] for tool in kwargs['tools']})
+            sources.append([m['content'].splitlines()[-1] for m in messages
+                            if m['role'] == 'system' and 'Current user message references' in m['content']])
+            if len(sources) == 1:
+                hub.submit('以后别猜我的心情，直接问。', 'source-later')
+            return _text_message('好。'), 10, 2, 0
+
+        chat, hub, _shown = self.make_chat(model)
+        chat.send('早。', message_id='source-first')
+        self.assertEqual(sources, [
+            ['Current user message references, earliest first: chat:source-first'],
+            ['Current user message references, earliest first: chat:source-first, chat:source-later'],
+        ])
+        self.assertEqual([r['message_id'] for r in self.store.read(chat.path) if r['role'] == 'user'],
+                         ['source-first', 'source-later'])
+
     def test_supplement_at_last_tool_step_keeps_input_but_never_publishes_old_draft(self):
         self.cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 1})
 
