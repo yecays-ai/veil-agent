@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   onPinnedState: callback => ipcRenderer.on('view:pinned-state', (_event, pinned) => callback(pinned)),
   openLifeRecord: id => ipcRenderer.invoke('life:open-record', id),
   onOpenLifeRecord: callback => ipcRenderer.on('desktop:open-life-record', (_event, id) => callback(id)),
+  openInstruction: id => ipcRenderer.invoke('view:open-instruction', id),
+  onOpenInstruction: callback => ipcRenderer.on('desktop:open-instruction', (_event, id) => callback(id)),
   detachedViews: () => ipcRenderer.invoke('view:states'),
   onDetachedViews: callback => ipcRenderer.on('view:states', (_event, views) => callback(views)),
   onShowActivity: callback => ipcRenderer.on('desktop:show-activity', () => callback()),

@@ -26,7 +26,7 @@ def _row(entry):
         item['bytes'] = status['bytes']
         item['overridden'] = status['overridden']
         item['default_changed'] = status.get('default_changed', False)
-        item['source'] = 'veil/prompts/defaults/' + entry.id + '.md'
+        item['source'] = ('persona/instructions/' if status['overridden'] else 'veil/prompts/defaults/') + entry.id + '.md'
     else:
         item['text'] = ''
         item['source'] = '程序每轮生成，没有固定原文'
@@ -67,7 +67,8 @@ def _tool_rows(chat):
             'note': '保存后，下一次请求里的工具说明就是这一版。',
             'text': description,
             'bytes': len(description.encode('utf-8')),
-            'source': '工具定义（代码；可用 persona/instructions/' + TOOL_ID_PREFIX + key + '.md 覆盖）',
+            'source': ('persona/instructions/' + TOOL_ID_PREFIX + key + '.md' if overridden
+                       else '工具定义（代码默认）'),
         })
     rows.sort(key=lambda row: row['title'].lower())
     return rows

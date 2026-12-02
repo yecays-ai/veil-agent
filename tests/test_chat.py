@@ -161,6 +161,29 @@ output_cny_per_million = "8"
         self.assertTrue(any(block['label'] == 'history' for block in record['blocks']))
         self.assertGreaterEqual(record['cache_prefix'], 1)
 
+    def test_editable_instruction_matches_actual_next_request_and_preserves_old_snapshot(self):
+        from veil import prompts
+        from veil.prompts.store import PromptStore
+        from veil.system import request_snapshots
+        with patch.object(prompts, '_store', PromptStore(prompts.DEFAULTS, self.root / 'instructions')):
+            self.chat.send('before edit')
+            first = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
+            old = request_snapshots.get(self.store.root, 'test', first)
+            prompts.store().save('system.facts', 'Fictional edited system instruction.')
+            self.chat.send('after edit')
+            latest = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
+            record = request_snapshots.get(self.store.root, 'test', latest)
+            actual = self.model.call_args.args[0]
+            self.assertEqual([block['text'] for block in record['blocks']],
+                             [request_snapshots._text(message.get('content')) for message in actual])
+            block = next(block for block in record['blocks'] if block['label'] == 'system.facts')
+            self.assertIn('Fictional edited system instruction.', block['text'])
+            self.assertEqual(block['source'], 'persona/instructions/system.facts.md')
+            self.assertEqual(block['instruction_id'], 'system.facts')
+            self.assertTrue(block['overridden'])
+            self.assertEqual(record['blocks'][0]['source'], 'persona/test.md')
+            self.assertEqual(request_snapshots.get(self.store.root, 'test', first), old)
+
     def test_tool_loop_snapshot_records_every_model_request(self):
         from veil.system import request_snapshots
         tool_call = SimpleNamespace(id='digest-call', function=SimpleNamespace(
