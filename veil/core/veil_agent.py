@@ -7961,12 +7961,13 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 try:
                     pending_later = chat.pending_reply_later_context(cancel=True)
                     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
-                    failed_batch = processing[-1] if processing and processing[-1].get('state') == 'failed' else None
+                    current_request = chat.history_events[-1].get('request_id') if chat.history_events else None
+                    failed_batch = (processing[-1] if processing and current_request
+                                    and processing[-1].get('state') == 'failed'
+                                    and processing[-1].get('request_id') == current_request else None)
                     checkpoint = chat.investigation.read()
-                    current_request = (failed_batch.get('request_id') if failed_batch else
-                                       chat.history_events[-1].get('request_id') if chat.history_events else None)
                     resume = (chat.investigation.resume_context('continue investigation')
-                              if checkpoint and checkpoint.get('request_id') == current_request else '')
+                              if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
                     reply = chat.send(
                         'continue investigation' if resume else 'Lan pressed Request Reply.',
                         persist_user=False, force_reply=True,

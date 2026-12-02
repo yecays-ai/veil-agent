@@ -285,6 +285,31 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertNotIn('old wording', str(reopened.history))
         self.assertIn('new wording', str(reopened.history))
 
+    def test_request_reply_after_new_conversation_does_not_resume_or_close_old_failure(self):
+        from veil.core.veil_agent import _ToolExecution
+        calls = iter([
+            _tool_message(('write', 'profile_append', {'text': 'old failed task'})),
+            RuntimeError('fictional provider failure'),
+            _text_message('a fresh reply'),
+        ])
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            result = next(calls)
+            if isinstance(result, Exception):
+                raise result
+            return result, 10, 2, 0
+
+        chat, hub, shown = self.make_chat(model)
+        chat._execute_tool_call = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
+        inputs = iter(['old failed task', '/new', ChatAction('request_reply', {}), '/quit'])
+        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        self.assertNotIn('continue investigation', str(prompts[-1]))
+        self.assertIn('Lan pressed Request Reply.', str(prompts[-1]))
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        self.assertEqual(chat.investigation.read()['goal'], 'old failed task')
+
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
