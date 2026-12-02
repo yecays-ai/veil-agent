@@ -122,8 +122,13 @@ max_result_bytes = 500
             'path': 'lab/blocked.txt', 'state': '被拒绝', 'detail': 'permission denied',
             'time': '2026-12-02T10:04:00+08:00',
         })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r6', 'call_id': 'r6:0:1', 'tool': 'bubble_up',
+            'path': 'send_message', 'state': '成功', 'time': '2026-12-02T10:05:00+08:00',
+        })
 
         facts = recent_tool_facts_context(self.store, 'test')
+        self.assertNotIn('bubble_up', facts)
         self.assertIn('[confirmed] 2026-12-02 10:00:02 | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
         self.assertIn('lab/big.md | status: partial', facts)
         self.assertIn('[unconfirmed] 2026-12-02 10:02:00 | mcp__galatea_garden__create_reply | status: unconfirmed', facts)

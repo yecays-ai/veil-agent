@@ -357,7 +357,7 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
             continue
         orphaned = entry['terminal'] is None
         confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
-        if action == 'send_message' and status == 'succeeded':
+        if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
             continue
         stamp = str(row.get('time') or '')[:19].replace('T', ' ') or 'unknown time'
         target = str(row.get('tool_target') or row.get('path') or action).strip()
