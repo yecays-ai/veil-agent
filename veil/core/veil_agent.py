@@ -5600,71 +5600,101 @@ class Chat:
                     save_turn_debug()
                 self._capture_work_checkpoint(autonomy)
             else:
-                try:
-                    claim = getattr(self, 'claim_prepared_input', None)
-                    while not autonomy and callable(claim) and (prepared := claim()) is not None:
-                        incoming = self.accept_steer(prepared, request_id)
-                        prior, extra = user['content'], incoming['content']
-                        user['content'] = [
-                            *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
-                            *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
-                        refresh_input(messages, prepared)
+                claim = getattr(self, 'claim_prepared_input', None) if not autonomy else None
+                reservation = request_id
+                step = sent_bytes = 0
+
+                def append_input(item):
+                    nonlocal has_user_uploaded_photo
+                    incoming = self.accept_steer(item, request_id)
+                    has_user_uploaded_photo |= self._message_has_image(incoming)
+                    prior, extra = user['content'], incoming['content']
+                    user['content'] = [
+                        *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
+                        *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
+                    refresh_input(messages, item)
+
+                def ask():
+                    nonlocal step, sent_bytes
+                    step += 1
+                    sent_bytes = request_byte_size(messages)
+                    snapshot_step(step, messages, tool_schema)
+                    save_turn_debug(messages)
+                    return self._model_call(messages)
+
+                # Without the tool loop, allow one fresh draft before handing the
+                # still-unsent expression back to Request Reply.
+                for attempt in range(2):
+                    try:
+                        while callable(claim) and (prepared := claim()) is not None:
+                            append_input(prepared)
+                        if not autonomy and self.user_stop.is_set():
+                            raise RequestNotSent('已停止：本轮没有发送模型请求。')
                         if estimate_request_tokens(messages, calibration=calibration,
                                                    image_tokens=image_tokens) > limit:
-                            self.budget.settle(request_id, self.cfg, 0, 0, 0)
                             raise TooLong('当前输入及必要上下文超过长度上限，未发送请求。')
-                    if not autonomy and self.user_stop.is_set():
-                        raise RequestNotSent('已停止：本轮没有发送模型请求。')
-                    sent_bytes = request_byte_size(messages)
-                    self.budget.mark_dispatched(request_id)
-                    snapshot_step(1, messages, tool_schema)
-                    save_turn_debug(messages)
-                    reply, prompt, completion, cached = self._model_call(messages)
-                    usage_status = usage_status_for(prompt, sent_bytes)
-                except RequestNotSent:
-                    self.budget.release_not_sent(request_id)
-                    raise
-                except UserError:
-                    raise
-                except Exception as exc:
-                    has_non_user_images = (
-                        bool(valid_transient)
-                        or (not has_user_uploaded_photo and any(self._message_has_image(m) for m in history))
-                    )
-                    if has_non_user_images and self._is_image_input_rejection(exc):
+                    except (RequestNotSent, TooLong):
+                        self.budget.release_not_sent(reservation)
+                        raise
+                    self.budget.mark_dispatched(reservation)
+                    try:
+                        reply, prompt, completion, cached = ask()
+                    except RequestNotSent:
+                        self.budget.release_not_sent(reservation)
+                        raise
+                    except UserError:
+                        raise
+                    except Exception as exc:
+                        has_non_user_images = (
+                            bool(valid_transient)
+                            or (not has_user_uploaded_photo and any(self._message_has_image(m) for m in history))
+                        )
+                        if not has_non_user_images or not self._is_image_input_rejection(exc):
+                            # The provider may have received the request even though its response was lost.
+                            raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
                         for msg in history:
                             self._degrade_message_images(msg)
-                        if valid_transient:
+                        if valid_transient and not has_user_uploaded_photo:
                             self._degrade_message_images(
                                 user, placeholder='[Screen screenshot unavailable: current model rejected image input]')
                             self.last_transient_image_rejected = True
-                        messages = [*head, *history, *tail, {
+                        messages.insert(len(messages) - 1, {
                             'role': 'system',
                             'content': ('Runtime fact: the selected model does not support image input. '
                                         'Earlier photos or transient screenshots are shown as placeholders; '
                                         'you have not visually seen them in this request.'),
-                        }, user]
+                        })
                         try:
-                            sent_bytes = request_byte_size(messages)
-                            snapshot_step(2, messages, tool_schema)
-                            save_turn_debug(messages)
-                            reply, prompt, completion, cached = self._model_call(messages)
-                            usage_status = usage_status_for(prompt, sent_bytes)
+                            reply, prompt, completion, cached = ask()
                         except RequestNotSent:
-                            self.budget.release_not_sent(request_id)
+                            self.budget.release_not_sent(reservation)
                             raise
                         except UserError:
                             raise
                         except Exception as retry_exc:
                             raise self._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
-                    else:
-                        # Keep the reservation pending: the provider may have received
-                        # the request even when its response was lost.
-                        raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
+                    usage_status = usage_status_for(prompt, sent_bytes)
+                    can_claim = callable(claim) and not self.user_stop.is_set()
+                    steered = claim() if can_claim else None
+                    # A response that already won the model/exit race remains saveable.
+                    stopped = can_claim and self.user_stop.is_set()
+                    if steered is None and not stopped:
+                        if not isinstance(reply, str) or not reply.strip():
+                            raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                        break
+                    self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                                       tolerate_over_bound=True, usage_status=usage_status)
+                    if steered is not None:
+                        append_input(steered)
+                    if stopped:
+                        raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
+                    if attempt:
+                        raise RequestFailed('已保留补充，没有发送旧回复。')
+                    reservation = self.budget.reserve(self.cfg)[0]
         except (KeyboardInterrupt, EOFError):
             self._capability_request_active = False
             raise
-        except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded) as exc:
+        except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded, EmptyReplyError) as exc:
             self._capability_request_active = False
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else
@@ -5723,7 +5753,7 @@ class Chat:
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if not self.tool_mode:
-                self.budget.settle(request_id, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
             # The event was included in the successful normal-chat request above.
             # Do not mark it delivered before the provider returns usable text:
@@ -7052,17 +7082,21 @@ class Chat:
                 else:
                     final = end_turn_here()
                 break
-            if not mixed_sent_messages and lan_wrote_meanwhile(step):
-                next_cfg = replace(self.cfg, max_output_tokens=self.cfg.tools.get(
-                    'max_output_tokens', self.cfg.max_output_tokens))
-                next_reservation = self.budget.reserve(next_cfg)[0]
-                steered = self.claim_steer()
+            if not autonomy and not mixed_sent_messages and callable(self.steer_pending) and self.steer_pending():
+                # Even the last step must not publish a draft written before a supplement.
+                # On that step only claim user input; control actions keep their place.
+                can_continue = step + 1 < max_steps
+                claim = self.claim_steer if can_continue else getattr(self, 'claim_prepared_input', None)
+                steered = claim() if callable(claim) else None
                 if steered is not None:
-                    continuation_prefix = ''
                     take_steer(steered)
+                    if not can_continue:
+                        raise RequestFailed('已保留补充，没有发送旧回复。')
+                    next_cfg = self.cfg if step + 1 == max_steps - 1 else replace(
+                        self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
+                    next_reservation = self.budget.reserve(next_cfg)[0]
+                    continuation_prefix = ''
                     continue
-                self.budget.settle(next_reservation, next_cfg, 0, 0, 0)
-                next_reservation = None
                 if self.user_stop.is_set():
                     final = end_turn_here()
                     break

@@ -78,10 +78,12 @@ class ConversationConsistencyTests(unittest.TestCase):
         import veil.core.veil_agent as agent
         for tools_enabled in (True, False):
             with self.subTest(tools_enabled=tools_enabled):
-                self.cfg = replace(self.cfg, tools={'enabled': tools_enabled, 'max_steps': 20})
+                self.cfg = replace(self.cfg, tools={'enabled': tools_enabled, 'max_steps': 20 if tools_enabled else 1})
                 prompts = []
                 chat, hub, shown = self.make_chat(
-                    lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('complete'), 10, 2, 0))
+                    lambda messages, **kw: (prompts.append(copy.deepcopy(messages))
+                                          or (_text_message('complete') if tools_enabled else 'complete'), 10, 2, 0))
+                self.assertEqual(chat.tool_mode, tools_enabled)
                 original = agent.background_context
                 queries = []
 
@@ -179,6 +181,43 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertFalse(any(row.get('tool') == 'send_message' for row in self.store.read('test/tools.jsonl')))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['answer to both'])
+
+    def test_supplement_at_last_tool_step_keeps_input_but_never_publishes_old_draft(self):
+        self.cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 1})
+
+        def model(*args, **kwargs):
+            hub.submit('actually just talk', 'supplement')
+            return _text_message('obsolete'), 10, 2, 0
+
+        chat, hub, shown = self.make_chat(model)
+        with self.assertRaisesRegex(RequestFailed, '已保留补充'):
+            chat.send('hello', message_id='first')
+        self.assertEqual([(row['role'], row['content']) for row in self.store.read(chat.path)],
+                         [('user', 'hello'), ('user', 'actually just talk')])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+
+    def test_plain_chat_second_supplement_never_publishes_either_old_draft(self):
+        self.cfg = replace(self.cfg, tools={'enabled': False})
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            hub.submit(f'supplement {len(prompts)}', f'input-{len(prompts)}')
+            return 'obsolete', 10, 2, 0
+
+        chat, hub, shown = self.make_chat(model)
+        self.assertFalse(chat.tool_mode)
+        with self.assertRaisesRegex(RequestFailed, '已保留补充'):
+            chat.send('hello', message_id='first')
+        self.assertEqual(len(prompts), 2)
+        self.assertIn('supplement 1', str(prompts[1][-1]['content']))
+        self.assertEqual([(row['role'], row['content']) for row in self.store.read(chat.path)],
+                         [('user', 'hello'), ('user', 'supplement 1'), ('user', 'supplement 2')])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+        charges = self.store.read('costs.jsonl')
+        dispatched = [row['id'] for row in charges if row['type'] == 'dispatch']
+        self.assertEqual(len(set(dispatched)), 2)
+        self.assertEqual([row['id'] for row in charges if row['type'] == 'settle'], dispatched)
 
     def test_interruption_after_delivered_bubble_preserves_it(self):
         prompts = []
