@@ -17,6 +17,7 @@ from veil.core.agent_types import UserError
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.core.capability_state import capability_lock, save_capabilities
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
+from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 
 # Ticket 427/441: Ombre's feature tools are gone. Only trace (edit/archive/delete) remains, and
@@ -1243,7 +1244,7 @@ class NativeMemoryTools:
                     src_event_id = self.events.event_for_memory(source_id)
                     if src_event_id and src_event_id != event_id:
                         src_event = self.events.events().get(src_event_id)
-                        if (src_event is None or src_event.get('status') in ('merged', 'closed')
+                        if (src_event is None or is_retired(src_event)
                                 or self.events._lan_edited(src_event)):
                             return ('A memory selected for merging is closed, merged, or edited by Lan; '
                                     'nothing was updated.'), '被拒绝', summary

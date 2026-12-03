@@ -624,7 +624,8 @@ class Memory:
             try:
                 probe = self.store.read(f'{self.cfg.id}/events.jsonl')
                 signature = ('brain', hashlib.sha256(json.dumps([
-                    (row.get('event_id'), row.get('memory_id'), row.get('source_memory_ids'))
+                    (row.get('event_id'), row.get('memory_id'), row.get('source_memory_ids'),
+                     row.get('status'), row.get('closed_reason'))
                     for row in probe if isinstance(row, dict)], ensure_ascii=False,
                     sort_keys=True).encode('utf-8')).hexdigest())
             except Exception:
@@ -643,14 +644,15 @@ class Memory:
         except Exception:
             self._event_ledger_cache = None
             self._event_ledger_signature = object()
-            return {'unique': {}, 'owners': {}, 'own': frozenset()}
-        claims, own = {}, {}
+            return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
+        claims, own, latest = {}, {}, {}
         for row in rows:
             if not isinstance(row, dict):
                 continue
             event_id = row.get('event_id')
             if not isinstance(event_id, str) or not event_id:
                 continue
+            latest[event_id] = row
             memory_id = row.get('memory_id')
             if isinstance(memory_id, str) and memory_id:
                 own[memory_id] = event_id
@@ -668,10 +670,15 @@ class Memory:
         unique = {memory_id: event_ids[0] for memory_id, event_ids in claims.items()
                   if len(event_ids) == 1}
         unique.update(own)
+        # Phase 4 M3: a matter Peter let rest (event status closed / closed_reason finished) is cold. It is not
+        # archived: automatic recall and the opening skip it, breath_search and the memory page still find it.
+        cold = frozenset(row['memory_id'] for row in latest.values()
+                         if row.get('status') == 'closed' and row.get('closed_reason') == 'finished'
+                         and isinstance(row.get('memory_id'), str) and row['memory_id'])
         ledger = {'unique': unique,
                   'owners': {memory_id: frozenset(event_ids)
                              for memory_id, event_ids in claims.items()},
-                  'own': frozenset(own)}
+                  'own': frozenset(own), 'cold': cold}
         self._event_ledger_cache = ledger
         self._event_ledger_signature = signature
         return ledger
@@ -1752,8 +1759,10 @@ class Memory:
         # whole-library scan by us. P6-S1: the random drift section was a dead branch (it only fired
         # when a vector-backed search returned fewer than three hits, which never happens) and was
         # removed together with its diagnostics; the importance-ordered pool is unchanged.
+        ledger = self._event_ledger()
+        cold = ledger['cold']
         try:
-            breath_blocks = blocks(self.opening)
+            breath_blocks = [(key, body) for key, body in blocks(self.opening) if key not in cold]
         except Exception as exc:
             self.retrieval_failure('association_pool', exc)
             breath_blocks = []
@@ -1776,7 +1785,7 @@ class Memory:
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
             raw = self.search_candidates(query, asked, prefetched=prefetched,
                                          prefetched_timeout=prefetched_timeout)
-            normal = ordinary_hits(raw, limit=asked)
+            normal = [(key, body) for key, body in ordinary_hits(raw, limit=asked) if key not in cold]
             self.last_recall_debug['ombre'] = [key for key, _ in normal]
             pool = self.context_visible(normal, failure_stage='recall_visibility')
             visible = {key for key, _ in pool}
@@ -1906,7 +1915,6 @@ class Memory:
         def same_experience(key, other):
             return key == other or other in experience_chain(key, neighbours)
 
-        ledger = self._event_ledger()
         event_of, owners, own_ids = ledger['unique'], ledger['owners'], ledger['own']
         stories = self._event_stories()
 

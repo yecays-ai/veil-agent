@@ -58,6 +58,36 @@ DEFAULTS = {
 MIN_MERGE_CONFIDENCE = 0.6
 
 
+# Phase 4 M3 field contract for `status == 'closed'` (M4 reads this, it does not re-derive it):
+#   closed_reason == 'finished'  Peter let a matter that really ended rest (close_event). Story, stages,
+#                                evidence and the memory body stay; the memory is NOT archived. Cold: left out
+#                                of automatic recall and the opening, still found by breath_search,
+#                                memory_read, memory_timeline and the memory page. A new stage or a rewrite by
+#                                target_id reopens it (status 'open', closed_* fields dropped).
+#   anything else (the older     every stage was moved elsewhere (move_stage). The memory is archived, the
+#   'emptied' state)             event is a retired shell: not offered for rewrites, stages or timeline.
+CLOSED_FINISHED = 'finished'
+CLOSED_EMPTIED = 'emptied'
+_CLOSED_FIELDS = ('closed_at', 'closed_reason', 'closed_why')
+
+
+def is_finished(event):
+    return bool(event) and event.get('status') == 'closed' and event.get('closed_reason') == CLOSED_FINISHED
+
+
+def is_retired(event):
+    """merged away, or closed because its stages moved elsewhere: no longer a place to write or read."""
+    return bool(event) and (event.get('status') == 'merged'
+                            or (event.get('status') == 'closed' and not is_finished(event)))
+
+
+def _reopened(event, **fields):
+    row = {key: value for key, value in event.items() if key not in _CLOSED_FIELDS}
+    row.update(fields)
+    row['status'] = 'open'
+    return row
+
+
 def _tokens_for_chars(chars):
     """The module's existing size estimate: about two characters per token."""
     return max(0, int(chars)) // 2
@@ -400,7 +430,7 @@ class EventMemory:
     def timeline(self, event_id, offset=0, limit=None, include_evidence=True):
         """The whole story plus one page of stages. offset is a stage index; next_offset is a cursor."""
         event = self.events().get(event_id)
-        if event is None or event.get('status') in ('merged', 'closed') or not self._visible(event):
+        if event is None or is_retired(event) or not self._visible(event):
             return None
         stages = self.stages(event_id)
         try:
@@ -536,17 +566,17 @@ class EventMemory:
             event_id = reused_event_id
             event = self.events().get(event_id) if event_id else None
             if event is not None:
-                if (event.get('status') in ('merged', 'closed') or not self._visible(event)):
+                if is_retired(event) or not self._visible(event):
                     raise ValueError('unknown event')
                 seen_revision = int(event.get('revision') or 0)
-                event = {**event, 'status': 'open'}
+                event = _reopened(event)
                 if occurred is not None:
                     event['last_at'] = occurred.isoformat()
             else:
                 snapshot = pending_reuse.get('event_row')
                 if not isinstance(snapshot, dict) or not snapshot.get('event_id'):
                     raise ValueError('unknown event')
-                if snapshot.get('status') in ('merged', 'closed'):
+                if is_retired(snapshot):
                     raise ValueError('unknown event')
                 event = dict(snapshot)
             confidence = event.get('confidence') or 0.5
@@ -555,11 +585,10 @@ class EventMemory:
             event = self.events().get(event_id)
             # An explicit target must still be a real, visible experience; a stale or hidden one is
             # refused instead of silently overwriting it (ticket 421).
-            if (event is None or event.get('status') in ('merged', 'closed')
-                    or not self._visible(event)):
+            if event is None or is_retired(event) or not self._visible(event):
                 raise ValueError('unknown event')
             seen_revision = int(event.get('revision') or 0)
-            event = {**event, 'status': 'open'}
+            event = _reopened(event)
             if occurred is not None:
                 event['last_at'] = occurred.isoformat()
             confidence = event.get('confidence') or 0.5
@@ -797,7 +826,7 @@ class EventMemory:
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
         self.last_revise_status = ''
         event = self.events().get(event_id)
-        if event is None or event.get('status') in ('merged', 'closed') or not self._visible(event):
+        if event is None or is_retired(event) or not self._visible(event):
             self.last_revise_status = 'closed'
             return False
         memory_id = event.get('memory_id')
@@ -1229,10 +1258,10 @@ class EventMemory:
                 # instead of parking it as "uncertain" like a failed model call.
                 return self._new_event(stage, title, [], 'open'), False, decision['confidence']
             event = self.events().get(decision['event_id'])
-            if event is None or event.get('status') in ('merged', 'closed') or not self._visible(event):
+            if event is None or is_retired(event) or not self._visible(event):
                 return self._new_event(stage, title, [], 'uncertain'), False, decision['confidence']
-            event = {**event, 'status': 'open', 'last_at': stage['at'],
-                     'entities': sorted(set(event.get('entities') or []) | set(stage['entities']))[:80]}
+            event = _reopened(event, last_at=stage['at'],
+                              entities=sorted(set(event.get('entities') or []) | set(stage['entities']))[:80])
             return event, True, decision['confidence']
         links = [event_id for event_id, _ in ranked[:3]]
         confidence = decision['confidence'] if decision else round(min(0.9, ranked[0][1]['score'] / 8), 2)
@@ -1776,6 +1805,7 @@ class EventMemory:
         stages = self.stages(event_id)
         if not stages and close_empty:
             event.update({'story': '', 'stage_count': 0, 'status': 'closed',
+                          'closed_reason': CLOSED_EMPTIED,
                           'belief_history': [], 'dirty': False,
                           'last_story_at': datetime.now().astimezone().isoformat()})
             memory_id = event.get('memory_id')
@@ -1811,6 +1841,9 @@ class EventMemory:
         if self._lan_edited(source) or self._lan_edited(target):
             self._review(source_id, 'Lan edited this event; a stage move was blocked')
             return False
+        if is_finished(target):
+            # A new development joins a matter Peter had let rest: it is going on again.
+            self.store.append(self.events_path, _reopened(target))
         self.store.append(self.stages_path, {**stage, 'event_id': to_event_id, 'state': 'committed'})
         self._refresh_event(source_id, close_empty=True)
         self._refresh_event(to_event_id)
@@ -1846,6 +1879,53 @@ class EventMemory:
                                           'stages': list(stage_ids), 'why': why})
         self.retry_dirty()
         return new_id
+
+    @_serialized
+    def close_event(self, event_id, why=''):
+        """Let a matter that really ended rest. Nothing is deleted or archived: see CLOSED_FINISHED.
+
+        Returns 'closed', 'already', 'unknown', 'retired' or 'locked' (Lan locked the memory: it keeps
+        its place exactly as she left it)."""
+        event = self.events().get(event_id)
+        if event is None or not self._visible(event):
+            return 'unknown'
+        if is_finished(event):
+            return 'already'
+        if is_retired(event):
+            return 'retired'
+        memory_id = event.get('memory_id')
+        if memory_id and callable(self.locked) and self.locked(memory_id):
+            return 'locked'
+        stamp = datetime.now().astimezone().isoformat()
+        reason = ' '.join(str(why or '').split())[:200]
+        self.store.append(self.events_path, {**event, 'status': 'closed', 'closed_reason': CLOSED_FINISHED,
+                                             'closed_at': stamp, 'closed_why': reason})
+        self.store.append(self.ops_path, {'at': stamp, 'op': 'close', 'event_id': event_id, 'why': reason})
+        return 'closed'
+
+    @_serialized
+    def attach_memory(self, memory_id, to_event_id, why='整理：接到旧事件'):
+        """Dream: a new, single-stage experience becomes a later stage of an older event (move_stage).
+
+        Returns 'moved', 'already', 'unknown', 'not_single' (the source holds several stages, so which one
+        to move is not clear), 'locked' or 'refused' (Lan's edits or visibility blocked the move)."""
+        source_id = self.event_for_memory(memory_id)
+        target = self.events().get(to_event_id)
+        if not source_id or target is None or target.get('status') == 'merged':
+            return 'unknown'
+        if source_id == to_event_id:
+            return 'already'
+        stages = self.stages(source_id)
+        if not stages:
+            return 'already'   # an earlier attempt already moved it
+        if len(stages) != 1:
+            return 'not_single'
+        source = self.events().get(source_id) or {}
+        if callable(self.locked):
+            for owner in (source, target):
+                if owner.get('memory_id') and self.locked(owner['memory_id']):
+                    return 'locked'
+        return 'moved' if self.move_stage(stages[0]['stage_id'], to_event_id, why) else 'refused'
 
     @_serialized
     def dream_pass(self, why='tick'):

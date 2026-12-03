@@ -1,0 +1,323 @@
+"""Phase 4 M3 acceptance tests: Dream nightly pass, event moves/closures, cognition updates, and recovery."""
+import json
+import sys
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_event_memory import StubModel
+from veil.brain.cognitive_consolidation import CognitiveConsolidator
+from veil.brain.event_memory import CLOSED_EMPTIED, CLOSED_FINISHED, EventMemory, is_finished, is_retired
+from veil.brain.learned_context import LearnedContext
+from veil.brain.memory_agent import Memory
+from veil.brain.memory_native import NativeMemoryTools
+from veil.core.veil_agent import Budget, Character, Chat, RequestNotSent, Store
+
+
+def _make_env(tmp_dir, *, now_ref=None):
+    store = Store(Path(tmp_dir) / 'data')
+    provider = {
+        'model': 'fake',
+        'max_input_tokens': 20000,
+        'input_cny_per_million': Decimal(2),
+        'output_cny_per_million': Decimal(8),
+        'cached_input_cny_per_million': Decimal(1),
+    }
+    cfg = Character(
+        'fake', 'Peter', 'fictional persona', 20, 1024, provider, 'fake',
+        {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native',
+         'events': {'enabled': True}, 'experience': {'day_end': '23:30'}},
+        {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200},
+    )
+    clock = (lambda: now_ref[0]) if now_ref is not None else None
+    budget = Budget(store, clock=clock)
+    memory = Memory(cfg, store, budget, Mock())
+    memory.embedder = lambda: None
+    profile = LearnedContext(store.root, cfg.id, {'file': 'learned-context.json'})
+    return store, cfg, budget, memory, profile
+
+
+class Phase4M3DreamTests(unittest.TestCase):
+    def test_nightly_noop_completes_without_retrying_same_night(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, st, _ = native.invoke('hold', {
+                'title': 'Quiet walk',
+                'content': 'On Dec 3 we walked by the river and talked about winter.',
+                'why_remembered': 'Nice evening',
+            })
+            self.assertEqual(st, '成功')
+
+            calls = []
+
+            def noop_model(messages, **kwargs):
+                calls.append(messages)
+                return json.dumps({
+                    'cognition_updates': [],
+                    'event_moves': [],
+                    'event_closures': [],
+                    'experience_candidates': [],
+                }), 120, 20, 0, 'stop'
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, noop_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24, 'max_runs_per_day': 2})
+
+            first = cons.run_once(trigger='scheduled')
+            self.assertTrue(first['ok'], first)
+            self.assertEqual(first['status'], 'completed')
+            self.assertEqual(len(calls), 1)
+
+            # Same night (later before next day_end): does not retry.
+            now[0] = '2026-12-04T02:00:00+08:00'
+            second = cons.run_once(trigger='scheduled')
+            self.assertEqual(second['status'], 'skipped')
+            self.assertEqual(second['reason'], 'interval_not_elapsed')
+            self.assertEqual(len(calls), 1)
+
+            # Next night after day_end (23:30) with new material: gets one new chance.
+            _, st2, _ = native.invoke('hold', {
+                'title': 'Oslo call',
+                'content': 'On Dec 4 we discussed the Oslo conference schedule.',
+                'why_remembered': 'Schedule',
+            })
+            self.assertEqual(st2, '成功')
+            now[0] = '2026-12-04T23:45:00+08:00'
+            third = cons.run_once(trigger='scheduled')
+            self.assertTrue(third['ok'], third)
+            self.assertEqual(len(calls), 2)
+
+    def test_dream_relates_event_updates_cognition_and_preserves_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+
+            # Old event & initial understanding.
+            r1, s1, _ = native.invoke('hold', {
+                'title': 'Project plan',
+                'content': 'On Dec 1 I thought Lan wanted the long report first.',
+                'why_remembered': 'Plan',
+            })
+            self.assertEqual(s1, '成功', r1)
+            old_eid = next(iter(native.events.events()))
+            old_mid = native.events.events()[old_eid]['memory_id']
+
+            # Later separate memory that actually continues the same matter.
+            r2, s2, _ = native.invoke('hold', {
+                'title': 'Oslo conference follow-up',
+                'content': 'On Dec 3 after the Oslo conference Lan said she actually prefers a short summary before any report.',
+                'why_remembered': 'Clarified preference',
+            })
+            self.assertEqual(s2, '成功', r2)
+            new_eid = [eid for eid in native.events.events() if eid != old_eid][0]
+            new_mid = native.events.events()[new_eid]['memory_id']
+
+            # Pre-fill growth with one Lan-authored line + one Peter-authored line.
+            lan_line = 'Never guess Lan preferences without asking.'
+            peter_old = 'I thought Lan always wanted long detailed reports upfront.'
+            profile.save_section('growth', lan_line)
+            self.assertEqual(profile.invoke('profile_append', {'section': 'growth', 'text': peter_old})[1], '成功')
+
+            def dream_model(messages, **kwargs):
+                return json.dumps({
+                    'cognition_updates': [
+                        {
+                            'kind': 'revision',
+                            'section': 'growth',
+                            'replace_old_text': peter_old,
+                            'text': 'Lan prefers a short summary first, then details if needed.',
+                            'reason': 'Dec 3 follow-up changed my understanding.',
+                            'evidence_refs': [f'memory:{new_mid}'],
+                            'claim_status': 'evidence_backed',
+                        },
+                    ],
+                    'event_moves': [
+                        {
+                            'memory_ref': f'memory:{new_mid}',
+                            'to_event_ref': f'event:{old_eid}',
+                            'reason': 'Both are about how Lan wants project updates.',
+                        },
+                    ],
+                    'event_closures': [],
+                    'experience_candidates': [],
+                }), 150, 40, 0, 'stop'
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, dream_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            out = cons.run_once(trigger='scheduled')
+            self.assertTrue(out['ok'], out)
+            self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
+
+            # New understanding enters next-turn chat context; Lan-authored line is preserved.
+            ctx = profile.context() or ''
+            self.assertIn('Lan prefers a short summary first', ctx)
+            self.assertIn(lan_line, ctx)
+            self.assertNotIn(peter_old, ctx)
+
+            # Old stage & original wording are preserved in the event timeline.
+            self.assertEqual(len(native.events.stages(old_eid)), 2)
+            timeline_res, tl_status, _ = native.invoke('memory_timeline', {'event_id': old_eid})
+            self.assertEqual(tl_status, '成功')
+            self.assertIn('long report first', timeline_res)
+            self.assertIn('short summary', timeline_res)
+            # Source shell event is emptied (not finished).
+            old_shell = native.events.events()[new_eid]
+            self.assertEqual(old_shell['status'], 'closed')
+            self.assertEqual(old_shell.get('closed_reason'), CLOSED_EMPTIED)
+            self.assertTrue(is_retired(old_shell))
+            self.assertFalse(is_finished(old_shell))
+
+            # Locked memory cannot be moved in Dream.
+            r3, s3, _ = native.invoke('hold', {
+                'title': 'Oslo locked note',
+                'content': 'Locked note about Oslo.',
+                'why_remembered': 'Locked',
+            })
+            self.assertEqual(s3, '成功', r3)
+            locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
+            locked_mid = native.events.events()[locked_eid]['memory_id']
+            native.sidecar.set_locked(locked_mid, True)
+            self.assertEqual(native.events.attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+
+    def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+
+            r1, s1, _ = native.invoke('hold', {
+                'title': 'Old router setup',
+                'content': 'On Nov 20 we fixed the old router DNS issue completely.',
+                'why_remembered': 'Resolved',
+            })
+            self.assertEqual(s1, '成功', r1)
+            eid = next(iter(native.events.events()))
+            mid = native.events.events()[eid]['memory_id']
+
+            def close_model(messages, **kwargs):
+                return json.dumps({
+                    'cognition_updates': [],
+                    'event_moves': [],
+                    'event_closures': [
+                        {'event_ref': f'event:{eid}', 'reason': 'Router issue is completely settled.'},
+                    ],
+                    'experience_candidates': [],
+                }), 120, 25, 0, 'stop'
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, close_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            out = cons.run_once(trigger='scheduled')
+            self.assertTrue(out['ok'], out)
+            self.assertEqual(out['results']['event_closures'][0]['outcome'], 'closed')
+
+            ev = native.events.events()[eid]
+            self.assertEqual(ev['status'], 'closed')
+            self.assertEqual(ev.get('closed_reason'), CLOSED_FINISHED)
+            self.assertTrue(is_finished(ev))
+            self.assertFalse(is_retired(ev))
+            self.assertFalse(memory.is_archived(mid))
+
+            # Ordinary chat automatic recall does NOT surface the finished event.
+            memory.opening = f'[bucket_id:{mid}]\nOn Nov 20 we fixed the old router DNS issue completely.'
+            recalled = memory.context('router DNS')
+            self.assertFalse(any(mid in blk for blk in recalled), recalled)
+
+            # Direct search / memory_read / memory_timeline still find it with story & stages intact.
+            search_res, search_st, _ = native.invoke('breath_search', {'query': 'router DNS'})
+            self.assertEqual(search_st, '成功')
+            self.assertIn(mid, search_res)
+            self.assertIn('fixed the old router DNS issue', search_res)
+
+            tl_res, tl_st, _ = native.invoke('memory_timeline', {'event_id': eid})
+            self.assertEqual(tl_st, '成功')
+            self.assertIn('fixed the old router DNS issue', tl_res)
+
+            # New development reopens the finished event.
+            native.events.record('On Dec 4 the router DNS blinked again.', 'Old router setup', why='follow-up', event_id=eid)
+            reopened_ev = native.events.events()[eid]
+            self.assertEqual(reopened_ev['status'], 'open')
+            self.assertNotIn('closed_reason', reopened_ev)
+
+    def test_failure_and_apply_interruption_follow_m1_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, st, _ = native.invoke('hold', {
+                'title': 'Morning coffee',
+                'content': 'On Dec 3 Lan tried a new pour-over bean.',
+                'why_remembered': 'Daily life',
+            })
+            self.assertEqual(st, '成功')
+            mid = next(iter(native.events.events().values()))['memory_id']
+
+            # 1. RequestNotSent releases reservation and sets failure backoff (not treated as completed).
+            def fail_model(messages, **kwargs):
+                raise RequestNotSent('offline')
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, fail_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            failed = cons.run_once(trigger='scheduled')
+            self.assertFalse(failed['ok'])
+            self.assertEqual(failed['reason'], 'request_not_sent')
+            self.assertEqual(failed['cost_cny'], 0.0)
+
+            # 2. Apply failure preserves pending_commit and resumes at ¥0 without re-calling the model.
+            model_calls = []
+
+            def ok_model(messages, **kwargs):
+                model_calls.append(messages)
+                return json.dumps({
+                    'cognition_updates': [
+                        {
+                            'kind': 'new',
+                            'section': 'facts',
+                            'text': 'Lan likes trying new pour-over coffee beans.',
+                            'reason': 'Observed on Dec 3.',
+                            'evidence_refs': [f'memory:{mid}'],
+                            'claim_status': 'evidence_backed',
+                        },
+                    ],
+                    'event_moves': [],
+                    'event_closures': [],
+                    'experience_candidates': [],
+                }), 120, 30, 0, 'stop'
+
+            cons2 = CognitiveConsolidator(
+                cfg, store, budget, ok_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            with patch.object(cons2, '_apply_outputs', side_effect=RuntimeError('disk glitch')):
+                interrupted = cons2.run_once(trigger='scheduled', force=True)
+            self.assertFalse(interrupted['ok'])
+            self.assertEqual(interrupted['status'], 'apply_failed')
+            self.assertEqual(len(model_calls), 1)
+
+            resumed = cons2.run_once(trigger='scheduled', force=True)
+            self.assertTrue(resumed['ok'], resumed)
+            self.assertEqual(resumed['cost_cny'], 0.0)
+            self.assertTrue(resumed['resumed_from_pending_commit'])
+            self.assertEqual(len(model_calls), 1)
+            self.assertIn('pour-over coffee beans', profile.context() or '')
+
+
+if __name__ == '__main__':
+    unittest.main()

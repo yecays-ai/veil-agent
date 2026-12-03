@@ -44,7 +44,8 @@ class P8MemorySubtractionTests(unittest.TestCase):
                 'trial_tool': 'read_text_file',
             }],
         }))
-        self.assertEqual(set(parsed), {'cognition_updates', 'experience_candidates'})
+        self.assertEqual(set(parsed), {'cognition_updates', 'experience_candidates',
+                                       'event_moves', 'event_closures'})
         self.assertNotIn('trial_tool', parsed['experience_candidates'][0])
 
     def test_shared_json_parser_survives_removed_short_notes_module(self):
