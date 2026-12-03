@@ -263,3 +263,179 @@ class DesktopComposerContract(unittest.TestCase):
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_composing_covers_plus_panel_speech_heartbeat_and_ignores_detached_non_chat(self):
+        js = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const script = fs.readFileSync('desktop/chat.js', 'utf8');
+        const vars = script.slice(script.indexOf('const canSyncComposing='), script.indexOf('let voiceRecorder=null'));
+
+        // 1. Detached non-chat window must never send /api/composing.
+        const detachedPosts = [];
+        const detachedCtx = vm.createContext({
+          detachedView: 'activity',
+          canLoadChatMedia: false,
+          crypto: { randomUUID: () => 'win-detached' },
+          composerPanel: 'plus',
+          selectedImages: [], imageUploading: false, choosingImage: false, pickerOpen: false,
+          voiceRecorder: null, voicePermissionPending: false, voiceSending: false,
+          speechIsActive: () => false,
+          api: async (path, body) => { detachedPosts.push({path, body}); return {ok: true}; },
+          setTimeout, clearTimeout, Date,
+        });
+        vm.runInContext(vars, detachedCtx);
+        detachedCtx.syncComposing();
+        detachedCtx.reportComposing(false);
+        assert.equal(detachedPosts.length, 0, 'detached non-chat window must not push composing');
+
+        // 2. Main chat window tracks plus panel, speechIsActive, and heartbeats past 25s.
+        const mainPosts = [];
+        let fakeNow = 1000;
+        const timers = [];
+        const mainCtx = vm.createContext({
+          detachedView: null,
+          canLoadChatMedia: true,
+          crypto: { randomUUID: () => 'win-main' },
+          composerPanel: null,
+          selectedImages: [], imageUploading: false, choosingImage: false, pickerOpen: false,
+          voiceRecorder: null, voicePermissionPending: false, voiceSending: false,
+          speechState: 'idle',
+          speechIsActive: () => mainCtx.speechState === 'listening' || mainCtx.speechState === 'processing',
+          api: async (path, body) => { mainPosts.push({path, body}); return {ok: true}; },
+          setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({id, fn, delay, cleared: false}); return id; },
+          clearTimeout: id => { const t = timers.find(item => item.id === id); if (t) t.cleared = true; },
+          Date: { now: () => fakeNow },
+        });
+        vm.runInContext(vars, mainCtx);
+        mainCtx.composerPanel = 'plus';
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, true);
+        assert.equal(mainPosts.at(-1).body.client_id, 'win-main');
+
+        // Heartbeat fires after 25s and renews composing: true.
+        fakeNow += 26000;
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.filter(p => p.body.composing === true).length, 2);
+
+        mainCtx.composerPanel = null;
+        mainCtx.speechState = 'listening';
+        mainCtx.syncComposing();
+        assert.equal(vm.runInContext('composingState', mainCtx), true);
+        mainCtx.speechState = 'processing';
+        mainCtx.syncComposing();
+        assert.equal(vm.runInContext('composingState', mainCtx), true);
+        mainCtx.speechState = 'idle';
+        mainCtx.syncComposing();
+        assert.equal(mainPosts.at(-1).body.composing, false);
+        """
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
+    def test_busy_allows_voice_and_speech_and_user_event_flushes_reveal_queue(self):
+        js = r"""
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const assert = require('node:assert/strict');
+        const script = fs.readFileSync('desktop/chat.js', 'utf8');
+        const section = (start, end) => {
+          const offset = script.indexOf(start);
+          assert.notEqual(offset, -1, start);
+          const finish = script.indexOf(end, offset);
+          assert.ok(finish > offset, end);
+          return script.slice(offset, finish);
+        };
+
+        const rendered = [];
+        const stopButton = {
+          hidden: true, disabled: false, textContent: '停下', title: '',
+          listeners: {},
+          addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        };
+        let typingRemoved = false;
+        const col = {
+          appendChild() {},
+        };
+        const timers = [];
+        let micCalls = 0;
+        const ctx = vm.createContext({
+          revealQueue: [], revealTimer: null, roundStartedAt: Date.now(), roundHasReply: false,
+          displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
+          busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null,
+          sending: false, voiceSending: false, voiceRecorder: null, voicePermissionPending: false,
+          speechRecorder: null, speechPermissionPending: false, speechState: 'idle',
+          speechCancelled: false, speechSession: null, speechDraftActive: false,
+          sendBtn: { disabled: false },
+          voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
+          box: { value: '' },
+          col,
+          $: id => id === 'title' ? { textContent: 'Peter' } : { hidden: false, textContent: '' },
+          document: {
+            createElement() {
+              return {
+                id: '', innerHTML: '',
+                firstChild: { textContent: '' },
+                querySelector: () => stopButton,
+                remove() { typingRemoved = true; },
+              };
+            },
+          },
+          navigator: { mediaDevices: { getUserMedia: async () => { micCalls += 1; throw new Error('stop-here'); } } },
+          MediaRecorder: function() {},
+          speechIsActive: () => ctx.speechState === 'listening' || ctx.speechState === 'processing' || !!ctx.speechRecorder || ctx.speechPermissionPending,
+          bubbleDelay: () => 2400,
+          showEvent: e => rendered.push({ id: e.id, kind: e.kind, text: e.text }),
+          add: () => {},
+          syncComposing: () => {},
+          saveSpeechDraft: () => {},
+          setSpeechStatus: s => { ctx.speechState = s; },
+          stopSpeechTracks: () => {},
+          stopVoiceTracks: () => {},
+          resetVoiceButton: () => {},
+          api: async () => ({ ok: true }),
+          setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({ id, fn, delay, cleared: false }); return id; },
+          clearTimeout: id => { const t = timers.find(item => item.id === id); if (t) t.cleared = true; },
+          Date, console,
+        });
+        vm.runInContext([
+          section('function applyRevealedEvent(', 'function esc('),
+          section('function setBusy(', 'async function api('),
+          section('async function startSpeech(', 'speechButton.onclick='),
+          section('async function startVoice(', 'function stopVoice('),
+        ].join('\n'), ctx);
+
+        (async () => {
+          // 1. User event must flush pending assistant revealQueue immediately and render in order.
+          ctx.receiveEvent({ id: 1, kind: 'assistant', text: 'delayed reply' }, false);
+          assert.equal(ctx.revealQueue.length, 1);
+          assert.equal(rendered.length, 0);
+
+          // Busy + revealQueue must NOT disable voiceHold or block startVoice / startSpeech.
+          ctx.setBusy(true);
+          assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
+          await ctx.startVoice();
+          await ctx.startSpeech();
+          assert.equal(micCalls, 2, 'startVoice and startSpeech both proceed while busy');
+
+          ctx.receiveEvent({ id: 2, kind: 'user', text: 'steer message', time: new Date().toISOString() }, false);
+          assert.equal(ctx.revealQueue.length, 0);
+          assert.deepEqual(rendered.map(r => r.text), ['delayed reply', 'steer message']);
+
+          // 2. When busy=false but revealQueue has items, stopButton stays visible and stopTurn flushes it.
+          rendered.length = 0;
+          ctx.receiveEvent({ id: 3, kind: 'assistant', text: 'queued tail' }, false);
+          ctx.setBusy(false);
+          assert.equal(stopButton.hidden, false, 'stopButton stays visible while revealQueue has items');
+          await ctx.stopTurn({ currentTarget: stopButton });
+          assert.equal(ctx.revealQueue.length, 0);
+          assert.deepEqual(rendered.map(r => r.text), ['queued tail']);
+          assert.equal(typingRemoved, true);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+        """
+        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
+                                text=True, encoding='utf-8', errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

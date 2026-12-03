@@ -67,6 +67,7 @@ EVENT_TRIM_SLACK = 500
 TYPING_ACTIVE_SECONDS = 4.0
 TYPING_GRACE_SECONDS = 2.0
 TYPING_MAX_WAIT_SECONDS = 90.0
+TYPING_TOTAL_MAX_WAIT_SECONDS = 240.0
 MEDIA_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
 MEDIA_TYPES = {
     'image/png': ('.png', b'\x89PNG\r\n\x1a\n'),
@@ -208,6 +209,7 @@ class Hub(ScreenPopMixin):
         self.typed_at = None
         # P2-1: choosing a sticker, recording, attaching or uploading a photo is composing too.
         # Unlike typing it does not expire on its own; the wait ceiling guards a stuck signal.
+        self.composing_clients = {}
         self.composing = False
         self.composing_at = None
         self.emitted_error_requests = set()
@@ -1142,15 +1144,18 @@ class Hub(ScreenPopMixin):
                     return
                 typing = (self.user_typing and self.typed_at is not None
                           and current - self.typed_at < TYPING_ACTIVE_SECONDS)
+                composing = self._prune_composing(current)
                 if (current - arrived >= TYPING_GRACE_SECONDS and not typing
-                        and not self.composing and not self.transcribing_voice):
+                        and not composing and not self.transcribing_voice):
+                    return
+                if current - arrived >= TYPING_TOTAL_MAX_WAIT_SECONDS:
+                    self.composing_clients.clear()
+                    self.composing = False
+                    self.composing_at = None
                     return
                 if current - arrived >= TYPING_MAX_WAIT_SECONDS:
-                    if self.composing and (self.composing_at is None
-                                          or current - self.composing_at >= TYPING_MAX_WAIT_SECONDS):
-                        self.composing = False
-                        self.composing_at = None
-                    return
+                    if not composing and not self.transcribing_voice:
+                        return
                 self.cond.wait(0.1)
 
     def _chat_batch(self, first):
@@ -1902,13 +1907,33 @@ class Hub(ScreenPopMixin):
             self.cond.notify_all()
             return True
 
-    def set_composing(self, composing):
+    def _prune_composing(self, current=None):
+        if current is None:
+            current = time.monotonic()
+        expired = [cid for cid, ts in self.composing_clients.items()
+                   if ts is None or current - ts >= TYPING_MAX_WAIT_SECONDS]
+        for cid in expired:
+            del self.composing_clients[cid]
+        if self.composing_clients:
+            self.composing = True
+            self.composing_at = max(self.composing_clients.values())
+        else:
+            self.composing = False
+            self.composing_at = None
+        return self.composing
+
+    def set_composing(self, composing, client_id=None):
         """P2-1: sticker panel, recording, photo picker and upload count as composing."""
         with self.cond:
             if self.stopping or self.stopped:
                 return False
-            self.composing = bool(composing)
-            self.composing_at = time.monotonic() if composing else None
+            key = str(client_id or 'default')
+            now = time.monotonic()
+            if composing:
+                self.composing_clients[key] = now
+            else:
+                self.composing_clients.pop(key, None)
+            self._prune_composing(now)
             self.cond.notify_all()
             return True
 
@@ -1916,13 +1941,10 @@ class Hub(ScreenPopMixin):
         """Return True while Lan is typing, recording, transcribing, or composing media/stickers."""
         with self.cond:
             current = time.monotonic()
-            if self.composing and (self.composing_at is None
-                                  or current - self.composing_at >= TYPING_MAX_WAIT_SECONDS):
-                self.composing = False
-                self.composing_at = None
+            composing = self._prune_composing(current)
             typing = (self.user_typing and self.typed_at is not None
                       and current - self.typed_at < TYPING_ACTIVE_SECONDS)
-            return bool(self.composing or typing or self.transcribing_voice
+            return bool(composing or typing or self.transcribing_voice
                         or self.submission_pending or not self.inbox.empty())
 
     def request_reply(self):
@@ -3336,7 +3358,10 @@ def make_handler(hub, token):
         def _post_composing(self, body):
             if not isinstance(body.get('composing'), bool):
                 self._send(400, {'error': 'composing'})
-            elif hub.set_composing(body['composing']):
+                return
+            raw_client_id = body.get('client_id')
+            client_id = raw_client_id.strip()[:128] if isinstance(raw_client_id, str) and raw_client_id.strip() else None
+            if hub.set_composing(body['composing'], client_id=client_id):
                 self._send(200, {'ok': True})
             else:
                 self._send(409, {'error': 'stopping'})
