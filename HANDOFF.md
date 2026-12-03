@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 第四阶段 · 记忆系统优化专项启动（2026-12-03，基线 `main 8af0c24`）：M0 开工前只读核查已通过并结案，总案、八条维护与减法原则、M1–M6 边界、P7 裁撤决策（M2 关停、M5 裁撤）及 **M1 最小施工范围**已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md)。新窗口可直接基于最新 `main` 建独立 worktree 开工 **M1（公共预算预留与后台运行修复）**，严格按该文档范围执行，不提前改动 M2–M5、不触碰正式运行数据。
+
 > #513 首次部署（待 Lan 授权）：旧版 `update.bat` 会先拉代码，无法自行清掉已知的本机打包改动。确认 #513 已合入远端 main、正式目录在 main，且 `git diff --cached -- desktop/package-desktop.cjs` 为空、`git diff -- desktop/package-desktop.cjs` 只有删除 `--tmpdir=.build` 一行。先另存该文件作为回退，再用 `git restore --worktree -- desktop/package-desktop.cjs` 只恢复它，接着正常走 `update.bat` 备份与升级。遇到不同改动就停止核对，不整库 stash/reset。复审代码已取消往正式安装目录直接复制，及阻止更换中转站地址时隐式复用旧 Key。
 
 > 4.0 停点（2026-12-03）：独立工作树 `worktrees/4.0-daily-fixes`，分支 `fix/4.0-daily-fixes`，基线 `origin/main ad56789`（含 #511、#512）。完成 Windows 一键更新旁路打包与失败回滚/重试、预算修改与 `0E-8` 修复、预算及诊断页信息层级整理与折叠、M1 中转站拉取筛选与独立模型参数运行时生效修复，以及实测定位的拉取提示 `[role="status"]` 被 CSS 隐藏和默认 `output_limits` 对比误拦截两处缺陷。开发侧隔离验收已全部跑通（隔离打包升级/保旧重试、Playwright + mock OpenAI 端到端、VEIL Lab `acc40-worktree-20261203T213201` mock `run verify` 与 `run chat`）；正式目录与真实 API 未触碰（注意正式目录 `veil-agent/desktop/package-desktop.cjs` 本机原有未暂存 `--tmpdir=.build` 改动保留未动，本分支已正式吸收该修复，更新前请确认工作树冲突策略）。下一步等待本 PR 远端 CI 全绿及 Lan 在 [B-35](docs/ACCEPTANCE.md) 核验后合并，不自行合并或部署。
