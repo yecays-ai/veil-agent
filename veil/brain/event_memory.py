@@ -219,7 +219,7 @@ class EventMemory:
         self.sidecar = sidecar
         self.budget = budget if budget is not None else getattr(memory, 'budget', None)
         self.cost_category = cost_category
-        self.daily_cap = Decimal(str(daily_cap)) if daily_cap is not None else None
+        self.daily_cap = daily_cap
         self._model_budget_blocked = False
         self._last_projection_pending = False
         raw = settings if isinstance(settings, dict) else {}

@@ -151,6 +151,18 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(store.text('chat.send_message'), 'Second edit, replacing the first.')
             self.assertNotEqual(store.text('chat.send_message'), original)
 
+    def test_reset_restores_default_and_keeps_the_previous_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PromptStore(prompts.DEFAULTS, tmp)
+            original = store.default('chat.send_message')
+            store.save('chat.send_message', 'A local edit.')
+            store.reset('chat.send_message')
+            self.assertEqual(store.text('chat.send_message'), original)
+            self.assertFalse(store.status('chat.send_message')['overridden'])
+            self.assertEqual(len(list(Path(tmp).glob('chat.send_message.md.before-reset-*'))), 1)
+            with self.assertRaises(Exception):
+                store.reset('memory.recalled')
+
     def test_save_refuses_unknown_or_oversize(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PromptStore(prompts.DEFAULTS, tmp)

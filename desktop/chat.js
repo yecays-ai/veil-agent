@@ -2550,6 +2550,20 @@ function instructionEntry(row){
       const actions=document.createElement('div');actions.className='instr-actions';
       const edit=document.createElement('button');edit.type='button';edit.textContent='改这一条';
       edit.onclick=()=>{instructionsEditing=row.id;instructionsOpen=row.id;renderInstructions(instructionsData)};
+      if(row.overridden){
+        const reset=document.createElement('button');reset.type='button';reset.textContent='恢复默认';
+        reset.onclick=async()=>{
+          if(!confirm('恢复这一条的默认内容？当前版本会在本机保留备份。'))return;
+          reset.disabled=true;
+          try{
+            const response=await api('/api/instructions',{id:row.id,action:'reset'});
+            const data=await response.json();
+            if(!response.ok)throw Error(data.error||'恢复失败');
+            instructionsOpen=row.id;renderInstructions(data.page);notify('已恢复默认，下次请求生效。');
+          }catch(error){notify('恢复失败：'+error.message)}finally{reset.disabled=false}
+        };
+        actions.append(reset);
+      }
       const hint=document.createElement('span');hint.className='instr-hint';
       hint.textContent=row.category==='autonomy'?'保存后，下一次自主活动用新内容':'保存后，下一次请求用新内容';
       actions.append(edit,hint);body.appendChild(actions);
@@ -3095,6 +3109,7 @@ setInterval(()=>{if(document.body.dataset.currentPage==='mcp'&&!mcpLoading&&$('m
 
 // Ticket 134: 模型 settings card and the header switch. The server keeps keys; this page only sees "…1234".
 const configOverviewRefresh=$('config-overview-refresh');
+document.querySelectorAll('[data-setting-page]').forEach(button=>button.onclick=()=>setPage(button.dataset.settingPage));
 configOverviewRefresh.onclick=async()=>{
   const status=$('config-overview-status'), rows=$('config-overview-rows');
   const source={runtime:'运行时',startup:'启动时',saved:'用户选择',settings_default:'默认选择'};
@@ -3121,10 +3136,10 @@ configOverviewRefresh.onclick=async()=>{
   }catch{rows.replaceChildren();status.textContent='读不到配置总览，请检查连接后重试。';}
   finally{configOverviewRefresh.disabled=false;}
 };
-let modelsView=null,modelsSignature='',editingEndpoint=null,editingModel=null,modelBilling='call',modelsSaving=false;
+let modelsView=null,modelsSignature='',editingEndpoint=null,editingModel=null,editingBuiltin=null,modelBilling='call',modelsSaving=false;
 function modelName(m){return (m.label||m.model)+(m.builtin?'':' · '+m.endpoint_name)}
 function modelPrice(m){
-  if(m.builtin)return '内置，价格在 character.toml';
+  if(m.builtin)return `输入 ¥${m.input_cny_per_million} / 输出 ¥${m.output_cny_per_million}（每百万 tokens）`;
   return m.billing==='call'?'每次 ¥'+m.cny_per_call:'输入 ¥'+m.input_cny_per_million+' / 输出 ¥'+m.output_cny_per_million+'（每百万 tokens）';
 }
 function fillModelSelect(select,view,value,followOption){
@@ -3161,17 +3176,100 @@ function renderModels(view){
   for(const e of view.endpoints)endpoints.append(modelItem(e.name,e.base_url+' · '+(e.key_set?'key 已保存 '+e.key_hint:'没有 key'),()=>openEndpointForm(e),
     ()=>saveModels({endpoints:modelsPayload().endpoints.filter(x=>x.id!==e.id),models:modelsPayload().models.filter(m=>m.endpoint!==e.id)},'接口已删除。')));
   const models=$('model-list');models.replaceChildren();
-  for(const m of view.models)models.append(modelItem(modelName(m),m.model+' · '+modelPrice(m)+(m.builtin?'':' · 思考'+(m.thinking?'开':'关')),
-    m.builtin?null:()=>openModelForm(m),m.builtin?null:()=>saveModels({models:modelsPayload().models.filter(x=>x.id!==m.id)},'模型已删除。')));
+  for(const m of view.models)models.append(modelItem(modelName(m),m.model+' · '+modelPrice(m)+(m.builtin?' · 最长输入 '+m.max_input_tokens+' · 输出上限 '+(m.max_output_tokens??view.output_limits.chat):' · 思考'+(m.thinking?'开':'关')),
+    m.builtin?()=>openBuiltinForm(m):()=>openModelForm(m),m.builtin?null:()=>saveModels({models:modelsPayload().models.filter(x=>x.id!==m.id)},'模型已删除。')));
+  $('model-chat-output-limit').value=view.output_limits.chat;
+  $('model-tools-output-limit').value=view.output_limits.tools;
   $('add-model').disabled=!view.endpoints.length;
+  renderAdvanced();
 }
 function modelsPayload(){
   const v=modelsView;
   const use={...v.use};if(!v.use_explicit?.autonomy)delete use.autonomy;
   return {endpoints:v.endpoints.map(e=>({id:e.id,name:e.name,base_url:e.base_url})),
-    models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens'])if(m[k]!==undefined)out[k]=m[k];return out}),
-    use,limits:{...v.limits}};
+    models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','reasoning_field','input_modalities'])if(m[k]!==undefined)out[k]=m[k];return out}),
+    use,limits:{...v.limits},request_options:{...v.request_options},presets:{...v.presets},
+    builtin_overrides:{...v.builtin_overrides},output_limits:{...v.output_limits}};
 }
+function openBuiltinForm(model){
+  editingBuiltin=model;
+  $('builtin-model-form').hidden=false;
+  $('builtin-model-title').textContent=model.label;
+  $('builtin-model-key-env').textContent='API Key '+(model.key_set?'已保存':'尚未填写')+' · 本机变量 '+model.api_key_env;
+  $('builtin-model-key').value='';
+  for(const [id,value] of [['name',model.model],['url',model.base_url],['max-input',model.max_input_tokens],['max-output',model.max_output_tokens??''],
+    ['thinking',model.thinking],['input-price',model.input_cny_per_million],
+    ['cached-price',model.cached_input_cny_per_million],['output-price',model.output_cny_per_million]])$('builtin-model-'+id).value=value;
+  $('builtin-model-reset').hidden=!model.overridden;
+  $('builtin-model-reasoning-field').value=model.reasoning_field||'';
+  $('builtin-model-modalities').value=(model.input_modalities||[]).includes('image')?'image':'text';
+  syncVeilSelect($('builtin-model-thinking'));
+  syncVeilSelect($('builtin-model-reasoning-field'));
+  syncVeilSelect($('builtin-model-modalities'));
+  $('builtin-model-name').focus();
+}
+function closeBuiltinForm(){$('builtin-model-form').hidden=true;editingBuiltin=null}
+$('builtin-model-cancel').onclick=closeBuiltinForm;
+$('builtin-model-reset').onclick=async()=>{if(!editingBuiltin)return;const builtin_overrides={...modelsView.builtin_overrides};delete builtin_overrides[editingBuiltin.endpoint_name];if(await saveModels({builtin_overrides},'内置模型已恢复默认。'))closeBuiltinForm()};
+$('builtin-model-form').onsubmit=async event=>{
+  event.preventDefault();if(!editingBuiltin)return;
+  const next={model:$('builtin-model-name').value,base_url:$('builtin-model-url').value,
+    max_input_tokens:Number($('builtin-model-max-input').value),thinking:$('builtin-model-thinking').value,
+    input_cny_per_million:$('builtin-model-input-price').value,
+    cached_input_cny_per_million:$('builtin-model-cached-price').value,
+    output_cny_per_million:$('builtin-model-output-price').value,
+    reasoning_field:$('builtin-model-reasoning-field').value,
+    input_modalities:$('builtin-model-modalities').value==='image'?['text','image']:['text']};
+  if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
+  const changes={builtin_overrides:{...modelsView.builtin_overrides,[editingBuiltin.endpoint_name]:next}};
+  if($('builtin-model-key').value)changes.builtin_keys={[editingBuiltin.endpoint_name]:$('builtin-model-key').value};
+  if(await saveModels(changes,'内置模型已保存。'))closeBuiltinForm();
+};
+$('model-output-limits-form').onsubmit=event=>{event.preventDefault();saveModels({output_limits:{chat:Number($('model-chat-output-limit').value),tools:Number($('model-tools-output-limit').value)}},'回复上限已保存，下次请求生效。')};
+function showAdvanced(options={}){
+  $('model-advanced-temperature').value=options.temperature??'';
+  $('model-advanced-top-p').value=options.top_p??'';
+  $('model-advanced-max-tokens').value=options.max_tokens??'';
+  $('model-advanced-reasoning').value=options.reasoning_effort||'';
+  $('model-advanced-body').value=JSON.stringify(options.extra_body||{},null,2);
+  $('model-advanced-headers').value=JSON.stringify(options.extra_headers||{},null,2);
+  syncVeilSelect($('model-advanced-reasoning'));
+}
+function renderAdvanced(){
+  if(!modelsView)return;
+  const role=$('model-advanced-purpose').value;
+  const selected=modelsView.use[role]==='follow-chat'?modelsView.use.peter:modelsView.use[role];
+  const model=modelsView.models.find(item=>item.id===selected);
+  $('model-advanced-selected').textContent=model?'当前模型：'+modelName(model):'当前未选择模型';
+  $('model-advanced-max-tokens').max=String(modelsView.output_ceiling||1024);
+  showAdvanced(modelsView.request_options?.[$('model-advanced-purpose').value]);
+  const current=$('model-advanced-presets').value;
+  const option=(name,value)=>{const node=document.createElement('option');node.value=value;node.textContent=name;return node};
+  $('model-advanced-presets').replaceChildren(option('选择预设',''),...Object.keys(modelsView.presets||{}).map(name=>option(name,name)));
+  $('model-advanced-presets').value=current in (modelsView.presets||{})?current:'';
+  syncVeilSelect($('model-advanced-presets'));
+}
+function readAdvanced(){
+  const options={};
+  for(const [id,key] of [['temperature','temperature'],['top-p','top_p'],['max-tokens','max_tokens']]){
+    const value=$('model-advanced-'+id).value.trim();
+    if(value)options[key]=Number(value);
+  }
+  if($('model-advanced-reasoning').value)options.reasoning_effort=$('model-advanced-reasoning').value;
+  for(const [id,key] of [['body','extra_body'],['headers','extra_headers']]){
+    const value=JSON.parse($('model-advanced-'+id).value.trim()||'{}');
+    if(!value||typeof value!=='object'||Array.isArray(value))throw Error('请求体和请求头都要填 JSON 对象。');
+    if(Object.keys(value).length)options[key]=value;
+  }
+  return options;
+}
+function advancedError(error){showModelsError(error instanceof SyntaxError?'请求体或请求头不是有效 JSON。':error.message)}
+$('model-advanced-purpose').onchange=renderAdvanced;
+$('model-advanced-save').onclick=async()=>{try{const role=$('model-advanced-purpose').value;const request_options={...modelsView.request_options,[role]:readAdvanced()};await saveModels({request_options},'高级参数已保存，下次请求生效。')}catch(error){advancedError(error)}};
+$('model-advanced-reset').onclick=()=>{const role=$('model-advanced-purpose').value;const request_options={...modelsView.request_options};delete request_options[role];saveModels({request_options},'此用途已恢复默认。')};
+$('model-advanced-preset-save').onclick=async()=>{try{const name=$('model-advanced-preset-name').value.trim();if(!name)throw Error('先填写预设名称。');if(Object.hasOwn(modelsView.presets||{},name)&&!confirm('覆盖同名预设？'))return;await saveModels({presets:{...modelsView.presets,[name]:readAdvanced()}},'预设已保存。')}catch(error){advancedError(error)}};
+$('model-advanced-apply').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const role=$('model-advanced-purpose').value;saveModels({request_options:{...modelsView.request_options,[role]:modelsView.presets[name]}},'预设已应用，下次请求生效。')};
+$('model-advanced-delete').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const presets={...modelsView.presets};delete presets[name];saveModels({presets},'预设已删除。')};
 function showModelsError(text){const el=$('models-error');el.textContent=text||'';el.hidden=!text}
 async function saveModels(change,done){
   if(!modelsView)return false;

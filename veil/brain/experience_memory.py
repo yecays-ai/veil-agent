@@ -179,6 +179,13 @@ class ExperienceMemory:
         self.chat_path, self.memory, self.settings = chat_path, memory, settings
         self.path = f'{cfg.id}/experience-memory.jsonl'
         self.switch_path = f'{cfg.id}/experience-memory.json'
+        try:
+            saved = json.loads((store.root / self.switch_path).read_text(encoding='utf-8'))
+            cap = Decimal(str(saved.get('daily_budget_cny')))
+            if cap.is_finite() and 0 <= cap <= 1000:
+                self.settings['daily_budget_cny'] = cap
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+            pass
         self.failures_path = f'{cfg.id}/{FAILURES_PATH_SUFFIX}'
         self._worst = None      # the most one call may cost, set by _digest; the cut-off retry checks it
         self._retried = 0       # cut-off answers asked again without thinking during this run
@@ -194,9 +201,9 @@ class ExperienceMemory:
         event_settings = (getattr(cfg, 'memory', None) or {}).get('events')
         if isinstance(event_settings, dict) and event_settings.get('enabled'):
             from veil.brain.event_memory import EventMemory
-            self.events = EventMemory(memory, event_settings, model=model, sidecar=self.sidecar,
-                                      budget=budget, cost_category=COST_CATEGORY,
-                                      daily_cap=self.settings.get('daily_budget_cny', DEFAULTS['daily_budget_cny']))
+            self.events = EventMemory(memory, event_settings, model=self._call_experience_model,
+                                      sidecar=self.sidecar, budget=budget, cost_category=COST_CATEGORY,
+                                      daily_cap=self._daily_cap)
             self.events.locked = self.sidecar.locked
         if getattr(self.budget, 'reconcile_unsettled', None):
             self.budget.reconcile_unsettled({COST_ACCOUNTING})
@@ -213,8 +220,24 @@ class ExperienceMemory:
 
     def set_enabled(self, enabled):
         with self._lock:
-            self.store.replace(self.switch_path, {'enabled': bool(enabled)})
+            self.store.replace(self.switch_path, {'enabled': bool(enabled),
+                               'daily_budget_cny': str(self.settings['daily_budget_cny'])})
             return self.enabled()
+
+    def set_daily_budget(self, amount):
+        try:
+            cap = Decimal(str(amount))
+        except (ArithmeticError, ValueError):
+            raise ValueError('经历整理每日上限要填数字。') from None
+        if not cap.is_finite() or not 0 <= cap <= 1000:
+            raise ValueError('经历整理每日上限需在 0 到 1000 元之间。')
+        with self._lock:
+            self.store.replace(self.switch_path, {'enabled': self.enabled(), 'daily_budget_cny': str(cap)})
+            self.settings['daily_budget_cny'] = cap
+        return cap
+
+    def _daily_cap(self):
+        return self.settings['daily_budget_cny']
 
     # --- scheduling ---------------------------------------------------------------------------
     def start(self):
@@ -244,9 +267,9 @@ class ExperienceMemory:
             return 0
         try:
             from veil.brain.event_memory import EventMemory
-            events = EventMemory(self.memory, settings, model=self.model, sidecar=self.sidecar,
-                                 budget=self.budget, cost_category=COST_CATEGORY,
-                                 daily_cap=self.settings.get('daily_budget_cny', DEFAULTS['daily_budget_cny']))
+            events = EventMemory(self.memory, settings, model=self._call_experience_model,
+                                 sidecar=self.sidecar, budget=self.budget, cost_category=COST_CATEGORY,
+                                 daily_cap=self._daily_cap)
             events.locked = self.sidecar.locked
             return events.dream_pass('tidy')
         except Exception:
@@ -1026,18 +1049,25 @@ class ExperienceMemory:
         provider['max_input_tokens'] = min(provider['max_input_tokens'], size + 512)
         return replace(self.cfg, provider=provider, max_output_tokens=MAX_OUTPUT_TOKENS)
 
+    def _call_experience_model(self, messages, **kwargs):
+        # Keep the selected model, without the chat turn's advanced request overrides.
+        if getattr(self.model, '__dict__', {}).get('raw') is not None:
+            kwargs['_purpose'] = COST_CATEGORY
+        return self.model(messages, **kwargs)
+
     def _request(self, messages, stage, thinking=None):
         """One model call: (text, finish_reason, completion_tokens)."""
         if self.spent_today() + self._worst_for(messages) > Decimal(str(self.settings['daily_budget_cny'])):
             raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
         request_cfg = self._request_cfg(messages)
-        reservation, amount = self.budget.reserve(request_cfg, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
+        reservation, amount = self.budget.reserve(request_cfg, accounting=COST_ACCOUNTING,
+                                                  category=COST_CATEGORY, category_daily=self._daily_cap)
         try:
             # Called like a chat turn (no JSON mode): whichever chat model Lan picks, relays included, accepts
             # it. The reply is parsed leniently instead. Thinking is only switched off for the retry of a reply
             # that was cut off (ticket 386).
-            result = self.model(messages, max_tokens=MAX_OUTPUT_TOKENS, detail=True,
-                                **({'thinking': thinking} if thinking else {}))
+            result = self._call_experience_model(messages, max_tokens=MAX_OUTPUT_TOKENS, detail=True,
+                                                 **({'thinking': thinking} if thinking else {}))
             output, prompt_tokens, completion_tokens, cached_tokens = result[:4]
             finish = result[4] if len(result) > 4 else None
         except Exception as exc:

@@ -107,3 +107,10 @@ def save(entry_id, text):
         return None
     prompts.store().save(entry_id, text)
     return _row(registry.get(entry_id))
+
+
+def reset(entry_id):
+    if isinstance(entry_id, str) and entry_id.startswith(TOOL_ID_PREFIX):
+        prompts.tools().reset(entry_id[len(TOOL_ID_PREFIX):])
+    else:
+        prompts.store().reset(entry_id)

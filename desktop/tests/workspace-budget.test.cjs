@@ -73,3 +73,24 @@ test('saving limits posts only limits and keeps a working form', async () => {
   assert.match(view.descendants('small').map(node => node.textContent).join(' '), /已保存/);
   assert.equal(view.descendants('button')[1].disabled, false);
 });
+
+test('category and experience budgets save through existing endpoints', async () => {
+  const payload = budgetPayload('10', '25', '10', '25');
+  payload.categories = [{ id: 'autonomy', spent_cny: '0', pending_cny: '0', limit_cny: '2' },
+    { id: 'glance', spent_cny: '0', pending_cny: '0', limit_cny: '1' }];
+  payload.experience_memory = { daily_budget_cny: '0.5' };
+  const view = setup(payload);
+  await view.render();
+  const forms = view.descendants('form');
+  const inputs = view.descendants('input');
+  assert.equal(inputs.at(-1).value, '0.5');
+  inputs.at(-3).value = '3';
+  inputs.at(-2).value = '0.75';
+  await forms[2].listeners.submit({ preventDefault() {} });
+  inputs.at(-1).value = '0.8';
+  await forms[3].listeners.submit({ preventDefault() {} });
+  assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url),
+    ['/api/budget/category', '/api/experience-memory']);
+  assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
+  assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
+});

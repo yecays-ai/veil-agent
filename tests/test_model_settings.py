@@ -835,6 +835,169 @@ model = "sonnet"
         with self.assertRaises(SettingsError):
             cfg.models.save({'limits': {'daily_cny': 'abc'}})
 
+    def test_advanced_options_and_presets_persist_and_reject_credentials(self):
+        cfg = load_character(self.root, 'test')
+        options = {'temperature': 0.4, 'top_p': 0.8, 'max_tokens': 30,
+                   'extra_body': {'vendor_mode': 'fast'}, 'extra_headers': {'X-Route': 'test'}}
+        view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
+        self.assertEqual(view['request_options']['peter'], options)
+        self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
+        for invalid in ({'max_tokens': 65537}, {'temperature': 3},
+                        {'extra_body': {'api_key': 'oops'}}, {'extra_body': {'n': 3}},
+                        {'extra_headers': {'Authorization': 'Bearer secret'}}):
+            with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
+                cfg.models.save({'request_options': {'peter': invalid}})
+        cfg.models.save({'request_options': {}})
+        self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], {})
+
+    def test_builtin_model_and_reply_limits_are_editable_and_survive_restart(self):
+        cfg = load_character(self.root, 'test')
+        before = cfg.models.public()
+        builtin = next(row for row in before['models'] if row['id'] == 'builtin:fake')
+        self.assertEqual(builtin['max_input_tokens'], 6000)
+        self.assertEqual(before['output_limits']['chat'], 50)
+        edited = {'model': 'fake-large', 'base_url': 'https://relay.invalid/v1',
+                  'thinking': 'disabled', 'max_input_tokens': 120000, 'max_output_tokens': 12000,
+                  'input_cny_per_million': '3', 'cached_input_cny_per_million': '1',
+                  'output_cny_per_million': '9', 'reasoning_field': 'reasoning',
+                  'input_modalities': ['text', 'image']}
+        view = cfg.models.save({'builtin_overrides': {'fake': edited},
+                                'builtin_keys': {'fake': 'sk-isolated-test-key'},
+                                'output_limits': {'chat': 4096, 'tools': 6000}})
+        self.assertEqual(view['output_limits'], {'chat': 4096, 'tools': 6000})
+        self.assertNotIn('sk-isolated-test-key', (self.root / 'data' / 'test' / 'models.json').read_text(encoding='utf-8'))
+        self.assertNotIn('sk-isolated-test-key', json.dumps(view))
+        self.assertIn('FAKE_KEY', (self.root / '.env').read_text(encoding='utf-8'))
+        self.assertIn('sk-isolated-test-key', (self.root / '.env').read_text(encoding='utf-8'))
+        restarted = load_character(self.root, 'test')
+        self.assertEqual(restarted.max_output_tokens, 12000)
+        self.assertEqual(restarted.provider['model'], 'fake-large')
+        self.assertEqual(restarted.provider['base_url'], 'https://relay.invalid/v1')
+        self.assertEqual(restarted.provider['max_input_tokens'], 120000)
+        self.assertEqual(restarted.provider['output_cny_per_million'], Decimal(9))
+        self.assertEqual(restarted.provider['api_key_env'], 'FAKE_KEY')
+        self.assertEqual(restarted.provider['reasoning_field'], 'reasoning')
+        self.assertEqual(restarted.provider['input_modalities'], ['text', 'image'])
+        for bad in ({'max_input_tokens': 0}, {'base_url': 'http://unsafe.invalid'},
+                    {'api_key_env': 'OTHER_KEY'}, {'cached_input_cny_per_million': '99'},
+                    {'reasoning_field': 'unknown'}, {'input_modalities': ['image']}):
+            with self.subTest(bad=bad), self.assertRaises(SettingsError):
+                restarted.models.save({'builtin_overrides': {'fake': bad}})
+        restarted.models.save({'builtin_overrides': {}, 'output_limits': {}})
+        reset = load_character(self.root, 'test')
+        self.assertEqual(reset.provider['model'], 'fake-model')
+        self.assertEqual(reset.max_output_tokens, 50)
+
+    def test_builtin_limits_apply_to_live_chat_budget_and_next_request(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'),
+                  media_root=store.root / 'test' / 'media')
+        hub.chat = Chat(cfg, store, Budget(store), Mock())
+        hub.busy = False
+        hub.save_models({'output_limits': {'chat': 4000, 'tools': 6000},
+                         'builtin_overrides': {'fake': {'max_input_tokens': 120000,
+                                                        'max_output_tokens': 12000,
+                                                        'output_cny_per_million': '9'}}})
+        hub.chat._apply_pending_model()
+        self.assertEqual(hub.chat.cfg.max_output_tokens, 12000)
+        self.assertEqual(hub.chat.cfg.provider['max_input_tokens'], 120000)
+        self.assertEqual(hub.chat.cfg.provider['output_cny_per_million'], Decimal(9))
+        request_id, amount = hub.chat.budget.reserve(hub.chat.cfg)
+        self.assertGreater(amount, Decimal('0.27'))
+        self.assertTrue(request_id)
+        import httpx
+        from openai import OpenAI
+        requests = []
+
+        def transport(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
+
+        def factory(**kwargs):
+            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+
+        with patch('openai.OpenAI', side_effect=factory):
+            clients, model = make_model(self.root, hub.chat.cfg)
+            with clients:
+                model([{'role': 'user', 'content': 'test'}])
+        self.assertEqual(requests[0]['max_tokens'], 12000)
+        _, name, provider = cfg.models.use('peter', 'builtin:other')
+        hub.chat.switch_model(name, provider)
+        hub.chat._apply_pending_model()
+        self.assertEqual(hub.chat.cfg.max_output_tokens, 4000)
+
+    def test_background_builtin_uses_its_own_output_limit(self):
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({'builtin_overrides': {'other': {'max_output_tokens': 3000}}})
+        cfg.models.use('background', 'builtin:other')
+        restarted = load_character(self.root, 'test')
+        from veil.core.veil_agent import background_cfg
+        self.assertEqual(restarted.max_output_tokens, 50)
+        self.assertEqual(background_cfg(restarted).max_output_tokens, 3000)
+
+    def test_advanced_options_reach_the_selected_purpose_request(self):
+        import httpx
+        from openai import OpenAI
+        from veil.brain.experience_memory import ExperienceMemory, MAX_OUTPUT_TOKENS, load_settings
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
+            'max_tokens': 25, 'extra_body': {'vendor_mode': 'fast'},
+            'extra_headers': {'X-Route': 'local'}}, 'background': {'temperature': 0.7}}})
+        seen = []
+
+        def transport(request):
+            seen.append((request.headers.get('x-route'), json.loads(request.content)))
+            return httpx.Response(200, json={
+                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
+
+        def factory(**kwargs):
+            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+
+        with patch('openai.OpenAI', side_effect=factory):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                model([{'role': 'user', 'content': 'test'}])
+                model([{'role': 'user', 'content': 'test'}], _purpose='background')
+                model([{'role': 'user', 'content': 'test'}], _purpose='background', max_tokens=777)
+                store = Store(self.root / 'data')
+                experience = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl',
+                                              None, load_settings(None))
+                experience._request([{'role': 'user', 'content': 'tidy'}], 'test')
+        self.assertEqual(seen[0][0], 'local')
+        self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
+                         (0.3, 0.9, 25))
+        self.assertEqual(seen[0][1]['vendor_mode'], 'fast')
+        self.assertEqual(seen[1][1]['temperature'], 0.7)
+        self.assertNotIn('vendor_mode', seen[1][1])
+        self.assertEqual(seen[2][1]['max_tokens'], 777)
+        tidy_header, tidy_body = seen[3]
+        self.assertIsNone(tidy_header)
+        self.assertEqual(tidy_body['model'], seen[0][1]['model'])
+        self.assertEqual(tidy_body['max_tokens'], MAX_OUTPUT_TOKENS)
+        self.assertTrue({'temperature', 'top_p', 'vendor_mode'}.isdisjoint(tidy_body))
+
+    def test_activity_category_caps_survive_switch_and_restart(self):
+        from veil.core.veil_agent import ActivityState
+        path = self.root / 'data' / 'test' / 'resident-state.json'
+        state = ActivityState(path)
+        state.set_budget_limits({'autonomy': '3.5', 'glance': '0.25'})
+        state.set(True)
+        restarted = ActivityState(path)
+        self.assertEqual(restarted.budget_limit('autonomy', Decimal(2)), Decimal('3.5'))
+        self.assertEqual(restarted.budget_limit('glance', Decimal(1)), Decimal('0.25'))
+        with self.assertRaises(UserError):
+            restarted.set_budget_limits({'autonomy': '-1', 'glance': '0.25'})
+
 
     def test_settings_page_requests_save_switch_and_never_return_the_key(self):
         import socket

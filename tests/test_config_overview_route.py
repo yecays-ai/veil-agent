@@ -10,11 +10,14 @@ class ConfigOverviewRouteTests(TestCase):
     def setUp(self):
         self.models = Mock()
         self.models.public.return_value = {
-            'use': {'background': 'builtin:next'},
-            'use_explicit': {'background': True},
+            'use': {'peter': 'builtin:chat', 'background': 'builtin:next'},
+            'use_explicit': {'peter': True, 'background': True},
             'endpoints': [{'key_hint': 'fixture-secret-hint'}],
         }
-        hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models)),
+        self.models.chosen.return_value = ('builtin:chat', 'Chat', {'model': 'fixture-chat'})
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
+                                                                       provider={'model': 'fixture-chat'}),
+                                                  pending_model=None),
                               background_running='builtin:current')
         handler = make_handler(hub, 'fixture-token')
         self.request = handler.__new__(handler)
@@ -29,8 +32,10 @@ class ConfigOverviewRouteTests(TestCase):
         self.assertEqual(200, status)
         self.assertEqual({'role_id': 'fixture'}, view['scope'])
         self.assertNotIn('fixture-secret-hint', str(view))
-        self.assertEqual(['public'],
+        self.assertEqual(['public', 'chosen'],
                          [call[0] for call in self.models.method_calls])
+        chat = next(entry for entry in view['entries'] if entry['key'] == 'models.peter')
+        self.assertEqual('builtin:chat', chat['effective']['value'])
         self.assertNotIn('relationship_semantic', str(view))
 
     def test_cannot_select_another_role(self):

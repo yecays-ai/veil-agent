@@ -204,3 +204,14 @@ class PromptStore:
             except (UserError, OSError, UnicodeError):
                 pass
         return self.status(entry_id)
+
+    def reset(self, entry_id):
+        from . import registry
+        entry = registry.get(entry_id)
+        if not entry.editable:
+            raise UserError('这一条不允许在界面上修改。')
+        with self.lock:
+            target = self.override_path(entry_id)
+            if target.exists():
+                target.replace(target.with_name(target.name + '.before-reset-' + uuid.uuid4().hex))
+        return self.status(entry_id)

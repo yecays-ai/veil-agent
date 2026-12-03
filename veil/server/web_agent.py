@@ -588,6 +588,9 @@ class Hub(ScreenPopMixin):
         entry_id, text = body.get('id'), body.get('text')
         if not isinstance(entry_id, str) or not entry_id:
             raise UserError('缺少条目编号。')
+        if body.get('action') == 'reset':
+            instructions.reset(entry_id)
+            return {'page': instructions.page(self.chat)}
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
         instructions.save(entry_id, text)
@@ -1581,8 +1584,10 @@ class Hub(ScreenPopMixin):
             self._sync_chat_model(before)
         view = models.public()
         view['background_running'] = self.background_running
+        background_choice = models.startup_choice('background')
         view['background_restart'] = (self.background_running is not None
-                                      and view['use']['background'] != self.background_running)
+                                      and (view['use']['background'] != self.background_running
+                                           or (background_choice is not None and background_choice[2] != self.chat.cfg.background_provider)))
         self.models_view = view
         return view
 
@@ -1592,13 +1597,23 @@ class Hub(ScreenPopMixin):
         try:
             with models.env_lock, models.lock:
                 before = models.startup_choice('peter')
+                requested_output_limits = models._output_limits(payload.get('output_limits', models.data['output_limits']))
+                output_change = requested_output_limits != models.data['output_limits']
+                builtin_change = payload.get('builtin_overrides', models.data['builtin_overrides']) != models.data['builtin_overrides']
+                if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
+                    raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
+                output_limits = models.effective_output_limits()
                 daily, monthly = models.limits()
                 if self.acceptance_limits:
                     daily = min(daily, self.acceptance_limits[0])
                     monthly = min(monthly, self.acceptance_limits[1])
                 self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
                 after = models.startup_choice('peter')
+                model_limit = after[2].get('max_output_tokens') if after else None
+                self.chat.cfg.max_output_tokens = model_limit or output_limits['chat']
+                if self.chat.cfg.tools:
+                    self.chat.cfg.tools['max_output_tokens'] = min(output_limits['tools'], model_limit) if model_limit else output_limits['tools']
                 if after is not None and (before is None or after[0] != before[0] or after[2] != before[2]):
                     self.chat.switch_model(after[1], after[2])
         except SettingsError as exc:
@@ -2614,6 +2629,8 @@ def make_handler(hub, token):
                     }
             except Exception:
                 consolidation_budget = None
+            experience = getattr(hub.chat, 'experience', None)
+            experience_budget = experience.status() if experience is not None else None
             self._send(200, {
                 'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
                 # limit_cny is the effective cap (base + today's approved raise); the form must
@@ -2627,6 +2644,7 @@ def make_handler(hub, token):
                 'pending_cny': str(pending), 'ledger_unverified': unverified,
                 'categories': categories, 'model_summary': models,
                 'cognitive_consolidation': consolidation_budget,
+                'experience_memory': experience_budget,
             })
 
         def _health_context(self):
@@ -2952,8 +2970,18 @@ def make_handler(hub, token):
                     settings = models.public() if models is not None else None
                 except SettingsError:
                     settings = None
+                chat_model = None
+                if models is not None:
+                    try:
+                        selected = models.chosen('peter')
+                        if (isinstance(selected, tuple) and len(selected) >= 3
+                                and selected[2] == cfg.provider
+                                and not getattr(hub.chat, 'pending_model', None)):
+                            chat_model = selected[0]
+                    except SettingsError:
+                        pass
                 view = model_config_overview(role_id=cfg.id, settings=settings,
-                                             background_model=hub.background_running)
+                                             chat_model=chat_model, background_model=hub.background_running)
                 cons = getattr(hub.chat, 'consolidation', None)
                 if cons is not None:
                     try:
@@ -3423,6 +3451,30 @@ def make_handler(hub, token):
                 except UserError as exc:
                     self._send(500, {'error': str(exc)})
 
+        def _post_category_budget(self, body):
+            if not self._guard(self.headers.get('X-Token')):
+                return
+            with hub.cond:
+                if hub.stopping or hub.stopped or hub.chat is None:
+                    self._send(409, {'error': '服务正在退出。'})
+                    return
+            try:
+                values = hub.activity.set_budget_limits(body.get('limits'))
+                with hub.chat.budget.mutex:
+                    hub.chat.budget.autonomy_daily = values['autonomy']
+                    hub.chat.cfg.autonomy['daily_budget_cny'] = values['autonomy']
+                    if hub.autonomy is not None:
+                        hub.autonomy.daily_budget = values['autonomy']
+                    hub.chat.budget.glance_daily = values['glance']
+                    if hub.chat.cfg.glance:
+                        hub.chat.cfg.glance['daily_budget_cny'] = values['glance']
+                    if hub.glance is not None:
+                        hub.glance.daily_budget = values['glance']
+            except (UserError, OSError) as exc:
+                self._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
+                return
+            self._send(200, {'ok': True, 'limits': {k: str(v) for k, v in values.items()}})
+
         def _post_models(self, url, body):
             from veil.core.model_settings import SettingsError
             try:
@@ -3777,14 +3829,20 @@ def make_handler(hub, token):
         def _post_experience_memory(self, body):
             enabled = body.get('enabled')
             experience = getattr(hub.chat, 'experience', None)
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            elif experience is None:
+            if experience is None:
                 self._send(409, {'error': 'unavailable'})
             else:
                 try:
-                    experience.set_enabled(enabled)
+                    if 'daily_budget_cny' in body:
+                        experience.set_daily_budget(body['daily_budget_cny'])
+                    elif isinstance(enabled, bool):
+                        experience.set_enabled(enabled)
+                    else:
+                        self._send(400, {'error': 'enabled or daily_budget_cny required'})
+                        return
                     self._send(200, {'ok': True, 'experience': experience.status()})
+                except ValueError as exc:
+                    self._send(400, {'error': str(exc)})
                 except (OSError, UserError) as exc:
                     self._send(500, {'error': str(exc)})
 
@@ -4032,6 +4090,8 @@ def make_handler(hub, token):
                 self._post_activity(body)
             elif url.path == '/api/glance':
                 self._post_glance(body)
+            elif url.path == '/api/budget/category':
+                self._post_category_budget(body)
             elif url.path in ('/api/models', '/api/models/use'):
                 self._post_models(url, body)
             elif url.path == '/api/mcp':
@@ -4442,7 +4502,8 @@ def main(argv=None):
                 budget.daily = min(budget.daily, acceptance_limits[0])
                 budget.monthly = min(budget.monthly, acceptance_limits[1])
             client, model = make_model(config_root, cfg)
-            background_client, background_model = make_model(config_root, cfg, provider=cfg.background_provider)
+            background_client, background_model = make_model(config_root, cfg, provider=cfg.background_provider,
+                                                             purpose='background')
             voice = make_voice(config_root, cfg, store, budget)
             from veil.integrations.email_channel import EmailChannel
             from veil.integrations.qq_channel import QQChannel
@@ -4450,6 +4511,11 @@ def main(argv=None):
                 channel for channel in (EmailChannel.from_env(config_root, cfg, store.root),
                                         QQChannel.from_env(config_root, cfg, store.root)) if channel]
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
+            budget.autonomy_daily = activity.budget_limit('autonomy', budget.autonomy_daily)
+            cfg.autonomy['daily_budget_cny'] = budget.autonomy_daily
+            if cfg.glance:
+                budget.glance_daily = activity.budget_limit('glance', budget.glance_daily)
+                cfg.glance['daily_budget_cny'] = budget.glance_daily
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity)
             use_memory = memory_available(cfg)
