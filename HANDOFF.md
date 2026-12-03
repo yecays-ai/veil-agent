@@ -2,7 +2,7 @@
 
 > 第四阶段 M2 停点（2026-12-04）：独立工作树 `worktrees/phase4-m2-memory`，分支 `fix/phase4-m2-memory`，基线 `origin/main 58c3bf0`（含 #516）。完成经历整理去掉 `_quotes` 逐字硬拦截（保留 `SECRET` 与来源记录）、认知巩固 `section_capacity` 补齐 `relationship` 以配合 `profile_replace` 满额先压缩再新增、事件故事放通 `revise`（去掉 `missing_facts` 硬拦截）与 `hold(target_id, merge_ids=...)` 重复项合并（保留锁/版本冲突/closed 与原阶段/旧版本回查）、3 份后台记忆提示词去冲突禁令及 `P7_PAUSED = True` 暂停 P7 独立提醒注入与反馈处理（保留历史与原有设置，代码裁撤留到 M5）。定向回归 561/561（29 项活跃 P7 测试按 M2 暂停标记跳过）通过；隔离 VEIL Lab（`peter-20261127T170245/r15` 副本 `p4-m2-mock-20261204T012846`，离线 mock）`run verify` 通过且实测 `enabled=True` 旧配置不再注入 P7。下一步等待 PR/CI、Lan 决定是否需要付费 API 实测及确认后合并，不提前做 M3–M6、不合并、不部署。
 
-> #517 复审补修：提交前已在隔离 SQLite 验证归档失败全量回滚、成功后聊天使用新理解及事件时间线仍保留旧阶段；满额成长区的后台整理已走通原有定时入口。P7 的旧配置和历史保留，暂停时不补跑旧反馈结算。
+> #517 复审补修：提交前已在隔离 SQLite 验证归档失败全量回滚、成功后聊天使用新理解及事件时间线仍保留旧阶段；满额成长区的后台整理已走通原有定时入口。P7 的旧配置和历史保留，暂停时不补跑旧反馈结算；手动删除仍生效，也不触发其他反馈结算。
 
 > 第四阶段 M1 停点（2026-12-04）：独立工作树 `worktrees/phase4-m1-budget`，分支 `fix/phase4-m1-budget`，基线 `origin/main f1a2b16`。完成公共 `Budget.reserve` 按实际请求输入估算（含 `chat`/`autonomy`/`glance`、工具循环、`experience_memory`、`cognitive_consolidation`、`recall_judge`、`event_memory`、`delegate_agent`、`calendar_agreements`）、三态结算（`RequestNotSent` 清零 / 已发未知保守结算 / 实际用量结算）、认知巩固默认日预算调至 `¥1`（保留已有配置）及 `budget_exhausted` 退避+调高预算自动恢复，并核验 `#512` 已有错误落盘无需重复建设。离线受影响回归 628/628（1 项既有跳过）通过；隔离 VEIL Lab（`peter-20261127T170245/r15`，不动正式 Peter/数据）mock `run verify` 与授权 DeepSeek 实调（预算 ¥5 内实耗 ¥0.02464304，待结算 0）均通过。下一步等待 PR/CI 与 Lan 确认后由 Lan 决定合并，不提前做 M2–M6、不合并、不部署。
 

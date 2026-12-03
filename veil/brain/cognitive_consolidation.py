@@ -2211,7 +2211,8 @@ class CognitiveConsolidator:
     def sync_feedback_stats(self, *, reconcile=True, active_request_ids=(), force_stale=False,
                             force_save=False):
         """Reconcile pending deliveries and apply unsettled feedback events atomically to state."""
-        if self.feedback_ledger is None:
+        from veil.brain.experience_provider import P7_PAUSED
+        if P7_PAUSED or self.feedback_ledger is None:
             return {'settled': 0, 'demoted': [], 'graduated': []}
         if reconcile:
             self.feedback_ledger.reconcile_pending_deliveries(
