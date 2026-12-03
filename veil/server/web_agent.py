@@ -210,6 +210,7 @@ class Hub(ScreenPopMixin):
         # P2-1: choosing a sticker, recording, attaching or uploading a photo is composing too.
         # Unlike typing it does not expire on its own; the wait ceiling guards a stuck signal.
         self.composing_clients = {}
+        self.composing_client_seqs = {}
         self.composing = False
         self.composing_at = None
         self.emitted_error_requests = set()
@@ -1129,7 +1130,8 @@ class Hub(ScreenPopMixin):
         # Ticket 150 + P2-1: Peter starts only once Lan has finished one expression. Typing follows her
         # keystrokes; a sticker panel, a recording, or attaching and uploading a photo holds him too.
         # No composing signal means he starts right away, and the ceiling only guards a stuck signal.
-        arrived = time.monotonic()
+        started = time.monotonic()
+        arrived = started
         queued = None
         with self.cond:
             while not (self.stopping or self.stopped):
@@ -1148,7 +1150,7 @@ class Hub(ScreenPopMixin):
                 if (current - arrived >= TYPING_GRACE_SECONDS and not typing
                         and not composing and not self.transcribing_voice):
                     return
-                if current - arrived >= TYPING_TOTAL_MAX_WAIT_SECONDS:
+                if current - started >= TYPING_TOTAL_MAX_WAIT_SECONDS:
                     self.composing_clients.clear()
                     self.composing = False
                     self.composing_at = None
@@ -1922,12 +1924,17 @@ class Hub(ScreenPopMixin):
             self.composing_at = None
         return self.composing
 
-    def set_composing(self, composing, client_id=None):
+    def set_composing(self, composing, client_id=None, seq=None):
         """P2-1: sticker panel, recording, photo picker and upload count as composing."""
         with self.cond:
             if self.stopping or self.stopped:
                 return False
             key = str(client_id or 'default')
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                last_seq = self.composing_client_seqs.get(key)
+                if last_seq is not None and seq <= last_seq:
+                    return True
+                self.composing_client_seqs[key] = seq
             now = time.monotonic()
             if composing:
                 self.composing_clients[key] = now
@@ -3361,7 +3368,9 @@ def make_handler(hub, token):
                 return
             raw_client_id = body.get('client_id')
             client_id = raw_client_id.strip()[:128] if isinstance(raw_client_id, str) and raw_client_id.strip() else None
-            if hub.set_composing(body['composing'], client_id=client_id):
+            raw_seq = body.get('seq')
+            seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
+            if hub.set_composing(body['composing'], client_id=client_id, seq=seq):
                 self._send(200, {'ok': True})
             else:
                 self._send(409, {'error': 'stopping'})

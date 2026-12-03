@@ -27,7 +27,7 @@ const composingClientId=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.
 let selectedImages=[];const awaitingImages=new Map();
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false;
-let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0;
+let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
   if(!canSyncComposing)return;
@@ -58,22 +58,28 @@ function scheduleComposingHeartbeat(){
   if(composingState!==true)return;
   composingHeartbeat=setTimeout(()=>{
     composingHeartbeat=null;
-    if(composingState===true){lastComposingAt=0;syncComposing()}
+    lastComposingAt=0;
+    syncComposing();
   },COMPOSING_HEARTBEAT_MS);
   if(composingHeartbeat&&typeof composingHeartbeat.unref==='function')composingHeartbeat.unref();
 }
 function pushComposing(value){
+  const seq=++composingSeq;
   const failed=()=>{
-    if(composingState!==value)return;      // a newer state already replaced this one
+    if(composingState!==value||seq!==composingSeq)return;      // a newer state already replaced this one
     composingState=null;
     composingFailures+=1;
     if(composingFailures>=(value?2:5)||composingRetry)return;
     composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
   };
-  const payload={composing:value};
+  const payload={composing:value,seq};
   if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
   api('/api/composing',payload).then(result=>{
-    if(result.ok){composingFailures=0;if(value&&composingState===true)scheduleComposingHeartbeat();return}
+    if(result.ok){
+      if(seq===composingSeq)composingFailures=0;
+      if(value&&composingState===true&&seq===composingSeq)scheduleComposingHeartbeat();
+      return;
+    }
     failed();
   }).catch(failed);
 }

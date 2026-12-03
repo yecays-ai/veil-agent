@@ -315,10 +315,18 @@ class DesktopComposerContract(unittest.TestCase):
         assert.equal(mainPosts.at(-1).body.composing, true);
         assert.equal(mainPosts.at(-1).body.client_id, 'win-main');
 
-        // Heartbeat fires after 25s and renews composing: true.
+        // Heartbeat fires after 25s and renews composing: true with monotonic seq.
         fakeNow += 26000;
         mainCtx.syncComposing();
         assert.equal(mainPosts.filter(p => p.body.composing === true).length, 2);
+        assert.ok(mainPosts[1].body.seq > mainPosts[0].body.seq, 'seq increases monotonically');
+
+        // Even if composingState was cleared to null after failed syncs, active heartbeat timer re-syncs from UI state.
+        const activeHeartbeat = timers.findLast(t => !t.cleared && t.delay === 25000);
+        assert.ok(activeHeartbeat, 'heartbeat timer is scheduled');
+        vm.runInContext('composingState = null;', mainCtx);
+        activeHeartbeat.fn();
+        assert.equal(mainPosts.filter(p => p.body.composing === true).length, 3);
 
         mainCtx.composerPanel = null;
         mainCtx.speechState = 'listening';

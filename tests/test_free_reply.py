@@ -707,3 +707,40 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
         self.assertFalse(hub.is_user_composing())
         self.assertFalse(hub.composing)
+
+    def test_stale_composing_seq_is_ignored_and_total_wait_ignores_new_message_resets(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        hub = self.hub()
+        hub.set_composing(True, client_id='main-win', seq=1)
+        hub.set_composing(False, client_id='main-win', seq=2)
+        hub.set_composing(True, client_id='main-win', seq=1)
+        self.assertFalse(hub.is_user_composing())
+        self.assertFalse(hub.composing)
+
+        hub.set_composing(True, client_id='main-win', seq=3)
+        hub.inbox.put(('msg-1', None, None, 'id-1', False))
+        stop_heartbeat = threading.Event()
+
+        def feed_messages_and_heartbeat():
+            time.sleep(0.05)
+            hub.inbox.put(('msg-2', None, None, 'id-2', False))
+            while not stop_heartbeat.is_set():
+                hub.set_composing(True, client_id='main-win')
+                time.sleep(0.03)
+
+        worker = threading.Thread(target=feed_messages_and_heartbeat)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.03),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.08),              patch('veil.server.web_agent.TYPING_TOTAL_MAX_WAIT_SECONDS', 0.14):
+            worker.start()
+            try:
+                started = time.monotonic()
+                batch = hub._input_fn()
+                elapsed = time.monotonic() - started
+            finally:
+                stop_heartbeat.set()
+                worker.join()
+        self.assertEqual([row['content'] for row in batch.user_events], ['msg-1', 'msg-2'])
+        self.assertLess(elapsed, 0.5)
+        self.assertFalse(hub.is_user_composing())
