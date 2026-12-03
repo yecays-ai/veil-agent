@@ -1043,8 +1043,8 @@ class ExperienceMemory:
         return out
 
     def _request_cfg(self):
-        """Use the experience output limit without mutating the provider context limit."""
-        return replace(self.cfg, max_output_tokens=MAX_OUTPUT_TOKENS)
+        """Snapshot provider pricing without mutating its context limit."""
+        return replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
 
     def _call_experience_model(self, messages, **kwargs):
         # Keep the selected model, without the chat turn's advanced request overrides.

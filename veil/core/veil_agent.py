@@ -7225,8 +7225,16 @@ class Chat:
             sent_bytes = request_bytes(offered)
             model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
-            reservation = self.budget.ensure_reserve(
-                reservation, step_cfg, messages=model_messages, tools=offered)
+            try:
+                reservation = self.budget.ensure_reserve(
+                    reservation, step_cfg, messages=model_messages, tools=offered)
+            except BudgetExceeded as exc:
+                if continuation_prefix:
+                    self.tool_stop_reason = str(exc)
+                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
+                    final = continuation_prefix
+                    break
+                raise
             self.budget.mark_dispatched(reservation)
             call_started = time.monotonic()
             try:

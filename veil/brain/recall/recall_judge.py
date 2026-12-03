@@ -393,7 +393,7 @@ class RecallJudge:
 
     def _ask(self, messages):
         """Runs in a worker: reserve, one call, settle. A late answer after the caller gave up is still settled."""
-        request_cfg = replace(self.cfg, max_output_tokens=MAX_OUTPUT_TOKENS)
+        request_cfg = replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
         budget = self.memory.budget
         try:
             reservation, amount = budget.reserve(

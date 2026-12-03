@@ -1727,6 +1727,7 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
         request_cfg = replace(
             self.cfg,
+            provider=provider,
             max_output_tokens=out_tokens,
         )
         if stopped():
