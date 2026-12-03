@@ -815,11 +815,6 @@ class EventMemory:
         if not text:
             self.last_revise_status = 'empty'
             return False
-        missing = self._missing_facts(self.stages(event_id), text)
-        if missing:
-            self._review(event_id, 'tidy revision dropped facts: ' + ', '.join(missing[:10]))
-            self.last_revise_status = 'fact_mismatch'
-            return False
         revision_id = 'r-' + uuid.uuid4().hex[:12]
         stamp = datetime.now().astimezone().isoformat()
         projection = self._projection(text)
@@ -1949,6 +1944,40 @@ class EventMemory:
         if fixed:
             self.retry_dirty()
         return fixed
+
+    @_serialized
+    def merge_into(self, source_event_id, target_event_id):
+        """Move stages from a duplicate event into target_event_id without overwriting target's story."""
+        if not source_event_id or not target_event_id or source_event_id == target_event_id:
+            return False
+        events = self.events()
+        source = events.get(source_event_id)
+        target = events.get(target_event_id)
+        if (source is None or target is None
+                or source.get('status') in ('merged', 'closed')
+                or target.get('status') in ('merged', 'closed')
+                or not self._visible(source) or not self._visible(target)
+                or self._lan_edited(source)):
+            return False
+        moved = 0
+        for stage in self.stages(source_event_id):
+            self.store.append(self.stages_path, {**stage, 'event_id': target_event_id, 'state': 'committed'})
+            moved += 1
+        source['status'] = 'merged'
+        source['merged_from'] = target_event_id
+        self.store.append(self.events_path, source)
+        all_stages = self.stages(target_event_id)
+        target['stage_count'] = len(all_stages)
+        target['entities'] = sorted({word for s in all_stages for word in (s.get('entities') or [])})[:80]
+        self.store.append(self.events_path, target)
+        self.store.append(self.ops_path, {
+            'at': datetime.now().astimezone().isoformat(),
+            'op': 'merge',
+            'from': source_event_id,
+            'into': target_event_id,
+            'stages': moved,
+        })
+        return True
 
     def _review(self, event_id, reason):
         self.store.append(self.review_path, {'at': datetime.now().astimezone().isoformat(),

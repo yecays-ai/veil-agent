@@ -19,6 +19,10 @@ from veil.brain.learned_context import _lexical_tokens
 from veil.brain.storage.brain_lock import write_lock
 
 
+# Phase 4 M2: P7 independent hint injection and feedback processing are paused
+# (even if existing config/settings had enabled=True); code removal is deferred to M5.
+P7_PAUSED = True
+
 DEFAULTS = {
     'enabled': False,
     'allow_in_autonomy': True,
@@ -74,6 +78,8 @@ def settings_from(raw):
     for key, value in (raw or {}).items():
         if key in DEFAULTS and (checked := _validate_setting(key, value)) is not None:
             values[key] = checked
+    if P7_PAUSED:
+        values['enabled'] = False
     return values
 
 
@@ -929,7 +935,7 @@ class ExperienceHintProvider:
             if expected_revision is not None and expected_revision != current:
                 return {'ok': False, 'status_code': 409, 'settings_revision': current,
                         'error': '配置已在其他窗口被更新，请刷新后再保存。'}
-            became_enabled = updates.get('enabled') is True
+            became_enabled = (not P7_PAUSED) and updates.get('enabled') is True
             revision = current + 1 if updates else current
             self.store.replace(self.settings_path(), {**settings_from(raw), **updates, '_revision': revision})
         if became_enabled:
@@ -1006,6 +1012,8 @@ class ExperienceHintProvider:
             return self._warm_embeddings(candidate_ids)
 
     def start(self):
+        if P7_PAUSED:
+            return
         from veil.brain.background_tick import PeriodicBackgroundTick
         if self._maintenance_scheduler is None:
             self._maintenance_scheduler = PeriodicBackgroundTick(

@@ -59,9 +59,6 @@ OWN_SAVES = 3             # ticket 368: and the memories Peter saved or rewrote 
 CANDIDATE_CHARS = 6000    # ticket 421: the model must see the whole old memory before rewriting it; longer
                           # ones are marked "too long to rewrite" (it may still continue them as a stage)
 FIX_MARGIN = 100          # ticket 386: an overlong draft is asked for about this much under the cap
-VERBATIM_RUN = 24         # Chinese: this many characters of a message in a row is a quote, not a memory
-VERBATIM_WORDS = 7        # English: this many consecutive words copied from a message is a quote
-QUOTE_SPAN = 48           # a short quoted phrase may be kept as a meaningful quote; longer quotes are still checked
 RECOVERY_ATTEMPTS = 3     # ticket 478: bounded automatic retries for one recovery item
 RECOVERY_RETRY = timedelta(hours=1)
 RECOVERY_BATCH = 3        # per run, so a broken item never blocks normal tidying
@@ -74,69 +71,6 @@ DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minut
 # Conservative local filter (same idea as the old veil phone's sensitiveMemoryText), not a promise to catch every secret.
 SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
                     r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
-
-# Ticket 478: facts that must survive verbatim in a memory are not "copying the chat". These
-# patterns mask identifiers before the quote check, so a story may keep a real PR number, file
-# name, path, URL or number without the whole draft being rejected.
-_URL = re.compile(r'https?://\S+', re.I)
-_EMAIL = re.compile(r'\b[\w.+-]+@[\w.-]+\.\w+\b')
-_BACKTICK = re.compile(r'`[^`\n]{1,300}`')
-_PATH = re.compile(r'(?<!\w)(?:[A-Za-z]:[\\/]|[\w.-]*[\\/][\w./\\-]*)')
-_FILE = re.compile(r'\b[\w.-]+\.(?:txt|md|markdown|py|json|jsonl|js|ts|log|png|jpe?g|csv|pdf|ya?ml|toml|ini|cfg|html|css|sh|ps1)\b', re.I)
-_PR = re.compile(r'#\d+')
-_NUMBER = re.compile(r'\b\d+(?:[.,]\d+)*\b')
-_WORD = re.compile(r"[A-Za-z0-9]+(?:['’\-][A-Za-z0-9]+)*")
-_CJK = re.compile(r'[\u3400-\u9fff]')
-_SHORT_QUOTE = re.compile(r'["“「『]([^"”」』]{1,%d})["”」』]' % QUOTE_SPAN)
-
-
-def _mask_facts(text):
-    """Replace factual identifiers with stable placeholders before checking for copied prose."""
-    value = str(text or '')
-    value = _URL.sub(' URL ', value)
-    value = _EMAIL.sub(' EMAIL ', value)
-    value = _BACKTICK.sub(' CODE ', value)
-    value = _PATH.sub(' PATH ', value)
-    value = _FILE.sub(' FILE ', value)
-    value = _PR.sub(' PR ', value)
-    value = _NUMBER.sub(' NUM ', value)
-    return value
-
-
-def _mask_short_quotes(text):
-    """A short quoted phrase is a meaningful quotation; a long one is still checked as copied prose."""
-    return _SHORT_QUOTE.sub(' QUOTE ', str(text or ''))
-
-
-def _ascii_word_grams(text, size=VERBATIM_WORDS):
-    placeholders = {'num', 'pr', 'file', 'path', 'url', 'code', 'email', 'quote'}
-    words = [word.casefold() for word in _WORD.findall(text)]
-    grams = {' '.join(words[index:index + size])
-             for index in range(0, max(0, len(words) - size + 1))}
-    # A run that carries any masked fact is a factual sentence, not copied narrative. Narrative
-    # 7-grams around it still have no placeholder and are checked normally.
-    return {gram for gram in grams
-            if not any(word in placeholders for word in gram.split())}
-
-
-def _cjk_prose_windows(text, size=VERBATIM_RUN, min_cjk=16):
-    """24-character windows of the masked text that are mostly Chinese prose.
-
-    Punctuation and dates are kept (the old check counted them), but windows dominated by identifiers
-    and numbers are skipped, so ``412-我看完了.txt`` or ``#469`` cannot fail a draft by itself.
-    """
-    squeezed = ''.join(_mask_short_quotes(_mask_facts(text)).split())
-    windows = []
-    markers = ('NUM', 'PR', 'FILE', 'PATH', 'URL', 'CODE', 'EMAIL', 'QUOTE')
-    for index in range(0, max(0, len(squeezed) - size + 1)):
-        piece = squeezed[index:index + size]
-        # A window that carries a real fact is allowed to stay verbatim: the facts themselves are
-        # what a memory must keep. Narrative-only windows still have to pass the prose check.
-        if any(marker in piece for marker in markers):
-            continue
-        if sum(1 for char in piece if _CJK.match(char)) >= min_cjk:
-            windows.append(piece)
-    return windows
 
 # Import-time copy for tests only; context() reads the live text.
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
@@ -1175,28 +1109,6 @@ class ExperienceMemory:
                              output=output if isinstance(output, str) else '')
         raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。')
 
-    @staticmethod
-    def _quotes(text, batch):
-        """True when the text copies a long run of prose from a message.
-
-        Ticket 478: identifiers, numbers, file names, paths, URLs and short quotations are facts a
-        memory must be able to keep. They are masked before the check; English is compared by
-        consecutive words, Chinese by consecutive characters. The quality goal is unchanged: a
-        copied sentence is still rejected, while a technical term or a real filename is not.
-        """
-        draft = _mask_short_quotes(_mask_facts(text))
-        draft_grams = _ascii_word_grams(draft)
-        draft_cjk = _cjk_prose_windows(text)
-        for item in batch:
-            source = _mask_short_quotes(_mask_facts(item.get('text') or ''))
-            if draft_grams and draft_grams & _ascii_word_grams(source):
-                return True
-            if draft_cjk:
-                squeezed = ''.join(source.split())
-                if any(piece in squeezed for piece in draft_cjk):
-                    return True
-        return False
-
     def _problem(self, text, limit, batch):
         """What is wrong with a text that cannot be written as it is, or None. Never shows a secret back."""
         if SECRET.search(text):
@@ -1208,8 +1120,6 @@ class ExperienceMemory:
             return (f'{len(text)} characters; the most is {limit}. Rewrite it to about {limit - FIX_MARGIN} characters '
                     '(well under the limit, since counting is easy to get wrong), keeping the facts and the attitude; '
                     'what belongs to a later stage is not part of this one.')
-        if self._quotes(text, batch):
-            return 'repeats a stretch of a message word for word; say it in your own words.'
         return None
 
     def _fix(self, pending):

@@ -97,6 +97,7 @@ daily_budget_cny = "2"
         self.assertNotIn('Decision: ...', text)
         self.assertNotIn('Next step:', rules)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_autonomy_production_entry_passes_objective_wake_state_to_p7(self):
         captured = []
         provider = Mock()
@@ -999,6 +1000,7 @@ daily_budget_cny = "2"
         self.assertEqual([], record['tools'])
         self.assertEqual([], record['lab_files_changed'])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_normal_wake_preserves_p7_feedback_and_clean_outcome_without_output_audit(self):
         self.activity.set(True)
         recorded = []

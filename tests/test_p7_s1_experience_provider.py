@@ -89,6 +89,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         candidate['evidence_fingerprints'] = validator.current_fingerprints(refs, milliseconds=2000)
         return candidate
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_default_off_persists_with_revision_and_zero_candidates(self):
         situation = SituationEnvelope(
             text='The fictional export failed.', query_vector=(1.0, 0.0),
@@ -112,6 +113,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         enabled = next(row for row in overview['entries'] if row['key'] == 'memory.p7.enabled')
         self.assertTrue(enabled['effective']['value'])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_uncertain_self_learned_candidate_is_visible_with_provenance(self):
         state = self.cons._load_state()
         row = state['experience_candidates'][0]
@@ -256,6 +258,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
     def _enable(self):
         self.provider.update_settings({'enabled': True}, expected_revision=1)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_veto_committed_after_query_is_rejected_before_render(self):
         self._enable()
         rows = self.provider('fictional export failure')

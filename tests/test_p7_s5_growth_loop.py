@@ -389,6 +389,7 @@ class P7S5GrowthLoopTestBase(unittest.TestCase):
 
 
 class ObjectiveFeedbackLoopTests(P7S5GrowthLoopTestBase):
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_objective_tool_success_returns_to_the_ledger_and_verification(self):
         self.init_db()
         _add_memory(self.root, {
@@ -449,6 +450,7 @@ class ObjectiveFeedbackLoopTests(P7S5GrowthLoopTestBase):
 
 
 class UnverifiedImprovementPromotionTests(P7S5GrowthLoopTestBase):
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_uncertain_improvement_is_available_without_a_trial_gate(self):
         self.init_db()
         _add_memory(self.root, {
@@ -514,6 +516,7 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
         self.assertEqual(update["effective_status"], "effective_learned")
         self.assertEqual(update["evidence_refs"], ["memory:mem-fact"])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_consolidation_balances_oldest_and_newest_feedback_when_backlog_exceeds_limit(self):
         self.init_db()
         chat, _store, _worker = self.build_chat(model=_ReplyModel())
@@ -549,6 +552,7 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
         self.assertTrue(outcomes)
         return chat, store, worker, outcomes
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_growth_consumes_positive_feedback_and_is_not_duplicated(self):
         self.init_db()
         _add_memory(self.root, {
@@ -637,6 +641,7 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
 
 
 class NegativeOutcomeDemotionTests(P7S5GrowthLoopTestBase):
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_two_negative_tool_outcomes_demote_and_stop_injection(self):
         self.init_db()
         _add_memory(self.root, {
