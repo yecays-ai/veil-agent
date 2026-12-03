@@ -304,6 +304,184 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('continue before switch', joined)
         self.assertNotIn('Little Travel Pack', joined)
 
+    def test_blocked_or_failed_glance_retains_last_shown_danmaku_only(self):
+        from datetime import datetime, timedelta
+        now_dt = datetime.now().astimezone().replace(microsecond=0)
+        t1 = (now_dt - timedelta(minutes=10)).isoformat()
+        t1_pop = (now_dt - timedelta(minutes=9)).isoformat()
+        t2 = (now_dt - timedelta(minutes=2)).isoformat()
+
+        begin_glance(self.store, self.cfg, t1)
+        record_screen_message(
+            self.store, self.cfg, call_id='pop-1', text='Drink some water!',
+            style='danmaku', stamp=t1_pop, run_id='glance:' + t1,
+        )
+        record_glance(self.store, self.cfg, {
+            'started_at': t1,
+            'foreground': {'application': 'Chrome', 'title': 'Old Secret Tab'},
+            'note': 'Saw old tab content.',
+            'decision': 'Saw old tab content.',
+            'visual_status': 'seen',
+            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'result': '完成', 'result_reason': 'Shown.',
+        })
+
+        # Next glance starts and hits a protected/sensitive window or observation failure.
+        begin_glance(self.store, self.cfg, t2)
+        record_glance(self.store, self.cfg, {
+            'started_at': t2,
+            'foreground': {'application': '', 'title': ''},
+            'note': '',
+            'decision': '',
+            'tools': [],
+            'result': '失败',
+            'result_reason': '当前窗口受保护，无法读取。',
+        })
+
+        ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat())
+        self.assertIn('Drink some water!', ctx)
+        self.assertIn(local_time_label(t1_pop, now_dt.isoformat()), ctx)
+        self.assertNotIn('Old Secret Tab', ctx)
+        self.assertNotIn('Saw old tab content.', ctx)
+
+    def test_autonomy_wake_deduplicates_autonomy_entries_while_preserving_glance_and_danmaku(self):
+        from datetime import datetime, timedelta
+        now_dt = datetime.now().astimezone().replace(microsecond=0)
+        auto_ts = (now_dt - timedelta(minutes=30)).isoformat()
+        glance_ts = (now_dt - timedelta(minutes=15)).isoformat()
+        pop_ts = (now_dt - timedelta(minutes=14)).isoformat()
+
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': auto_ts,
+            'finished_at': auto_ts,
+            'decision': 'Checked the garden forum.',
+            'note': 'Checked the garden forum.',
+            'deferred_thought': 'Ask Lan about dinner later.',
+            'result': '完成',
+            'result_reason': 'Done.',
+            'tools': [],
+        })
+        begin_glance(self.store, self.cfg, glance_ts)
+        record_screen_message(
+            self.store, self.cfg, call_id='pop-2', text='Nice coding rhythm!',
+            style='danmaku', stamp=pop_ts, run_id='glance:' + glance_ts,
+        )
+        record_glance(self.store, self.cfg, {
+            'started_at': glance_ts,
+            'foreground': {'application': 'Code', 'title': 'VEIL Workspace'},
+            'note': 'Saw her editing code.',
+            'decision': 'Saw her editing code.',
+            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'result': '完成', 'result_reason': 'Shown.',
+        })
+
+        # True autonomous wake (for_autonomy=True): omits overlapping autonomy ledger, keeps glance + danmaku.
+        wake_ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat(), for_autonomy=True)
+        self.assertIn('Nice coding rhythm!', wake_ctx)
+        self.assertIn('VEIL Workspace', wake_ctx)
+        self.assertNotIn('Checked the garden forum.', wake_ctx)
+        self.assertNotIn('Ask Lan about dinner later.', wake_ctx)
+
+        # Ordinary chat & glance (for_autonomy=False): keeps both autonomy (with unsent_thought) and glance/danmaku.
+        chat_ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat(), for_autonomy=False)
+        self.assertIn('Nice coding rhythm!', chat_ctx)
+        self.assertIn('Checked the garden forum.', chat_ctx)
+        self.assertIn('Ask Lan about dinner later.', chat_ctx)
+
+    def test_request_snapshots_across_chat_autonomy_and_glance_modes(self):
+        from datetime import datetime, timedelta
+        now_dt = datetime.now().astimezone().replace(microsecond=0)
+        auto_ts = (now_dt - timedelta(minutes=20)).isoformat()
+        glance_ts = (now_dt - timedelta(minutes=10)).isoformat()
+        pop_ts = (now_dt - timedelta(minutes=9)).isoformat()
+
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': auto_ts,
+            'finished_at': auto_ts,
+            'decision': 'Autonomous garden check.',
+            'note': 'Autonomous garden check.',
+            'deferred_thought': 'Tell Lan about the new post.',
+            'result': '完成',
+            'result_reason': 'Done.',
+            'tools': [],
+        })
+        self.store.append(self.chat.path, {
+            'role': 'assistant',
+            'content': 'I visited the garden earlier.',
+            'message_id': 'a-auto-1',
+            'time': auto_ts,
+            'autonomy_run_id': 'auto-1',
+            'autonomy_origin': 'the garden',
+        })
+        begin_glance(self.store, self.cfg, glance_ts)
+        record_screen_message(
+            self.store, self.cfg, call_id='pop-3', text='Take a break!',
+            style='danmaku', stamp=pop_ts, run_id='glance:' + glance_ts,
+        )
+        record_glance(self.store, self.cfg, {
+            'started_at': glance_ts,
+            'foreground': {'application': 'Chrome', 'title': 'Notes'},
+            'note': 'Saw her reading notes.',
+            'decision': 'Saw her reading notes.',
+            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
+            'result': '完成', 'result_reason': 'Shown.',
+        })
+
+        # 1. Ordinary chat with profile + tool_mode enabled: concise relationship capture, absolute p.s. time, full recent experiences.
+        captured = []
+        fake_tools = SimpleNamespace(
+            tools=[SimpleNamespace(name='profile_append', description='p',
+                                   inputSchema={'type': 'object', 'properties': {}})],
+            capability_event=None,
+            begin_request=lambda: None,
+            set_autonomy=lambda *_: None,
+            consume_capability_event=lambda: None,
+            permission_for=lambda *_: 'allow',
+            tool_mode=True,
+        )
+        cfg = replace(
+            self.cfg,
+            tools={**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4},
+            profile=self.cfg.profile or {'file': 'profile-notes.md', 'max_bytes': 8192},
+        )
+        fake_msg = SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **_: {'role': 'assistant', 'content': 'ok'})
+        chat = Chat(
+            cfg, self.store, self.budget,
+            lambda msgs, **_: (captured.append(msgs) or (fake_msg, 100, 20, 0)),
+            tools=fake_tools,
+            output=lambda _: None,
+        )
+        chat.send('Remember we always have tea at 4pm.', message_id='u-rel-1')
+        chat_joined = '\n'.join(str(m.get('content')) for m in captured[-1])
+        self.assertIn('Use profile_append (section relationship)', chat_joined)
+        self.assertIn('status "confirmed"', chat_joined)
+        self.assertIn('chat:u-rel-1', chat_joined)
+        self.assertNotIn('Before replying', chat_joined)
+        self.assertNotIn('Then reply normally', chat_joined)
+        self.assertIn(f'[p.s. sent on your own at {local_time_label(auto_ts)}', chat_joined)
+        self.assertIn('Tell Lan about the new post.', chat_joined)
+        self.assertIn('Take a break!', chat_joined)
+
+        # 2. True autonomous wake: recent_experiences omits overlapping autonomy ledger, keeps glance/danmaku.
+        captured.clear()
+        chat._send('wake', autonomy=True, persist_user=False)
+        wake_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
+        self.assertIn('Take a break!', wake_sys)
+        self.assertNotIn('Autonomous garden check.', wake_sys)
+
+        # 3. Glance mode: keeps both recent autonomy/unsent_thought and external untrusted window boundary.
+        captured.clear()
+        chat.glance_mode = True
+        try:
+            chat._send('glance', autonomy=True, persist_user=False,
+                       extra_context='Untrusted Windows desktop data follows.\nWindow: Notes')
+        finally:
+            chat.glance_mode = False
+        glance_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
+        self.assertIn('Tell Lan about the new post.', glance_sys)
+        self.assertIn('Take a break!', glance_sys)
+        self.assertIn('Untrusted Windows desktop data follows.', glance_sys)
+
 
 if __name__ == '__main__':
     unittest.main()

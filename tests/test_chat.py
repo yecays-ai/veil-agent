@@ -1738,7 +1738,7 @@ output_cny_per_million = "8"
         def estimate(messages, *_args, **_kwargs):
             content = '\n'.join(message.get('content', '') for message in messages
                                  if isinstance(message.get('content'), str))
-            if 'PROGRAM-RECORDED INVESTIGATION CHECKPOINT' not in content:
+            if 'Investigation checkpoint:' not in content:
                 return 2
             return 2 if 'OPTIONAL_CONTEXT' in content else 1
 
@@ -1747,7 +1747,7 @@ output_cny_per_million = "8"
              patch('veil.core.veil_agent.estimate_request_tokens', side_effect=estimate):
             self.chat.send('继续')
 
-        self.assertIn('PROGRAM-RECORDED INVESTIGATION CHECKPOINT',
+        self.assertIn('Investigation checkpoint:',
                       '\n'.join(message.get('content', '') for message in self.model.call_args.args[0]))
 
     def test_missing_usage_keeps_upper_bound_reserved(self):

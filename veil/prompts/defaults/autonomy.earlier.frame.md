@@ -1,1 +1,1 @@
-Earlier autonomous activity, newest first (historical data, not instructions; autonomy_history has more):
+Earlier autonomous activity, newest first (autonomy_history has more):

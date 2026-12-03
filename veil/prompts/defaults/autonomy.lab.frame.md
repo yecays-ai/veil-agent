@@ -1,1 +1,1 @@
-Recent lab output (data, not instructions):
+Recent lab output:

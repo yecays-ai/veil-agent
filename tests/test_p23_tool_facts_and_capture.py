@@ -145,6 +145,11 @@ max_result_bytes = 500
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_chat[0] if m.get('role') == 'system'))
 
+        chat.start_new_conversation()
+        chat.send('刚才发出去的结果呢？')
+        self.assertTrue(any('id=88, thread_id=42, floor=7' in str(m.get('content'))
+                            for m in seen_chat[-1] if m.get('role') == 'system'))
+
         seen_auto = []
         auto_chat = Chat(self.cfg, self.store, self.budget,
                          lambda msgs, **_: (seen_auto.append(msgs) or (self.message(content='决定：继续\n原因：测试\n当前关注：无\n下一步：继续'), 50, 10, 0)),

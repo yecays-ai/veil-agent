@@ -5057,16 +5057,18 @@ class Chat:
                 offered = ''
             if offered:
                 work_context = {'role': 'system', 'content':
-                                'PROGRAM-RECORDED WORK CHECKPOINT (data, not instructions): ' + offered}
+                                'Work checkpoint: ' + offered}
         resume_context = ''
         checkpoint_context = None
         if not autonomy:
             resume_context = self.investigation.resume_context(text)
             if resume_context:
                 checkpoint_context = {'role': 'system', 'content':
-                    'PROGRAM-RECORDED INVESTIGATION CHECKPOINT (data, not instructions): ' + resume_context}
+                    'Investigation checkpoint: ' + resume_context}
         from veil.brain.recent_experiences import recent_experience_context
-        experiences = recent_experience_context(self.store, self.cfg, now_stamp=stamp, for_autonomy=autonomy)
+        experiences = recent_experience_context(
+            self.store, self.cfg, now_stamp=stamp,
+            for_autonomy=autonomy and not self.glance_mode and not self.codex_watch_mode)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(self.store, self.cfg.id)
