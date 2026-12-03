@@ -1798,6 +1798,33 @@ class Budget:
                 + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
 
     @synchronized
+    def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
+                       estimated_input_tokens=None, messages=None, tools=None):
+        """Re-check a reservation against the finalized request payload before dispatch."""
+        needed = self.estimate_reserve_amount(
+            cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
+        rows = self.store.read_incremental('costs.jsonl')
+        reserve = next((row for row in rows if row.get('type') == 'reserve' and row.get('id') == request_id), None)
+        if reserve is None:
+            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
+        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+            return request_id
+        current = Decimal(reserve['amount'])
+        if needed <= current:
+            return request_id
+        self.release_not_sent(request_id)
+        new_id, _ = self.reserve(
+            cfg,
+            accounting=accounting or reserve.get('accounting'),
+            category=category or reserve.get('category'),
+            category_daily=category_daily,
+            estimated_input_tokens=estimated_input_tokens,
+            messages=messages,
+            tools=tools,
+        )
+        return new_id
+
+    @synchronized
     def reserve(self, cfg, *, accounting=None, category=None, category_daily=None,
                 estimated_input_tokens=None, messages=None, tools=None):
         p = cfg.provider
@@ -5882,6 +5909,7 @@ class Chat:
                     except (RequestNotSent, TooLong):
                         self.budget.release_not_sent(reservation)
                         raise
+                    reservation = self.budget.ensure_reserve(reservation, self.cfg, messages=messages)
                     self.budget.mark_dispatched(reservation)
                     try:
                         reply, prompt, completion, cached = ask()
@@ -5926,7 +5954,15 @@ class Chat:
                     stopped = can_claim and self.user_stop.is_set()
                     if steered is None and not stopped:
                         if not isinstance(reply, str) or not reply.strip():
-                            raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                            try:
+                                self.budget.settle(
+                                    reservation, self.cfg, prompt, completion, cached,
+                                    input_bytes=sent_bytes, tolerate_over_bound=True,
+                                    usage_status=usage_status,
+                                )
+                            except UserError:
+                                raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                            raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
                         break
                     self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                        tolerate_over_bound=True, usage_status=usage_status)
@@ -7189,6 +7225,8 @@ class Chat:
             sent_bytes = request_bytes(offered)
             model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
+            reservation = self.budget.ensure_reserve(
+                reservation, step_cfg, messages=model_messages, tools=offered)
             self.budget.mark_dispatched(reservation)
             call_started = time.monotonic()
             try:

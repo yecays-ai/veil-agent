@@ -993,8 +993,9 @@ max_result_bytes = 200
         self.assertEqual(chat.send('reply now', force_reply=True), 'actual reply')
 
         rows = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in rows if row.get('type') == 'reserve']), 2)
-        self.assertEqual(len([row for row in rows if row.get('type') == 'settle']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'dispatch']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'settle'
+                              and row.get('accounting') != 'request-not-sent']), 2)
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_continuation_failure_preserves_partial_reply_and_reports_separately(self):
@@ -1185,8 +1186,9 @@ max_result_bytes = 200
         self.assertIsNone(model.call_args_list[1].kwargs['tools'])
         self.assertIn('The tool-step limit for this request has been reached.', output)
         costs = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in costs if row['type'] == 'reserve']), 2)
-        self.assertEqual(len([row for row in costs if row['type'] == 'settle']), 2)
+        self.assertEqual(len([row for row in costs if row['type'] == 'dispatch']), 2)
+        self.assertEqual(len([row for row in costs if row['type'] == 'settle'
+                              and row.get('accounting') != 'request-not-sent']), 2)
 
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
         self.budget.daily = Decimal('0.0087')

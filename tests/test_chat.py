@@ -959,6 +959,19 @@ output_cny_per_million = "8"
         self.assertTrue(any('接口没有返回文字回复' in str(item) for item in outputs))
         self.assertTrue(any('normal reply' in str(item) for item in outputs))
 
+    def test_non_tool_empty_reply_settles_actual_usage_when_reported(self):
+        from veil.core.agent_types import EmptyReplyError
+        cfg = replace(self.cfg, tools=None)
+        store = Store(self.root / 'empty-reply-usage-data')
+        budget = Budget(store)
+        chat = Chat(cfg, store, budget, lambda *_a, **_kw: ('', 120, 15, 0), output=lambda *_a: None)
+        with self.assertRaises(EmptyReplyError):
+            chat.send('hello')
+        day, _, pending = budget.totals()
+        expected = (Decimal(120) * cfg.provider['input_cny_per_million']
+                    + Decimal(15) * cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
+        self.assertEqual((day, pending), (expected, Decimal('0')))
+
     def test_cancelled_calendar_reminder_is_not_sent_when_cancelled_during_generation(self):
         outputs = []
         store = Store(self.root / 'calendar-reminder-race')

@@ -1781,6 +1781,17 @@ class CognitiveConsolidator:
                 'cost_cny': float(reserved_amount),
             }
 
+        def format_upstream_error(prefix, exc):
+            err_type = type(exc).__name__
+            try:
+                from veil.system.diagnostics import _redact
+                detail = _redact(str(exc or '')).strip()
+            except Exception:
+                detail = ''
+            if detail and detail != err_type:
+                return f'{prefix}: {err_type}: {detail}'[:240]
+            return f'{prefix}: {err_type}'
+
         start = time.monotonic()
         try:
             output, prompt_tok, completion_tok, cached_tok, stop_reason = self.model(
@@ -1793,10 +1804,10 @@ class CognitiveConsolidator:
                 'ok': False, 'status': 'failed', 'reason': 'request_not_sent',
                 'dispatched': False, 'sent_batch': sent_batch, 'cost_cny': 0.0,
             }
-        except (TimeoutError, APITimeoutError):
-            return retain_upper('timeout')
-        except Exception:
-            return retain_upper('provider_error')
+        except (TimeoutError, APITimeoutError) as exc:
+            return retain_upper(format_upstream_error('timeout', exc))
+        except Exception as exc:
+            return retain_upper(format_upstream_error('provider_error', exc))
 
         late = time.monotonic() - start > timeout
         cached_val, cache_status = self._normalize_cache_usage(cached_tok)

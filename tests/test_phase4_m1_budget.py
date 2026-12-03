@@ -10,8 +10,8 @@ from veil.brain.cognitive_consolidation import CognitiveConsolidator, DEFAULTS a
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
-from veil.core.agent_types import RequestFailed
-from veil.core.veil_agent import Budget, RequestNotSent, Store
+from veil.core.agent_types import EmptyReplyError, RequestFailed
+from veil.core.veil_agent import Budget, BudgetExceeded, Chat, RequestNotSent, Store
 from veil.life.calendar_agreements import CalendarAgreements
 
 
@@ -207,6 +207,45 @@ class Phase4M1BudgetTests(unittest.TestCase):
         res3 = cons.run_once(trigger='scheduled', force=False)
         self.assertTrue(res3['ok'])
         self.assertEqual(res3['status'], 'completed')
+
+    def test_ensure_reserve_blocks_oversized_steered_or_retried_payload(self):
+        small_msgs = [{'role': 'user', 'content': 'hi'}]
+        large_msgs = [{'role': 'user', 'content': 'x' * 40_000}]
+        small_amt = self.budget.estimate_reserve_amount(self.cfg, messages=small_msgs)
+        self.budget.daily = small_amt + Decimal('0.0005')
+        req_id, _ = self.budget.reserve(self.cfg, messages=small_msgs)
+        with self.assertRaises(BudgetExceeded):
+            self.budget.ensure_reserve(req_id, self.cfg, messages=large_msgs)
+        day, _, pending = self.budget.totals()
+        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
+
+    def test_consolidation_provider_error_includes_redacted_root_cause(self):
+        def boom(*_a, **_kw):
+            raise RuntimeError('upstream 502 with sk-secretkey1234567890abcdef')
+
+        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, boom, now_fn=lambda: self.now)
+        cons.update_settings({'enabled': True, 'daily_budget_cny': 1.0, 'min_new_items': 1})
+        cons.select_batch = lambda *_a, **_kw: {
+            'batch_key': 'b1',
+            'new_count': 1,
+            'new_memories': [{
+                'id': 'm1', 'fingerprint': 'fp1', 'kind': 'fact', 'title': 'Tea',
+                'created': '2026-12-03T11:00:00+08:00', 'importance': 3, 'pinned': False,
+                'deliveries': 0, 'distinct_days': 1, 'event_story': '', 'body': 'Lan likes tea.',
+                'why_remembered': '', 'meaning': '', 'event_id': '', 'stage_count': 0, 'chat_refs': [],
+            }],
+            'anchor_memories': [],
+            'autonomy_items': [],
+            'existing_cognition': {'identity': '', 'facts': '', 'relationship': '', 'relationship_items': [],
+                                   'ongoing_items': [], 'growth': ''},
+            'existing_experiences': [],
+            'autonomy_audit_stats': {},
+        }
+        res = cons.run_once(trigger='scheduled', force=False)
+        self.assertFalse(res['ok'])
+        self.assertIn('provider_error: RuntimeError:', res['reason'])
+        self.assertIn('[已隐藏]', res['reason'])
+        self.assertNotIn('sk-secretkey1234567890abcdef', res['reason'])
 
 
 if __name__ == '__main__':
