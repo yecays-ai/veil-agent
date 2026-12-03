@@ -793,7 +793,7 @@ class EventMemory:
         return self._missing_facts(self.stages(event_id), ' '.join(str(text or '').split()))
 
     @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理'):
+    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
         self.last_revise_status = ''
         event = self.events().get(event_id)
@@ -820,6 +820,9 @@ class EventMemory:
         projection = self._projection(text)
         explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''
         authority = getattr(self.memory, 'brain_authority', None)
+        if merge_sources and authority is None:
+            self.last_revise_status = 'write_failed'
+            return False
         if authority is not None:
             updated_event = dict(event)
             updated_event.update({
@@ -838,7 +841,7 @@ class EventMemory:
                     projection=projection if memory_id else None,
                     title=explicit_title,
                     embedder=embedder,
-                    old_story=old_story,
+                    old_story=old_story, merge_sources=merge_sources,
                     operation_reason='事件故事修订',
                     # P6-S2 review: the body checked above may have changed since; re-check inside the
                     # transaction so a draft based on the old text can never overwrite a newer save.
@@ -1569,16 +1572,7 @@ class EventMemory:
         return re.search(r'(?<!\d)' + re.escape(value) + r'(?!\d)', text) is not None
 
     def _belief_history(self, event_id, extra=None):
-        history = []
-        for stage in self.stages(event_id) + ([extra] if extra else []):
-            belief = stage.get('interpretation')
-            if not belief:
-                continue
-            if history and history[-1]['belief'] != belief:
-                history[-1]['invalid_at'] = stage.get('at') or stage.get('saved_at')
-            history.append({'at': stage.get('at'), 'valid_from': stage.get('at') or stage.get('saved_at'),
-                            'invalid_at': None, 'belief': belief, 'stage_id': stage.get('stage_id')})
-        return history
+        return brain_events.belief_history(self.stages(event_id) + ([extra] if extra else []))
 
     def _related_events(self, event_id):
         event = self.events().get(event_id) or {}
@@ -1944,40 +1938,6 @@ class EventMemory:
         if fixed:
             self.retry_dirty()
         return fixed
-
-    @_serialized
-    def merge_into(self, source_event_id, target_event_id):
-        """Move stages from a duplicate event into target_event_id without overwriting target's story."""
-        if not source_event_id or not target_event_id or source_event_id == target_event_id:
-            return False
-        events = self.events()
-        source = events.get(source_event_id)
-        target = events.get(target_event_id)
-        if (source is None or target is None
-                or source.get('status') in ('merged', 'closed')
-                or target.get('status') in ('merged', 'closed')
-                or not self._visible(source) or not self._visible(target)
-                or self._lan_edited(source)):
-            return False
-        moved = 0
-        for stage in self.stages(source_event_id):
-            self.store.append(self.stages_path, {**stage, 'event_id': target_event_id, 'state': 'committed'})
-            moved += 1
-        source['status'] = 'merged'
-        source['merged_from'] = target_event_id
-        self.store.append(self.events_path, source)
-        all_stages = self.stages(target_event_id)
-        target['stage_count'] = len(all_stages)
-        target['entities'] = sorted({word for s in all_stages for word in (s.get('entities') or [])})[:80]
-        self.store.append(self.events_path, target)
-        self.store.append(self.ops_path, {
-            'at': datetime.now().astimezone().isoformat(),
-            'op': 'merge',
-            'from': source_event_id,
-            'into': target_event_id,
-            'stages': moved,
-        })
-        return True
 
     def _review(self, event_id, reason):
         self.store.append(self.review_path, {'at': datetime.now().astimezone().isoformat(),

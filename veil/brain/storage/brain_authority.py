@@ -5,6 +5,7 @@ storage layer is transactional (brain_writer); Ombre is never called in this mod
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -272,7 +273,8 @@ class BrainAuthority:
                             importance=None, pinned=None, embedder=None,
                             old_story='', operation_reason='事件故事更新',
                             ledger_rows=(), quotes=(), seen_projection=None,
-                            locked_event=None, locked_ledger_rows=(), abort_on_locked=False):
+                            locked_event=None, locked_ledger_rows=(), abort_on_locked=False,
+                            merge_sources=None):
         """P6-S2: atomically commit memory projection (single version), event, stage, and ledgers.
 
         Ticket 453: the caller's locked check runs outside this transaction, so it is re-read inside
@@ -346,6 +348,8 @@ class BrainAuthority:
                                 embedder_model=embed_model)
                             memory_id = result['memory_id']
                             event = {**event, 'memory_id': memory_id}
+                    if merge_sources:
+                        self._apply_event_merge(connection, event, merge_sources)
                     brain_events.upsert_event(connection, dict(event), commit=False, ensure=False)
                     if stage is not None:
                         brain_events.upsert_stage(connection, dict(stage), commit=False, ensure=False)
@@ -390,6 +394,65 @@ class BrainAuthority:
             'changed': bool(result and result.get('changed', True)),
             'locked': locked,
         }
+
+    @staticmethod
+    def _apply_event_merge(connection, event, merge_sources):
+        """Move committed stages and archive duplicates in the story's transaction."""
+        from veil.brain.storage import brain_events
+        target_id, event_id = event['memory_id'], event['event_id']
+        for source_id, seen in {target_id: None, **merge_sources}.items():
+            row = connection.execute(
+                """SELECT m.body, s.locked, s.lan_edited FROM memories m
+                   LEFT JOIN sidecar_state s ON s.memory_id=m.id
+                   WHERE m.id=? AND m.bucket IN ('dynamic','permanent')
+                   AND m.is_deleted=0 AND m.is_tombstone=0
+                   AND NOT EXISTS (SELECT 1 FROM delete_requests d
+                                   WHERE d.memory_id=m.id AND d.status='pending')""",
+                (source_id,)).fetchone()
+            if row is None or (seen is not None and row[0] != seen):
+                raise ProjectionConflict('merge source changed concurrently')
+            if row[1]:
+                raise ProjectionLocked('merge memory is locked')
+            if source_id == target_id:
+                continue
+            source = connection.execute(
+                "SELECT payload_json FROM events WHERE memory_id=? AND status!='merged' "
+                "ORDER BY last_at DESC LIMIT 1", (source_id,)).fetchone()
+            if source is not None:
+                payload = json.loads(source[0])
+                old_id = payload['event_id']
+                if payload.get('status') == 'closed':
+                    raise ProjectionConflict('merge source event is closed')
+                if row[2] and row[2] > (payload.get('last_story_at') or ''):
+                    raise ProjectionLocked('merge source was edited by the user')
+                if connection.execute(
+                        "SELECT 1 FROM event_stages WHERE event_id=? "
+                        "AND state NOT IN ('committed','superseded')", (old_id,)).fetchone():
+                    raise ProjectionConflict('merge source has an unfinished stage')
+                stages = connection.execute(
+                    "SELECT payload_json FROM event_stages WHERE event_id=? AND state='committed'",
+                    (old_id,)).fetchall()
+                for item in stages:
+                    brain_events.upsert_stage(
+                        connection, {**json.loads(item[0]), 'event_id': event_id},
+                        commit=False, ensure=False)
+                payload.update(status='merged', merged_from=event_id)
+                brain_events.upsert_event(connection, payload, commit=False, ensure=False)
+                brain_events.append_ledger(connection, 'event-op', {
+                    'at': brain_writer.now(), 'op': 'merge', 'from': old_id,
+                    'into': event_id, 'stages': len(stages),
+                })
+            brain_writer.apply_merge_into(connection, source_id, target_id, 'event merge')
+        stages = [json.loads(row[0]) for row in connection.execute(
+            "SELECT payload_json FROM event_stages WHERE event_id=? AND state='committed'", (event_id,))]
+        event['stage_count'] = len(stages)
+        event['entities'] = sorted({word for row in stages for word in row.get('entities') or ()})[:80]
+        times = sorted(row['at'] for row in stages if row.get('at'))
+        if times:
+            event['first_at'], event['last_at'] = times[0], times[-1]
+        event['belief_history'] = brain_events.belief_history(
+            sorted(stages, key=lambda row: row.get('at') or row.get('saved_at') or ''))
+
 
 def _split(value):
     if isinstance(value, str):

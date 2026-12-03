@@ -127,6 +127,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertEqual(status['experience_paging']['total'], 205)
         self.assertEqual(len(status['experience_candidates']), 5)
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_sync_failure_is_reported_and_recoverable(self):
         self._seed([self._candidate('exp-sync')])
         for index in (1, 2):

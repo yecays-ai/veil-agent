@@ -2689,7 +2689,9 @@ class CognitiveConsolidator:
             self._save_state(state)
             parsed = pending.get('parsed') or {'cognition_updates': [], 'experience_candidates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
-            if self.feedback_ledger is not None and self._p7_settings().get('enabled'):
+            if not self._p7_settings().get('enabled'):
+                sent_batch['feedback_items'] = []
+            elif self.feedback_ledger is not None:
                 # A tombstone may land after the batch was checkpointed but before resume.
                 # Never apply/analyse feedback the user has since removed.
                 active_feedback = {str(row.get('event_id') or '')

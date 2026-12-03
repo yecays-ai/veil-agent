@@ -79,6 +79,7 @@ class P7S2CandidateScalingTests(unittest.TestCase):
         self.assertEqual(len(result), 206)
         self.assertEqual(sum(scanned_sizes), 0)
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_real_semantic_pool_keeps_old_target_after_205_decoys(self):
         rows = [candidate(f'decoy-{i}', f'unrelated topic {i}') for i in range(205)]
         rows.append(candidate('old-target', 'Record a checkpoint before promising follow-up',
@@ -93,6 +94,7 @@ class P7S2CandidateScalingTests(unittest.TestCase):
         result = provider(SituationEnvelope(text='别再只口头答应', query_vector=(1, 0)))
         self.assertEqual([row['id'] for row in result], ['old-target'])
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_provider_reads_large_pool_in_bounded_pages_without_newest_first_cutoff(self):
         rows = [candidate(f'decoy-{i}', f'unrelated topic {i}') for i in range(700)]
         rows[620] = candidate('older-target', 'Record evidence before changing the repair')

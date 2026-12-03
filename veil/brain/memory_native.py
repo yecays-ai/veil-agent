@@ -1251,7 +1251,8 @@ class NativeMemoryTools:
                 seen = self.search_results.get(target_id) or previous
                 new_title = title.strip() if isinstance(title, str) else ''
                 if not self.events.revise(event_id, content.strip(), new_title, seen=seen,
-                                          why='hold(target_id)'):
+                                          why='hold(target_id)',
+                                          merge_sources={key: self.search_results[key] for key in source_ids} or None):
                     reason = getattr(self.events, 'last_revise_status', '')
                     if reason == 'closed':
                         return 'This experience is closed or merged; nothing was rewritten.', '被拒绝', summary
@@ -1265,23 +1266,14 @@ class NativeMemoryTools:
                                 'Run breath_search again before retrying.'), '被拒绝', summary
                     return ('This experience was changed by Lan or is locked; nothing was rewritten.',
                             '被拒绝', summary)
-                archived, failed = [], []
                 for source_id in source_ids:
-                    src_event_id = self.events.event_for_memory(source_id)
-                    if src_event_id and src_event_id != event_id:
-                        if not self.events.merge_into(src_event_id, event_id):
-                            failed.append(source_id)
-                            continue
-                    if self._archive(source_id, target_id, f'并进 {target_id}'):
-                        archived.append(source_id)
-                    else:
-                        failed.append(source_id)
+                    self.memory.bucket_details_cache.pop(source_id, None)
+                    self.search_results.pop(source_id, None)
                 refreshed = self.memory.content_for(target_id, refresh=True)
                 if refreshed is not None:
                     self.search_results[target_id] = refreshed
-                note = (f' Archived duplicates: {", ".join(archived)}.' if archived else '')
-                fail_note = (f' Could not archive: {", ".join(failed)}; they are unchanged.' if failed else '')
-                return (f'Experience story rewritten (event {event_id}).{note}{fail_note}'), '成功', summary
+                note = f' Archived duplicates: {", ".join(source_ids)}.' if source_ids else ''
+                return f'Experience story rewritten (event {event_id}).{note}', '成功', summary
         if self.events is not None and link_to is not None:
             event_id = self.events.event_for_memory(link_to)
             if event_id:

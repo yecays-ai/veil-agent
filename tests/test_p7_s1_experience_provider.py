@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, _normalise_experience
 from veil.brain.experience_provider import (
@@ -218,6 +218,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertEqual(len(result['generation']), 32)
         self.assertEqual(result['reconcile']['p7_candidates_vetoed'], 1)
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_backup_waits_for_atomic_p7_config_write(self):
         entered = threading.Event()
         release = threading.Event()
@@ -420,6 +421,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertNotIn(guidance, state['vetoed_experiences'])
 
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_restore_keeps_config_revision_monotonic(self):
         self.provider.update_settings({'enabled': True}, expected_revision=1)
         backup_dir = self.root / 'config-before-updates'

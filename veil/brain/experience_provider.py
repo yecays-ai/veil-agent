@@ -73,12 +73,12 @@ def _validate_setting(key, value):
     return None
 
 
-def settings_from(raw):
+def settings_from(raw, *, effective=True):
     values = dict(DEFAULTS)
     for key, value in (raw or {}).items():
         if key in DEFAULTS and (checked := _validate_setting(key, value)) is not None:
             values[key] = checked
-    if P7_PAUSED:
+    if effective and P7_PAUSED:
         values['enabled'] = False
     return values
 
@@ -925,6 +925,8 @@ class ExperienceHintProvider:
                 rejected[key] = 'unknown'
             elif checked is None:
                 rejected[key] = 'invalid'
+            elif P7_PAUSED and key == 'enabled':
+                rejected[key] = 'paused'
             else:
                 updates[key] = checked
         became_enabled = False
@@ -937,7 +939,7 @@ class ExperienceHintProvider:
                         'error': '配置已在其他窗口被更新，请刷新后再保存。'}
             became_enabled = (not P7_PAUSED) and updates.get('enabled') is True
             revision = current + 1 if updates else current
-            self.store.replace(self.settings_path(), {**settings_from(raw), **updates, '_revision': revision})
+            self.store.replace(self.settings_path(), {**settings_from(raw, effective=False), **updates, '_revision': revision})
         if became_enabled:
             self.warm_embeddings()
         return {'ok': True, 'settings': self.settings(), 'settings_revision': revision,

@@ -6,12 +6,14 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_experience_memory import DAY1, Fixture, long_talk
-from test_event_memory import SearchBackend, StubModel
+from test_event_memory import StubModel
+from veil.brain.storage import brain_writer
+from veil.brain.p7_console import recover_feedback_state
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.experience_provider import SituationEnvelope
 from veil.brain.learned_context import LearnedContext
@@ -101,6 +103,54 @@ class Phase4M2MemoryTests(unittest.TestCase):
             snap = cons._existing_cognition_snapshot()
             self.assertIn('relationship', snap['section_capacity'])
 
+    def test_full_growth_can_be_revised_by_scheduled_consolidation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'data')
+            provider = {
+                'model': 'fake', 'max_input_tokens': 20000,
+                'input_cny_per_million': Decimal(2), 'output_cny_per_million': Decimal(8),
+                'cached_input_cny_per_million': Decimal(1),
+            }
+            cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
+                            {'mode': 'native', 'events': {'enabled': True}}, {'enabled': False})
+            budget = Budget(store)
+            memory = Memory(cfg, store, budget, Mock())
+            memory.embedder = lambda: None
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            result, status, _ = native.invoke('hold', {
+                'title': 'Listening before offering help',
+                'content': 'Tonight Lan explained that she wanted to finish her story before we solved anything.',
+            })
+            self.assertEqual(status, '成功', result)
+            mid = next(iter(native.events.events().values()))['memory_id']
+            profile = LearnedContext(store.root, cfg.id, {'file': 'learned-context.json'})
+            lan_text = 'Keep the shared agreement.'
+            authored = 'I used to jump in with a solution. ' + 'x' * 1925
+            profile.save_section('growth', lan_text)
+            self.assertEqual(profile.invoke('profile_append', {'section': 'growth', 'text': authored})[1], '成功')
+
+            def model(messages, **kwargs):
+                request = json.loads(messages[-1]['content'])
+                self.assertLess(request['existing_cognition']['section_capacity']['growth']['remaining_bytes'], 20)
+                common = {'section': 'growth', 'reason': 'A later conversation changed my understanding.',
+                          'evidence_refs': ['memory:' + mid], 'claim_status': 'evidence_backed'}
+                updates = [
+                    {**common, 'kind': 'new', 'text': 'I can listen without fixing everything.'},
+                    {**common, 'kind': 'revision', 'replace_old_text': authored,
+                     'text': 'I used to offer help before hearing the whole story.'},
+                ]
+                return json.dumps({'cognition_updates': updates, 'experience_candidates': []}), 100, 30, 0, 'stop'
+
+            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile)
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            out = cons.run_once(trigger='scheduled')
+            self.assertTrue(out['ok'], out)
+            growth = profile.status(with_text=True)['sections']['growth']['text']
+            self.assertIn(lan_text, growth)
+            self.assertIn('I can listen without fixing everything.', growth)
+            self.assertNotIn(authored, growth)
+
     def test_event_rewrite_merge_and_recall_loop(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'data')
@@ -116,8 +166,8 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200},
             )
             budget = Budget(store)
-            backend = SearchBackend(store.root / 'fake' / 'memory' / 'dynamic')
-            memory = Memory(cfg, store, budget, Mock(), backend)
+            memory = Memory(cfg, store, budget, Mock())
+            memory.embedder = lambda: None
             self.addCleanup(memory.__exit__, None, None, None)
             native = NativeMemoryTools(memory, 8192, model=StubModel())
 
@@ -145,27 +195,43 @@ class Phase4M2MemoryTests(unittest.TestCase):
             native.search_results[mem_id] = memory.content_for(mem_id, refresh=True) or ''
             native.search_results[dup_mem_id] = memory.content_for(dup_mem_id, refresh=True) or ''
             new_story = 'Later I realized the charcoal note was just a quick reminder, not upset at all.'
-            res3, st3, _ = native.invoke('hold', {
+            merge = {
                 'target_id': mem_id,
                 'merge_ids': [dup_mem_id],
                 'title': 'The charcoal note',
                 'content': new_story,
-            })
+            }
+            with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
+                failed, status, _ = native.invoke('hold', merge)
+            self.assertEqual(status, '被拒绝', failed)
+            self.assertIn('thought', memory.content_for(mem_id, refresh=True))
+            self.assertEqual(len(native.events.stages(event_id)), 1)
+            self.assertEqual(len(native.events.stages(dup_event_id)), 1)
+            self.assertTrue(memory.refresh_visibility(dup_mem_id))
+            res3, st3, _ = native.invoke('hold', merge)
             self.assertEqual(st3, '成功', res3)
             self.assertIn(dup_mem_id, res3)
 
             # 3. Next turn: recall brings the new understanding.
             recalled = memory.content_for(mem_id, refresh=True)
             self.assertEqual(recalled, new_story)
-            self.assertTrue(backend.rows[dup_mem_id].get('deleted'))
+            self.assertTrue(memory.is_archived(dup_mem_id))
             self.assertEqual(native.events.events()[dup_event_id]['status'], 'merged')
 
-            # 4. Follow-up: original stages, sources, and old version are still queryable.
-            stages = native.events.stages(event_id)
-            self.assertEqual(len(stages), 2)
-            self.assertTrue(any('step 7' in (s.get('text') or '') for s in stages))
-            versions = store.read('fake/event-versions.jsonl')
-            self.assertTrue(any(v.get('event_id') == event_id and 'upset' in (v.get('old_story') or '') for v in versions))
+            model = _ScriptedModel('I see it differently now.')
+            chat = Chat(cfg, store, budget, model, memory=memory)
+            self.addCleanup(chat.stop_memory_background_tasks)
+            chat.send('Can we talk about the charcoal note again?')
+            request_text = '\n'.join(m.get('content', '') for m in model.calls[-1]
+                                     if isinstance(m.get('content'), str))
+            self.assertIn(new_story, request_text)
+
+            # Inspect the actual event reader, including old versions and moved stages.
+            detail = native.events.detail(event_id)
+            self.assertEqual(len(detail['stages']), 2)
+            self.assertTrue(any('step 7' in stage.get('text', '') for stage in detail['stages']))
+            self.assertTrue(any('upset' in version.get('old_story', '') for version in detail['versions']))
+            self.assertIn('step 7', native.events.timeline(event_id)[0])
 
             # Lock protection still blocks rewriting/merging.
             native.sidecar.set_locked(mem_id, True)
@@ -222,3 +288,16 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertEqual(persisted['_revision'], 3)
             fb_lines = (role_dir / 'experience-feedback.jsonl').read_text(encoding='utf-8').strip().splitlines()
             self.assertEqual(len(fb_lines), 1)
+            saved = chat.experience_hint_provider.update_settings({'enabled': False, 'max_items': 3}, expected_revision=3)
+            self.assertTrue(saved['ok'])
+            self.assertFalse(saved['settings']['enabled'])
+            raw = json.loads((role_dir / 'experience-injection.json').read_text(encoding='utf-8'))
+            self.assertTrue(raw['enabled'])
+            self.assertEqual(raw['max_items'], 3)
+
+            pending = role_dir / 'experience-feedback-sync-pending.json'
+            pending.write_text('{}', encoding='utf-8')
+            with patch.object(chat.consolidation, 'sync_feedback_stats') as sync:
+                self.assertFalse(recover_feedback_state(SimpleNamespace(chat=chat))['recovered'])
+                sync.assert_not_called()
+            self.assertTrue(pending.is_file())
