@@ -114,13 +114,10 @@ output_cny_per_million = "8"
         self.assertEqual(event['virtual_card_event']['action'], 'receive')
         self.assertEqual(event['virtual_card_event']['actor'], 'assistant')
         self.assertIn('[VEIL转账结果', event['content'])
-        self.assertIn('return', self.chat.virtual_card_context())
+        self.assertIsNone(self.chat.virtual_card_context())
 
         with self.assertRaises(VirtualCardError):
             self.chat.act_on_virtual_card('user', row['message_id'], 'return')
-        returned, return_event, _ = self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
-        self.assertEqual(returned['status'], 'returned')
-        self.assertEqual(return_event['virtual_card_event']['action'], 'return')
         with self.assertRaises(VirtualCardError):
             self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
         self.assertIsNone(self.chat.virtual_card_context())

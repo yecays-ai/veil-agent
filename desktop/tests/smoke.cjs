@@ -457,7 +457,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => chat.webContents.executeJavaScript(`document.querySelector('${userVoiceText}').textContent === "fictional voice transcript"`), async () => 'background transcription status missing: ' + JSON.stringify(events) + await chat.webContents.executeJavaScript('document.body.textContent.slice(-700)'));
   await chat.webContents.executeJavaScript(`document.querySelector('${userVoiceWrap}').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:80,clientY:80}))`);
   assert.deepEqual(await chat.webContents.executeJavaScript('[...document.querySelectorAll(".chat-message-actions .chat-action-item")].map(button=>button.textContent.trim())'),[
-    'Transcribe','Favorite','Download','This request','Delete','Recall'
+    'Transcribe','收藏','Download','This request','Delete','Recall'
   ]);
   await chat.webContents.executeJavaScript(`document.querySelector('.chat-message-actions .chat-action-item').click()`);
   assert.equal(await chat.webContents.executeJavaScript(`document.querySelector('${userVoiceText}').hidden`),false);
@@ -545,6 +545,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#log").hidden'), 'chat view did not reopen');
   const chatUiDiag = await chat.webContents.executeJavaScript('(()=>{const img=document.querySelector("#log .msg-assistant-head .msg-avatar-trigger img");const vp=document.querySelector("#log .voice-play");return {hasHead:Boolean(document.querySelector("#log .msg-assistant-head")),hasImg:Boolean(img),complete:Boolean(img?.complete),natW:img?.naturalWidth||0,rectW:img?Math.round(img.getBoundingClientRect().width):0,vpPad:vp?getComputedStyle(vp).paddingLeft:null,src:img?.getAttribute("src")}})()');
   assert.equal(chatUiDiag.hasImg && chatUiDiag.natW > 0 && chatUiDiag.rectW >= 30 && chatUiDiag.vpPad === '0px', true, 'assistant avatar or voice alignment failed: ' + JSON.stringify(chatUiDiag));
+  assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>head.parentElement.classList.contains("msg"))'),true,'assistant avatar must stay inside its message');
+  await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
+  assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>getComputedStyle(head.parentElement).display==="none")'),true,'empty favorites view must not leave avatar rows');
+  await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .activity-switch-card").length===4 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity 2-col switch layout missing');
 

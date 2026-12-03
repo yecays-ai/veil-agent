@@ -1686,7 +1686,7 @@ class Hub(ScreenPopMixin):
         card_actions = {
             'create_transfer': 'transfer', 'create_gift': 'gift',
             'card_receive': 'receive', 'card_accept': 'accept',
-            'card_decline': 'decline', 'card_return': 'return',
+            'card_decline': 'decline',
         }
         if action in card_actions:
             from veil.life.virtual_cards import VirtualCardError, client_action_id

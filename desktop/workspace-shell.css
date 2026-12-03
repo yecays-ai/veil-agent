@@ -260,15 +260,6 @@ body:not(.detached-window) .topbar {
   transform: scale(1.06);
 }
 
-.detach-action-btn {
-  width: auto !important;
-  min-width: 34px !important;
-  padding: 0 10px !important;
-  font-size: 12px !important;
-  gap: 5px;
-  white-space: nowrap;
-}
-
 /* ==========================================================================
    P4/P5 VEIL Brain Management Center Components
    ========================================================================== */
