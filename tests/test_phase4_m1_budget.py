@@ -1,0 +1,213 @@
+"""Phase 4 M1 regression tests: request-sized budget reservation, three-state settlement, and consolidation recovery."""
+
+import tempfile
+import unittest
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from pathlib import Path
+
+from veil.brain.cognitive_consolidation import CognitiveConsolidator, DEFAULTS as CONS_DEFAULTS
+from veil.brain.event_memory import EventMemory
+from veil.brain.experience_memory import ExperienceMemory
+from veil.brain.recall.recall_judge import RecallJudge
+from veil.core.agent_types import RequestFailed
+from veil.core.veil_agent import Budget, RequestNotSent, Store
+from veil.life.calendar_agreements import CalendarAgreements
+
+
+@dataclass
+class _Cfg:
+    id: str
+    name: str
+    provider: dict
+    max_output_tokens: int
+    persona_path: Path
+    memory_dir: Path
+
+
+def _make_cfg(root: Path, *, max_input_tokens: int = 128_000, max_output_tokens: int = 1024):
+    return _Cfg(
+        id='peter',
+        name='Peter',
+        provider={
+            'model': 'deepseek-chat',
+            'max_input_tokens': max_input_tokens,
+            'input_cny_per_million': Decimal('2'),
+            'cached_input_cny_per_million': Decimal('0.2'),
+            'output_cny_per_million': Decimal('8'),
+        },
+        max_output_tokens=max_output_tokens,
+        persona_path=root / 'persona.md',
+        memory_dir=root / 'memory',
+    )
+
+
+class Phase4M1BudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.data = self.root / 'data'
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.root / 'persona.md').write_text('Test persona.', encoding='utf-8')
+        (self.root / 'memory').mkdir(parents=True, exist_ok=True)
+        self.now = '2026-12-03T12:00:00+08:00'
+        self.store = Store(self.data)
+        self.budget = Budget(self.store, clock=lambda: self.now)
+        self.cfg = _make_cfg(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reserve_scales_with_actual_messages_not_context_window(self):
+        small_msgs = [{'role': 'system', 'content': 'hi'}, {'role': 'user', 'content': 'hello'}]
+        req_small, amt_small = self.budget.reserve(self.cfg, messages=small_msgs)
+        self.budget.release_not_sent(req_small)
+
+        req_full, amt_full = self.budget.reserve(self.cfg)
+        self.budget.release_not_sent(req_full)
+
+        # Window-based reserve is 128k * 2/1M + 1024 * 8/1M = 0.256 + 0.008192 = 0.264192
+        self.assertGreater(amt_full, Decimal('0.25'))
+        # Small message reserve is dominated by max_output_tokens (0.008192) + tiny input (< 0.001)
+        self.assertLess(amt_small, Decimal('0.01'))
+        # Not-sent reservations release to zero
+        day, _, pending = self.budget.totals()
+        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
+
+    def test_experience_memory_distinguishes_not_sent_failed_and_actual_usage(self):
+        messages = [{'role': 'user', 'content': '今天天气真好，我们去散步了。'}]
+
+        exp_settings = {'enabled': True, 'daily_budget_cny': Decimal('1')}
+
+        # 1. Not sent -> ¥0
+        def raise_not_sent(*_a, **_kw):
+            raise RequestNotSent('missing key')
+
+        exp_not_sent = ExperienceMemory(self.cfg, self.store, self.budget, raise_not_sent,
+                                        'peter/chat.jsonl', None, exp_settings)
+        with self.assertRaises(RequestNotSent):
+            exp_not_sent._request(messages, 'test')
+        day_after_not_sent, _, pending = self.budget.totals()
+        self.assertEqual((day_after_not_sent, pending), (Decimal('0'), Decimal('0')))
+
+        # 2. Dispatched but failed -> settled at realistic reserved upper bound
+        def raise_timeout(*_a, **_kw):
+            raise TimeoutError('upstream timeout')
+
+        exp_failed = ExperienceMemory(self.cfg, self.store, self.budget, raise_timeout,
+                                      'peter/chat.jsonl', None, exp_settings)
+        with self.assertRaises(RequestFailed):
+            exp_failed._request(messages, 'test')
+        day_after_fail, _, pending = self.budget.totals()
+        self.assertGreater(day_after_fail, Decimal('0'))
+        self.assertLess(day_after_fail, Decimal('0.1'))
+        self.assertEqual(pending, Decimal('0'))
+
+        # 3. Actual usage -> settled at actual token cost
+        def ok_model(*_a, **_kw):
+            return ('{"entries": []}', 50, 20, 0, 'stop')
+
+        exp_ok = ExperienceMemory(self.cfg, self.store, self.budget, ok_model,
+                                  'peter/chat.jsonl', None, exp_settings)
+        exp_ok._request(messages, 'test')
+        day_after_ok, _, pending = self.budget.totals()
+        self.assertEqual(pending, Decimal('0'))
+        expected_ok_cost = (Decimal(50) * Decimal('2') + Decimal(20) * Decimal('8')) / Decimal(1_000_000)
+        self.assertEqual(day_after_ok, day_after_fail + expected_ok_cost)
+
+    def test_recall_judge_and_event_memory_release_not_sent(self):
+        class FakeMemory:
+            def __init__(self, budget, cfg, store):
+                self.budget = budget
+                self.cfg = cfg
+                self.store = store
+
+        mem = FakeMemory(self.budget, self.cfg, self.store)
+        judge = RecallJudge(mem, self.cfg, lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')),
+                            {'timeout_seconds': 5.0})
+        with self.assertRaises(RequestNotSent):
+            judge._ask([{'role': 'user', 'content': 'hi'}])
+
+        ev = EventMemory(mem, self.store,
+                         lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')))
+        out, finish = ev._call_story_model([{'role': 'user', 'content': 'story'}], 400)
+        self.assertEqual((out, finish), ('', None))
+
+        day, _, pending = self.budget.totals()
+        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
+
+    def test_calendar_agreements_releases_not_sent(self):
+        class FakeChat:
+            def __init__(self, cfg, store, budget):
+                self.cfg = cfg
+                self.store = store
+                self.budget = budget
+                self.path = 'peter/chat.jsonl'
+                self.life_records = type('LR', (), {'read': lambda _s: [], 'auto_record_enabled': lambda _s: False})()
+
+            def model(self, *_a, **_kw):
+                raise RequestNotSent('no key')
+
+        chat = FakeChat(self.cfg, self.store, self.budget)
+        cal = CalendarAgreements(chat, lambda *_a: None)
+        cal._process('hi', 'hello')
+        day, _, pending = self.budget.totals()
+        self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
+
+    def test_consolidation_default_budget_is_one_and_preserves_existing(self):
+        self.assertEqual(CONS_DEFAULTS['daily_budget_cny'], 1.0)
+        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, lambda *_a, **_kw: ('{}', 10, 5, 0, 'stop'))
+        self.assertEqual(cons.settings()['daily_budget_cny'], 1.0)
+
+        # Existing user config is preserved
+        self.store.replace(cons.settings_path(), {'enabled': True, 'daily_budget_cny': 0.25, '_revision': 2})
+        cons2 = CognitiveConsolidator(self.cfg, self.store, self.budget, lambda *_a, **_kw: ('{}', 10, 5, 0, 'stop'))
+        self.assertEqual(cons2.settings()['daily_budget_cny'], 0.25)
+
+    def test_consolidation_budget_exhausted_backs_off_and_recovers_when_raised(self):
+        model = lambda *_a, **_kw: ('{"cognition_updates": [], "experience_candidates": []}', 50, 20, 0, 'stop')
+        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, model, now_fn=lambda: self.now)
+        cons.update_settings({'enabled': True, 'daily_budget_cny': 0.001, 'min_new_items': 1})
+
+        # Seed a pending memory batch directly via select_batch stub
+        fake_batch = {
+            'batch_key': 'b1',
+            'new_count': 1,
+            'new_memories': [{
+                'id': 'm1', 'fingerprint': 'fp1', 'kind': 'fact', 'title': 'Tea',
+                'created': '2026-12-03T11:00:00+08:00', 'importance': 3, 'pinned': False,
+                'deliveries': 0, 'distinct_days': 1, 'event_story': '', 'body': 'Lan likes tea.',
+                'why_remembered': '', 'meaning': '', 'event_id': '', 'stage_count': 0, 'chat_refs': [],
+            }],
+            'anchor_memories': [],
+            'autonomy_items': [],
+            'existing_cognition': {'identity': '', 'facts': '', 'relationship': '', 'relationship_items': [],
+                                   'ongoing_items': [], 'growth': ''},
+            'existing_experiences': [],
+            'autonomy_audit_stats': {},
+        }
+        cons.select_batch = lambda *_a, **_kw: fake_batch
+
+        # 1. First run fails with budget_exhausted (0.001 < output reserve ~0.016)
+        res1 = cons.run_once(trigger='scheduled', force=False)
+        self.assertFalse(res1['ok'])
+        self.assertEqual(res1['status'], 'budget_exhausted')
+
+        state = cons._load_state()
+        self.assertEqual(state['consecutive_failures'], 0)
+        self.assertTrue(bool(state['cooldown_until']))
+
+        # 2. Immediate retry does NOT spin (blocked by backoff)
+        res2 = cons.run_once(trigger='scheduled', force=False)
+        self.assertEqual(res2['status'], 'skipped')
+        self.assertEqual(res2['reason'], 'failure_backoff')
+
+        # 3. Raising daily_budget_cny clears backoff and recovers immediately
+        cons.update_settings({'daily_budget_cny': 1.0})
+        res3 = cons.run_once(trigger='scheduled', force=False)
+        self.assertTrue(res3['ok'])
+        self.assertEqual(res3['status'], 'completed')
+
+
+if __name__ == '__main__':
+    unittest.main()

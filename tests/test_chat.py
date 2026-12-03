@@ -1924,7 +1924,7 @@ output_cny_per_million = "8"
         request_id, upper = self.budget.reserve(self.cfg)
         self.budget.settle(request_id, self.cfg, 100, 20, 10)
         spent = self.budget.totals()[0]
-        budget = Budget(self.store, daily=upper + spent - Decimal('0.000001'))
+        budget = Budget(self.store, daily=spent + Decimal('0.000001'))
         with self.assertRaises(UserError):
             Chat(self.cfg, self.store, budget, self.model).send('hello')
         self.model.assert_not_called()

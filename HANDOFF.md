@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 第四阶段 M1 停点（2026-12-04）：独立工作树 `worktrees/phase4-m1-budget`，分支 `fix/phase4-m1-budget`，基线 `origin/main f1a2b16`。完成公共 `Budget.reserve` 按实际请求输入估算（含 `chat`/`autonomy`/`glance`、工具循环、`experience_memory`、`cognitive_consolidation`、`recall_judge`、`event_memory`、`delegate_agent`、`calendar_agreements`）、三态结算（`RequestNotSent` 清零 / 已发未知保守结算 / 实际用量结算）、认知巩固默认日预算调至 `¥1`（保留已有配置）及 `budget_exhausted` 退避+调高预算自动恢复，并核验 `#512` 已有错误落盘无需重复建设。离线受影响回归 628/628（1 项既有跳过）通过；隔离 VEIL Lab（`peter-20261127T170245/r15`，不动正式 Peter/数据）mock `run verify` 与授权 DeepSeek 实调（预算 ¥5 内实耗 ¥0.02464304，待结算 0）均通过。下一步等待 PR/CI 与 Lan 确认后由 Lan 决定合并，不提前做 M2–M6、不合并、不部署。
+
 > 第四阶段 · 记忆系统优化专项启动（2026-12-03，基线 `main 8af0c24`）：M0 开工前只读核查已通过并结案，总案、八条维护与减法原则、M1–M6 边界、P7 裁撤决策（M2 关停、M5 裁撤）及 **M1 最小施工范围**已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md)。新窗口可直接基于最新 `main` 建独立 worktree 开工 **M1（公共预算预留与后台运行修复）**，严格按该文档范围执行，不提前改动 M2–M5、不触碰正式运行数据。
 
 > 4.1–4.2 停点（2026-12-03）：独立工作树 `worktrees/4.1-4.2-context-cache-search`，分支 `ticket/4.1-4.2-context-cache-search`，基线 `origin/main 8af0c24`。仅把近期经历笔记从历史前移到每轮历史后，更新相关测试及 [B-36](docs/ACCEPTANCE.md)；100K 输入上限保持。`veil-lab` 快照 `peter-20261127T170245/r15` 的两路干净副本 `p41-ab-before-clean-20261203T225310` / `p41-ab-after-clean-20261203T225326` 均 verify 通过，三轮同模型/API 真实对照已记录；更新事件只写入两份实验副本。现有官方 `web_search` 隔离实调返回 2 个可核查来源并按 ¥0.005 结算，Lan 确认不重复接 Flash 工具。定向 383/383 通过；下一步推单一 PR、等 CI，再由 Lan 决定合并和部署。正式 Peter、正式记忆与运行配置未改，Lab 私有内容不要提交。

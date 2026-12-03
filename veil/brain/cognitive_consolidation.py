@@ -104,7 +104,7 @@ DEFAULTS = {
     'enabled': False,
     'interval_hours': 24,
     'max_runs_per_day': 2,
-    'daily_budget_cny': 0.05,
+    'daily_budget_cny': 1.0,
     'timeout_seconds': 25,
     'max_new_memories': 10,
     'max_anchor_memories': 6,
@@ -360,6 +360,8 @@ def _empty_state():
         'runs_today': 0,
         'consecutive_failures': 0,
         'cooldown_until': '',
+        'budget_backoff_streak': 0,
+        'budget_exhausted_snapshot': None,
         'totals': {
             'runs': 0,
             'completed': 0,
@@ -801,6 +803,16 @@ class CognitiveConsolidator:
                 self.store.replace(self.settings_path(), merged)
             self._settings = settings_from(merged)
             self._settings_sig = self._sig()
+            if 'daily_budget_cny' in updates:
+                old_cap = Decimal(str(current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])))
+                new_cap = Decimal(str(self._settings['daily_budget_cny']))
+                if new_cap > old_cap:
+                    st = self._load_state()
+                    if st.get('last_status') == 'budget_exhausted' or st.get('budget_exhausted_snapshot'):
+                        st['cooldown_until'] = ''
+                        st['budget_backoff_streak'] = 0
+                        st['budget_exhausted_snapshot'] = None
+                        self._save_state(st)
             return {
                 'ok': True,
                 'settings': dict(self._settings),
@@ -1023,6 +1035,47 @@ class CognitiveConsolidator:
             'pending_cny': format_cny(pending),
             'remaining_cny': format_cny(remaining),
         }
+
+    def _budget_limits_snapshot(self, values, *, day=''):
+        cap = Decimal(str(values['daily_budget_cny']))
+        shared_daily = shared_monthly = None
+        if self.budget is not None:
+            try:
+                if callable(getattr(self.budget, 'daily_limit', None)):
+                    shared_daily = str(self.budget.daily_limit())
+                if callable(getattr(self.budget, 'monthly_limit', None)):
+                    shared_monthly = str(self.budget.monthly_limit())
+            except Exception:
+                pass
+        return {
+            'day': day or self._now()[:10],
+            'cap': str(cap),
+            'shared_daily': shared_daily,
+            'shared_monthly': shared_monthly,
+        }
+
+    def _budget_recovered(self, state, values, today):
+        snap = state.get('budget_exhausted_snapshot')
+        if not isinstance(snap, dict):
+            return False
+        if snap.get('day') and snap['day'] != today:
+            return True
+        try:
+            if Decimal(str(values['daily_budget_cny'])) > Decimal(str(snap.get('cap') or '0')):
+                return True
+        except Exception:
+            pass
+        if self.budget is not None:
+            try:
+                if snap.get('shared_daily') is not None and callable(getattr(self.budget, 'daily_limit', None)):
+                    if self.budget.daily_limit() > Decimal(str(snap['shared_daily'])):
+                        return True
+                if snap.get('shared_monthly') is not None and callable(getattr(self.budget, 'monthly_limit', None)):
+                    if self.budget.monthly_limit() > Decimal(str(snap['shared_monthly'])):
+                        return True
+            except Exception:
+                pass
+        return False
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
     def _read_db_memories(self):
@@ -1672,19 +1725,23 @@ class CognitiveConsolidator:
         messages, input_bytes, fit_err, sent_batch = self._fit_messages(system, batch, max_bytes)
         if fit_err or sent_batch is None:
             return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
-        provider['max_input_tokens'] = input_bytes
         request_cfg = replace(
             self.cfg,
-            provider=provider,
             max_output_tokens=out_tokens,
         )
         if stopped():
             return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
         try:
-            reservation = self.budget.reserve(
-                request_cfg, category=COST_CATEGORY,
-                accounting=COST_ACCOUNTING, category_daily=cap,
-            )
+            try:
+                reservation = self.budget.reserve(
+                    request_cfg, messages=messages, category=COST_CATEGORY,
+                    accounting=COST_ACCOUNTING, category_daily=cap,
+                )
+            except TypeError:
+                reservation = self.budget.reserve(
+                    request_cfg, category=COST_CATEGORY,
+                    accounting=COST_ACCOUNTING, category_daily=cap,
+                )
         except BudgetExceeded:
             return {'ok': False, 'status': 'budget_exhausted', 'reason': 'budget_exhausted', 'dispatched': False, 'sent_batch': sent_batch}
         except UserError:
@@ -2505,9 +2562,12 @@ class CognitiveConsolidator:
         if runs_today >= int(values['max_runs_per_day']):
             return False, 'daily_run_limit'
         if not force and state.get('cooldown_until'):
-            cd_dt = _parse_dt(state['cooldown_until'])
-            if cd_dt is not None and now_dt is not None and now_dt < cd_dt:
-                return False, 'failure_backoff'
+            if state.get('last_status') == 'budget_exhausted' and self._budget_recovered(state, values, today):
+                pass
+            else:
+                cd_dt = _parse_dt(state['cooldown_until'])
+                if cd_dt is not None and now_dt is not None and now_dt < cd_dt:
+                    return False, 'failure_backoff'
         if trigger == 'scheduled' and not force and state.get('last_success_at'):
             last_dt = _parse_dt(state['last_success_at'])
             if last_dt is not None and now_dt is not None:
@@ -2704,6 +2764,8 @@ class CognitiveConsolidator:
             state['last_reason'] = ''
             state['consecutive_failures'] = 0
             state['cooldown_until'] = ''
+            state['budget_backoff_streak'] = 0
+            state['budget_exhausted_snapshot'] = None
             state['totals']['runs'] += 1
             state['totals']['completed'] += 1
             run_record = {
@@ -2825,6 +2887,15 @@ class CognitiveConsolidator:
                             state['runs_today'] = 1
                     if fail_status == 'budget_exhausted':
                         state['totals']['budget_exhausted'] += 1
+                        streak = int(state.get('budget_backoff_streak') or 0) + 1
+                        state['budget_backoff_streak'] = streak
+                        backoff_min = min(120, 15 * (2 ** min(streak - 1, 3)))
+                        now_dt = _parse_dt(finished_at)
+                        if now_dt is not None:
+                            state['cooldown_until'] = (
+                                now_dt + timedelta(minutes=backoff_min)
+                            ).isoformat(timespec='seconds')
+                        state['budget_exhausted_snapshot'] = self._budget_limits_snapshot(values, day=today)
                     elif fail_status == 'skipped':
                         state['totals']['skipped'] += 1
                     else:
