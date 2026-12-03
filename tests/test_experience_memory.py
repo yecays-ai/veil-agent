@@ -846,7 +846,7 @@ class ControlTests(Fixture):
 
 
 class ChatPlacementTests(Fixture):
-    def test_notes_sit_after_the_prefix_and_before_the_history(self):
+    def test_notes_follow_the_history_without_rewriting_its_prefix(self):
         self.cfg.memory = {'experience': {'enabled': True}}
         sent = []
 
@@ -866,10 +866,11 @@ class ChatPlacementTests(Fixture):
         self.assertEqual(first[0]['content'], 'fictional persona')
         position = next(i for i, m in enumerate(second) if '[What you remember' in m['content'])
         self.assertIn('我没同意', second[position]['content'])
-        self.assertEqual(second[position + 1], {'role': 'user', 'content': 'one'})   # history follows
-        self.assertEqual(second[:position], first[:position])                         # prefix untouched
-        # Nothing new was written between the 2nd and 3rd request: the cacheable start is byte-identical.
-        self.assertEqual(third[:position + 3], second[:position + 3])
+        history_at = second.index({'role': 'user', 'content': 'one'})
+        self.assertLess(history_at, position)
+        self.assertEqual(second[:history_at], first[:history_at])
+        self.assertEqual(third[:position], second[:position])
+        self.assertIn(second[position], third)
 
     def test_without_the_setting_nothing_is_created(self):
         chat = Chat(self.cfg, self.store, self.budget, self.model, self.ombre)
