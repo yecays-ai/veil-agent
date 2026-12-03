@@ -463,6 +463,7 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
   assert.match(page, /'diag-hours'/);
   assert.match(page, /'diag-module'/);
   assert.match(page, /\/api\/diagnostics\/issues\?hours=/);
+  assert.match(page, /&hours='\s*\+\s*encodeURIComponent\(copyHours\)/);
   assert.match(page, /\/api\/budget\/summary/);
   assert.match(page, /setPage\('brain-health'\)/);
   assert.match(page, /setPage\('workspace-budget'\)/);

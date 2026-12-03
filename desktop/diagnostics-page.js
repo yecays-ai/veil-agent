@@ -336,7 +336,11 @@
       var copyButton = node('button', '', '复制');
       copyButton.type = 'button';
       copyButton.onclick = function () {
-        fetchJson('/api/diagnostics/report?scope=issue&id=' + encodeURIComponent(issue.id))
+        var hoursEl = $('diag-hours');
+        var copyHours = (hoursEl && hoursEl.value) ? hoursEl.value : String(data.hours || 72);
+        var url = '/api/diagnostics/report?scope=issue&id=' + encodeURIComponent(issue.id);
+        if (copyHours !== '72') url += '&hours=' + encodeURIComponent(copyHours);
+        fetchJson(url)
           .then(function (body) {
             if (!body.text) throw new Error('empty');
             copy(body.text, '这条异常已复制。');

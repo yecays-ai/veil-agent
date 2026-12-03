@@ -3717,6 +3717,9 @@ def make_handler(hub, token):
                 logger.exception('diagnostics report failed')
                 self._send(503, {'error': '报告暂时生成不了。'})
                 return
+            if scope == 'issue' and not text:
+                self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
+                return
             self._send(200, {'text': text, 'characters': len(text)})
 
         def _get_diagnostics_links(self):

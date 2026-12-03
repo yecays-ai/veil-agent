@@ -1118,7 +1118,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     return rows
 
 
-def recovery_and_actions(root, role, hub=None, issues=None, config=None):
+def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules=None):
     """Collect verified auto-recovery results and explicit manual-action items."""
     auto_recovered = []
     manual_actions = []
@@ -1194,15 +1194,37 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None):
             })
 
     now = _now()
-    for item in _approvals(root, role):
-        status = _text(item.get('status'))
-        expiry = _parse_time(item.get('expires_at'))
-        if status == 'pending' and (expiry is None or expiry > now):
+    approvals = _approvals(root, role)
+    pending_approvals = [
+        item for item in approvals
+        if _text(item.get('status')) == 'pending'
+        and (_parse_time(item.get('expires_at')) is None or _parse_time(item.get('expires_at')) > now)
+    ]
+    if pending_approvals:
+        denied_tools = _rows(tools_path(root, role), 400)
+        for item in pending_approvals:
+            expiry = _parse_time(item.get('expires_at'))
+            run_id = _text(item.get('run_id'))
+            tool_name = _text(item.get('tool'))
+            if not tool_name and run_id:
+                matched = next(
+                    (row for row in reversed(denied_tools)
+                     if _text(row.get('autonomy_run_id')) == run_id and row.get('state') == '被拒绝'),
+                    None,
+                )
+                if matched:
+                    tool_name = _text(matched.get('tool'))
+            detail_parts = ['状态：待批准']
+            if item.get('created_at'):
+                detail_parts.append('发起 ' + _time_text(item.get('created_at')))
+            if expiry is not None:
+                detail_parts.append('截止 ' + _time_text(expiry))
+            detail_parts.append('原话留在本机审批界面')
             manual_actions.append({
                 'module': '工具批准',
                 'severity': 'attention',
-                'title': '有待你批准的工具操作',
-                'detail': _redact(item.get('prompt') or item.get('tool') or item.get('id'))[:160],
+                'title': f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
+                'detail': ' · '.join(detail_parts),
                 'time': _time_text(item.get('created_at')),
                 'page': 'activity',
             })
@@ -1231,27 +1253,30 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None):
         })
 
     for item in config or []:
-        if isinstance(item, dict) and item.get('level') in ('error', 'warning'):
+        if isinstance(item, dict) and item.get('level') == 'error':
+            fid = _text(item.get('id'))
             manual_actions.append({
-                'module': '配置校验',
-                'severity': 'error' if item.get('level') == 'error' else 'attention',
+                'module': '配置与连接',
+                'severity': 'error',
                 'title': item.get('title') or '',
                 'detail': _redact(item.get('hint') or item.get('detail'))[:160],
                 'time': '',
-                'page': 'more' if item.get('id', '').startswith('model-') else '',
+                'page': 'mcp' if fid.startswith('mcp-') else ('more' if fid.startswith('model-') else ''),
             })
 
-    for issue in issues or []:
-        if not isinstance(issue, dict):
+    # Only surface persistent current module blocks (not historical unconfirmed-recovery turns).
+    for mod in modules or []:
+        if not isinstance(mod, dict) or mod.get('state') != 'error':
             continue
-        if issue.get('severity') == 'error' and issue.get('recovery') != 'confirmed' and issue.get('kind') != 'runtime_attention':
+        mid = mod.get('id')
+        if mid in ('brain_health', 'consolidation'):
             manual_actions.append({
-                'module': issue.get('module_label') or issue.get('module') or '',
+                'module': mod.get('name') or mid,
                 'severity': 'error',
-                'title': issue.get('title') or '',
-                'detail': _redact(issue.get('note') or issue.get('detail'))[:160],
-                'time': issue.get('time') or issue.get('observed_at') or '',
-                'page': 'mcp' if issue.get('module') == 'mcp' else 'brain-health' if issue.get('module') == 'brain_health' else '',
+                'title': mod.get('evidence') or f"{mod.get('name', mid)} 当前处于异常状态",
+                'detail': _redact(mod.get('reason'))[:160],
+                'time': mod.get('last_fail_at') or '',
+                'page': 'brain-health' if mid == 'brain_health' else 'brain-home',
             })
 
     return {
@@ -1576,12 +1601,13 @@ def overview(root, role, hub=None, inventory=None, hours=72):
         'incomplete': bool(bh_latest.get('incomplete')) if isinstance(bh_latest, dict) else False,
         'scheduler': bh_sched,
     }
+    modules = module_states(root, role, hub=hub)
     return {'generated_at': _now().isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
-            'modules': module_states(root, role, hub=hub),
+            'modules': modules,
             'dependencies': MODULE_DEPENDENCIES,
             'brain_health': brain_health_card,
-            'recovery': recovery_and_actions(root, role, hub=hub, issues=issues, config=config),
+            'recovery': recovery_and_actions(root, role, hub=hub, issues=issues, config=config, modules=modules),
             'config': config, 'issues': issues[:60],
             'counts': {'issues': len(issues), 'attention': len(attention), 'denials': denials,
                        'errors': sum(1 for issue in issues if issue.get('severity') == 'error')},
@@ -1721,16 +1747,25 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
         blocks.append(f"（模块与配置来自服务运行时的最后一次快照：{data['generated_at']}）")
 
     if issue_id:
-        issue = next((item for item in data.get('issues') or []
+        pool = data.get('issues') or []
+        issue = next((item for item in pool
                       if isinstance(item, dict) and item.get('id') == issue_id), None)
-        if issue:
-            blocks.append('\n[问题详情]\n  ' + _issue_line(issue))
-            denial = issue.get('denial')
-            if isinstance(denial, dict):
-                blocks.append('  分类：' + _text(denial.get('label')) + ' / '
-                              + _text(denial.get('subclass_label')) + '（'
-                              + _text(denial.get('confidence')) + '）　证据：'
-                              + _text(denial.get('evidence')))
+        if issue is None and hub is not None:
+            mcp_obj = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
+            mcp_errors = _guard(lambda: dict(getattr(mcp_obj, 'errors', {}) or {})) or {}
+            mcp_error_times = _guard(lambda: dict(getattr(mcp_obj, 'error_times', {}) or {})) or {}
+            issue = next((item for item in recent_issues(
+                root, role, hours=hours, mcp_errors=mcp_errors, mcp_error_times=mcp_error_times)
+                if isinstance(item, dict) and item.get('id') == issue_id), None)
+        if issue is None:
+            return ''
+        blocks.append('\n[问题详情]\n  ' + _issue_line(issue))
+        denial = issue.get('denial')
+        if isinstance(denial, dict):
+            blocks.append('  分类：' + _text(denial.get('label')) + ' / '
+                          + _text(denial.get('subclass_label')) + '（'
+                          + _text(denial.get('confidence')) + '）　证据：'
+                          + _text(denial.get('evidence')))
 
     blocks.append('\n[1] 版本与系统\n' + '\n'.join([
         f"  本地提交：{service.get('commit') or '未知'}（{service.get('branch') or '?'}）",
@@ -1783,7 +1818,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
         for item in links(root, role, cfg)))
 
     rec = data.get('recovery') if isinstance(data.get('recovery'), dict) else recovery_and_actions(
-        root, role, hub=hub, issues=issues, config=config)
+        root, role, hub=hub, issues=issues, config=config, modules=modules)
     auto_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
                   for item in (rec.get('auto_recovered') or [])[:10]]
     manual_lines = [f"  - [待人工] {item.get('module')} · {item.get('title')}：{item.get('detail')}"

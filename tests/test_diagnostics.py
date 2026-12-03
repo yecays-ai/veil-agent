@@ -536,6 +536,49 @@ class S2MaintenanceClosureTests(Base):
         self.assertIn('[8] 自动恢复与待人工处理', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 
+    def test_pr512_review_fixes_filtered_copy_approval_privacy_and_manual_actions(self):
+        # 1. A 4-day-old (96h) error must be copyable with hours=168 and missing issue_id returns empty string.
+        old_when = (datetime.now().astimezone() - timedelta(hours=96)).isoformat(timespec='seconds')
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': old_when, 'model': 'm', 'status': 502, 'type': 'BadGateway',
+             'detail': 'old relay fail', 'request_id': 'req-4days'},
+            # A newer model error whose next turn used a different request_id and succeeded:
+            {'time': iso(10), 'model': 'm', 'status': 503, 'type': 'Transient',
+             'detail': 'transient err', 'request_id': 'req-old-id'},
+        ])
+        write_rows(diagnostics.context_path(self.root, self.role), [
+            {'time': iso(5), 'request_id': 'req-new-id', 'sent': True, 'usage_status': 'reported'},
+        ])
+        # 2. Pending approval with private prompt text: prompt must NEVER appear in report or manual_actions.
+        write_rows(diagnostics.tools_path(self.root, self.role), [
+            {'time': iso(3), 'tool': 'write_file', 'state': '被拒绝', 'autonomy_run_id': 'wake-appr',
+             'detail': 'needs approval'},
+        ])
+        write_json(diagnostics.approvals_path(self.root, self.role), {
+            'version': 1, 'items': [{
+                'id': 'a1', 'run_id': 'wake-appr', 'status': 'pending',
+                'prompt': 'PRIVATE-APPROVAL-PROMPT-TEXT', 'created_at': iso(3),
+            }],
+        })
+
+        issues_168 = diagnostics.recent_issues(self.root, self.role, hours=168)
+        old_issue = next(row for row in issues_168 if row['request_id'] == 'req-4days')
+        single_168 = report_text(self.root, self.role, hours=168, issue_id=old_issue['id'])
+        self.assertIn('[问题详情]', single_168)
+        self.assertIn('req-4days', single_168)
+        self.assertEqual(report_text(self.root, self.role, hours=72, issue_id=old_issue['id']), '')
+        self.assertEqual(report_text(self.root, self.role, hours=168, issue_id='nonexistent-id'), '')
+
+        # 3. Historical unconfirmed-recovery model_error must stay in issues, NOT enter manual_actions;
+        # pending approval enters manual_actions with tool name only, zero prompt leak.
+        ov = overview(self.root, self.role, hours=72)
+        manual_titles = [item['title'] for item in ov['recovery']['manual_actions']]
+        self.assertTrue(any('write_file' in t for t in manual_titles), manual_titles)
+        self.assertFalse(any('HTTP 503' in t for t in manual_titles), manual_titles)
+        full = report_text(self.root, self.role, hours=168)
+        self.assertNotIn('PRIVATE-APPROVAL-PROMPT-TEXT', full)
+        self.assertNotIn('PRIVATE-APPROVAL-PROMPT-TEXT', json.dumps(ov, ensure_ascii=False))
+
 
 if __name__ == '__main__':
     unittest.main()
