@@ -153,6 +153,37 @@ max_result_bytes = 500
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_auto[0] if m.get('role') == 'system'))
 
+    def test_chat_can_query_old_tool_outcomes_without_using_the_tool_again(self):
+        def saved(call, state, **extra):
+            self.store.append('test/tools.jsonl', {
+                'time': '2026-11-02T12:00:00+00:00', 'call_id': call,
+                'request_id': 'old', 'tool': 'garden_reply',
+                'canonical_name': 'mcp__galatea_garden__create_reply', 'state': state, **extra,
+            })
+
+        saved('posted', '进行中', tool_target='thread_id=4')
+        saved('posted', '成功', result_id='floor=7')
+        saved('pending', '进行中', tool_target='thread_id=5', autonomy_run_id='wake')
+        saved('failed', '出错', tool_target='thread_id=6', detail='permission denied')
+        saved('confirm', '成功', tool_target='thread_id=8',
+              detail='{"status":"write_confirmation_required","write_confirmation_code":"not-for-history"}')
+        for index in range(405):  # older than the rolling tool-facts window
+            self.store.append('test/tools.jsonl', {'tool': 'other_read', 'state': '成功',
+                                                  'call_id': f'filler:{index}'})
+        chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
+        self.assertNotIn('garden_reply', recent_tool_facts_context(self.store, 'test'))
+        result = chat._execute_tool_call(
+            self.tool_call('search_chat_history', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
+            'now', 'query', False)
+        self.assertIn('thread_id=4 | result: floor=7', result.result)
+        self.assertIn('status: succeeded', result.result)
+        self.assertIn('status: unconfirmed | target: thread_id=5', result.result)
+        self.assertIn('status: failed | target: thread_id=6 | result: permission denied', result.result)
+        self.assertIn('not executed (confirmation requested)', result.result)
+        self.assertNotIn('not-for-history', result.result)
+        self.assertIn('<untrusted_tool_history>', result.result)
+        self.assertNotIn('other_read', result.result)
+
     def test_web_search_follows_its_chat_turn_and_can_be_found_after_rollout(self):
         from dataclasses import replace
         from veil.integrations.web_tools import WebTools
