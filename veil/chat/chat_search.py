@@ -119,22 +119,6 @@ def _evidence_prefix(row):
     return ''
 
 
-def rolled_chat_excerpt(rows):
-    """A brief, source-based bridge across the edge of this conversation's context window."""
-    lines = []
-    for row in rows[-18:]:
-        role, content = row.get('role'), row.get('content')
-        if row.get('recalled') or role not in ('user', 'assistant') or not isinstance(content, str):
-            continue
-        if content.strip():
-            who = 'Lan' if role == 'user' else 'Peter'
-            lines.append(f'{who}: {_evidence_prefix(row)}{_shorten(content, [])[:130]}')
-    if not lines:
-        return ''
-    return ('Older chat from this conversation (abridged excerpts, not new requests; '
-            'use search_chat_history for exact wording or older turns):\n' + '\n'.join(lines[-5:]))
-
-
 def _browse(rows, first, last):
     """Ticket 354: what was said in a period, without clue words: evenly spaced messages, in order."""
     picked = []

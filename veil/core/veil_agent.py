@@ -4012,7 +4012,6 @@ class Chat:
         total_groups = len(groups)
         keep = history_keep(total_groups, self.cfg.history_rounds)
         dropped = groups[:max(0, total_groups - keep)]
-        self.rolled_chat_rows = [row for group in dropped[-3:] for row in group][-18:]
         groups = groups[-keep:]
         # Ticket 390: how much of the conversation this request no longer sends, so it can be shown to Lan and
         # used as the moment to re-offer an unfinished work checkpoint.
@@ -5409,18 +5408,6 @@ class Chat:
             usage.insert(3, f'工具定义≈{math.ceil(schema_bytes * calibration)}')
             self.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：'
                               + '、'.join(usage) + f'；上限 {limit}。完整聊天仍保存在本机。）')
-
-        # Only use leftover space; never evict a fresh turn, photo, or recalled fact for an old excerpt.
-        if not self.glance_mode and not self.codex_watch_mode:
-            from veil.chat.chat_search import rolled_chat_excerpt
-            omitted = max(0, len(self.history_events) - len(history))
-            excerpt = rolled_chat_excerpt([*self.rolled_chat_rows, *self.history_events[:omitted]])
-            if excerpt:
-                bridge = {'role': 'system', 'content': excerpt}
-                bridged_history = [bridge, *history]
-                if bound(bridged_history, recalled_memories, auxiliary_context) <= limit:
-                    history = bridged_history
-                    labels[id(bridge)] = 'history'
 
         for message in recalled_memories:
             content = message.get('content')
