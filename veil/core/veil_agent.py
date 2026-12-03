@@ -1071,12 +1071,19 @@ def load_character(root, character_id):
         from veil.core.model_settings import ModelSettings
         # Ticket 134: Lan's own model list on this computer picks Peter's and the background's models.
         models = ModelSettings(root, character_id, builtins, default_name)
-        models.max_output_tokens = positive_int(cfg.get('max_output_tokens', 1024))
+        default_output = positive_int(cfg.get('max_output_tokens', 1024))
+        raw_tools = cfg.get('tools') or {}
+        models.output_defaults = {'chat': default_output,
+                                  'tools': positive_int(raw_tools.get('max_output_tokens', default_output))}
+        model_limits = models.effective_output_limits()
         peter_choice = models.startup_choice('peter')
         if peter_choice is None:
             provider_name, provider = '', dict(MISSING_PROVIDER)
         else:
             _, provider_name, provider = peter_choice
+        provider_output = provider.get('max_output_tokens')
+        chat_output_limit = provider_output or model_limits['chat']
+        tools_output_limit = min(model_limits['tools'], provider_output) if provider_output else model_limits['tools']
         background_choice = models.startup_choice('background')
         background_provider = (dict(MISSING_PROVIDER) if background_choice is None
                                else background_choice[2])
@@ -1099,7 +1106,7 @@ def load_character(root, character_id):
                 'folder': str(tools.get('folder', f'data/{character_id}/workspace')),
                 'max_steps': positive_int(tools.get('max_steps', 6)),
                 'max_result_bytes': positive_int(tools.get('max_result_bytes', 8192)),
-                'max_output_tokens': positive_int(tools.get('max_output_tokens', cfg.get('max_output_tokens', 1024))),
+                'max_output_tokens': tools_output_limit,
                 'persistent_append_file': tools.get('persistent_append_file'),
                 'lab': tools.get('lab', 'lab'),
                 'lab_max_write_bytes': positive_int(tools.get('lab_max_write_bytes', 200000)),
@@ -1351,7 +1358,7 @@ def load_character(root, character_id):
             raise ValueError('context.work_checkpoint must be boolean')
         return Character(character_id, str(cfg['name']), persona,
                          positive_int(cfg.get('history_rounds', 20)),
-                         positive_int(cfg.get('max_output_tokens', 1024)), provider, provider_name,
+                         chat_output_limit, provider, provider_name,
                          memory, tools, autonomy, voice, profile, email, qq, web, windows_observation,
                          windows_interaction, desktop_file_read, screen_pop, glance,
                          persona_path=str(persona_path),
@@ -4603,6 +4610,12 @@ class Chat:
             self.cfg.provider.clear()
             self.cfg.provider.update(provider)
             self.cfg.provider_name = name
+            if self.cfg.models is not None:
+                limits = self.cfg.models.effective_output_limits()
+                model_limit = provider.get('max_output_tokens')
+                self.cfg.max_output_tokens = model_limit or limits['chat']
+                if self.cfg.tools:
+                    self.cfg.tools['max_output_tokens'] = min(limits['tools'], model_limit) if model_limit else limits['tools']
 
     def _finalize_recall_delivery(self, autonomy: bool):
         """Finalize recall delivery or rollback while still inside the serialized send lock."""
@@ -7942,7 +7955,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}
-        requested_tokens = max_tokens or cfg.max_output_tokens
+        requested_tokens = max_tokens or ((p.get('max_output_tokens') or models.effective_output_limits()['chat'])
+                                          if provider is not None and models is not None else cfg.max_output_tokens)
+        if p.get('max_output_tokens'):
+            requested_tokens = min(requested_tokens, p['max_output_tokens'])
         request = {'model': p['model'], 'messages': messages,
                    'max_tokens': min(requested_tokens, options['max_tokens']) if 'max_tokens' in options
                                  else requested_tokens,
@@ -8029,7 +8045,10 @@ class ModelClients:
 def background_cfg(cfg):
     """Ticket 134: the configuration Ombre tagging and short-term notes are priced and called with."""
     background = getattr(cfg, 'background_provider', None)
-    return cfg if not background else replace(cfg, provider=background)
+    if not background:
+        return cfg
+    limits = cfg.models.effective_output_limits() if cfg.models is not None else {'chat': cfg.max_output_tokens}
+    return replace(cfg, provider=background, max_output_tokens=background.get('max_output_tokens') or limits['chat'])
 
 
 def models_available(cfg):

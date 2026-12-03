@@ -31,6 +31,7 @@ DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')
 MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
+MAX_OUTPUT_TOKENS = 65536
 REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort', 'extra_body', 'extra_headers'})
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
                             'max_completion_tokens', 'response_format', 'api_key', 'authorization'})
@@ -351,7 +352,7 @@ class ModelSettings:
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
         data = {'endpoints': [], 'models': [], 'use': {}, 'limits': {},
-                'request_options': {}, 'presets': {}}
+                'request_options': {}, 'presets': {}, 'builtin_overrides': {}, 'output_limits': {}}
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
             if field in raw and not isinstance(raw[field], kind):
                 raise SettingsError(f'模型配置 models.json 的 {field} 格式错误；原文件已保留。')
@@ -389,7 +390,50 @@ class ModelSettings:
             data['migration'] = migration
         data['request_options'] = self._request_options(raw.get('request_options', {}))
         data['presets'] = self._presets(raw.get('presets', {}))
+        data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}))
+        data['output_limits'] = self._output_limits(raw.get('output_limits', {}))
         return data
+
+    @staticmethod
+    def _output_limits(raw):
+        if not isinstance(raw, dict) or set(raw) - {'chat', 'tools'}:
+            raise SettingsError('输出上限格式无效。')
+        if any(type(value) is not int or not 1 <= value <= MAX_OUTPUT_TOKENS for value in raw.values()):
+            raise SettingsError('输出上限必须在 1 到 65536 tokens 之间。')
+        return dict(raw)
+
+    def effective_output_limits(self):
+        return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
+                **self.data['output_limits']}
+
+    def _builtin_overrides(self, raw):
+        fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
+                  'cached_input_cny_per_million', 'output_cny_per_million'}
+        if not isinstance(raw, dict) or set(raw) - set(self.builtins):
+            raise SettingsError('内置模型配置无效。')
+        result = {}
+        for name, value in raw.items():
+            if not isinstance(value, dict) or set(value) - fields:
+                raise SettingsError('内置模型字段无效。')
+            base = self.builtins[name]
+            merged = {**base, **value}
+            if not isinstance(merged['model'], str) or not merged['model'].strip() or len(merged['model']) > 200:
+                raise SettingsError('内置模型名无效。')
+            merged['base_url'] = _base_url(merged['base_url'])
+            if merged.get('thinking', 'enabled') not in ('enabled', 'disabled'):
+                raise SettingsError('思考模式无效。')
+            if type(merged['max_input_tokens']) is not int or not 4096 <= merged['max_input_tokens'] <= 2_000_000:
+                raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
+            if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
+                                                  or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
+                raise SettingsError('内置模型输出上限必须在 1 到 65536 tokens 之间。')
+            for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
+                merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
+            if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
+                raise SettingsError('缓存输入价格不能比输入价格高。')
+            result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
+                            for key in value}
+        return result
 
     @staticmethod
     def _request_options(raw):
@@ -408,8 +452,8 @@ class ModelSettings:
                     options[key] = number
             if 'max_tokens' in value:
                 number = value['max_tokens']
-                if type(number) is not int or not 1 <= number <= 8192:
-                    raise SettingsError('输出长度必须在 1 到 8192 tokens 之间。')
+                if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
+                    raise SettingsError('输出长度必须在 1 到 65536 tokens 之间。')
                 options['max_tokens'] = number
             if 'reasoning_effort' in value:
                 if value['reasoning_effort'] not in ('low', 'medium', 'high'):
@@ -523,8 +567,14 @@ class ModelSettings:
         if not isinstance(model_id, str):
             return None
         if model_id.startswith(BUILTIN_PREFIX):
-            provider = self.builtins.get(model_id[len(BUILTIN_PREFIX):])
-            return dict(provider) if provider else None
+            name = model_id[len(BUILTIN_PREFIX):]
+            provider = self.builtins.get(name)
+            if provider is None:
+                return None
+            merged = {**provider, **data.get('builtin_overrides', {}).get(name, {})}
+            for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
+                merged[key] = Decimal(merged[key])
+            return merged
         model = next((item for item in data['models'] if item['id'] == model_id), None)
         endpoint = model and next((item for item in data['endpoints'] if item['id'] == model['endpoint']), None)
         if not endpoint:
@@ -660,9 +710,17 @@ class ModelSettings:
                                   'key_set': bool(key), 'key_hint': ('…' + key[-4:]) if len(key) >= 8 else ''})
             models = []
             for name, provider in self.builtins.items():
+                effective = self._provider(self.data, BUILTIN_PREFIX + name)
                 models.append({'id': BUILTIN_PREFIX + name, 'builtin': True,
                                'label': f'{provider.get("label", name)}（内置）', 'kind': provider.get('kind'),
-                               'model': provider['model'], 'endpoint_name': name,
+                               'model': effective['model'], 'base_url': effective['base_url'],
+                               'api_key_env': provider['api_key_env'], 'thinking': effective.get('thinking', 'enabled'),
+                               'max_input_tokens': effective['max_input_tokens'],
+                               'max_output_tokens': effective.get('max_output_tokens'),
+                               'input_cny_per_million': str(effective['input_cny_per_million']),
+                               'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
+                               'output_cny_per_million': str(effective['output_cny_per_million']),
+                               'overridden': name in self.data['builtin_overrides'], 'endpoint_name': name,
                                'key_set': bool((env.get(provider['api_key_env']) or '').strip())})
             names = {item['id']: item['name'] for item in endpoints}
             keys = {item['id']: item['key_set'] for item in endpoints}
@@ -682,7 +740,8 @@ class ModelSettings:
                     'use_explicit': {role: role in self.data['use'] for role in ROLES},
                     'migration_notice': notice,
                     'request_options': self.data['request_options'], 'presets': self.data['presets'],
-                    'output_ceiling': getattr(self, 'max_output_tokens', 8192),
+                    'builtin_overrides': self.data['builtin_overrides'],
+                    'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
                     'limits': {'daily_cny': str(daily), 'monthly_cny': str(monthly)}}
 
     # ---- changes from the settings page -------------------------------
@@ -743,15 +802,12 @@ class ModelSettings:
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
                       else dict(self.data['limits']))
             request_options = self._request_options(payload.get('request_options', self.data['request_options']))
-            if any(options.get('max_tokens', 0) > getattr(self, 'max_output_tokens', 8192)
-                   for options in request_options.values()):
-                raise SettingsError('输出长度不能超过角色当前的输出上限。')
             presets = self._presets(payload.get('presets', self.data['presets']))
-            if any(options.get('max_tokens', 0) > getattr(self, 'max_output_tokens', 8192)
-                   for options in presets.values()):
-                raise SettingsError('预设输出长度不能超过角色当前的输出上限。')
+            builtin_overrides = self._builtin_overrides(payload.get('builtin_overrides', self.data['builtin_overrides']))
+            output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
-                    'request_options': request_options, 'presets': presets}
+                    'request_options': request_options, 'presets': presets,
+                    'builtin_overrides': builtin_overrides, 'output_limits': output_limits}
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 model_id = use.get(role, self.data['use'].get(role))

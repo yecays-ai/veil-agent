@@ -220,6 +220,22 @@
         <div class="tool-row"><button type="submit">保存接口</button><button type="button" id="endpoint-cancel">取消</button></div>
       </form>
       <h4>模型</h4><div id="model-list" class="model-list"></div>
+      <form id="model-output-limits-form" class="model-form">
+        <h4>回复长度上限</h4>
+        <div class="setting-row"><label>普通回复上限（tokens）<input id="model-chat-output-limit" type="number" min="1" max="65536" step="1" required></label><label>工具轮次上限（tokens）<input id="model-tools-output-limit" type="number" min="1" max="65536" step="1" required></label></div>
+        <p class="setting-hint">这里的上限决定请求与费用预留；下方各用途的输出上限可以再调低。</p>
+        <div class="tool-row"><button type="submit">保存回复上限</button></div>
+      </form>
+      <form id="builtin-model-form" class="model-form" hidden>
+        <h4 id="builtin-model-title">内置模型</h4>
+        <p id="builtin-model-key-env" class="setting-hint"></p>
+        <label>模型名<input id="builtin-model-name" maxlength="200" required></label>
+        <label>API 地址<input id="builtin-model-url" maxlength="300" required></label>
+        <p class="setting-hint">改地址后，此模型现有的 API Key 会用于新地址。</p>
+        <div class="setting-row"><label>最长输入（tokens）<input id="builtin-model-max-input" type="number" min="4096" max="2000000" step="1" required></label><label>该模型输出上限（tokens）<input id="builtin-model-max-output" type="number" min="1" max="65536" step="1" placeholder="使用上方普通回复上限"></label><label>思考模式<select id="builtin-model-thinking"><option value="enabled">开启</option><option value="disabled">关闭</option></select></label></div>
+        <div class="setting-row"><label>输入 ¥/百万 tokens<input id="builtin-model-input-price" type="number" min="0" max="10000" step="any" required></label><label>缓存输入 ¥/百万 tokens<input id="builtin-model-cached-price" type="number" min="0" max="10000" step="any" required></label><label>输出 ¥/百万 tokens<input id="builtin-model-output-price" type="number" min="0" max="10000" step="any" required></label></div>
+        <div class="tool-row"><button type="submit">保存内置模型</button><button id="builtin-model-reset" type="button">恢复内置默认</button><button id="builtin-model-cancel" type="button">取消</button></div>
+      </form>
       <button id="add-model" type="button">添加模型</button>
       <form id="model-form" class="model-form" hidden>
         <label>接口<select id="model-endpoint"></select></label>
@@ -236,7 +252,7 @@
       </form>
       <h4>按用途设置高级参数</h4>
       <p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p>
-      <div class="setting-row"><label>用途<select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></label></div>
+      <div class="setting-row"><label>用途<select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></label><span id="model-advanced-selected" class="setting-hint"></span></div>
       <div class="setting-row"><label>Temperature<input id="model-advanced-temperature" type="number" min="0" max="2" step="any" placeholder="使用接口默认值"></label><label>Top P<input id="model-advanced-top-p" type="number" min="0" max="1" step="any" placeholder="使用接口默认值"></label><label>输出上限<input id="model-advanced-max-tokens" type="number" min="1" step="1" placeholder="使用角色上限"></label><label>推理强度<select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label></div>
       <div class="setting-row"><label>自定义请求体 JSON<textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></label><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
       <p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p>

@@ -1568,8 +1568,10 @@ class Hub(ScreenPopMixin):
             self._sync_chat_model(before)
         view = models.public()
         view['background_running'] = self.background_running
+        background_choice = models.startup_choice('background')
         view['background_restart'] = (self.background_running is not None
-                                      and view['use']['background'] != self.background_running)
+                                      and (view['use']['background'] != self.background_running
+                                           or (background_choice is not None and background_choice[2] != self.chat.cfg.background_provider)))
         self.models_view = view
         return view
 
@@ -1579,13 +1581,23 @@ class Hub(ScreenPopMixin):
         try:
             with models.env_lock, models.lock:
                 before = models.startup_choice('peter')
+                requested_output_limits = models._output_limits(payload.get('output_limits', models.data['output_limits']))
+                output_change = requested_output_limits != models.data['output_limits']
+                builtin_change = payload.get('builtin_overrides', models.data['builtin_overrides']) != models.data['builtin_overrides']
+                if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
+                    raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
+                output_limits = models.effective_output_limits()
                 daily, monthly = models.limits()
                 if self.acceptance_limits:
                     daily = min(daily, self.acceptance_limits[0])
                     monthly = min(monthly, self.acceptance_limits[1])
                 self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
                 after = models.startup_choice('peter')
+                model_limit = after[2].get('max_output_tokens') if after else None
+                self.chat.cfg.max_output_tokens = model_limit or output_limits['chat']
+                if self.chat.cfg.tools:
+                    self.chat.cfg.tools['max_output_tokens'] = min(output_limits['tools'], model_limit) if model_limit else output_limits['tools']
                 if after is not None and (before is None or after[0] != before[0] or after[2] != before[2]):
                     self.chat.switch_model(after[1], after[2])
         except SettingsError as exc:
