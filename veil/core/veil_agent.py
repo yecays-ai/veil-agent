@@ -2156,6 +2156,101 @@ class Budget:
         return '今天按模型：' + '；'.join(f'{model} ¥{amount:.4f}（{count} 次）'
                                         for model, (amount, count) in sorted(totals.items()))
 
+    @synchronized
+    def breakdown(self, stamp=None, days=30):
+        """Module x Model x Token breakdown derived from costs.jsonl without modifying the ledger."""
+        stamp = stamp or self.clock()
+        try:
+            today_date = datetime.fromisoformat(stamp).date()
+        except ValueError:
+            today_date = None
+        cutoff_date = (today_date - timedelta(days=max(1, int(days)) - 1)).isoformat() if today_date else ''
+        try:
+            reservations, settlements = {}, {}
+            for event in self.store.read_incremental('costs.jsonl'):
+                if event['type'] == 'reserve':
+                    reservations[event['id']] = event
+                elif event['type'] == 'settle':
+                    settlements[event['id']] = event
+            buckets = {}
+            for key, event in reservations.items():
+                date = str(event.get('period') or '')[:10]
+                settled = settlements.get(key)
+                if cutoff_date and date and date < cutoff_date and settled is not None:
+                    continue
+                category = str(event.get('category') or 'chat')
+                model = str(event.get('model') or '未知')
+                bucket_key = (date or stamp[:10], category, model)
+                bucket = buckets.get(bucket_key)
+                if bucket is None:
+                    bucket = {
+                        'date': bucket_key[0],
+                        'category': category,
+                        'model': model,
+                        'calls': 0,
+                        'pending_calls': 0,
+                        'cancelled_calls': 0,
+                        'spent_cny': Decimal(0),
+                        'pending_cny': Decimal(0),
+                        'prompt_tokens': 0,
+                        'completion_tokens': 0,
+                        'cached_tokens': 0,
+                        'cache_reported_calls': 0,
+                        'cache_unknown_calls': 0,
+                        'estimated_calls': 0,
+                        'estimated_tokens': 0,
+                    }
+                    buckets[bucket_key] = bucket
+                if settled is None:
+                    amount = Decimal(event['amount'])
+                    if not amount.is_finite() or amount < 0:
+                        raise ValueError('invalid amount')
+                    bucket['pending_calls'] += 1
+                    bucket['pending_cny'] += amount
+                    continue
+                amount = Decimal(settled['amount'])
+                if not amount.is_finite() or amount < 0:
+                    raise ValueError('invalid amount')
+                bucket['spent_cny'] += amount
+                accounting = settled.get('accounting') or event.get('accounting') or ''
+                if accounting in ('interrupted-not-sent', 'preflight-cancelled', 'request-not-sent'):
+                    bucket['cancelled_calls'] += 1
+                    continue
+                bucket['calls'] += 1
+                if 'prompt_tokens' in settled and type(settled.get('prompt_tokens')) is int:
+                    prompt = settled['prompt_tokens']
+                    completion = int(settled.get('completion_tokens') or 0)
+                    bucket['prompt_tokens'] += prompt
+                    bucket['completion_tokens'] += completion
+                    if prompt > 0:
+                        status = settled.get('cache_status')
+                        reported = settled.get('cache_reported')
+                        if (status and status != 'reported') or reported is False or (
+                                reported is None and settled.get('cached_tokens', 0) == 0):
+                            bucket['cache_unknown_calls'] += 1
+                        else:
+                            bucket['cache_reported_calls'] += 1
+                            bucket['cached_tokens'] += int(settled.get('cached_tokens') or 0)
+                else:
+                    bucket['estimated_calls'] += 1
+                    est_tok = settled.get('usage_tokens')
+                    if type(est_tok) is not int:
+                        est_tok = event.get('estimated_tokens')
+                    if type(est_tok) is int and est_tok > 0:
+                        bucket['estimated_tokens'] += est_tok
+        except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
+            raise UserError(self._LEDGER_UNREADABLE) from exc
+
+        rows = []
+        for bucket in sorted(buckets.values(), key=lambda b: (b['date'], b['spent_cny'], b['category'], b['model']),
+                             reverse=True):
+            rows.append({
+                **bucket,
+                'spent_cny': str(bucket['spent_cny']),
+                'pending_cny': str(bucket['pending_cny']),
+            })
+        return rows
+
 
 def memory_mode(memory):
     return 'native' if memory else False

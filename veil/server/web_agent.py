@@ -218,6 +218,7 @@ class Hub(ScreenPopMixin):
         self.autonomy = None
         self.glance = None
         self.codex_watch = None
+        self.last_client_seen = None
         self.models_view = None       # ticket 134: what the 模型 settings card shows
         self.models_reload_pending = False
         self.background_running = None
@@ -2310,6 +2311,7 @@ def make_handler(hub, token):
 
         def _get_events(self, query):
             if self._guard(self.headers.get('X-Token')):
+                hub.last_client_seen = time.time()
                 try:
                     after = max(0, int((query.get('after') or ['0'])[0]))
                 except ValueError:
@@ -2598,6 +2600,7 @@ def make_handler(hub, token):
                         categories.append({'id': key, 'spent_cny': str(used), 'pending_cny': str(reserved),
                                            'limit_cny': str(caps[key]) if key in caps else None})
                     models = budget.model_display(stamp)
+                    breakdown = budget.breakdown(stamp)
                     unverified = is_unverified(budget.store.root)
             except (UserError, OSError, UnicodeError):
                 self._send(503, {'error': '暂时无法核对费用账本。'})
@@ -2643,6 +2646,7 @@ def make_handler(hub, token):
                             'remaining_cny': str(monthly_cap - month - pending)},
                 'pending_cny': str(pending), 'ledger_unverified': unverified,
                 'categories': categories, 'model_summary': models,
+                'breakdown': breakdown,
                 'cognitive_consolidation': consolidation_budget,
                 'experience_memory': experience_budget,
             })
@@ -3649,8 +3653,13 @@ def make_handler(hub, token):
             module = (query.get('module') or [''])[0]
             limit = (query.get('limit') or ['120'])[0]
             limit = max(1, min(200, int(limit))) if str(limit).isdigit() else 120
+            mcp_services = getattr(chat, 'mcp_services', None)
+            mcp_errors = dict(getattr(mcp_services, 'errors', {}) or {}) if mcp_services is not None else {}
+            mcp_error_times = dict(getattr(mcp_services, 'error_times', {}) or {}) if mcp_services is not None else {}
             try:
-                rows = diagnostics.recent_issues(hub.data_root, role, hours=self._hours(query))
+                rows = diagnostics.recent_issues(
+                    hub.data_root, role, hours=self._hours(query),
+                    mcp_errors=mcp_errors, mcp_error_times=mcp_error_times)
             except Exception:
                 logger.exception('diagnostics issues failed')
                 self._send(503, {'error': '诊断数据暂时读不到。'})
@@ -3707,6 +3716,9 @@ def make_handler(hub, token):
             except Exception:
                 logger.exception('diagnostics report failed')
                 self._send(503, {'error': '报告暂时生成不了。'})
+                return
+            if scope == 'issue' and not text:
+                self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
                 return
             self._send(200, {'text': text, 'characters': len(text)})
 
@@ -4455,6 +4467,19 @@ def save_startup_error(path, message):
         pass
 
 
+def save_crash_traceback(path, tb_text):
+    """Save a redacted crash traceback alongside web_service_error.txt for diagnostics."""
+    try:
+        from veil.system import diagnostics
+        safe = diagnostics._redact(tb_text or '')[-4000:]
+        if not safe.strip():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(safe, encoding='utf-8')
+    except Exception:
+        pass
+
+
 def main(argv=None):
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
@@ -4593,9 +4618,11 @@ def main(argv=None):
             hub.stop()
         return 0
     except Exception as exc:
+        import traceback
         message = f'后台异常 {type(exc).__name__}: {str(exc)[:300]}'
         logger.exception('VEIL desktop service stopped unexpectedly')
         save_startup_error(error_path, message)
+        save_crash_traceback(data_dir / 'web_service_traceback.txt', traceback.format_exc())
     finally:
         if server:
             if hub:

@@ -1,6 +1,7 @@
 /* Editable Budget Workspace backed by /api/budget/summary and /api/models limits. */
 (() => {
   const categoryNames = {
+    chat: '日常聊天',
     autonomy: '自主活动',
     glance: '瞄一眼',
     delegate: '委派任务',
@@ -228,6 +229,104 @@
           catBody.append(create('p', '', '今日暂无分类结算明细，全部消费以总账本为准。'));
         }
         catBody.append(create('h4', '', '今日已结算模型'), create('p', '', data.model_summary || '今日暂无已结算模型请求。'));
+
+        const breakdown = Array.isArray(data.breakdown) ? data.breakdown : [];
+        const bdHead = create('h4', '', '模块 × 模型 × Token 明细');
+        catBody.append(bdHead);
+        if (!breakdown.length) {
+          catBody.append(create('p', '', '账本暂无可汇总的模块与 Token 明细。'));
+        } else {
+          const filterRow = create('div', 'filter-bar');
+          const dateSelect = create('select', 'veil-input');
+          dateSelect.setAttribute('aria-label', '筛选日期');
+          const catSelect = create('select', 'veil-input');
+          catSelect.setAttribute('aria-label', '筛选模块');
+          const modelSelect = create('select', 'veil-input');
+          modelSelect.setAttribute('aria-label', '筛选模型');
+
+          const addOpt = (sel, val, lbl) => {
+            const opt = create('option', '', lbl);
+            opt.value = val;
+            sel.append(opt);
+          };
+          const dates = [...new Set(breakdown.map(r => r.date).filter(Boolean))];
+          const cats = [...new Set(breakdown.map(r => r.category).filter(Boolean))];
+          const modelNames = [...new Set(breakdown.map(r => r.model).filter(Boolean))];
+
+          addOpt(dateSelect, '', '全部日期（近 30 天）');
+          for (const d of dates) addOpt(dateSelect, d, d === data.day ? `${d}（今天）` : d);
+          if (dates.includes(data.day)) dateSelect.value = data.day;
+
+          addOpt(catSelect, '', '全部模块');
+          for (const c of cats) addOpt(catSelect, c, categoryNames[c] || c);
+
+          addOpt(modelSelect, '', '全部模型');
+          for (const m of modelNames) addOpt(modelSelect, m, m);
+
+          filterRow.append(dateSelect, catSelect, modelSelect);
+          const bdSummary = create('small', '', '');
+          const bdList = create('div', 'layer-list');
+          catBody.append(filterRow, bdSummary, bdList);
+
+          const renderBreakdown = () => {
+            const dVal = dateSelect.value;
+            const cVal = catSelect.value;
+            const mVal = modelSelect.value;
+            const filtered = breakdown.filter(r =>
+              (!dVal || r.date === dVal) && (!cVal || r.category === cVal) && (!mVal || r.model === mVal));
+            let totalCalls = 0;
+            let totalPrompt = 0;
+            let totalComp = 0;
+            let totalCached = 0;
+            let totalCacheUnknown = 0;
+            let totalEstCalls = 0;
+            for (const r of filtered) {
+              totalCalls += Number(r.calls || 0);
+              totalPrompt += Number(r.prompt_tokens || 0);
+              totalComp += Number(r.completion_tokens || 0);
+              totalCached += Number(r.cached_tokens || 0);
+              totalCacheUnknown += Number(r.cache_unknown_calls || 0);
+              totalEstCalls += Number(r.estimated_calls || 0);
+            }
+            bdSummary.textContent = `匹配 ${filtered.length} 组 · 已结算 ${totalCalls} 次 · 输入 ${totalPrompt.toLocaleString()} / 输出 ${totalComp.toLocaleString()} tokens · 已报告缓存 ${totalCached.toLocaleString()} tokens`
+              + (totalCacheUnknown ? `（另有 ${totalCacheUnknown} 次未报告缓存/未知）` : '')
+              + (totalEstCalls ? ` · 含估算/恢复 ${totalEstCalls} 次` : '');
+
+            bdList.replaceChildren();
+            if (!filtered.length) {
+              bdList.append(create('p', '', '当前筛选条件下没有记录。'));
+              return;
+            }
+            for (const r of filtered) {
+              const box = create('div', 'layer-item');
+              const top = create('div', 'layer-item-top');
+              const modLabel = categoryNames[r.category] || r.category;
+              top.append(
+                create('strong', '', `${r.date} · ${modLabel} · ${r.model}`),
+                create('span', 'veil-pill', `${currency(r.spent_cny)}（${r.calls || 0} 次）`)
+              );
+              const cacheText = Number(r.cache_reported_calls || 0) > 0
+                ? `缓存 ${Number(r.cached_tokens || 0).toLocaleString()} tokens（${r.cache_reported_calls} 次已报告${r.cache_unknown_calls ? `，${r.cache_unknown_calls} 次未知` : ''}）`
+                : (Number(r.cache_unknown_calls || 0) > 0 ? `缓存未知（${r.cache_unknown_calls} 次未报告）` : '缓存 0/未知');
+              const parts = [
+                `输入 ${Number(r.prompt_tokens || 0).toLocaleString()} · 输出 ${Number(r.completion_tokens || 0).toLocaleString()} · ${cacheText}`,
+              ];
+              if (Number(r.estimated_calls || 0) > 0) {
+                parts.push(`估算/恢复 ${r.estimated_calls} 次（约 ${Number(r.estimated_tokens || 0).toLocaleString()} tokens）`);
+              }
+              if (Number(r.pending_calls || 0) > 0) {
+                parts.push(`待核对预留 ${r.pending_calls} 笔 ${currency(r.pending_cny)}`);
+              }
+              box.append(top, create('small', '', parts.join(' · ')));
+              bdList.append(box);
+            }
+          };
+
+          dateSelect.addEventListener('change', renderBreakdown);
+          catSelect.addEventListener('change', renderBreakdown);
+          modelSelect.addEventListener('change', renderBreakdown);
+          renderBreakdown();
+        }
       } catch {
         status.textContent = '暂时无法读取预算账本，请检查本机连接后重试。';
       } finally {

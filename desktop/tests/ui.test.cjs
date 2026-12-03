@@ -454,3 +454,21 @@ test('diagnostics reads fail loudly and only configured maintenance links open (
   assert.match(css, /#diagnostics-view \.diag-system \.context-row \.head\{display:grid;grid-template-columns:76px 1fr/);
 });
 
+test('diagnostics page renders dependencies, recovery actions, log query filters and Brain/budget links (S2)', async () => {
+  const [page, html, js] = await Promise.all([read('diagnostics-page.js'), read('chat.html'), read('chat.js')]);
+  assert.match(html, /id="diag-recovery"/);
+  assert.match(html, /id="diag-cost"/);
+  assert.match(html, /id="diag-filters"/);
+  assert.match(js, /function setPage\(name\)[\s\S]*if\(name==='diagnostics'&&window\.diagnosticsLoad\)window\.diagnosticsLoad\(\)/);
+  assert.match(page, /'diag-hours'/);
+  assert.match(page, /'diag-module'/);
+  assert.match(page, /\/api\/diagnostics\/issues\?hours=/);
+  assert.match(page, /&hours='\s*\+\s*encodeURIComponent\(copyHours\)/);
+  assert.match(page, /\/api\/budget\/summary/);
+  assert.match(page, /setPage\('brain-health'\)/);
+  assert.match(page, /setPage\('workspace-budget'\)/);
+  assert.match(page, /上游影响：/);
+  assert.match(page, /自动恢复/);
+  assert.match(page, /待人工/);
+});
+

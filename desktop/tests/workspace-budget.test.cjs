@@ -94,3 +94,35 @@ test('category and experience budgets save through existing endpoints', async ()
   assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
 });
+
+test('breakdown filters by date, module and model while distinguishing unknown cache', async () => {
+  const payload = budgetPayload('10', '25', '10', '25');
+  payload.breakdown = [
+    {
+      date: '2026-11-26', category: 'chat', model: 'm-chat', calls: 2, pending_calls: 0,
+      spent_cny: '0.20', pending_cny: '0', prompt_tokens: 1000, completion_tokens: 200,
+      cached_tokens: 400, cache_reported_calls: 1, cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
+    },
+    {
+      date: '2026-11-25', category: 'autonomy', model: 'm-auto', calls: 1, pending_calls: 0,
+      spent_cny: '0.05', pending_cny: '0', prompt_tokens: 300, completion_tokens: 80,
+      cached_tokens: 0, cache_reported_calls: 0, cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
+    },
+  ];
+  const view = setup(payload);
+  await view.render();
+  const selects = view.descendants('select');
+  assert.equal(selects.length, 3);
+  assert.equal(selects[0].value, '2026-11-26');
+  const smallText = () => view.descendants('small').map(n => n.textContent).join(' ');
+  assert.match(smallText(), /匹配 1 组/);
+  assert.match(smallText(), /1 次未知/);
+
+  selects[0].value = '';
+  await selects[0].listeners.change();
+  assert.match(smallText(), /匹配 2 组/);
+
+  selects[1].value = 'autonomy';
+  await selects[1].listeners.change();
+  assert.match(smallText(), /匹配 1 组/);
+});

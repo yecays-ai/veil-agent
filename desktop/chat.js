@@ -124,6 +124,7 @@ function setPage(name){
     $('instructions-pane-snapshots').hidden=false;
     loadSnapshots(true);
   }
+  if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 }
 function saveSpeechDraft(value){try{sessionStorage.setItem(speechDraftKey,value)}catch(e){}}
 function resizeBox(){box.style.height='auto';box.style.height=Math.min(box.scrollHeight,200)+'px'}
@@ -2839,7 +2840,6 @@ document.querySelectorAll('[data-page]').forEach(button=>button.onclick=async()=
   if(button.dataset.page==='mcp')loadMCP();
   if(button.dataset.page==='life')loadLife();
   if(button.dataset.page==='peter'&&window.peterLoadPage)window.peterLoadPage();
-  if(button.dataset.page==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 });
 document.querySelectorAll('[data-rail-page]').forEach(button=>button.onclick=()=>{
   const page=button.dataset.railPage;

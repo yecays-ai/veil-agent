@@ -1,7 +1,12 @@
 /* Ticket 432: developer diagnostics page. Read-only; never writes Peter's data.
    Loaded after chat.js, so api()/notify()/setPage()/openSnapshot() are available. */
 (function () {
-  var overview = null, links = [], loading = false, traceBox = null;
+  var overview = null, links = [], budgetSummary = null, loading = false;
+  var CATEGORY_LABELS = {
+    chat: '日常聊天', autonomy: '自主活动', glance: '瞄一眼', delegate: '委派任务',
+    experience_memory: '经历整理', recall_judge: '想起判官',
+    calendar_agreements: '日历约定', cognitive_consolidation: '认知巩固'
+  };
 
   function $(id) { return document.getElementById(id); }
 
@@ -34,13 +39,14 @@
   function renderFailure(message) {
     overview = null;
     links = [];
-    ['diag-system', 'diag-modules', 'diag-config', 'diag-issues', 'diag-links'].forEach(function (id) {
+    budgetSummary = null;
+    ['diag-system', 'diag-modules', 'diag-recovery', 'diag-cost', 'diag-config', 'diag-issues', 'diag-links'].forEach(function (id) {
       var host = $(id);
       if (!host) return;
       clear(host);
       host.appendChild(node('p', 'note-status expired', '诊断读取失败：' + message));
     });
-    ['diag-modules-summary', 'diag-config-summary', 'diag-issues-summary'].forEach(function (id) {
+    ['diag-modules-summary', 'diag-recovery-summary', 'diag-cost-summary', 'diag-config-summary', 'diag-issues-summary'].forEach(function (id) {
       var summary = $(id);
       if (summary) summary.textContent = '读取失败';
     });
@@ -76,9 +82,9 @@
   }
 
   function stateClass(state) {
-    if (state === 'running') return 'note-status done';
+    if (state === 'running' || state === 'connected') return 'note-status done';
     if (state === 'error') return 'note-status expired';
-    if (state === 'attention' || state === 'paused') return 'note-status active';
+    if (state === 'attention' || state === 'paused' || state === 'connecting') return 'note-status active';
     return 'note-status';
   }
 
@@ -113,6 +119,7 @@
         + ' · 模型 ' + (service.model || '未配置') + ' · Python ' + (service.python || '?')],
       ['崩溃', service.error_file || '无记录']
     ];
+    if (service.traceback) rows.push(['崩溃栈帧', service.traceback]);
     rows.forEach(function (pair) {
       var item = row();
       item.head.appendChild(node('strong', '', pair[0]));
@@ -127,13 +134,13 @@
     var host = $('diag-modules');
     if (!host) return;
     clear(host);
-    var modules = data.modules || [];
+    var modules = Array.isArray(data.modules) ? data.modules : [];
     var summary = $('diag-modules-summary');
     if (summary) {
       var attention = modules.filter(function (m) {
         return m.state === 'attention' || m.state === 'error';
       }).length;
-      summary.textContent = attention ? attention + ' 个需要看' : '都正常';
+      summary.textContent = attention ? attention + ' 个需要看' : '未发现异常（含历史证据与实时状态）';
     }
     modules.forEach(function (module) {
       var item = row();
@@ -142,11 +149,121 @@
       if (module.last_ok_at) item.head.appendChild(node('time', '', '正常 ' + shortTime(module.last_ok_at)));
       if (module.last_fail_at) item.head.appendChild(node('time', '', '失败 ' + shortTime(module.last_fail_at)));
       if (module.reason) meta(item.box, module.reason);
+      if (Array.isArray(module.upstream_issues) && module.upstream_issues.length) {
+        meta(item.box, '上游影响：' + module.upstream_issues.join('、'));
+      } else if (Array.isArray(module.depends_on_labels) && module.depends_on_labels.length) {
+        meta(item.box, '依赖：' + module.depends_on_labels.join('、'));
+      }
       var evidence = node('div', 'meta', '依据：' + (module.evidence || ''));
-      evidence.title = module.evidence || '';
+      evidence.title = module.dependency_note || module.evidence || '';
       item.box.appendChild(evidence);
       host.appendChild(item.box);
     });
+  }
+
+  function renderRecovery(data) {
+    var host = $('diag-recovery');
+    if (!host) return;
+    clear(host);
+    var rec = data.recovery || {};
+    var autoItems = Array.isArray(rec.auto_recovered) ? rec.auto_recovered : [];
+    var manualItems = Array.isArray(rec.manual_actions) ? rec.manual_actions : [];
+    var summary = $('diag-recovery-summary');
+    if (summary) {
+      summary.textContent = '自动恢复 ' + autoItems.length + ' 项 · 待人工 ' + manualItems.length + ' 项';
+    }
+    if (!autoItems.length && !manualItems.length) {
+      host.appendChild(node('p', 'muted', '当前没有自动恢复记录或需要人工处理的问题。'));
+      return;
+    }
+    manualItems.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('span', 'note-status ' + (item.severity === 'error' ? 'expired' : 'active'), '待人工'));
+      box.head.appendChild(node('strong', '', (item.module ? item.module + ' · ' : '') + (item.title || '')));
+      if (item.time) box.head.appendChild(node('time', '', shortTime(item.time)));
+      if (item.page) {
+        var btn = node('button', '', '去处理');
+        btn.type = 'button';
+        btn.onclick = function () { setPage(item.page); };
+        box.head.appendChild(btn);
+      }
+      if (item.detail) meta(box.box, item.detail);
+      host.appendChild(box.box);
+    });
+    autoItems.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('span', 'note-status done', '自动恢复'));
+      box.head.appendChild(node('strong', '', (item.module ? item.module + ' · ' : '') + (item.title || '')));
+      if (item.time) box.head.appendChild(node('time', '', shortTime(item.time)));
+      if (item.detail) meta(box.box, item.detail);
+      host.appendChild(box.box);
+    });
+  }
+
+  function renderCostAndBrain(data, budget) {
+    var host = $('diag-cost');
+    if (!host) return;
+    clear(host);
+    var summary = $('diag-cost-summary');
+    var bh = data.brain_health || {};
+    var bhRow = row();
+    var bhSum = bh.summary || {};
+    var bhStatus = bh.scheduler && bh.scheduler.status === 'error'
+      ? '定时巡检异常'
+      : (bhSum.status_label || (bh.scanned_at ? '已完成' : '尚未巡检'));
+    bhRow.head.appendChild(node('strong', '', 'Brain P5 巡检'));
+    bhRow.head.appendChild(node('span', stateClass(
+      bh.scheduler && bh.scheduler.status === 'error' ? 'error' :
+        (bhSum.error_count ? 'error' : (bhSum.warn_count || bh.incomplete ? 'attention' : 'observed'))
+    ), bhStatus));
+    var bhBtn = node('button', '', '打开 Brain 巡检');
+    bhBtn.type = 'button';
+    bhBtn.onclick = function () { setPage('brain-health'); };
+    bhRow.head.appendChild(bhBtn);
+    meta(bhRow.box, '调度：' + (bh.enabled === false ? '已关闭' : (bh.schedule || 'daily_night'))
+      + (bh.scanned_at ? ' · 上次巡检 ' + shortTime(bh.scanned_at) : ''));
+    host.appendChild(bhRow.box);
+
+    if (budget && budget.daily) {
+      var dayRows = (Array.isArray(budget.breakdown) ? budget.breakdown : []).filter(function (r) {
+        return r.date === budget.day;
+      });
+      if (summary) summary.textContent = '今日 ¥' + budget.daily.spent_cny + ' / ¥' + budget.daily.limit_cny;
+      var totalRow = row();
+      totalRow.head.appendChild(node('strong', '', '今日账本汇总'));
+      totalRow.head.appendChild(node('span', 'note-status ' + (budget.ledger_unverified ? 'expired' : 'done'),
+        budget.ledger_unverified ? '待核实（已暂停付费）' : '¥' + budget.daily.spent_cny + ' / ¥' + budget.daily.limit_cny));
+      var budgetBtn = node('button', '', '查看模块×模型×Token明细');
+      budgetBtn.type = 'button';
+      budgetBtn.onclick = function () { setPage('workspace-budget'); };
+      totalRow.head.appendChild(budgetBtn);
+      meta(totalRow.box, '本月 ¥' + (budget.monthly ? budget.monthly.spent_cny : '?')
+        + ' · 待核对预留 ¥' + (budget.pending_cny || '0'));
+      host.appendChild(totalRow.box);
+
+      dayRows.slice(0, 8).forEach(function (r) {
+        var bRow = row();
+        bRow.head.appendChild(node('strong', '', (CATEGORY_LABELS[r.category] || r.category) + ' · ' + r.model));
+        bRow.head.appendChild(node('span', 'note-status', '¥' + r.spent_cny + ' · ' + (r.calls || 0) + ' 次'));
+        var cacheInfo = Number(r.cache_reported_calls || 0) > 0
+          ? '缓存 ' + Number(r.cached_tokens || 0).toLocaleString()
+          : (Number(r.cache_unknown_calls || 0) > 0 ? '缓存未知(' + r.cache_unknown_calls + '次)' : '缓存 0/未知');
+        meta(bRow.box, '输入 ' + Number(r.prompt_tokens || 0).toLocaleString()
+          + ' · 输出 ' + Number(r.completion_tokens || 0).toLocaleString()
+          + ' · ' + cacheInfo
+          + (Number(r.estimated_calls || 0) > 0 ? ' · 含估算 ' + r.estimated_calls + ' 次' : ''));
+        host.appendChild(bRow.box);
+      });
+    } else {
+      if (summary) summary.textContent = '账本未读取';
+      var fallbackRow = row();
+      fallbackRow.head.appendChild(node('strong', '', '费用账本'));
+      var openBudget = node('button', '', '打开预算与明细页');
+      openBudget.type = 'button';
+      openBudget.onclick = function () { setPage('workspace-budget'); };
+      fallbackRow.head.appendChild(openBudget);
+      host.appendChild(fallbackRow.box);
+    }
   }
 
   function renderConfig(data) {
@@ -189,17 +306,22 @@
     return parts.join(' · ');
   }
 
-  function renderIssues(data) {
+  function renderIssues(data, totalOverride) {
     var host = $('diag-issues');
     if (!host) return;
     clear(host);
+    var hoursSelect = $('diag-hours');
+    var activeHours = (hoursSelect && hoursSelect.value) || data.hours || 72;
     var items = (data.issues || []).filter(function (item) {
       return item.severity !== 'info' || item.kind === 'denial';
-    }).slice(0, 30);
+    }).slice(0, 60);
     var summary = $('diag-issues-summary');
-    if (summary) summary.textContent = (data.counts && data.counts.issues ? data.counts.issues : 0) + ' 条记录';
+    var countVal = typeof totalOverride === 'number'
+      ? totalOverride
+      : (data.counts && data.counts.issues ? data.counts.issues : items.length);
+    if (summary) summary.textContent = countVal + ' 条记录';
     if (!items.length) {
-      host.appendChild(node('p', 'muted', '最近 ' + (data.hours || 72) + ' 小时没有异常。'));
+      host.appendChild(node('p', 'muted', '最近 ' + activeHours + ' 小时没有匹配的异常。'));
       return;
     }
     items.forEach(function (issue) {
@@ -214,7 +336,11 @@
       var copyButton = node('button', '', '复制');
       copyButton.type = 'button';
       copyButton.onclick = function () {
-        fetchJson('/api/diagnostics/report?scope=issue&id=' + encodeURIComponent(issue.id))
+        var hoursEl = $('diag-hours');
+        var copyHours = (hoursEl && hoursEl.value) ? hoursEl.value : String(data.hours || 72);
+        var url = '/api/diagnostics/report?scope=issue&id=' + encodeURIComponent(issue.id);
+        if (copyHours !== '72') url += '&hours=' + encodeURIComponent(copyHours);
+        fetchJson(url)
           .then(function (body) {
             if (!body.text) throw new Error('empty');
             copy(body.text, '这条异常已复制。');
@@ -349,22 +475,83 @@
     });
   }
 
+  function ensureFilters() {
+    var host = $('diag-filters');
+    if (!host || host.dataset.ready === '1') return;
+    host.dataset.ready = '1';
+    function makeSelect(id, label, options, defaultVal) {
+      var wrap = node('label', 'muted', label + ' ');
+      var sel = document.createElement('select');
+      sel.id = id;
+      sel.setAttribute('aria-label', label);
+      options.forEach(function (pair) {
+        var opt = node('option', '', pair[1]);
+        opt.value = pair[0];
+        if (pair[0] === defaultVal) opt.selected = true;
+        sel.appendChild(opt);
+      });
+      sel.onchange = queryIssues;
+      wrap.appendChild(sel);
+      host.appendChild(wrap);
+    }
+    makeSelect('diag-hours', '时间范围', [
+      ['24', '最近 24 小时'], ['72', '最近 72 小时'], ['168', '最近 7 天'], ['720', '最近 30 天']
+    ], '72');
+    makeSelect('diag-module', '模块筛选', [
+      ['', '全部模块'], ['model', '模型接口'], ['tools', '工具执行'], ['mcp', 'MCP 服务'],
+      ['autonomy', '自主活动'], ['memory', '记忆'], ['memory_tidy', '记忆后台整理'],
+      ['consolidation', '认知巩固'], ['brain_health', 'Brain 健康巡检'],
+      ['runtime', '运行安全摘要'], ['chat', '聊天服务']
+    ], '');
+    var qbtn = node('button', '', '查询日志');
+    qbtn.id = 'diag-query-btn';
+    qbtn.type = 'button';
+    qbtn.onclick = queryIssues;
+    host.appendChild(qbtn);
+  }
+
+  function queryIssues() {
+    ensureFilters();
+    var hoursEl = $('diag-hours');
+    var modEl = $('diag-module');
+    var hours = (hoursEl && hoursEl.value) ? hoursEl.value : '72';
+    var mod = (modEl && modEl.value) ? modEl.value : '';
+    var path = '/api/diagnostics/issues?hours=' + encodeURIComponent(hours) + '&limit=120';
+    if (mod) path += '&module=' + encodeURIComponent(mod);
+    var summary = $('diag-issues-summary');
+    if (summary) summary.textContent = '查询中…';
+    fetchJson(path).then(function (body) {
+      renderIssues({ issues: body.items || [], hours: Number(hours) }, body.total);
+    }).catch(function (error) {
+      notify('异常日志查询失败（' + (error && error.message ? error.message : '连接问题') + '）。', 'error');
+    });
+  }
+
   function load() {
     if (loading) return;
     loading = true;
+    ensureFilters();
     var state = $('diag-state');
     if (state) state.textContent = '读取中…';
     Promise.all([
       fetchJson('/api/diagnostics/overview'),
-      fetchJson('/api/diagnostics/links')
-    ]).then(function (both) {
-      overview = both[0] || {};
-      links = (both[1] || {}).items || [];
+      fetchJson('/api/diagnostics/links'),
+      fetchJson('/api/budget/summary').catch(function () { return null; })
+    ]).then(function (all) {
+      overview = all[0] || {};
+      links = (all[1] || {}).items || [];
+      budgetSummary = all[2] || null;
       if (!overview.generated_at) throw new Error('返回里没有 overview 数据');
       renderService(overview);
       renderModules(overview);
+      renderRecovery(overview);
+      renderCostAndBrain(overview, budgetSummary);
       renderConfig(overview);
-      renderIssues(overview);
+      var hoursEl = $('diag-hours');
+      var modEl = $('diag-module');
+      var customFilter = (hoursEl && hoursEl.value && hoursEl.value !== '72') || (modEl && modEl.value);
+      if (customFilter) queryIssues();
+      else renderIssues(overview);
       renderLinks();
       if (state) state.textContent = '更新于 ' + shortTime(overview.generated_at);
     }).catch(function (error) {
@@ -376,7 +563,12 @@
   function copyReport() {
     var button = $('diag-copy');
     if (button) button.disabled = true;
-    fetchJson('/api/diagnostics/report?scope=overview&hours=72')
+    var hoursEl = $('diag-hours');
+    var hours = (hoursEl && hoursEl.value) ? hoursEl.value : '72';
+    var req = hours === '72'
+      ? fetchJson('/api/diagnostics/report?scope=overview&hours=72')
+      : fetchJson('/api/diagnostics/report?scope=overview&hours=' + encodeURIComponent(hours));
+    req
       .then(function (body) {
         if (!body.text) throw new Error('empty');
         copy(body.text, '诊断报告已复制（不含聊天和记忆正文）。');
@@ -388,6 +580,7 @@
   window.diagnosticsLoad = load;
   if ($('diag-refresh')) $('diag-refresh').onclick = load;
   if ($('diag-copy')) $('diag-copy').onclick = copyReport;
+  ensureFilters();
 
   document.addEventListener('DOMContentLoaded', function () {
     if (document.body && document.body.dataset.currentPage === 'diagnostics') load();

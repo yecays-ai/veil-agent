@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 第三阶段 S2 停点（2026-12-03）：PR #512，独立工作树 `worktrees/p3-s2-dev-maintenance`，分支 `ticket/p3-s2-dev-maintenance`，基线 `origin/main 35d70bf`（含 S1 #511）。完成模块实时/历史状态区分与依赖联动、MCP 错误原始时间戳与自动重连记录、健康调度器与后台整理/巩固异常收集、崩溃脱敏栈帧、自动恢复与待人工处理区块、模块×模型×Token 明细筛选、日志时间窗/模块查询与加强脱敏。隔离验收已由开发侧通过：Playwright Chromium 连接真实隔离服务端跑通 B-34 全部 5 步（0 控制台/页面报错），并修复 `setPage('diagnostics')` 未触发加载与 `cognitive-consolidation-state.json` 文件名两处实测缺陷；VEIL Lab（`peter-20261127T170245/r14` mock run）`run verify` 与诊断核查通过。正式目录、正式数据与真实 API 未触碰；下一步等待 PR #512 远端 CI 全绿及 Lan 确认合并，不自行合并。
+
 > #511 复审三项补修已完成并通过 280 项定向离线回归；不新增模型档位、配置入口或账本，后续只等此版 CI。
 
 > 第三阶段 S1 停点（2026-12-03）：PR #511，独立工作树 `worktrees/p3-s1-global-settings`，分支 `ticket/p3-s1-global-settings`，基线 `origin/main 39ca8fc`。完成设置入口、高级模型参数/预设、内置模型全部用户可操作参数与独立输出上限、聊天模型实际生效状态、提示词恢复默认、总额及自主活动/瞄一眼/经历整理/认知巩固预算编辑。内置模型参数覆盖保存在现有 `models.json`，API Key 只写现有 `.env`，不修改 `character.toml`；即时请求、预算预留及重启读取共用保存值。隔离 fake HTTP 和模型请求验证参数实际发送，同步 #510 后 Python 372/372、桌面 83/83；Electron 虚构后端脚本检查设置导航。首轮 CI 报显式输出长度从 777 被压到 50，已修正且上一轮 CI 全绿；本次内置模型补充待新 CI。无正式数据、正式服务、付费模型操作。下一步仅等待 S1 PR 的 CI/复审与 Lan 按 [B-33](docs/ACCEPTANCE.md) 在隔离副本体验；不要把自动测试算作真实供应商兼容或正式部署。S2 需另从最新 main 开独立分支。
