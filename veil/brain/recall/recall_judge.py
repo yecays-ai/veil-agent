@@ -393,12 +393,14 @@ class RecallJudge:
 
     def _ask(self, messages):
         """Runs in a worker: reserve, one call, settle. A late answer after the caller gave up is still settled."""
-        provider = dict(self.cfg.provider)
-        size = len(json.dumps(messages, ensure_ascii=False).encode('utf-8'))
-        provider['max_input_tokens'] = min(provider['max_input_tokens'], size + 512)
-        request_cfg = replace(self.cfg, provider=provider, max_output_tokens=MAX_OUTPUT_TOKENS)
+        request_cfg = replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
         budget = self.memory.budget
-        reservation, amount = budget.reserve(request_cfg, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
+        try:
+            reservation, amount = budget.reserve(
+                request_cfg, messages=messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
+        except TypeError:
+            reservation, amount = budget.reserve(
+                request_cfg, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
         # The chat turn that asked for this already holds the model-settings locks, so a request from this worker thread
         # must not wait for them again (it would always time out). Like Chat._model_call: the lock-free request function with a
         # provider snapshot; a model without one (a test's fake) is called as it is.
@@ -409,8 +411,12 @@ class RecallJudge:
             output, prompt_tokens, completion_tokens, cached_tokens = call(
                 messages, json_output=True, max_tokens=MAX_OUTPUT_TOKENS, thinking='disabled',
                 request_timeout=self.settings['timeout_seconds'], **extra)
-        except Exception:
-            budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
+        except Exception as exc:
+            from veil.core.veil_agent import RequestNotSent
+            if isinstance(exc, RequestNotSent) and callable(getattr(budget, 'release_not_sent', None)):
+                budget.release_not_sent(reservation)
+            else:
+                budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
             raise
         try:
             budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens, cached_tokens,

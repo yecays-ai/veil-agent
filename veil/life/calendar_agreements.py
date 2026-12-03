@@ -68,12 +68,19 @@ class CalendarAgreements:
                 'recent_chat':json.dumps(context,ensure_ascii=False)[:8000],
                 'current_turn':json.dumps({'user':user,'assistant':reply},ensure_ascii=False)})
             cfg=replace(chat.cfg,max_output_tokens=512)
-            reservation,amount=chat.budget.reserve(cfg,accounting='calendar-agreement',category='calendar_agreements')
+            req_messages=[{'role':'user','content':instruction}]
+            reservation,amount=chat.budget.reserve(cfg,messages=req_messages,accounting='calendar-agreement',category='calendar_agreements')
+            if callable(getattr(chat.budget,'mark_dispatched',None)):
+                chat.budget.mark_dispatched(reservation)
             try:
-                output,prompt,completion,cached=chat.model([{'role':'user','content':instruction}],
+                output,prompt,completion,cached=chat.model(req_messages,
                                                              json_output=True,max_tokens=512,thinking='disabled')
-            except Exception:
-                chat.budget.settle_estimate((reservation,amount),accounting='calendar-agreement-failed')
+            except Exception as exc:
+                from veil.core.veil_agent import RequestNotSent
+                if isinstance(exc,RequestNotSent) and callable(getattr(chat.budget,'release_not_sent',None)):
+                    chat.budget.release_not_sent(reservation)
+                else:
+                    chat.budget.settle_estimate((reservation,amount),accounting='calendar-agreement-failed')
                 raise
             try:
                 chat.budget.settle(reservation,cfg,prompt,completion,cached,

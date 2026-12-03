@@ -54,7 +54,9 @@ def run(task, model, cfg, budget, tools, invoke, request_id, stopped=lambda: Fal
         offered = tools if turn < MAX_TURNS - 1 and tool_calls < MAX_TOOL_CALLS else None
         step_cfg = cfg
         try:
-            reservation = budget.reserve(step_cfg, accounting='delegated-agent', category='delegate')[0]
+            reservation = budget.reserve(
+                step_cfg, messages=messages, tools=offered,
+                accounting='delegated-agent', category='delegate')[0]
         except Exception as exc:
             return DelegateResult('委派任务被共享费用上限拦截：' + str(exc)[:300], '出错')
         try:

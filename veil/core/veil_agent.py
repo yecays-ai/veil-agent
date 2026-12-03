@@ -1779,11 +1779,57 @@ class Budget:
             raise UserError(self._LEDGER_UNREADABLE) from exc
 
     @synchronized
-    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None):
+    def estimate_reserve_amount(self, cfg, *, estimated_input_tokens=None, messages=None, tools=None):
+        """Estimate the worst-case cost for one request using actual input size when available."""
         p = cfg.provider
-        amount = p['cny_per_call'] if p.get('cny_per_call') else (
-            p['max_input_tokens'] * p['input_cny_per_million']
-            + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
+        if p.get('cny_per_call'):
+            return p['cny_per_call']
+        max_in = int(p['max_input_tokens'])
+        if estimated_input_tokens is not None:
+            est_in = min(max_in, max(0, int(estimated_input_tokens)))
+        elif messages is not None:
+            calibration = conservative_token_ratio(self.input_token_ratio(cfg))
+            image_tokens = image_tokens_for_provider(p)
+            est_in = min(max_in, max(0, estimate_request_tokens(
+                messages, tools=tools, calibration=calibration, image_tokens=image_tokens)))
+        else:
+            est_in = max_in
+        return (est_in * p['input_cny_per_million']
+                + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
+
+    @synchronized
+    def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
+                       estimated_input_tokens=None, messages=None, tools=None):
+        """Re-check a reservation against the finalized request payload before dispatch."""
+        needed = self.estimate_reserve_amount(
+            cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
+        rows = self.store.read_incremental('costs.jsonl')
+        reserve = next((row for row in rows if row.get('type') == 'reserve' and row.get('id') == request_id), None)
+        if reserve is None:
+            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
+        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+            return request_id
+        current = Decimal(reserve['amount'])
+        if needed <= current:
+            return request_id
+        self.release_not_sent(request_id)
+        new_id, _ = self.reserve(
+            cfg,
+            accounting=accounting or reserve.get('accounting'),
+            category=category or reserve.get('category'),
+            category_daily=category_daily,
+            estimated_input_tokens=estimated_input_tokens,
+            messages=messages,
+            tools=tools,
+        )
+        return new_id
+
+    @synchronized
+    def reserve(self, cfg, *, accounting=None, category=None, category_daily=None,
+                estimated_input_tokens=None, messages=None, tools=None):
+        p = cfg.provider
+        amount = self.estimate_reserve_amount(
+            cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
         self._require_verified()
         day, month, pending = self.totals()
         active_category, character = self._reserve_category(amount)
@@ -5598,7 +5644,7 @@ class Chat:
             tool_cfg = (replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
                             'max_output_tokens', self.cfg.max_output_tokens))
                         if self.tool_mode else self.cfg)
-            request_id, _ = self.budget.reserve(tool_cfg)
+            request_id, _ = self.budget.reserve(tool_cfg, messages=messages, tools=tool_schema)
             if not autonomy and persist_user:
                 rows = user_events if isinstance(user_events, list) and user_events else [
                     {'content': text, 'message_id': message_id, 'media': media}]
@@ -5863,6 +5909,7 @@ class Chat:
                     except (RequestNotSent, TooLong):
                         self.budget.release_not_sent(reservation)
                         raise
+                    reservation = self.budget.ensure_reserve(reservation, self.cfg, messages=messages)
                     self.budget.mark_dispatched(reservation)
                     try:
                         reply, prompt, completion, cached = ask()
@@ -5907,7 +5954,15 @@ class Chat:
                     stopped = can_claim and self.user_stop.is_set()
                     if steered is None and not stopped:
                         if not isinstance(reply, str) or not reply.strip():
-                            raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                            try:
+                                self.budget.settle(
+                                    reservation, self.cfg, prompt, completion, cached,
+                                    input_bytes=sent_bytes, tolerate_over_bound=True,
+                                    usage_status=usage_status,
+                                )
+                            except UserError:
+                                raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                            raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
                         break
                     self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                        tolerate_over_bound=True, usage_status=usage_status)
@@ -5917,7 +5972,7 @@ class Chat:
                         raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
                     if attempt:
                         raise RequestFailed('已保留补充，没有发送旧回复。')
-                    reservation = self.budget.reserve(self.cfg)[0]
+                    reservation = self.budget.reserve(self.cfg, messages=messages)[0]
         except (KeyboardInterrupt, EOFError):
             self._capability_request_active = False
             raise
@@ -7170,6 +7225,16 @@ class Chat:
             sent_bytes = request_bytes(offered)
             model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
+            try:
+                reservation = self.budget.ensure_reserve(
+                    reservation, step_cfg, messages=model_messages, tools=offered)
+            except BudgetExceeded as exc:
+                if continuation_prefix:
+                    self.tool_stop_reason = str(exc)
+                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
+                    final = continuation_prefix
+                    break
+                raise
             self.budget.mark_dispatched(reservation)
             call_started = time.monotonic()
             try:
@@ -7345,9 +7410,10 @@ class Chat:
                     take_steer(steered)
                     if not can_continue:
                         raise RequestFailed('已保留补充，没有发送旧回复。')
-                    next_cfg = self.cfg if step + 1 == max_steps - 1 else replace(
+                    next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                    next_cfg = self.cfg if next_tools is None else replace(
                         self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
-                    next_reservation = self.budget.reserve(next_cfg)[0]
+                    next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
                     continuation_prefix = ''
                     continue
                 if self.user_stop.is_set():
@@ -7368,9 +7434,10 @@ class Chat:
                 final = 'The model reached its output limit, so this step did not run; previously confirmed operations were preserved.'
                 if not output_recovered and step + 1 < max_steps:
                     try:
-                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                        next_cfg = (self.cfg if next_tools is None else replace(
                             self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg)[0]
+                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
                     except BudgetExceeded:
                         self.autonomy_budget_limited = autonomy
                     else:
@@ -7405,7 +7472,7 @@ class Chat:
                 if content.strip() and not output_recovered and step + 1 < max_steps:
                     try:
                         next_cfg = self.cfg
-                        next_reservation = self.budget.reserve(next_cfg)[0]
+                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages)[0]
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -7440,9 +7507,10 @@ class Chat:
                 if (not autonomy and self.force_reply and not content.strip()
                         and not mixed_sent_messages and step + 1 < max_steps):
                     try:
-                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                        next_cfg = (self.cfg if next_tools is None else replace(
                             self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg)[0]
+                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -7459,9 +7527,10 @@ class Chat:
                     # This is one more model request, so it is reserved like any other step. If it cannot be
                     # reserved (budget), or the retries are used up, the reply is shown as written.
                     try:
-                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                        next_cfg = (self.cfg if next_tools is None else replace(
                             self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg)[0]
+                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -7488,7 +7557,7 @@ class Chat:
                     if not empty_retries:
                         try:
                             next_cfg = self.cfg
-                            next_reservation = self.budget.reserve(next_cfg)[0]
+                            next_reservation = self.budget.reserve(next_cfg, messages=loop_messages)[0]
                         except BudgetExceeded:
                             next_reservation = None
                         if next_reservation:
@@ -7550,9 +7619,10 @@ class Chat:
                 if (isinstance(content, str) and not raw_tool_format
                         and lan_wrote_meanwhile(step)):
                     try:
-                        next_cfg = (self.cfg if step + 1 == max_steps - 1 else replace(
+                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                        next_cfg = (self.cfg if next_tools is None else replace(
                             self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg)[0]
+                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
                     except BudgetExceeded:
                         next_reservation = None
                     steered = self.claim_steer() if next_reservation else None
@@ -7585,9 +7655,10 @@ class Chat:
                 self.output(final)
                 break
             try:
-                next_cfg = (self.cfg if step + 1 == max_steps - 1 else
+                next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+                next_cfg = (self.cfg if next_tools is None else
                             replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                next_reservation = self.budget.reserve(next_cfg)[0]
+                next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
             except BudgetExceeded:
                 if not autonomy:
                     self.investigation.interrupt('budget_limit', request_id, checkpoint_resuming)

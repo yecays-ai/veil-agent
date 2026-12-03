@@ -1042,12 +1042,9 @@ class ExperienceMemory:
                 break
         return out
 
-    def _request_cfg(self, messages):
-        """Reserve for this request's real size, not the chat model's whole window."""
-        provider = dict(self.cfg.provider)
-        size = len(json.dumps(messages, ensure_ascii=False).encode('utf-8'))
-        provider['max_input_tokens'] = min(provider['max_input_tokens'], size + 512)
-        return replace(self.cfg, provider=provider, max_output_tokens=MAX_OUTPUT_TOKENS)
+    def _request_cfg(self):
+        """Snapshot provider pricing without mutating its context limit."""
+        return replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
 
     def _call_experience_model(self, messages, **kwargs):
         # Keep the selected model, without the chat turn's advanced request overrides.
@@ -1059,9 +1056,18 @@ class ExperienceMemory:
         """One model call: (text, finish_reason, completion_tokens)."""
         if self.spent_today() + self._worst_for(messages) > Decimal(str(self.settings['daily_budget_cny'])):
             raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
-        request_cfg = self._request_cfg(messages)
-        reservation, amount = self.budget.reserve(request_cfg, accounting=COST_ACCOUNTING,
-                                                  category=COST_CATEGORY, category_daily=self._daily_cap)
+        request_cfg = self._request_cfg()
+        try:
+            reservation, amount = self.budget.reserve(
+                request_cfg, messages=messages, accounting=COST_ACCOUNTING,
+                category=COST_CATEGORY, category_daily=self._daily_cap)
+        except TypeError:
+            # Test fakes may implement the legacy Budget.reserve(cfg, ...) signature without messages=.
+            reservation, amount = self.budget.reserve(
+                request_cfg, accounting=COST_ACCOUNTING,
+                category=COST_CATEGORY, category_daily=self._daily_cap)
+        if callable(getattr(self.budget, 'mark_dispatched', None)):
+            self.budget.mark_dispatched(reservation)
         try:
             # Called like a chat turn (no JSON mode): whichever chat model Lan picks, relays included, accepts
             # it. The reply is parsed leniently instead. Thinking is only switched off for the retry of a reply
@@ -1071,7 +1077,11 @@ class ExperienceMemory:
             output, prompt_tokens, completion_tokens, cached_tokens = result[:4]
             finish = result[4] if len(result) > 4 else None
         except Exception as exc:
-            self.budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
+            from veil.core.veil_agent import RequestNotSent
+            if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
+                self.budget.release_not_sent(reservation)
+            else:
+                self.budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
             self._record_failure(stage, 'request_failed', thinking=thinking or 'as_set', error=type(exc).__name__,
                                  detail=str(exc)[:300])
             if isinstance(exc, UserError):
@@ -1086,10 +1096,18 @@ class ExperienceMemory:
 
     def _worst_for(self, messages):
         """The most one call with these messages may cost (as reserved), for this feature's own daily ceiling."""
-        provider = self._request_cfg(messages).provider
-        return provider.get('cny_per_call') or (
-            provider['max_input_tokens'] * Decimal(str(provider['input_cny_per_million']))
-            + MAX_OUTPUT_TOKENS * Decimal(str(provider['output_cny_per_million']))) / Decimal(1_000_000)
+        request_cfg = self._request_cfg()
+        estimator = getattr(self.budget, 'estimate_reserve_amount', None)
+        if callable(estimator):
+            return estimator(request_cfg, messages=messages)
+        provider = request_cfg.provider
+        if provider.get('cny_per_call'):
+            return provider['cny_per_call']
+        from veil.core.veil_agent import estimate_request_tokens, image_tokens_for_provider
+        est_in = min(int(provider['max_input_tokens']),
+                     max(0, estimate_request_tokens(messages, image_tokens=image_tokens_for_provider(provider))))
+        return (est_in * Decimal(str(provider['input_cny_per_million']))
+                + MAX_OUTPUT_TOKENS * Decimal(str(provider['output_cny_per_million']))) / Decimal(1_000_000)
 
     def _format_repair_messages(self, messages, output, expect):
         """Ticket 478: one bounded repair ask for a non-truncated reply with the wrong shape.

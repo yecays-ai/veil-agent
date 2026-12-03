@@ -2624,7 +2624,7 @@ def make_handler(hub, token):
                     cs_tot = cs.get('totals') or {}
                     consolidation_budget = {
                         'enabled': bool(cs_cfg.get('enabled', False)),
-                        'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '0.05'))),
+                        'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '1'))),
                         'spent_cny': format_cny(cs_b.get('spent_cny', '0')),
                         'pending_cny': format_cny(cs_b.get('pending_cny', '0')),
                         'remaining_cny': format_cny(cs_b.get('remaining_cny', '0')),

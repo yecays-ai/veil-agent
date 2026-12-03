@@ -1103,13 +1103,17 @@ class EventMemory:
                     out.append(' '.join(text.split())[:300])
         return out[-self.settings['evidence_items']:]
 
-    def _reserve_model(self, request_cfg, accounting):
+    def _reserve_model(self, request_cfg, accounting, *, messages=None):
         if self.budget is None or not callable(getattr(self.budget, 'reserve', None)):
             return None, None
         category = self.cost_category or accounting
         try:
-            return self.budget.reserve(request_cfg, accounting=accounting, category=category,
-                                       category_daily=self.daily_cap)
+            try:
+                return self.budget.reserve(request_cfg, accounting=accounting, category=category,
+                                           category_daily=self.daily_cap, messages=messages)
+            except TypeError:
+                return self.budget.reserve(request_cfg, accounting=accounting, category=category,
+                                           category_daily=self.daily_cap)
         except Exception:
             self._model_budget_blocked = True
             raise
@@ -1157,9 +1161,11 @@ class EventMemory:
         ]
         try:
             request_cfg = replace(self.cfg, max_output_tokens=400)
-            reservation, amount = self._reserve_model(request_cfg, 'event-group')
+            reservation, amount = self._reserve_model(request_cfg, 'event-group', messages=messages)
         except Exception:
             return None   # no budget: keep the provisional-event path
+        if reservation is not None and callable(getattr(self.budget, 'mark_dispatched', None)):
+            self.budget.mark_dispatched(reservation)
         try:
             result = self.model(messages, max_tokens=400, detail=True)
             output = result[0] if isinstance(result, tuple) else result
@@ -1185,12 +1191,19 @@ class EventMemory:
                                 'event grouping usage-invalid accounting failed (%s)', type(exc).__name__)
                 except Exception as exc:
                     logging.getLogger(__name__).warning('event grouping cost settlement failed (%s)', type(exc).__name__)
-        except Exception:
-            if reservation is not None and callable(getattr(self.budget, 'settle_estimate', None)):
-                try:
-                    self.budget.settle_estimate((reservation, amount), accounting='event-group-failed')
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('event grouping failure accounting failed (%s)', type(exc).__name__)
+        except Exception as exc:
+            from veil.core.veil_agent import RequestNotSent
+            if reservation is not None:
+                if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
+                    try:
+                        self.budget.release_not_sent(reservation)
+                    except Exception as rel_exc:
+                        logging.getLogger(__name__).warning('event grouping release_not_sent failed (%s)', type(rel_exc).__name__)
+                elif callable(getattr(self.budget, 'settle_estimate', None)):
+                    try:
+                        self.budget.settle_estimate((reservation, amount), accounting='event-group-failed')
+                    except Exception as settle_exc:
+                        logging.getLogger(__name__).warning('event grouping failure accounting failed (%s)', type(settle_exc).__name__)
             return None
         if not isinstance(payload, dict):
             return None
@@ -1424,7 +1437,9 @@ class EventMemory:
         reservation = amount = None
         try:
             request_cfg = replace(self.cfg, max_output_tokens=max_tokens)
-            reservation, amount = self._reserve_model(request_cfg, 'event-story')
+            reservation, amount = self._reserve_model(request_cfg, 'event-story', messages=messages)
+            if reservation is not None and callable(getattr(self.budget, 'mark_dispatched', None)):
+                self.budget.mark_dispatched(reservation)
             result = self.model(messages, max_tokens=max_tokens, detail=True)
             output = result[0] if isinstance(result, tuple) else result
             finish = result[4] if isinstance(result, tuple) and len(result) > 4 else None
@@ -1449,15 +1464,23 @@ class EventMemory:
                 except Exception as exc:
                     logging.getLogger(__name__).warning('event story cost settlement failed (%s)', type(exc).__name__)
             return ((output or '').strip() if isinstance(output, str) else ''), finish
-        except Exception:
+        except Exception as exc:
             # Same settlement as _model_choose: a request that may have been dispatched must not leave
             # its reservation unsettled when the call raises.
-            if reservation is not None and callable(getattr(self.budget, 'settle_estimate', None)):
-                try:
-                    self.budget.settle_estimate((reservation, amount), accounting='event-story-failed')
-                except Exception as exc:
-                    logging.getLogger(__name__).warning(
-                        'event story failure accounting failed (%s)', type(exc).__name__)
+            from veil.core.veil_agent import RequestNotSent
+            if reservation is not None:
+                if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
+                    try:
+                        self.budget.release_not_sent(reservation)
+                    except Exception as rel_exc:
+                        logging.getLogger(__name__).warning(
+                            'event story release_not_sent failed (%s)', type(rel_exc).__name__)
+                elif callable(getattr(self.budget, 'settle_estimate', None)):
+                    try:
+                        self.budget.settle_estimate((reservation, amount), accounting='event-story-failed')
+                    except Exception as settle_exc:
+                        logging.getLogger(__name__).warning(
+                            'event story failure accounting failed (%s)', type(settle_exc).__name__)
             return '', None
 
     @staticmethod

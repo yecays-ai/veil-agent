@@ -886,7 +886,11 @@ max_result_bytes = 200
         self.assertEqual(chat.send('create journal.md'), 'Created journal.md.')
         self.assertEqual([call.kwargs['max_tokens'] for call in model.call_args_list], [4096, 50])
         reserves = [row for row in self.store.read('costs.jsonl') if row['type'] == 'reserve']
-        self.assertEqual(Decimal(reserves[0]['amount']), Decimal('0.044768'))
+        output_only = Decimal(4096) * self.cfg.provider['output_cny_per_million'] / Decimal(1_000_000)
+        full_window = (self.cfg.provider['max_input_tokens'] * self.cfg.provider['input_cny_per_million']
+                       + 4096 * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
+        self.assertGreater(Decimal(reserves[0]['amount']), output_only)
+        self.assertLess(Decimal(reserves[0]['amount']), full_window)
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_length_finish_refuses_partial_write_and_recovers_at_most_once(self):
@@ -954,9 +958,11 @@ max_result_bytes = 200
         self.assertEqual(model.call_args_list[1].kwargs['max_tokens'], self.cfg.max_output_tokens)
         self.assertEqual(chat.tool_stop_reason, '')
         reservations = [row for row in self.store.read('costs.jsonl') if row.get('type') == 'reserve']
-        self.assertEqual(Decimal(reservations[1]['amount']),
-                         (self.cfg.provider['max_input_tokens'] * self.cfg.provider['input_cny_per_million']
-                          + self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000))
+        output_only = (self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
+        full_window = (self.cfg.provider['max_input_tokens'] * self.cfg.provider['input_cny_per_million']
+                       + self.cfg.max_output_tokens * self.cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
+        self.assertGreater(Decimal(reservations[1]['amount']), output_only)
+        self.assertLess(Decimal(reservations[1]['amount']), full_window)
         tools.invoke.assert_not_called()
 
     def test_length_finish_with_no_text_is_reported_not_silent(self):
@@ -987,8 +993,9 @@ max_result_bytes = 200
         self.assertEqual(chat.send('reply now', force_reply=True), 'actual reply')
 
         rows = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in rows if row.get('type') == 'reserve']), 2)
-        self.assertEqual(len([row for row in rows if row.get('type') == 'settle']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'dispatch']), 2)
+        self.assertEqual(len([row for row in rows if row.get('type') == 'settle'
+                              and row.get('accounting') != 'request-not-sent']), 2)
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_continuation_failure_preserves_partial_reply_and_reports_separately(self):
@@ -1179,11 +1186,12 @@ max_result_bytes = 200
         self.assertIsNone(model.call_args_list[1].kwargs['tools'])
         self.assertIn('The tool-step limit for this request has been reached.', output)
         costs = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in costs if row['type'] == 'reserve']), 2)
-        self.assertEqual(len([row for row in costs if row['type'] == 'settle']), 2)
+        self.assertEqual(len([row for row in costs if row['type'] == 'dispatch']), 2)
+        self.assertEqual(len([row for row in costs if row['type'] == 'settle'
+                              and row.get('accounting') != 'request-not-sent']), 2)
 
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
-        self.budget.daily = Decimal('0.0125')
+        self.budget.daily = Decimal('0.0087')
         first = self.message([self.tool_call('write_file',
             '{"path":"summary.txt","content":"new"}', 'write')])
         model = Mock(return_value=(first, 100, 20, 0))
