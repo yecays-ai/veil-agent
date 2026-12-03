@@ -265,7 +265,7 @@ class DesktopComposerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_composing_covers_plus_panel_speech_heartbeat_and_ignores_detached_non_chat(self):
+    def test_composing_tracks_active_media_not_idle_plus_or_detached_windows(self):
         js = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
@@ -312,6 +312,11 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext(vars, mainCtx);
         mainCtx.composerPanel = 'plus';
         mainCtx.syncComposing();
+        assert.deepEqual(mainPosts.map(post => post.body.composing), [false]);
+        assert.equal(timers.length, 0, 'idle + menu does not renew composing');
+
+        vm.runInContext('pickerOpen = true;', mainCtx);
+        mainCtx.syncComposing();
         assert.equal(mainPosts.at(-1).body.composing, true);
         assert.equal(mainPosts.at(-1).body.client_id, 'win-main');
 
@@ -319,7 +324,7 @@ class DesktopComposerContract(unittest.TestCase):
         fakeNow += 26000;
         mainCtx.syncComposing();
         assert.equal(mainPosts.filter(p => p.body.composing === true).length, 2);
-        assert.ok(mainPosts[1].body.seq > mainPosts[0].body.seq, 'seq increases monotonically');
+        assert.ok(mainPosts[2].body.seq > mainPosts[1].body.seq, 'seq increases monotonically');
 
         // Even if composingState was cleared to null after failed syncs, active heartbeat timer re-syncs from UI state.
         const activeHeartbeat = timers.findLast(t => !t.cleared && t.delay === 25000);
@@ -329,6 +334,7 @@ class DesktopComposerContract(unittest.TestCase):
         assert.equal(mainPosts.filter(p => p.body.composing === true).length, 3);
 
         mainCtx.composerPanel = null;
+        vm.runInContext('pickerOpen = false;', mainCtx);
         mainCtx.speechState = 'listening';
         mainCtx.syncComposing();
         assert.equal(vm.runInContext('composingState', mainCtx), true);
@@ -338,6 +344,37 @@ class DesktopComposerContract(unittest.TestCase):
         mainCtx.speechState = 'idle';
         mainCtx.syncComposing();
         assert.equal(mainPosts.at(-1).body.composing, false);
+
+        // Getting permission and starting the recorder are one uninterrupted expression.
+        const voice = script.slice(script.indexOf('async function startVoice('),
+                                   script.indexOf('async function uploadVoice('));
+        const finish = script.slice(script.indexOf('async function finishVoice('),
+                                    script.indexOf('async function sendVoice('));
+        const stream = { getTracks: () => [{ stop() {} }] };
+        const controls = {};
+        Object.assign(mainCtx, {
+          voiceRecorder: null, voicePermissionPending: false, voiceSending: false,
+          sending: false, stopping: false, stopped: false, busy: true,
+          voiceCancelled: false, voiceChunks: [], voiceStream: null, voiceStarted: 0, voiceTimer: null,
+          navigator: { mediaDevices: { getUserMedia: async () => stream } },
+          MediaRecorder: class {
+            start() { this.state = 'recording'; }
+            stop() { this.state = 'inactive'; return this.onstop(); }
+          },
+          voiceMime: () => '', voiceHold: { dataset: {}, setAttribute() {} },
+          $: id => controls[id] ??= {}, window: { veilIcon: () => '' },
+          setBusy() {}, resetVoiceButton() {}, stopVoiceTracks() {}, add() {},
+          setInterval: () => 1,
+        });
+        vm.runInContext(voice + finish, mainCtx);
+        (async () => {
+          const start = mainPosts.length;
+          await mainCtx.startVoice();
+          assert.equal(mainCtx.voiceRecorder.state, 'recording');
+          assert.deepEqual(mainPosts.slice(start).map(post => post.body.composing), [true]);
+          mainCtx.stopVoice(true);
+          assert.equal(mainPosts.at(-1).body.composing, false, 'cancelling releases the wait');
+        })().catch(error => { console.error(error); process.exitCode = 1; });
         """
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=15)

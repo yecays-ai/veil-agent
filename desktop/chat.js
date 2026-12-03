@@ -31,7 +31,7 @@ let composingState=null,composingRetry=null,composingHeartbeat=null,composingFai
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
   if(!canSyncComposing)return;
-  reportComposing(composerPanel==='stickers'||composerPanel==='plus'||selectedImages.length>0||imageUploading||choosingImage
+  reportComposing(composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
     ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending||speechIsActive());
 }
 function reportComposing(value){
@@ -2058,7 +2058,7 @@ async function startVoice(){
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){add('error','这个环境不能录音');return}
   voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing();setBusy(busy);
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;syncComposing();
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;
     if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;resetVoiceButton();syncComposing();setBusy(busy);return}
     voiceStream=stream;
     const mime=voiceMime();voiceRecorder=new MediaRecorder(voiceStream,mime?{mimeType:mime}:undefined);voiceStarted=Date.now();
@@ -2066,7 +2066,7 @@ async function startVoice(){
     voiceRecorder.onstop=finishVoice;
     voiceRecorder.start(500);syncComposing();voiceHold.dataset.recording='true';voiceHold.setAttribute('aria-pressed','true');voiceHold.setAttribute('aria-label','点一下结束并发送');voiceHold.title='点一下结束并发送';$('voice-record-status').hidden=false;$('voice-record-cancel').hidden=false;$('voice-record-label').textContent='录音中 0:00 · 再点一次发送';setBusy(busy);
     voiceTimer=setInterval(()=>{const seconds=Math.floor((Date.now()-voiceStarted)/1000);$('voice-record-label').textContent='录音中 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · 再点一次发送';if(seconds>=120)stopVoice(false)},250);
-  }catch(e){voicePermissionPending=false;syncComposing();stopVoiceTracks();voiceRecorder=null;resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
+  }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;syncComposing();resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
 }
 function stopVoice(cancel){
   if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}voiceCancelled=voiceCancelled||cancel;resetVoiceButton();
