@@ -291,6 +291,43 @@ class NativeMemoryTests(unittest.TestCase):
         text, _, _ = self.tools.invoke('breath_search', {'query': 'long'})
         self.assertIn('[已截断]', text)
 
+    def _two_search_hits_with_timeline(self):
+        native = self.tools.native
+        native.max_result_bytes = 330
+        entries = {'a-001': '最近的长记忆' * 180, 'a-002': 'Earlier garden visit.'}
+        native.events = Mock()
+        native.events.event_map.return_value = {'a-001': 'event-new-long', 'a-002': 'event-old-visit'}
+        self.memory.context_visible = Mock(side_effect=lambda hits: hits)
+        self.memory.mark_surfaced = Mock()
+        self.memory.title_for = Mock(side_effect=lambda key: '花园 ' + key)
+        self.memory.content_for = Mock(side_effect=entries.get)
+        response = '\n'.join(f'[bucket_id:{key}] garden' for key in entries)
+        response += '\n=== ombre:result-ids ===\n```json\n' + json.dumps({'bucket_ids': list(entries)}) + '\n```'
+        self.memory.call = Mock(return_value=response)
+        return native, entries
+
+    def test_search_does_not_cut_off_later_timeline_ids(self):
+        native, entries = self._two_search_hits_with_timeline()
+        text, state, _ = native.invoke('breath_search', {'query': 'garden'})
+        self.assertEqual(state, '成功')
+        self.assertIn('memory_timeline event_id: event-new-long]', text)
+        self.assertIn('memory_timeline event_id: event-old-visit]', text)
+        self.assertIn(entries['a-002'], text)
+        self.assertIn('[已截断]', text)
+        self.assertLessEqual(len(text.encode('utf-8')), native.max_result_bytes)
+        self.assertEqual(native.search_results, entries)
+
+    def test_search_keeps_hits_when_optional_timeline_mapping_cannot_be_read(self):
+        native, entries = self._two_search_hits_with_timeline()
+        native.events.event_map.side_effect = OSError('events ledger temporarily unavailable')
+        text, state, _ = native.invoke('breath_search', {'query': 'garden'})
+        self.assertEqual(state, '成功')
+        self.assertIn('Memory ID: a-002', text)
+        self.assertIn(entries['a-002'], text)
+        self.assertNotIn('memory_timeline event_id:', text)
+        self.assertEqual(native.search_results, entries)
+        self.memory.mark_surfaced.assert_called_once_with(list(entries))
+
     def test_delete_still_works_on_memories_peter_saved(self):
         self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'A gift lamp.'})
         key = next(iter(self.memory.state['entries']))
