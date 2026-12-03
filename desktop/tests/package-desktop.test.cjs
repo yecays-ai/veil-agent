@@ -93,12 +93,37 @@ test('swapBuiltApp rolls back backup if moving staged build fails, and next upda
   assert.equal(fs.readFileSync(path.join(distDir, APP_DIR_NAME, 'VEIL.exe'), 'utf8'), 'exe-new-v2');
 });
 
+test('a failed promotion and rollback leave the complete backup for the next update', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'veil-pkg-retry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const staging = path.join(root, 'staging-out');
+  const dist = path.join(root, 'dist');
+  const final = path.join(dist, APP_DIR_NAME);
+  const backup = path.join(dist, BACKUP_DIR_NAME);
+  makeFakeBundle(final, 'old');
+  makeFakeBundle(path.join(staging, APP_DIR_NAME), 'new');
+
+  assert.throws(() => swapBuiltApp(staging, dist, {
+    renameFn(src, dest) {
+      if (dest === final) throw Object.assign(new Error('rename failed'), { code: 'EXDEV' });
+      fs.renameSync(src, dest);
+    },
+  }), /previous desktop build yet/);
+  assert.equal(fs.existsSync(final), false);
+  assert.equal(fs.readFileSync(path.join(backup, 'resources', 'app.asar'), 'utf8'), 'asar-old');
+  recoverInterruptedSwap(dist, { log: { log() {} } });
+  assert.equal(fs.readFileSync(path.join(final, 'VEIL.exe'), 'utf8'), 'exe-old');
+});
+
 test('recoverInterruptedSwap restores old version when previous swap crashed mid-way', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'veil-pkg-recover-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const distDir = path.join(root, 'dist');
   makeFakeBundle(path.join(distDir, BACKUP_DIR_NAME), 'old-v1');
+  const incomplete = path.join(distDir, APP_DIR_NAME);
+  fs.mkdirSync(incomplete);
+  fs.writeFileSync(path.join(incomplete, 'VEIL.exe'), 'partial-exe');
 
   recoverInterruptedSwap(distDir, { log: { log() {} } });
   assert.equal(fs.readFileSync(path.join(distDir, APP_DIR_NAME, 'VEIL.exe'), 'utf8'), 'exe-old-v1');

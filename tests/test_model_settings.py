@@ -1088,6 +1088,30 @@ model = "sonnet"
             with self.assertRaisesRegex(SettingsError, '不支持 /models'):
                 cfg.models.fetch_models(endpoint_id=endpoint_id)
 
+    def test_fetch_models_does_not_reuse_saved_key_for_an_edited_url(self):
+        import httpx
+        models = load_character(self.root, 'test').models
+        view = models.save({'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1',
+                                          'key': 'fixture-old-key'}], 'models': []})
+        endpoint_id = view['endpoints'][0]['id']
+        with patch('httpx.get', return_value=httpx.Response(200, json={'data': [{'id': 'model-a'}]})) as get:
+            with self.assertRaisesRegex(SettingsError, '接口地址已变更'):
+                models.fetch_models(endpoint_id=endpoint_id, base_url='https://other.invalid/v1')
+            get.assert_not_called()
+
+            changed_endpoint = {'id': endpoint_id, 'name': 'relay', 'base_url': 'https://other.invalid/v1'}
+            with self.assertRaisesRegex(SettingsError, '接口地址已变更'):
+                models.save({'endpoints': [changed_endpoint], 'models': []})
+            self.assertEqual(models.public()['endpoints'][0]['base_url'], 'https://relay.invalid/v1')
+
+            models.fetch_models(endpoint_id=endpoint_id, base_url='https://relay.invalid/v1/models')
+            self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-old-key')
+
+            models.fetch_models(endpoint_id=endpoint_id, base_url='https://other.invalid/v1',
+                                key='fixture-new-key')
+            self.assertEqual(get.call_args.args[0], 'https://other.invalid/v1/models')
+            self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-new-key')
+
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
         cfg = load_character(self.root, 'test')
         cfg.models.save({

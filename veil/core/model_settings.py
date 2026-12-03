@@ -790,6 +790,8 @@ class ModelSettings:
                         new_keys[endpoint['key_env']] = _key(key)
                     elif endpoint['id'] not in known:
                         raise SettingsError(f'新接口“{endpoint["name"]}”要填 API Key。')
+                    elif endpoint['base_url'] != known[endpoint['id']]['base_url']:
+                        raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再保存。')
                     endpoints.append(endpoint)
                 if len({item['name'] for item in endpoints}) != len(endpoints):
                     raise SettingsError('两个接口不能同名。')
@@ -938,6 +940,9 @@ class ModelSettings:
         if isinstance(key, str) and key.strip():
             resolved_key = _key(key)
         elif endpoint is not None:
+            # An unsaved URL must never inherit a saved credential for another address.
+            if resolved_url.removesuffix('/models') != endpoint['base_url'].removesuffix('/models'):
+                raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再拉取。')
             with self.env_lock:
                 resolved_key = (self._env_values().get(endpoint['key_env']) or '').strip()
         else:

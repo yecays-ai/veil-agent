@@ -94,37 +94,38 @@ function validateBuiltBundle(appDir) {
 function recoverInterruptedSwap(distDir, { renameFn = fs.renameSync, rmFn = fs.rmSync, log = console } = {}) {
   const finalAppDir = path.join(distDir, APP_DIR_NAME);
   const backupAppDir = path.join(distDir, BACKUP_DIR_NAME);
-  if (!fs.existsSync(finalAppDir) && fs.existsSync(backupAppDir)) {
-    log.log(`Recovering previous desktop version from ${backupAppDir}...`);
-    renameWithRetry(backupAppDir, finalAppDir, { renameFn });
+  if (!fs.existsSync(backupAppDir)) return;
+  if (fs.existsSync(finalAppDir)) {
+    try {
+      validateBuiltBundle(finalAppDir);
+    } catch {
+      validateBuiltBundle(backupAppDir);
+      if (!removeBestEffort(finalAppDir, { rmFn })) {
+        throw new Error(`Cannot remove incomplete desktop build; previous version remains at ${backupAppDir}`);
+      }
+    }
+    if (fs.existsSync(finalAppDir)) {
+      removeBestEffort(backupAppDir, { rmFn });
+      return;
+    }
   }
-  if (fs.existsSync(backupAppDir)) {
-    removeBestEffort(backupAppDir, { rmFn });
-  }
+  log.log(`Recovering previous desktop version from ${backupAppDir}...`);
+  renameWithRetry(backupAppDir, finalAppDir, { renameFn });
 }
 
-function moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn = fs.renameSync, cpFn = fs.cpSync, rmFn = fs.rmSync } = {}) {
+function moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn = fs.renameSync } = {}) {
   if (process.env.VEIL_PACKAGE_SIMULATE_REPLACE_FAIL === '1') {
     const err = new Error('Simulated Windows directory replacement failure');
     err.code = 'EPERM';
     throw err;
   }
-  try {
-    renameWithRetry(stagedAppDir, finalAppDir, { renameFn });
-  } catch (err) {
-    if (err.code === 'EXDEV' || isRetryableFsError(err)) {
-      removeBestEffort(finalAppDir, { rmFn });
-      cpFn(stagedAppDir, finalAppDir, { recursive: true, force: true, preserveTimestamps: true });
-      removeBestEffort(stagedAppDir, { rmFn });
-      return;
-    }
-    throw err;
-  }
+  // Staging and dist share the desktop directory. Never copy into the live
+  // path: an interrupted copy would leave a partially installed app.
+  renameWithRetry(stagedAppDir, finalAppDir, { renameFn });
 }
 
 function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
   const renameFn = hooks.renameFn || fs.renameSync;
-  const cpFn = hooks.cpFn || fs.cpSync;
   const rmFn = hooks.rmFn || fs.rmSync;
   const log = hooks.log || console;
 
@@ -151,22 +152,24 @@ function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
     }
   }
 
+  let promoted = false;
   try {
-    moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn, cpFn, rmFn });
+    moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn });
+    promoted = true;
     validateBuiltBundle(finalAppDir);
   } catch (err) {
-    if (backupCreated && fs.existsSync(backupAppDir)) {
-      removeBestEffort(finalAppDir, { rmFn });
+    if (backupCreated) {
       try {
+        if (promoted && !removeBestEffort(finalAppDir, { rmFn })) {
+          throw new Error('Cannot remove incomplete desktop build');
+        }
         renameWithRetry(backupAppDir, finalAppDir, { renameFn });
       } catch {
-        cpFn(backupAppDir, finalAppDir, { recursive: true, force: true, preserveTimestamps: true });
-        removeBestEffort(backupAppDir, { rmFn });
+        throw new Error(`Cannot restore the previous desktop build yet; it remains at ${backupAppDir}. Close programs holding that folder and retry.`);
       }
+      throw new Error(`Failed to install new desktop build (${err.code || err.message}); previous working version was preserved.`);
     }
-    throw new Error(
-      `Failed to install new desktop build (${err.code || err.message}); previous working version was preserved.`
-    );
+    throw err;
   }
 
   if (backupCreated) {
