@@ -134,8 +134,7 @@ def _browse(rows, first, last):
         picked.append((when, row))
     scope = f'{first or "the start"} to {last or "now"}'
     if not picked:
-        return (f'No saved messages from {scope}. Tell lan you found nothing for that time; do not guess '
-                'what was said.'), False
+        return f'No saved messages from {scope}.', False
     step = max(1, -(-len(picked) // BROWSE_MESSAGES))
     shown = picked[::step]
     lines = [f'Saved chat from {scope}: {len(picked)} messages, showing {len(shown)} evenly spaced, in order. '
@@ -183,8 +182,7 @@ def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wr
             matches[index] = hit
     if not matches:
         scope = ' in that period' if first or last else ''
-        return (f'No messages containing {", ".join(words)} were found{scope} in the saved chat log. '
-                'Tell lan you could not find it; do not guess what was said.'), False
+        return f'No messages containing {", ".join(words)} were found{scope} in the saved chat log.', False
     scored = []
     for index, hit in matches.items():
         together = set(hit)
@@ -308,8 +306,6 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         return 'Give a tool name or * to search saved tool calls.'
     selector = tool.strip().casefold()
     words = [word.casefold() for word in split_keywords(keywords)]
-    if selector == '*' and not (first or last or words):
-        return 'With tool *, give a keyword or date to narrow the search.'
     lines = []
     for row, orphaned in reversed(list(tool_fact_rows(rows))):
         names = [str(row[k]) for k in ('canonical_name', 'canonical_tool', 'tool') if row.get(k)]
@@ -337,5 +333,5 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         if len(lines) == 5:
             break
     if not lines:
-        return 'No matching saved tool calls. Do not guess their targets or results.'
+        return 'No matching saved tool calls.'
     return wrap_result('Saved tool calls, newest first (up to five):\n' + '\n'.join(lines))

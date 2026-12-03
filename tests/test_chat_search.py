@@ -67,8 +67,7 @@ class ChatSearchTests(unittest.TestCase):
     def test_nothing_found_says_so(self):
         text, found = search_chat(LOG, ['dragon'])
         self.assertFalse(found)
-        self.assertIn('No messages containing dragon', text)
-        self.assertIn('do not guess', text)
+        self.assertEqual(text, 'No messages containing dragon were found in the saved chat log.')
 
     def test_date_filter(self):
         text, found = search_chat(LOG, ['badge'], since='2026-10-24')
