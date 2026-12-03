@@ -499,6 +499,7 @@ class S2MaintenanceClosureTests(Base):
         write_json(diagnostics.health_scheduler_path(self.root, self.role), {
             'status': 'error', 'time': iso(5), 'schedule': 'every_6h',
             'error_type': 'SqliteError', 'detail': 'locked https://u:p@host/db?token=fictional_tok'})
+        write_json(diagnostics.consolidation_settings_path(self.root, self.role), {'enabled': True})
         write_json(diagnostics.consolidation_state_path(self.root, self.role), {
             'last_run_at': iso(4), 'last_status': 'error', 'consecutive_failures': 2,
             'last_reason': 'JSON {"api_key": "sk-fictional1234567890"}'})

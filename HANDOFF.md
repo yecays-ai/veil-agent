@@ -1,6 +1,6 @@
 # HANDOFF
 
-> 第三阶段 S2 停点（2026-12-03）：独立工作树 `worktrees/p3-s2-dev-maintenance`，分支 `ticket/p3-s2-dev-maintenance`，基线 `origin/main 35d70bf`（含 S1 #511）。复用现有诊断页（`veil/system/diagnostics.py`、`desktop/diagnostics-page.js`）、Brain P5 巡检（`veil/brain/brain_health.py`）和预算账本（`veil/core/veil_agent.py` `Budget.breakdown`、`desktop/workspace-budget.js`），完成模块实时/历史状态区分与依赖联动、MCP 错误原始时间戳与自动重连记录、健康调度器与后台整理/巩固异常收集、崩溃脱敏栈帧、自动恢复与待人工处理区块、模块×模型×Token 明细筛选、以及时间窗/模块日志查询和加强脱敏。隔离 Python 受影响组合 299 项（`test_diagnostics`/`test_budget_workspace_route`/`test_mcp_services`/`test_p5_health_period_orphans`/`test_prompt_registry`/`test_config_overview_route`/`test_web` 214/214，`test_p4_p5_brain_routes`/`test_brain_export`/`test_p7_s4_console` 24/24，`test_experience_memory` 61/61）、桌面 `node --test` 85/85、`compileall` 与隔离 HTTP 往返核验全过；未触碰正式目录、正式数据或真实 API。下一步待 CI 与 Lan 按 [B-34](docs/ACCEPTANCE.md) 在隔离副本验收，不自行合并。
+> 第三阶段 S2 停点（2026-12-03）：PR #512，独立工作树 `worktrees/p3-s2-dev-maintenance`，分支 `ticket/p3-s2-dev-maintenance`，基线 `origin/main 35d70bf`（含 S1 #511）。完成模块实时/历史状态区分与依赖联动、MCP 错误原始时间戳与自动重连记录、健康调度器与后台整理/巩固异常收集、崩溃脱敏栈帧、自动恢复与待人工处理区块、模块×模型×Token 明细筛选、日志时间窗/模块查询与加强脱敏。隔离验收已由开发侧通过：Playwright Chromium 连接真实隔离服务端跑通 B-34 全部 5 步（0 控制台/页面报错），并修复 `setPage('diagnostics')` 未触发加载与 `cognitive-consolidation-state.json` 文件名两处实测缺陷；VEIL Lab（`peter-20261127T170245/r14` mock run）`run verify` 与诊断核查通过。正式目录、正式数据与真实 API 未触碰；下一步等待 PR #512 远端 CI 全绿及 Lan 确认合并，不自行合并。
 
 > #511 复审三项补修已完成并通过 280 项定向离线回归；不新增模型档位、配置入口或账本，后续只等此版 CI。
 

@@ -251,11 +251,11 @@ def health_scheduler_path(root, role):
 
 
 def consolidation_state_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation.state.json'
+    return _role_dir(root, role) / 'cognitive-consolidation-state.json'
 
 
 def consolidation_settings_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation.settings.json'
+    return _role_dir(root, role) / 'cognitive-consolidation.json'
 
 
 def mcp_config_path(root, role):

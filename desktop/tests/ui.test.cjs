@@ -455,10 +455,11 @@ test('diagnostics reads fail loudly and only configured maintenance links open (
 });
 
 test('diagnostics page renders dependencies, recovery actions, log query filters and Brain/budget links (S2)', async () => {
-  const [page, html] = await Promise.all([read('diagnostics-page.js'), read('chat.html')]);
+  const [page, html, js] = await Promise.all([read('diagnostics-page.js'), read('chat.html'), read('chat.js')]);
   assert.match(html, /id="diag-recovery"/);
   assert.match(html, /id="diag-cost"/);
   assert.match(html, /id="diag-filters"/);
+  assert.match(js, /function setPage\(name\)[\s\S]*if\(name==='diagnostics'&&window\.diagnosticsLoad\)window\.diagnosticsLoad\(\)/);
   assert.match(page, /'diag-hours'/);
   assert.match(page, /'diag-module'/);
   assert.match(page, /\/api\/diagnostics\/issues\?hours=/);

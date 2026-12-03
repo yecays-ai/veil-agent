@@ -1,6 +1,6 @@
 # 当前状态
 
-> 2026-12-03 · 第三阶段 S2（`ticket/p3-s2-dev-maintenance`，基于 `origin/main 35d70bf`）：复用现有诊断页、Brain P5 巡检与预算账本，完成开发者维护收口。修正模块运行状态（区分“运行中 / 已连接 / 连接中 / 最近有成功记录 / 空闲 / 已暂停 / 出错 / 未知”），为模块展示依赖关系与上游异常联动；补齐 MCP 错误原始时间戳、Brain 健康定时巡检异常落盘（`health-reports/scheduler-status.json`）、认知巩固与经历整理异常、及服务崩溃脱敏栈帧（`web_service_traceback.txt`）；诊断页新增“自动恢复与待人工处理”区块、日志时间窗/模块筛选查询、Brain 巡检/预算跳转入口，强化 JSON/URL/查询参数密钥脱敏；预算页与诊断页接入 `costs.jsonl` 的模块 × 模型 × 调用次数 × 费用 × Token（含已知/未知缓存与估算口径）可筛选明细。隔离 Python 受影响组合 299 项（214 + 24 + 61）、桌面 85/85、`compileall` 及隔离 HTTP 往返全部通过；正式 Peter、真实 API 与正式运行配置未触碰。待 CI 与 Lan 隔离体验，验收步骤见 [B-34](docs/ACCEPTANCE.md)。
+> 2026-12-03 · 第三阶段 S2（PR #512，`ticket/p3-s2-dev-maintenance`，基于 `origin/main 35d70bf`）：复用现有诊断页、Brain P5 巡检与预算账本，完成开发者维护收口。修正模块运行状态（区分“运行中 / 已连接 / 连接中 / 最近有成功记录 / 空闲 / 已暂停 / 出错 / 未知”），为模块展示依赖关系与上游异常联动；补齐 MCP 错误原始时间戳、Brain 健康定时巡检异常落盘（`health-reports/scheduler-status.json`）、认知巩固与经历整理异常、及服务崩溃脱敏栈帧（`web_service_traceback.txt`）；诊断页新增“自动恢复与待人工处理”区块、日志时间窗/模块筛选查询、Brain 巡检/预算跳转入口，强化 JSON/URL/查询参数密钥脱敏；预算页与诊断页接入 `costs.jsonl` 的模块 × 模型 × 调用次数 × 费用 × Token（含已知/未知缓存与估算口径）可筛选明细。**已完成开发侧隔离全流程验收**：Playwright Chromium 驱动真实隔离服务端跑通 B-34 全项（0 控制台/页面报错），期间定位并修复 `setPage('diagnostics')` 未自动加载及认知巩固状态文件名（`cognitive-consolidation.json` / `cognitive-consolidation-state.json`）两处真实缺陷；VEIL Lab 独立 run（`p3-s2-diag-verify-20261203T195838`，mock）`run verify` 与诊断核查通过；正式 Peter、真实 API 与正式运行配置未触碰。详情见 [B-34](docs/ACCEPTANCE.md)。
 
 > #511 复审补修：后台整理每次预约读取最新预算；自定义请求体不可要求同次生成多份补全；经历整理保留原模型，不继承聊天高级参数。定向 Python 280 项通过。
 
