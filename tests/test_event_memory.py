@@ -345,18 +345,19 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.backend.rows), 1)
         self.assertEqual(len(self.native.events.stages(event_id)), 2)
 
-    def test_target_id_reports_dropped_facts_instead_of_claiming_locked(self):
+    def test_target_id_allows_omitting_old_details_and_keeps_history(self):
         self.save('On Dec 1 she paid 30 yuan and ran step 7 on the charcoal note.', 'The charcoal note')
         event_id = next(iter(self.native.events.events()))
         key = self.native.events.events()[event_id]['memory_id']
         self.native.search_results[key] = self.memory.content_for(key, refresh=True) or ''
         result, state, _ = self.native.invoke('hold', {
-            'content': 'She worked on the charcoal note without mentioning any numbers.',
+            'content': 'She worked on the charcoal note and we updated our understanding.',
             'title': 'The charcoal note', 'target_id': key,
         })
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('dropped recorded facts', result)
-        self.assertNotIn('changed by Lan or is locked', result)
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(len(self.native.events.stages(event_id)), 1)
+        versions = self.store.read('fake/event-versions.jsonl')
+        self.assertTrue(any(v.get('event_id') == event_id and '30 yuan' in (v.get('old_story') or '') for v in versions))
 
     def test_a_confident_new_event_decision_opens_a_new_event(self):
         self.save('She wrote meh on the charcoal note after the file list argument.',

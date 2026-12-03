@@ -793,7 +793,7 @@ class EventMemory:
         return self._missing_facts(self.stages(event_id), ' '.join(str(text or '').split()))
 
     @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理'):
+    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
         self.last_revise_status = ''
         event = self.events().get(event_id)
@@ -815,16 +815,14 @@ class EventMemory:
         if not text:
             self.last_revise_status = 'empty'
             return False
-        missing = self._missing_facts(self.stages(event_id), text)
-        if missing:
-            self._review(event_id, 'tidy revision dropped facts: ' + ', '.join(missing[:10]))
-            self.last_revise_status = 'fact_mismatch'
-            return False
         revision_id = 'r-' + uuid.uuid4().hex[:12]
         stamp = datetime.now().astimezone().isoformat()
         projection = self._projection(text)
         explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''
         authority = getattr(self.memory, 'brain_authority', None)
+        if merge_sources and authority is None:
+            self.last_revise_status = 'write_failed'
+            return False
         if authority is not None:
             updated_event = dict(event)
             updated_event.update({
@@ -843,7 +841,7 @@ class EventMemory:
                     projection=projection if memory_id else None,
                     title=explicit_title,
                     embedder=embedder,
-                    old_story=old_story,
+                    old_story=old_story, merge_sources=merge_sources,
                     operation_reason='事件故事修订',
                     # P6-S2 review: the body checked above may have changed since; re-check inside the
                     # transaction so a draft based on the old text can never overwrite a newer save.
@@ -1574,16 +1572,7 @@ class EventMemory:
         return re.search(r'(?<!\d)' + re.escape(value) + r'(?!\d)', text) is not None
 
     def _belief_history(self, event_id, extra=None):
-        history = []
-        for stage in self.stages(event_id) + ([extra] if extra else []):
-            belief = stage.get('interpretation')
-            if not belief:
-                continue
-            if history and history[-1]['belief'] != belief:
-                history[-1]['invalid_at'] = stage.get('at') or stage.get('saved_at')
-            history.append({'at': stage.get('at'), 'valid_from': stage.get('at') or stage.get('saved_at'),
-                            'invalid_at': None, 'belief': belief, 'stage_id': stage.get('stage_id')})
-        return history
+        return brain_events.belief_history(self.stages(event_id) + ([extra] if extra else []))
 
     def _related_events(self, event_id):
         event = self.events().get(event_id) or {}

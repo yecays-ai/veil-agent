@@ -1290,13 +1290,17 @@ class CognitiveConsolidator:
         sections = status.get('sections') or {}
         snap['facts'] = str((sections.get('facts') or {}).get('text') or '')
         snap['growth'] = str((sections.get('growth') or {}).get('text') or '')
+        rel = (status.get('relationship') or {})
         for section in ('facts', 'growth'):
             item = sections.get(section) if isinstance(sections.get(section), dict) else {}
             snap['section_capacity'][section] = {
                 'remaining_bytes': int(item.get('remaining_bytes') or 0),
                 'degraded': bool(item.get('degraded')),
             }
-        rel = (status.get('relationship') or {})
+        snap['section_capacity']['relationship'] = {
+            'remaining_bytes': int(rel.get('remaining_bytes') or 0),
+            'degraded': bool(rel.get('degraded')),
+        }
         snap['relationship_items'] = [
             {
                 'id': str(it.get('id') or ''),
@@ -1423,7 +1427,7 @@ class CognitiveConsolidator:
         # objective tool summaries, and ongoing commitments for closed-loop evolution.
         feedback_items = []
         actionable_feedback = 0
-        if self.feedback_ledger is not None:
+        if self.feedback_ledger is not None and self._p7_settings().get('enabled'):
             try:
                 self.feedback_ledger.reconcile_pending_deliveries()
                 analyzed_fb = state.get('analyzed_feedback_ids') or {}
@@ -2207,7 +2211,8 @@ class CognitiveConsolidator:
     def sync_feedback_stats(self, *, reconcile=True, active_request_ids=(), force_stale=False,
                             force_save=False):
         """Reconcile pending deliveries and apply unsettled feedback events atomically to state."""
-        if self.feedback_ledger is None:
+        from veil.brain.experience_provider import P7_PAUSED
+        if P7_PAUSED or self.feedback_ledger is None:
             return {'settled': 0, 'demoted': [], 'graduated': []}
         if reconcile:
             self.feedback_ledger.reconcile_pending_deliveries(
@@ -2349,7 +2354,11 @@ class CognitiveConsolidator:
 
         # Experience candidates remain source-labelled, veto-aware advice outside HEAD.
         profile_data = self._read_profile_raw()
-        fb_settled = self._settle_feedback_into_state(state)
+        fb_settled = (
+            self._settle_feedback_into_state(state)
+            if self._p7_settings().get('enabled')
+            else {'settled': 0, 'demoted': [], 'graduated': []}
+        )
         summary['feedback_settled'] = fb_settled
         newly_confirmed_ids = []
 
@@ -2681,7 +2690,9 @@ class CognitiveConsolidator:
             self._save_state(state)
             parsed = pending.get('parsed') or {'cognition_updates': [], 'experience_candidates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
-            if self.feedback_ledger is not None:
+            if not self._p7_settings().get('enabled'):
+                sent_batch['feedback_items'] = []
+            elif self.feedback_ledger is not None:
                 # A tombstone may land after the batch was checkpointed but before resume.
                 # Never apply/analyse feedback the user has since removed.
                 active_feedback = {str(row.get('event_id') or '')
@@ -3258,7 +3269,7 @@ class CognitiveConsolidator:
                     old_row['updated_at'] = now_stamp
             self._save_state(state, lock=False)
             result = {'ok': True, 'candidate': dict(target)}
-        if self.feedback_ledger is not None:
+        if self.feedback_ledger is not None and self._p7_settings().get('enabled'):
             try:
                 self.feedback_ledger.record_user_decision(
                     exp_id=cid, action=action, decided_at=now_stamp, note=note,
@@ -3371,7 +3382,7 @@ class CognitiveConsolidator:
             if op_key:
                 operations[op_key] = {'stance': stance, 'revision_draft_id': draft_id, 'at': now_stamp}
             written = []
-            if self.feedback_ledger is not None:
+            if self.feedback_ledger is not None and self._p7_settings().get('enabled'):
                 try:
                     written = self.feedback_ledger.record_reflection(
                         request_id=request_id, exp_id=cid, stance=stance, basis=clean_basis,

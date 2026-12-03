@@ -127,6 +127,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertEqual(status['experience_paging']['total'], 205)
         self.assertEqual(len(status['experience_candidates']), 5)
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_sync_failure_is_reported_and_recoverable(self):
         self._seed([self._candidate('exp-sync')])
         for index in (1, 2):
@@ -150,6 +151,31 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(recovered['ok'])
         self.assertTrue(recovered['recovered'])
         self.assertFalse(pending_file.exists())
+
+    def test_paused_feedback_deletion_does_not_settle_other_history(self):
+        self._seed([self._candidate('exp-paused')])
+        for n in (1, 2, 3):
+            self.ledger.confirm_delivery(
+                request_id=f'paused-{n}', injected=[{'id': 'exp-paused'}],
+                tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
+                                 'call_id': f'paused-call-{n}', 'experience_ids': ['exp-paused']}],
+            )
+        first, second, untouched = [row['event_id'] for row in self.ledger.read_active_rows()
+                                    if row['event_type'] == 'tool_outcome']
+        before = self.cons._load_state()
+        removed = p7_console.remove_feedback(self.hub, [first], action='remove')
+        self.assertTrue(removed['ok'], removed)
+        self.assertNotIn(first, {row['event_id'] for row in self.ledger.read_active_rows()})
+        purged = p7_console.remove_feedback(self.hub, [second], action='purge')
+        self.assertTrue(purged['ok'], purged)
+        self.assertNotIn(second, {row['event_id'] for row in self.ledger.read_all()})
+        self.assertIn(untouched, {row['event_id'] for row in self.ledger.read_active_rows()})
+        after = self.cons._load_state()
+        self.assertEqual(after['processed_feedback_ids'], before['processed_feedback_ids'])
+        current, original = after['experience_candidates'][0], before['experience_candidates'][0]
+        self.assertEqual(current['status'], original['status'])
+        for key in ('exposed_count', 'positive_outcomes', 'negative_outcomes', 'review_flag'):
+            self.assertEqual(current['verification'][key], original['verification'][key])
 
     def test_permanent_purge_removes_content_and_backup_cannot_resurrect(self):
         self._seed([self._candidate('exp-purge')])
@@ -187,6 +213,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertEqual(status['effective']['code'], 'enabled_no_candidates')
         self.assertTrue(status['settings']['enabled'])
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_feedback_removal_demotes_objective_and_stays_dead_after_backup_restore(self):
         self._seed([self._candidate('exp-1')])
         for index in (1, 2):
@@ -223,6 +250,7 @@ class P7S4ConsoleTests(unittest.TestCase):
         view = p7_console.feedback_view(self.hub, exp_id='exp-1')
         self.assertEqual(view['counts']['removed'], 1)
 
+    @patch('veil.brain.experience_provider.P7_PAUSED', False)
     def test_removed_delivery_updates_projection_and_startup_revalidates(self):
         self._seed([self._candidate('exp-proj', promoted_by='lan')])
         for index in (1, 2):

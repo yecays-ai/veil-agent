@@ -1216,38 +1216,64 @@ class NativeMemoryTools:
         if self.events is not None and target_id is not None:
             event_id = self.events.event_for_memory(target_id)
             if event_id:
-                if args.get('merge_ids'):
-                    return ('merge_ids cannot be combined with an event story; rewrite the story, then '
-                            'archive duplicates on the memory page.'), '被拒绝', summary
                 # Same guard as link_to: only a memory Peter was shown and can still see may be rewritten.
                 if not self._editable(target_id):
                     return ('target_id must be a memory you were shown and can still see; nothing was saved.',
                             '被拒绝', summary)
+                merge_ids = args.get('merge_ids', [])
+                if (not isinstance(merge_ids, list) or any(not isinstance(key, str) for key in merge_ids)
+                        or len(set(merge_ids)) != len(merge_ids)):
+                    return ('merge_ids must be a list of distinct IDs of memories you were shown. '
+                            'Search again and use only those IDs.'), '被拒绝', summary
+                source_ids = [key for key in merge_ids if key != target_id]
+                if any(not self._editable(key) for key in source_ids):
+                    return ('Every merge_id must be a memory you were shown (automatic recall or '
+                            'breath_search in this conversation). Search again before retrying.'), '被拒绝', summary
+                if (source_ids
+                        and not self.memory.visible([(key, self.search_results[key]) for key in source_ids])):
+                    return 'A memory selected for merging is archived or unavailable; no update was made.', '被拒绝', summary
+                refusal = self._locked_refusal([target_id, *source_ids])
+                if refusal:
+                    return refusal, '被拒绝', summary
+                for source_id in source_ids:
+                    if self.memory.content_for(source_id, refresh=True) != self.search_results[source_id]:
+                        self.search_results = {}
+                        return ('A source memory changed after search, so nothing was updated. '
+                                'Run breath_search again before retrying.'), '被拒绝', summary
+                    src_event_id = self.events.event_for_memory(source_id)
+                    if src_event_id and src_event_id != event_id:
+                        src_event = self.events.events().get(src_event_id)
+                        if (src_event is None or src_event.get('status') in ('merged', 'closed')
+                                or self.events._lan_edited(src_event)):
+                            return ('A memory selected for merging is closed, merged, or edited by Lan; '
+                                    'nothing was updated.'), '被拒绝', summary
                 previous = self.memory.content_for(target_id, refresh=True)
                 seen = self.search_results.get(target_id) or previous
                 new_title = title.strip() if isinstance(title, str) else ''
                 if not self.events.revise(event_id, content.strip(), new_title, seen=seen,
-                                          why='hold(target_id)'):
+                                          why='hold(target_id)',
+                                          merge_sources={key: self.search_results[key] for key in source_ids} or None):
                     reason = getattr(self.events, 'last_revise_status', '')
-                    if reason == 'fact_mismatch':
-                        missing = []
-                        if callable(getattr(self.events, 'missing_facts', None)):
-                            try:
-                                missing = self.events.missing_facts(event_id, content.strip()) or []
-                            except Exception:
-                                missing = []
-                        detail = f' ({", ".join(str(x) for x in missing[:5])})' if missing else ''
-                        return (f'The rewrite dropped recorded facts{detail}; keep those details when rewriting. '
-                                'Nothing was rewritten.'), '被拒绝', summary
                     if reason == 'closed':
                         return 'This experience is closed or merged; nothing was rewritten.', '被拒绝', summary
                     if reason == 'empty':
                         return 'content must not be empty; nothing was rewritten.', '被拒绝', summary
                     if reason == 'write_failed':
                         return 'Saving this revision failed; nothing was rewritten.', '被拒绝', summary
+                    if reason == 'conflict':
+                        self.search_results = {}
+                        return ('The target changed after search, so it was not updated. '
+                                'Run breath_search again before retrying.'), '被拒绝', summary
                     return ('This experience was changed by Lan or is locked; nothing was rewritten.',
                             '被拒绝', summary)
-                return (f'Experience story rewritten (event {event_id}).'), '成功', summary
+                for source_id in source_ids:
+                    self.memory.bucket_details_cache.pop(source_id, None)
+                    self.search_results.pop(source_id, None)
+                refreshed = self.memory.content_for(target_id, refresh=True)
+                if refreshed is not None:
+                    self.search_results[target_id] = refreshed
+                note = f' Archived duplicates: {", ".join(source_ids)}.' if source_ids else ''
+                return f'Experience story rewritten (event {event_id}).{note}', '成功', summary
         if self.events is not None and link_to is not None:
             event_id = self.events.event_for_memory(link_to)
             if event_id:

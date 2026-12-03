@@ -245,8 +245,9 @@ def _sync_pending_file(hub):
 
 def recover_feedback_state(hub):
     """Retry a derived-state update that failed after a tombstone was written."""
+    from veil.brain.experience_provider import P7_PAUSED
     path = _sync_pending_file(hub)
-    if path is None or not path.is_file():
+    if P7_PAUSED or path is None or not path.is_file():
         return {'ok': True, 'recovered': False}
     payload = _read_json(path)
     cons = _consolidator(hub)

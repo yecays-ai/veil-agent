@@ -223,6 +223,7 @@ output_cny_per_million = "8"
                      if row.get('message_id') == chat.last_reply_message_id)
         self.assertEqual(reply['request_id'], rows[0]['request_id'])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_p7_tool_error_rechecks_work_method_in_later_auxiliary_step(self):
         tool_call = SimpleNamespace(id='digest-call', function=SimpleNamespace(
             name='lab_file_digest', arguments='{"path":"lab/sample.txt"}'))
@@ -273,6 +274,7 @@ output_cny_per_million = "8"
         self.assertTrue(any('Inspect the error before retrying.' in str(row.get('content'))
                             for row in seen[1]))
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_p7_real_tool_loop_reports_expansion_and_no_progress(self):
         def response(content=None, calls=()):
             return SimpleNamespace(content=content, tool_calls=list(calls),
@@ -360,6 +362,7 @@ output_cny_per_million = "8"
                 if row.get('kind') == 'tool_step_context']
         self.assertEqual(rows[-1]['empty_memory_notices_omitted'], 1)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_p7_slot_is_auxiliary_bounded_and_includes_uncertain_experience(self):
         chat = Chat(self.cfg, self.store, self.budget, self.model)
         situations = []
@@ -401,6 +404,7 @@ output_cny_per_million = "8"
         self.assertLess(start, guidance_at)
         self.assertLess(guidance_at, end)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_p7_final_veto_recheck_drops_hints_before_send(self):
         class Provider:
             def __call__(self, _situation):
@@ -439,6 +443,7 @@ output_cny_per_million = "8"
         sent = self.model.call_args.args[0]
         self.assertFalse(any('PROGRAM-SELECTED EXPERIENCE HINTS' in str(row.get('content')) for row in sent))
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_p7_slot_sits_before_recall_candidates(self):
         now = datetime.now(timezone.utc).isoformat()
         self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'Earlier fictional question.',
@@ -501,6 +506,7 @@ output_cny_per_million = "8"
         self.assertEqual(failed_debug['status'], 'provider_failed')
         self.assertEqual(failed_debug['used_tokens'], 0)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_production_p7_provider_reaches_the_real_request_chain_when_enabled(self):
         self.store.append('test/chat.jsonl', {
             'role': 'user', 'content': 'The fictional export failed before.',

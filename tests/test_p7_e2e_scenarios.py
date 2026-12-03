@@ -438,6 +438,7 @@ class P7ScenarioTestBase(unittest.TestCase):
 
 
 class P7ExperienceScenarios(P7ScenarioTestBase):
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u01_confirmed_commitment_experience_is_injected_through_chat_send(self):
         """U-01: a confirmed commitment lesson must reach the real Chat request, and P7=OFF must not."""
         model = _ReplyModel("好，三点前我先提醒你一次，到点再陪你核对。")
@@ -464,6 +465,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIn("pending_delivery", events)
         self.assertIn("delivery_sent", events)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u02_relationship_consensus_is_available_even_when_head_has_related_text(self):
         """U-02: related head text does not programmatically suppress a valid experience."""
         model = _ReplyModel("先不急着讲道理，我在。想吐槽还是想让我陪你安静一会儿？")
@@ -482,6 +484,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIsNotNone(rendered)
         self.assertIn("exp-u02", rendered["content"])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u03_work_method_is_injected_on_tool_step_recheck_after_failure(self):
         """U-03: a work-method lesson can arrive at the tool-step recheck when a program tool fails."""
         step_log = []
@@ -510,6 +513,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertIn("先列目录确认真实文件名", _system_text(step_log[-1]))
         self.assertEqual([item.get("id") for item in (chat._turn_p7_injected or [])], ["exp-u03"])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u04_autonomous_entry_injects_autonomous_practice_and_respects_switch(self):
         """U-04: an autonomy wake sees autonomous_practice lessons; allow_in_autonomy=false blocks it."""
         captured = []
@@ -533,6 +537,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertFalse(_has_hint_block(model.calls[-1]),
                          "allow_in_autonomy=false must keep autonomy turns clean")
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u05_exception_is_visible_to_the_model_and_lan_rule_is_not_mutated(self):
         """U-05: the model receives both the experience and its exception and decides for this turn."""
         model = _ReplyModel("收到，这次按完整段落写，不列条目。")
@@ -550,6 +555,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertEqual(row["status"], "confirmed")
         self.assertEqual(row["guidance"], "周报默认用要点式，先结论后条目")
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u06_full_production_chain_feedback_revision_and_reinjection(self):
         """U-06: real tool feedback stays visible while the model forms a revised experience."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db", memories=[
@@ -703,6 +709,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertFalse([item for item in events if item.get("exp_id") == "exp-u07" and
                           item.get("event_type") in ("pending_delivery", "delivery_sent")])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u08_cross_wording_restart_and_permanent_veto(self):
         """U-08: a different wording works in a fresh Chat instance; a Lan veto stays dead after restart."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db")
@@ -734,6 +741,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         self.assertFalse(_has_hint_block(model3.calls[-1]), "a vetoed lesson must not come back after restart")
         self.assertEqual(_candidate_row(chat3, "exp-u08")["status"], "vetoed")
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u09_feedback_and_growth_loop_is_visible_through_diagnostics(self):
         """U-09: a real send records delivery/exposure, Lan feedback is logged, next turn still injects."""
         model = _ReplyModel("先看最近的改动和日志时间线，再决定要不要回滚。")
@@ -760,6 +768,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
         chat.send("按你说的排查闪退，先看最近改动，果然找到问题了，以后就按这个来")
         self.assertIn("exp-u09", [item.get("id") for item in (chat._turn_p7_injected or [])])
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_u10_injected_text_never_widens_permissions_and_roles_stay_isolated(self):
         """U-10: malicious experience prose is data only; approval still gates the tool and Ghost sees nothing."""
         model = _ReplyModel("这个删除动作需要你确认后我才能做，我先不动。")
@@ -797,6 +806,7 @@ class P7ExperienceScenarios(P7ScenarioTestBase):
                          f"Ghost's provider candidate pool must be empty: {ghost_debug}")
         self.assertEqual(int(ghost_debug.get("selected") or 0), 0)
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_evidence_invalid_pauses_injection_without_demoting(self):
         """Evidence freshness: deleting the source memory stops the next real send, status is kept."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db", memories=[
@@ -957,6 +967,7 @@ class P7HealthAndSafety(P7ScenarioTestBase):
 
 
 class P7DurabilityAndConcurrency(P7ScenarioTestBase):
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_veto_survives_backup_restore_and_does_not_resurrect(self):
         """Anti-resurrection: restoring a backup taken after the veto cannot revive the lesson."""
         model = _ReplyModel("ok")
@@ -986,6 +997,7 @@ class P7DurabilityAndConcurrency(P7ScenarioTestBase):
             SituationEnvelope(text="备份恢复提醒一下"), debug=debug))
         self.assertEqual(_candidate_row(chat2, "exp-bak")["status"], "vetoed")
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_concurrent_real_sends_keep_one_ledger_row_per_request(self):
         """Concurrency: two real Chat instances sending at once must not duplicate deliveries."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db")
@@ -1025,6 +1037,7 @@ class P7DurabilityAndConcurrency(P7ScenarioTestBase):
         self.assertGreaterEqual(len(keys), 2, "the ledger must keep idempotency keys for both deliveries")
         self.assertEqual(len(keys), len(set(keys)), "ledger idempotency keys must stay unique")
 
+    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
     def test_long_ledger_growth_keeps_injection_bounded(self):
         """Long-term growth: 3,000 historical feedback rows do not break or slow the next real send."""
         _init_db(self.root / "data" / P7_ROLE / "brain.db")

@@ -1524,8 +1524,9 @@ class AutonomyController:
                     'experience_ids': list(snap_p7.get('p7_injected_ids') or ()),
                 }
                 self._append(record)
+            from veil.brain.experience_provider import P7_PAUSED
             fb_ledger = getattr(self.chat, 'experience_feedback', None)
-            if fb_ledger is not None:
+            if fb_ledger is not None and not P7_PAUSED:
                 try:
                     from veil.brain.experience_feedback import autonomy_row_clean
                     fb_ledger.record_autonomy_outcome(

@@ -377,3 +377,16 @@ def main(argv=None):
 
 if __name__ == '__main__':
     main()
+
+
+def belief_history(stages):
+    history = []
+    for stage in stages:
+        belief = stage.get('interpretation')
+        if not belief:
+            continue
+        if history and history[-1]['belief'] != belief:
+            history[-1]['invalid_at'] = stage.get('at') or stage.get('saved_at')
+        history.append({'at': stage.get('at'), 'valid_from': stage.get('at') or stage.get('saved_at'),
+                        'invalid_at': None, 'belief': belief, 'stage_id': stage.get('stage_id')})
+    return history

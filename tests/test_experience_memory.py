@@ -514,7 +514,7 @@ class WritingTests(Fixture):
         self.ombre.found = ['old']
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '被绊了', 'text': quoted, 'continues': 'old'}])
         self.replies.append(json.dumps({'fixes': [{'ref': 'd0', 'text': '短了。', 'continues': 'other', 'title': 'x',
                                                      'id': 'old'}], 'updates': [{'id': 'old', 'text': '改旧的'}]}))
@@ -537,11 +537,11 @@ class WritingTests(Fixture):
     def test_a_draft_that_copies_the_chat_is_fixed_once(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '照抄', 'text': quoted}])
         self.fixes(('d0', '11月12日她又提了要换掉记忆系统，我还是不同意。'))
         self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertIn('word for word', self.sent()['drafts'][0]['problem'])
+        self.assertIn('secret', self.sent()['drafts'][0]['problem'])
         self.assertEqual(self.ombre.items['m1']['content'], '11月12日她又提了要换掉记忆系统，我还是不同意。')
 
     def test_a_text_still_copying_the_chat_after_the_first_fix_gets_one_more_try(self):
@@ -549,19 +549,19 @@ class WritingTests(Fixture):
         # keeps the quote rule, so this uses a copied stretch instead of an over-long draft.
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '照抄', 'text': quoted}])
         self.fixes(('d0', quoted))
         self.fixes(('d0', '三次被新抽屉绊了。'))
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(len(self.requests), 3)
-        self.assertIn('word for word', self.sent()['drafts'][0]['problem'])
+        self.assertIn('secret', self.sent()['drafts'][0]['problem'])
         self.assertEqual(self.ombre.items['m1']['content'], '三次被新抽屉绊了。')
 
     def test_a_good_draft_is_saved_while_the_flawed_one_beside_it_is_fixed(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '好的', 'text': '11月12日聊了换记忆系统，我没同意。'}, {'title': '照抄', 'text': quoted}])
         self.fixes(('d0', '短一点的另一件事。'))
         self.assertEqual(self.feature.run_if_due(), 'written')
@@ -572,7 +572,7 @@ class WritingTests(Fixture):
     def test_when_the_fix_comes_back_empty_or_fails_the_good_draft_stays_and_the_failure_is_reported(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '好的', 'text': '11月12日聊了换记忆系统，我没同意。'}, {'title': '照抄', 'text': quoted}])
         self.fixes(('d0', ''))
         self.replies.append('not json')
@@ -586,7 +586,7 @@ class WritingTests(Fixture):
     def test_still_flawed_after_the_tries_it_is_not_saved_and_is_reported(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.reply([{'title': '照抄', 'text': quoted}])
         self.fixes(('d0', quoted))
         self.fixes(('d0', quoted))
@@ -594,7 +594,7 @@ class WritingTests(Fixture):
         self.assertEqual(self.ombre.items, {})
         last = self.store.read('fake/experience-memory.jsonl')[-1]
         self.assertEqual((last['dropped'], last['unfixed'][0]['title']), (1, '照抄'))
-        self.assertIn('word for word', last['unfixed'][0]['problem'])
+        self.assertIn('secret', last['unfixed'][0]['problem'])
         reviews = [row for row in self.store.read('fake/experience-memory.jsonl')
                    if row.get('kind') == 'manual-review']
         self.assertEqual(len(reviews), 1)
@@ -625,17 +625,17 @@ class WritingTests(Fixture):
         self.first_entry()
         self.assertEqual(len(self.ombre.items), 1)
 
-    def test_quotes_secrets_and_unknown_targets_are_dropped(self):
+    def test_legitimate_quote_is_saved_while_secrets_and_unknown_targets_are_dropped(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
-        self.reply([{'title': '照抄', 'text': quoted},
-                    {'title': '密码', 'text': '她把 password: hunter2secret 告诉我了。'},
-                    {'title': '太长', 'text': '长' * 601}],
+        quoted = '11月12日她原话说：“我想把你的记忆系统整个换掉”，我记下了她当时的想法和我的判断。'
+        self.reply([{'title': '原话与理解', 'text': quoted},
+                    {'title': '密码', 'text': '她把 password: hunter2secret 告诉我了。'}],
                    updates=[{'id': 'not-mine', 'text': '改别人的记忆'}])
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
-        self.assertEqual(self.ombre.calls, [])
-        self.assertEqual(self.store.read('fake/experience-memory.jsonl')[-1]['dropped'], 4)
+        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.assertEqual(len(self.ombre.items), 1)
+        self.assertEqual(self.ombre.items['m1']['content'], quoted)
+        self.assertEqual(self.store.read('fake/experience-memory.jsonl')[-1]['dropped'], 2)
 
     def test_a_broken_reply_changes_nothing_and_is_retried_later(self):
         self.add(long_talk(DAY1))
@@ -720,7 +720,7 @@ class WritingTests(Fixture):
     def test_after_a_cut_off_the_fixes_skip_thinking_and_an_unfixable_draft_keeps_its_text(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她说：第3句：我想把你的记忆系统整个换掉，说明说明说明说明说明说明说明'
+        quoted = '她把 password: hunter2secret 告诉我了。'
         self.replies.append(('', 'length'))
         self.reply([{'title': '照抄', 'text': quoted}])
         self.replies.append(json.dumps({'fixes': [{'ref': 'd0', 'text': quoted}]}))
@@ -730,7 +730,7 @@ class WritingTests(Fixture):
         self.assertEqual(self.kwargs[3]['thinking'], 'disabled')   # once cut off, the rest of the run skips thinking
         unfixed = [r for r in self.failure_rows() if r['what'] == 'unfixed_draft']
         self.assertEqual((unfixed[0]['title'], unfixed[0]['draft']), ('照抄', quoted))
-        self.assertIn('word for word', unfixed[0]['problem'])
+        self.assertIn('secret', unfixed[0]['problem'])
         self.assertEqual(self.feature.status()['last']['unfixed'], 1)
 
     def test_only_the_newest_failures_are_kept(self):

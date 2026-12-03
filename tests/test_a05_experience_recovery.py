@@ -52,24 +52,26 @@ class A05RecoveryTests(Fixture):
         self.assertEqual(list(self.ombre.items.values())[0]['content'], FACT)
         self.assertEqual(self.feature.recovery_summary()['total'], 0)
 
-    def test_a_copied_narrative_sentence_is_still_rejected_and_queued(self):
+    def test_a_secret_draft_is_still_rejected_and_queued(self):
+        secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
         self.long_english(NARRATIVE)
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'copy', 'text': NARRATIVE}])
-        self.fixes(('d0', NARRATIVE))
-        self.fixes(('d0', NARRATIVE))
+        self.reply([{'title': 'secret', 'text': secret_draft}])
+        self.fixes(('d0', secret_draft))
+        self.fixes(('d0', secret_draft))
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         summary = self.feature.recovery_summary()
         self.assertEqual(summary['needs-review'], 1)
         self.assertEqual(summary['items'][0]['kind'], 'entry')
-        self.assertIn('word for word', self.store.read('fake/experience-memory-failures.jsonl')[-1]['problem'])
+        self.assertIn('secret-like', self.store.read('fake/experience-memory-failures.jsonl')[-1]['problem'])
 
     def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
+        secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
         self.long_english(NARRATIVE)
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'copy', 'text': NARRATIVE}])
-        self.fixes(('d0', NARRATIVE))
-        self.fixes(('d0', NARRATIVE))
+        self.reply([{'title': 'secret', 'text': secret_draft}])
+        self.fixes(('d0', secret_draft))
+        self.fixes(('d0', secret_draft))
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         checkpoint = [r for r in self.store.read('fake/experience-memory.jsonl')
                       if r.get('kind') == 'checkpoint'][-1]
@@ -82,12 +84,13 @@ class A05RecoveryTests(Fixture):
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
 
     def test_valid_later_entry_keeps_original_index_when_earlier_entry_is_rejected(self):
+        secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
         self.long_english(NARRATIVE)
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'copy', 'text': NARRATIVE},
+        self.reply([{'title': 'secret', 'text': secret_draft},
                     {'title': 'valid', 'text': 'A separate concise experience.'}])
-        self.fixes(('d0', NARRATIVE))
-        self.fixes(('d0', NARRATIVE))
+        self.fixes(('d0', secret_draft))
+        self.fixes(('d0', secret_draft))
         self.assertEqual(self.feature.run_if_due(), 'written')
         entries = [row for row in self.store.read('fake/experience-memory.jsonl') if row.get('kind') == 'entry']
         self.assertEqual(entries[0]['entry_index'], 1)

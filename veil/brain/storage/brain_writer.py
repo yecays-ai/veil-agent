@@ -627,28 +627,32 @@ def restore_version(connection, memory_id, seq, *, vector=None, embedder=None):
                          embedder=embedder, operation_reason='restore version %s' % seq)
 
 
-def merge_into(connection, source_id, target_id, reason=''):
+def apply_merge_into(connection, source_id, target_id, reason=''):
+    """Archive a duplicate within the caller's transaction."""
     if source_id == target_id:
         raise ValueError('cannot merge a memory into itself')
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (target_id,)).fetchone():
         raise KeyError(target_id)
+    connection.execute("UPDATE memories SET bucket='archive',type='archived' WHERE id=?", (source_id,))
+    connection.execute(
+        "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
+        "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
+        (source_id, target_id))
+    # One canonical merge event: kind 'merged_into', target in 'to'. The fold functions still
+    # accept the historical 'merged' + 'merged_into' form already on disk.
+    _sidecar(connection, source_id, 'merged_into', raw={'memory_id': source_id,
+                                                        'kind': 'merged_into',
+                                                        'to': target_id,
+                                                        'reason_hash': _sha(reason)[:16]})
+    _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
+
+def merge_into(connection, source_id, target_id, reason=''):
     ensure_schema(connection)
     try:
         connection.execute('BEGIN IMMEDIATE')
-        connection.execute("UPDATE memories SET bucket='archive',type='archived' WHERE id=?", (source_id,))
-        connection.execute(
-            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
-            "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
-            (source_id, target_id))
-        # One canonical merge event: kind 'merged_into', target in 'to'. The fold functions still
-        # accept the historical 'merged' + 'merged_into' form already on disk.
-        _sidecar(connection, source_id, 'merged_into', raw={'memory_id': source_id,
-                                                            'kind': 'merged_into',
-                                                            'to': target_id,
-                                                            'reason_hash': _sha(reason)[:16]})
-        _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
+        apply_merge_into(connection, source_id, target_id, reason)
+        apply_digest(connection)
         connection.commit()
-        refresh_digest(connection)
     except Exception:
         connection.rollback()
         raise

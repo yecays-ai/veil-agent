@@ -5,6 +5,7 @@ from dataclasses import replace
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
+import veil.core.veil_agent as agent
 from tests import test_free_reply as helpers
 from tests.test_free_reply import _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
@@ -33,15 +34,19 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat, hub, shown = self.make_chat(model)
         hub.submit('first', 'first')
         initial = hub._chat_batch(hub.inbox.get_nowait())
-        original = chat.p7_experience_hints_context
+        original = agent.background_context
+        queued = False
 
         def preparing(*args, **kwargs):
-            hub.submit('[sticker: fictional/hello]', 'second')
-            hub.submit('last line', 'third')
+            nonlocal queued
+            if not queued:
+                queued = True
+                hub.submit('[sticker: fictional/hello]', 'second')
+                hub.submit('last line', 'third')
             return original(*args, **kwargs)
 
-        chat.p7_experience_hints_context = preparing
-        self.assertEqual(chat.send(str(initial), user_events=initial.user_events), 'complete')
+        with patch.object(agent, 'background_context', side_effect=preparing):
+            self.assertEqual(chat.send(str(initial), user_events=initial.user_events), 'complete')
         self.assertEqual(len(prompts), 1)
         content = prompts[0][-1]['content']
         self.assertEqual([part['text'] for part in content],
@@ -75,7 +80,6 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(parts[-1]['text'], 'compare these')
 
     def test_input_during_refreshed_context_still_joins_first_dispatch(self):
-        import veil.core.veil_agent as agent
         for tools_enabled in (True, False):
             with self.subTest(tools_enabled=tools_enabled):
                 self.cfg = replace(self.cfg, tools={'enabled': tools_enabled, 'max_steps': 20 if tools_enabled else 1})
@@ -129,14 +133,15 @@ class ConversationConsistencyTests(unittest.TestCase):
                         return _text_message('obsolete' if len(prompts) == 1 and phase == 'generating' else 'complete'), 10, 2, 0
 
                     chat, hub, shown = self.make_chat(model)
-                    original = chat.p7_experience_hints_context
+                    original = agent.background_context
+                    signaled = False
 
                     def prepare(*args, **kwargs):
-                        if phase == 'preparing':
+                        nonlocal signaled
+                        if phase == 'preparing' and not signaled:
+                            signaled = True
                             signal(True)
                         return original(*args, **kwargs)
-
-                    chat.p7_experience_hints_context = prepare
 
                     def wait(**kwargs):
                         waiting.set()
@@ -153,7 +158,8 @@ class ConversationConsistencyTests(unittest.TestCase):
                     worker = Thread(target=complete_input)
                     worker.start()
                     try:
-                        self.assertEqual(chat.send('first'), 'complete')
+                        with patch.object(agent, 'background_context', side_effect=prepare):
+                            self.assertEqual(chat.send('first'), 'complete')
                     finally:
                         worker.join(3)
                     self.assertTrue(finished.is_set())
