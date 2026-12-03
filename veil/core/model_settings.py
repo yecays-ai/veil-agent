@@ -34,7 +34,7 @@ DEFAULT_MAX_INPUT = 32768
 MAX_OUTPUT_TOKENS = 65536
 REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort', 'extra_body', 'extra_headers'})
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
-                            'max_completion_tokens', 'response_format', 'api_key', 'authorization'})
+                            'max_completion_tokens', 'response_format', 'api_key', 'authorization', 'n'})
 MAX_ENDPOINTS = 20
 MAX_MODELS = 60
 ID_PATTERN = re.compile(r'[em][0-9a-f]{6}')

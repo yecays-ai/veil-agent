@@ -774,6 +774,28 @@ class ControlTests(Fixture):
             with self.assertRaises(ValueError):
                 restarted.set_daily_budget(amount)
 
+    def test_running_event_tidy_reads_the_new_daily_limit_before_its_next_request(self):
+        from veil.brain.event_memory import EventMemory
+
+        self.cfg.memory = {'events': {'enabled': True}}
+        self.ombre.cfg, self.ombre.store = self.cfg, self.store
+        feature = self.make()
+        requests = [{'role': 'user', 'content': 'Fictional story.'}]
+        self.replies.append('First story.')
+
+        def tidy(events, source):
+            self.assertEqual(source, 'tidy')
+            self.assertEqual(events._call_story_model(requests, 400)[0], 'First story.')
+            feature.set_daily_budget(0)
+            events._call_story_model(requests, 400)
+            return 1
+
+        with mock.patch.object(EventMemory, 'dream_pass', autospec=True, side_effect=tidy) as dream:
+            self.assertEqual(feature._event_maintenance(), 1)
+        self.assertTrue(dream.call_args.args[0]._model_budget_blocked)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(sum(row.get('type') == 'reserve' for row in self.store.read('costs.jsonl')), 1)
+
     def write_one(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'

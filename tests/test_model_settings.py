@@ -843,7 +843,7 @@ model = "sonnet"
         self.assertEqual(view['request_options']['peter'], options)
         self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
         for invalid in ({'max_tokens': 65537}, {'temperature': 3},
-                        {'extra_body': {'api_key': 'oops'}},
+                        {'extra_body': {'api_key': 'oops'}}, {'extra_body': {'n': 3}},
                         {'extra_headers': {'Authorization': 'Bearer secret'}}):
             with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
                 cfg.models.save({'request_options': {'peter': invalid}})
@@ -945,6 +945,7 @@ model = "sonnet"
     def test_advanced_options_reach_the_selected_purpose_request(self):
         import httpx
         from openai import OpenAI
+        from veil.brain.experience_memory import ExperienceMemory, MAX_OUTPUT_TOKENS, load_settings
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
             'max_tokens': 25, 'extra_body': {'vendor_mode': 'fast'},
@@ -968,6 +969,10 @@ model = "sonnet"
                 model([{'role': 'user', 'content': 'test'}])
                 model([{'role': 'user', 'content': 'test'}], _purpose='background')
                 model([{'role': 'user', 'content': 'test'}], _purpose='background', max_tokens=777)
+                store = Store(self.root / 'data')
+                experience = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl',
+                                              None, load_settings(None))
+                experience._request([{'role': 'user', 'content': 'tidy'}], 'test')
         self.assertEqual(seen[0][0], 'local')
         self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
                          (0.3, 0.9, 25))
@@ -975,6 +980,11 @@ model = "sonnet"
         self.assertEqual(seen[1][1]['temperature'], 0.7)
         self.assertNotIn('vendor_mode', seen[1][1])
         self.assertEqual(seen[2][1]['max_tokens'], 777)
+        tidy_header, tidy_body = seen[3]
+        self.assertIsNone(tidy_header)
+        self.assertEqual(tidy_body['model'], seen[0][1]['model'])
+        self.assertEqual(tidy_body['max_tokens'], MAX_OUTPUT_TOKENS)
+        self.assertTrue({'temperature', 'top_p', 'vendor_mode'}.isdisjoint(tidy_body))
 
     def test_activity_category_caps_survive_switch_and_restart(self):
         from veil.core.veil_agent import ActivityState

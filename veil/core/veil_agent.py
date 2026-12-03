@@ -1789,6 +1789,8 @@ class Budget:
         active_category, character = self._reserve_category(amount)
         category = category or active_category
         self._enforce_category_budget(category, character, amount)
+        if callable(category_daily):
+            category_daily = category_daily()
         if category_daily is not None:
             cap = Decimal(str(category_daily))
             used, category_pending = self.category_totals(cfg.id, category=category)
