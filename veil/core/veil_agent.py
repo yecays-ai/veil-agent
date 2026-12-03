@@ -2950,6 +2950,8 @@ class Chat:
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
             'expand_capability', 'stickers', 'maintenance', 'mcp_status',
             'delegate',
+            # Retired P7 calls must not become aliases for live tools.
+            'experience_reflect',
         })
         schemas, self.active_tool_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)

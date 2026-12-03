@@ -149,6 +149,14 @@ output_cny_per_million = "8"
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.chat = Chat(self.cfg, self.store, self.budget, self.model)
 
+    def test_retired_experience_reflect_cannot_alias_stay_silent(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2},
+                      tool_aliases={'stay_silent': 'experience_reflect'})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        schemas = chat.tool_schemas()
+        self.assertIsNone(chat._resolve_tool_name('experience_reflect', schemas))
+        self.assertEqual(chat._resolve_tool_name('stay_silent', schemas), 'stay_silent')
+
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
         self.chat.send('first message')

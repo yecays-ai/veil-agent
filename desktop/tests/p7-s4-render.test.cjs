@@ -39,9 +39,10 @@ test('Brain Home no longer requests or renders the old injection switch', async 
   const window = { confirm: () => false };
   vm.runInNewContext(brainSource, { window, document, navigator: {} });
   const host = new Element('section');
+  const requested = [];
   const request = async (url) => {
     const target = String(url);
-    assert.ok(!target.includes('/api/brain/experience-injection'));
+    requested.push(target);
     if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/overview')) return {
@@ -54,6 +55,8 @@ test('Brain Home no longer requests or renders the old injection switch', async 
     return { ok: true, status: 200, json: async () => ({ summary: {}, days: [] }) };
   };
   await window.veilBrain.renderPage('brain-home', host, request);
+  assert.ok(requested.some(url => url.includes('/api/brain/overview')));
+  assert.ok(!requested.some(url => url.includes('/api/brain/experience-injection')));
   const out = texts(host).join('\n');
   assert.doesNotMatch(out, /情境经验注入（P7）/);
 });
