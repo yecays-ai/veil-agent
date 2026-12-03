@@ -30,7 +30,7 @@ from veil.persona.background import append_context_log, background_context, back
 from contextlib import contextmanager, nullcontext
 
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, CODEX_WATCH_WAKE, EmptyReplyError,
-                         GLANCE_WAKE, RequestFailed, TooLong, UserError, now)
+                         GLANCE_WAKE, RequestFailed, TooLong, UserError, format_cny, now)
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
 from veil.tools.tool_aliases import alias_system_messages, alias_tool_schemas, resolve_tool_name, validate_tool_aliases
@@ -1699,7 +1699,7 @@ class Budget:
             used, pending = self.category_totals(character, category=category)
         if used + pending + amount > cap:
             label = '瞄一眼' if category == 'glance' else '自主活动'
-            raise BudgetExceeded(f'{label}已达到 ¥{cap}/日上限，聊天不受影响。')
+            raise BudgetExceeded(f'{label}已达到 ¥{format_cny(cap)}/日上限，聊天不受影响。')
 
     STALE_GLANCE_SECONDS = 600
 
@@ -2246,8 +2246,8 @@ class Budget:
                              reverse=True):
             rows.append({
                 **bucket,
-                'spent_cny': str(bucket['spent_cny']),
-                'pending_cny': str(bucket['pending_cny']),
+                'spent_cny': format_cny(bucket['spent_cny']),
+                'pending_cny': format_cny(bucket['pending_cny']),
             })
         return rows
 
@@ -4967,9 +4967,20 @@ class Chat:
         # provider is swapped; it is always put back.
         name, provider = activity_model
         saved, saved_name = dict(self.cfg.provider), self.cfg.provider_name
+        saved_max_output = self.cfg.max_output_tokens
+        saved_tools_output = self.cfg.tools.get('max_output_tokens') if self.cfg.tools else None
         self.cfg.provider.clear()
         self.cfg.provider.update(provider)
         self.cfg.provider_name = name
+        models = getattr(self.cfg, 'models', None)
+        if models is not None:
+            output_limits = models.effective_output_limits()
+            model_limit = provider.get('max_output_tokens')
+            self.cfg.max_output_tokens = model_limit or output_limits['chat']
+            if self.cfg.tools:
+                self.cfg.tools['max_output_tokens'] = (
+                    min(output_limits['tools'], model_limit) if model_limit else output_limits['tools']
+                )
         try:
             ceiling = provider['max_input_tokens'] if role == 'autonomy' else None
             return self._send_with_input_limit(text, autonomy=autonomy, input_ceiling=ceiling, **kwargs)
@@ -4977,6 +4988,9 @@ class Chat:
             self.cfg.provider.clear()
             self.cfg.provider.update(saved)
             self.cfg.provider_name = saved_name
+            self.cfg.max_output_tokens = saved_max_output
+            if self.cfg.tools and saved_tools_output is not None:
+                self.cfg.tools['max_output_tokens'] = saved_tools_output
 
     def _send_with_input_limit(self, text, *, autonomy=False, input_ceiling=None, **kwargs):
         limit = (self.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
@@ -6571,7 +6585,8 @@ class Chat:
         step_cfg = replace(self.cfg, provider=provider, provider_name=provider_name,
                            max_output_tokens=min(self.cfg.max_output_tokens, 1200))
         try:
-            clients, model = make_model(ROOT, step_cfg, provider=provider, timeout=45, purpose='delegate')
+            model_root = self.cfg.models.root if self.cfg.models is not None else ROOT
+            clients, model = make_model(model_root, step_cfg, provider=provider, timeout=45, purpose='delegate')
         except Exception as exc:
             return DelegateResult('委派模型无法启动：' + str(exc)[:300], '出错')
 

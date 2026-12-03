@@ -1035,6 +1035,11 @@ model = "sonnet"
         status, data = call('/api/models', RELAY)
         self.assertEqual(status, 200)
         endpoint = data['models']['endpoints'][0]['id']
+        import httpx
+        with patch('httpx.get', return_value=httpx.Response(200, json={'data': [{'id': '[k]fake-sonnet'}]})):
+            status, fetched = call('/api/models/fetch', {'endpoint_id': endpoint})
+        self.assertEqual((status, fetched['ok']), (200, True))
+        self.assertEqual([m['id'] for m in fetched['models']], ['[k]fake-sonnet'])
         status, data = call('/api/models', {
             'endpoints': [{'id': endpoint, 'name': 'relay', 'base_url': 'https://relay.invalid/v1'}],
             'models': [{'endpoint': endpoint, 'model': '[k]fake-sonnet', 'billing': 'call', 'cny_per_call': '0.06'}],
@@ -1050,6 +1055,105 @@ model = "sonnet"
         status, events = call('/api/events?after=0')
         self.assertEqual(events['models']['use']['peter'], model_id)
         self.assertNotIn('sk-fake-relay-1234', json.dumps(events))
+
+    def test_fetch_models_from_relay_returns_sorted_ids_and_redacts_errors(self):
+        import httpx
+        cfg = load_character(self.root, 'test')
+        view = cfg.models.save({'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1',
+                                               'key': 'sk-secret-key-9999'}], 'models': []})
+        endpoint_id = view['endpoints'][0]['id']
+        seen = {}
+
+        def fake_get(url, headers=None, timeout=None, follow_redirects=None):
+            seen['url'] = url
+            seen['auth'] = headers.get('Authorization')
+            seen['follow_redirects'] = follow_redirects
+            return httpx.Response(200, json={
+                'object': 'list',
+                'data': [
+                    {'id': 'gpt-5-mini', 'owned_by': 'openai'},
+                    {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic'},
+                    {'id': 'gpt-5-mini', 'owned_by': 'openai'},
+                ],
+            })
+
+        with patch('httpx.get', side_effect=fake_get):
+            models = cfg.models.fetch_models(endpoint_id=endpoint_id)
+        self.assertEqual(seen['url'], 'https://relay.invalid/v1/models')
+        self.assertEqual(seen['auth'], 'Bearer sk-secret-key-9999')
+        self.assertIs(seen['follow_redirects'], False)
+        self.assertEqual([item['id'] for item in models], ['[k]claude-sonnet-5.5', 'gpt-5-mini'])
+
+        with patch('httpx.get', return_value=httpx.Response(404, text='not found')):
+            with self.assertRaisesRegex(SettingsError, '不支持 /models'):
+                cfg.models.fetch_models(endpoint_id=endpoint_id)
+
+    def test_fetch_models_does_not_reuse_saved_key_for_an_edited_url(self):
+        import httpx
+        models = load_character(self.root, 'test').models
+        view = models.save({'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1',
+                                          'key': 'fixture-old-key'}], 'models': []})
+        endpoint_id = view['endpoints'][0]['id']
+        with patch('httpx.get', return_value=httpx.Response(200, json={'data': [{'id': 'model-a'}]})) as get:
+            with self.assertRaisesRegex(SettingsError, '接口地址已变更'):
+                models.fetch_models(endpoint_id=endpoint_id, base_url='https://other.invalid/v1')
+            get.assert_not_called()
+
+            changed_endpoint = {'id': endpoint_id, 'name': 'relay', 'base_url': 'https://other.invalid/v1'}
+            with self.assertRaisesRegex(SettingsError, '接口地址已变更'):
+                models.save({'endpoints': [changed_endpoint], 'models': []})
+            self.assertEqual(models.public()['endpoints'][0]['base_url'], 'https://relay.invalid/v1')
+
+            models.fetch_models(endpoint_id=endpoint_id, base_url='https://relay.invalid/v1/models')
+            self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-old-key')
+
+            models.fetch_models(endpoint_id=endpoint_id, base_url='https://other.invalid/v1',
+                                key='fixture-new-key')
+            self.assertEqual(get.call_args.args[0], 'https://other.invalid/v1/models')
+            self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-new-key')
+
+    def test_separate_autonomy_model_uses_its_own_output_limit(self):
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({
+            'builtin_overrides': {
+                'fake': {'max_output_tokens': 12000},
+                'other': {'max_output_tokens': 2400},
+            },
+            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other'},
+        })
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        seen_limits = []
+
+        def fake_model(messages, **kwargs):
+            seen_limits.append(chat.cfg.max_output_tokens)
+            return ('done', 10, 5, 0)
+
+        chat = Chat(cfg, store, Budget(store), fake_model)
+        self.assertEqual(chat.cfg.max_output_tokens, 12000)
+        chat.send('wake', autonomy=True)
+        self.assertEqual(seen_limits, [2400])
+        self.assertEqual(chat.cfg.max_output_tokens, 12000)
+
+    def test_saving_endpoint_while_busy_does_not_reject_unchanged_effective_output_limits(self):
+        from veil.server.web_agent import Hub
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        hub = Hub('Test', None, data_root=self.root / 'data', config_root=self.root)
+        hub.chat = Chat(cfg, store, Budget(store), Mock())
+        hub.busy = True
+        view = cfg.models.public()
+        result = hub.save_models({
+            'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1', 'key': 'sk-relay-999'}],
+            'models': [],
+            'use': view['use'],
+            'limits': view['limits'],
+            'request_options': view['request_options'],
+            'presets': view['presets'],
+            'builtin_overrides': view['builtin_overrides'],
+            'output_limits': view['output_limits'],
+        })
+        self.assertEqual(len(result['endpoints']), 1)
 
 
 if __name__ == '__main__':

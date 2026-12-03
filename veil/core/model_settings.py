@@ -17,6 +17,7 @@ import threading
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from veil.core.agent_types import format_cny
 
 BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
@@ -750,7 +751,7 @@ class ModelSettings:
                     'request_options': self.data['request_options'], 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'],
                     'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
-                    'limits': {'daily_cny': str(daily), 'monthly_cny': str(monthly)}}
+                    'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
     # ---- changes from the settings page -------------------------------
     def save(self, payload):
@@ -789,6 +790,8 @@ class ModelSettings:
                         new_keys[endpoint['key_env']] = _key(key)
                     elif endpoint['id'] not in known:
                         raise SettingsError(f'新接口“{endpoint["name"]}”要填 API Key。')
+                    elif endpoint['base_url'] != known[endpoint['id']]['base_url']:
+                        raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再保存。')
                     endpoints.append(endpoint)
                 if len({item['name'] for item in endpoints}) != len(endpoints):
                     raise SettingsError('两个接口不能同名。')
@@ -917,4 +920,97 @@ class ModelSettings:
             self._sync_directory(self.env_path.parent)
         finally:
             staged.unlink(missing_ok=True)
+
+    def fetch_models(self, endpoint_id=None, *, base_url=None, key=None, timeout=15.0):
+        """Fetch available model IDs from an OpenAI-compatible relay /models endpoint."""
+        import httpx
+
+        endpoint = None
+        if isinstance(endpoint_id, str) and endpoint_id.strip():
+            target_id = endpoint_id.strip()
+            with self.lock:
+                endpoint = next((dict(item) for item in self.data['endpoints'] if item['id'] == target_id), None)
+            if endpoint is None:
+                raise SettingsError('选中的接口不存在，请刷新模型设置后重试。')
+        resolved_url = _base_url(base_url) if isinstance(base_url, str) and base_url.strip() else (
+            endpoint['base_url'] if endpoint is not None else ''
+        )
+        if not resolved_url:
+            raise SettingsError('请先填写接口地址。')
+        if isinstance(key, str) and key.strip():
+            resolved_key = _key(key)
+        elif endpoint is not None:
+            # An unsaved URL must never inherit a saved credential for another address.
+            if resolved_url.removesuffix('/models') != endpoint['base_url'].removesuffix('/models'):
+                raise SettingsError('接口地址已变更，请填写该地址的 API Key 后再拉取。')
+            with self.env_lock:
+                resolved_key = (self._env_values().get(endpoint['key_env']) or '').strip()
+        else:
+            resolved_key = ''
+        if not resolved_key:
+            raise SettingsError('这个接口还没有填写 API Key，请先填写后再拉取。')
+
+        models_url = (resolved_url[:-7] if resolved_url.endswith('/models') else resolved_url) + '/models'
+        try:
+            response = httpx.get(
+                models_url,
+                headers={'Authorization': f'Bearer {resolved_key}', 'Accept': 'application/json'},
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        except httpx.TimeoutException:
+            raise SettingsError('拉取模型列表超时，请检查网络或中转站地址。') from None
+        except httpx.HTTPError:
+            raise SettingsError('连不上这个中转站接口，请检查网络和地址。') from None
+
+        if 300 <= response.status_code < 400:
+            raise SettingsError('接口返回了重定向，请检查接口地址是否完整（例如是否含 /v1）。')
+        if response.status_code in (401, 403):
+            raise SettingsError(f'接口鉴权失败（HTTP {response.status_code}），请检查 API Key。')
+        if response.status_code in (404, 405):
+            raise SettingsError(f'这个中转站不支持 /models 列表接口（HTTP {response.status_code}），请手动填写模型名。')
+        if response.status_code >= 400:
+            raise SettingsError(f'拉取模型列表失败（HTTP {response.status_code}）。')
+
+        try:
+            payload = response.json()
+        except ValueError:
+            raise SettingsError('接口返回的模型列表不是有效 JSON，请手动填写模型名。') from None
+
+        raw_items = (
+            payload.get('data') if isinstance(payload, dict) and isinstance(payload.get('data'), list)
+            else payload.get('models') if isinstance(payload, dict) and isinstance(payload.get('models'), list)
+            else payload if isinstance(payload, list)
+            else None
+        )
+        if raw_items is None:
+            raise SettingsError('接口返回的模型列表格式无法识别，请手动填写模型名。')
+
+        seen = set()
+        models = []
+        for entry in raw_items:
+            if isinstance(entry, str):
+                model_id, owner = entry.strip(), ''
+            elif isinstance(entry, dict):
+                raw_id = entry.get('id') or entry.get('name') or ''
+                model_id = raw_id.strip() if isinstance(raw_id, str) else ''
+                raw_owner = entry.get('owned_by') or ''
+                owner = raw_owner.strip() if isinstance(raw_owner, str) else ''
+            else:
+                continue
+            if not model_id or len(model_id) > 200 or any(ord(ch) < 32 for ch in model_id):
+                continue
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            item = {'id': model_id}
+            if owner and len(owner) <= 60:
+                item['owned_by'] = owner
+            models.append(item)
+            if len(models) >= 500:
+                break
+        if not models:
+            raise SettingsError('接口没有返回可用模型，请手动填写模型名。')
+        models.sort(key=lambda item: item['id'].casefold())
+        return models
 

@@ -33,6 +33,7 @@ from urllib.error import HTTPError, URLError
 
 from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES,
                               inspect_attachment, redirected_path, valid_attachment_row)
+from veil.core.agent_types import format_cny
 from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import (ROOT, AUTONOMY_WAKE, CODEX_WATCH_WAKE, GLANCE_WAKE, MAX_PHOTO_BYTES,
                         ActivityState, Budget, Chat, Store, UserError,
@@ -1599,8 +1600,14 @@ class Hub(ScreenPopMixin):
             with models.env_lock, models.lock:
                 before = models.startup_choice('peter')
                 requested_output_limits = models._output_limits(payload.get('output_limits', models.data['output_limits']))
-                output_change = requested_output_limits != models.data['output_limits']
-                builtin_change = payload.get('builtin_overrides', models.data['builtin_overrides']) != models.data['builtin_overrides']
+                output_change = (
+                    'output_limits' in payload
+                    and requested_output_limits != models.data['output_limits']
+                    and requested_output_limits != models.effective_output_limits()
+                )
+                builtin_change = models._builtin_overrides(
+                    payload.get('builtin_overrides', models.data['builtin_overrides'])
+                ) != models.data['builtin_overrides']
                 if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
                     raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
@@ -1609,7 +1616,8 @@ class Hub(ScreenPopMixin):
                 if self.acceptance_limits:
                     daily = min(daily, self.acceptance_limits[0])
                     monthly = min(monthly, self.acceptance_limits[1])
-                self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
+                with self.chat.budget.mutex:
+                    self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
                 after = models.startup_choice('peter')
                 model_limit = after[2].get('max_output_tokens') if after else None
                 self.chat.cfg.max_output_tokens = model_limit or output_limits['chat']
@@ -2597,8 +2605,8 @@ def make_handler(hub, token):
                                 'experience_memory', 'recall_judge', 'calendar_agreements',
                                 'cognitive_consolidation'):
                         used, reserved = budget.category_totals(stamp=stamp, category=key)
-                        categories.append({'id': key, 'spent_cny': str(used), 'pending_cny': str(reserved),
-                                           'limit_cny': str(caps[key]) if key in caps else None})
+                        categories.append({'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
+                                           'limit_cny': format_cny(caps[key]) if key in caps else None})
                     models = budget.model_display(stamp)
                     breakdown = budget.breakdown(stamp)
                     unverified = is_unverified(budget.store.root)
@@ -2616,10 +2624,10 @@ def make_handler(hub, token):
                     cs_tot = cs.get('totals') or {}
                     consolidation_budget = {
                         'enabled': bool(cs_cfg.get('enabled', False)),
-                        'daily_cap_cny': str(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '0.05'))),
-                        'spent_cny': str(cs_b.get('spent_cny', '0')),
-                        'pending_cny': str(cs_b.get('pending_cny', '0')),
-                        'remaining_cny': str(cs_b.get('remaining_cny', '0')),
+                        'daily_cap_cny': format_cny(cs_b.get('daily_cap_cny', cs_cfg.get('daily_budget_cny', '0.05'))),
+                        'spent_cny': format_cny(cs_b.get('spent_cny', '0')),
+                        'pending_cny': format_cny(cs_b.get('pending_cny', '0')),
+                        'remaining_cny': format_cny(cs_b.get('remaining_cny', '0')),
                         'interval_hours': int(cs_cfg.get('interval_hours', 24)),
                         'max_runs_per_day': int(cs_cfg.get('max_runs_per_day', 2)),
                         'timeout_seconds': int(cs_cfg.get('timeout_seconds', 25)),
@@ -2638,13 +2646,13 @@ def make_handler(hub, token):
                 'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
                 # limit_cny is the effective cap (base + today's approved raise); the form must
                 # edit base_limit_cny, otherwise saving it folds the raise into the base every day.
-                'daily': {'spent_cny': str(day), 'limit_cny': str(daily_cap),
-                          'base_limit_cny': str(budget.daily), 'raise_cny': str(daily_cap - budget.daily),
-                          'remaining_cny': str(daily_cap - day - pending)},
-                'monthly': {'spent_cny': str(month), 'limit_cny': str(monthly_cap),
-                            'base_limit_cny': str(budget.monthly), 'raise_cny': str(monthly_cap - budget.monthly),
-                            'remaining_cny': str(monthly_cap - month - pending)},
-                'pending_cny': str(pending), 'ledger_unverified': unverified,
+                'daily': {'spent_cny': format_cny(day), 'limit_cny': format_cny(daily_cap),
+                          'base_limit_cny': format_cny(budget.daily), 'raise_cny': format_cny(daily_cap - budget.daily),
+                          'remaining_cny': format_cny(daily_cap - day - pending)},
+                'monthly': {'spent_cny': format_cny(month), 'limit_cny': format_cny(monthly_cap),
+                            'base_limit_cny': format_cny(budget.monthly), 'raise_cny': format_cny(monthly_cap - budget.monthly),
+                            'remaining_cny': format_cny(monthly_cap - month - pending)},
+                'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
                 'categories': categories, 'model_summary': models,
                 'breakdown': breakdown,
                 'cognitive_consolidation': consolidation_budget,
@@ -3474,10 +3482,11 @@ def make_handler(hub, token):
                         hub.chat.cfg.glance['daily_budget_cny'] = values['glance']
                     if hub.glance is not None:
                         hub.glance.daily_budget = values['glance']
+                        hub.glance._budget_checked_at = 0.0
             except (UserError, OSError) as exc:
                 self._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
                 return
-            self._send(200, {'ok': True, 'limits': {k: str(v) for k, v in values.items()}})
+            self._send(200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})
 
         def _post_models(self, url, body):
             from veil.core.model_settings import SettingsError
@@ -3486,6 +3495,14 @@ def make_handler(hub, token):
                     if hub.stopping or hub.stopped or hub.chat is None or hub.chat.cfg.models is None:
                         self._send(409, {'error': 'unavailable'})
                         return
+                if url.path == '/api/models/fetch':
+                    fetched = hub.chat.cfg.models.fetch_models(
+                        endpoint_id=body.get('endpoint_id'),
+                        base_url=body.get('base_url'),
+                        key=body.get('key'),
+                    )
+                    self._send(200, {'ok': True, 'models': fetched})
+                    return
                 if url.path == '/api/models':
                     view = hub.save_models(body)
                 else:
@@ -4104,7 +4121,7 @@ def make_handler(hub, token):
                 self._post_glance(body)
             elif url.path == '/api/budget/category':
                 self._post_category_budget(body)
-            elif url.path in ('/api/models', '/api/models/use'):
+            elif url.path in ('/api/models', '/api/models/use', '/api/models/fetch'):
                 self._post_models(url, body)
             elif url.path == '/api/mcp':
                 self._post_mcp(body)

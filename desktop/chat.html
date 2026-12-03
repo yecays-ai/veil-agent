@@ -159,38 +159,38 @@
 
   <section id="diagnostics-view" class="page" data-page-view="diagnostics" hidden>
     <div class="page-heading">
-      <div><h2>调试与系统信息</h2></div>
-      <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button">刷新</button><button id="diag-copy" type="button" class="diag-copy">复制诊断报告</button></div>
+      <div><h2>系统诊断与维护</h2><p class="muted">先看运行总览与待处理项，常用入口前置；系统细节与长日志可按需展开</p></div>
+      <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="diag-copy veil-btn primary sm">复制诊断报告</button></div>
     </div>
     <div class="diag-shell">
-      <section class="surface context-block diag-block">
-        <h3>版本与系统 <small id="diag-version" class="muted"></small></h3>
-        <div id="diag-system" class="context-list diag-system"><p class="muted">读取中…</p></div>
+      <section class="surface context-block diag-block diag-quick-card">
+        <div class="diag-block-head"><h3>常用维护入口</h3><small class="muted">直达预算修改、Brain 巡检、模型配置与维护面板</small></div>
+        <div id="diag-links" class="diag-links-bar"></div>
       </section>
       <section class="surface context-block diag-block">
-        <h3>模块状态与依赖 <small id="diag-modules-summary" class="muted"></small></h3>
-        <div id="diag-modules" class="context-list"></div>
-      </section>
-      <section class="surface context-block diag-block">
-        <h3>自动恢复与待人工处理 <small id="diag-recovery-summary" class="muted"></small></h3>
+        <div class="diag-block-head"><h3>自动恢复与待人工处理</h3><small id="diag-recovery-summary" class="muted"></small></div>
         <div id="diag-recovery" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <h3>Brain 巡检与费用明细 <small id="diag-cost-summary" class="muted"></small></h3>
+        <div class="diag-block-head"><h3>模块状态与依赖</h3><small id="diag-modules-summary" class="muted"></small></div>
+        <div id="diag-modules" class="context-list"></div>
+      </section>
+      <section class="surface context-block diag-block">
+        <div class="diag-block-head"><h3>Brain 巡检与费用明细</h3><small id="diag-cost-summary" class="muted"></small></div>
         <div id="diag-cost" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <h3>配置校验 <small id="diag-config-summary" class="muted"></small></h3>
+        <div class="diag-block-head"><h3>配置校验</h3><small id="diag-config-summary" class="muted"></small></div>
         <div id="diag-config" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <h3>最近异常与日志查询 <small id="diag-issues-summary" class="muted"></small></h3>
+        <div class="diag-block-head"><h3>最近异常与日志查询</h3><small id="diag-issues-summary" class="muted"></small></div>
         <div id="diag-filters" class="diag-filters"></div>
         <div id="diag-issues" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <h3>维护入口 <small class="muted">记忆自己做维护，这里只放链接</small></h3>
-        <div id="diag-links" class="context-list"></div>
+        <div class="diag-block-head"><h3>版本与系统</h3><small id="diag-version" class="muted"></small></div>
+        <div id="diag-system" class="context-list diag-system"><p class="muted">读取中…</p></div>
       </section>
       <section id="diag-detail" class="surface context-block diag-block" hidden></section>
     </div>
@@ -218,7 +218,7 @@
       <p class="setting-hint">只用于瞄一眼</p>
       <div class="setting-row"><span>记忆后台</span><select id="use-background" aria-label="记忆后台用的模型"></select></div>
       <p class="setting-hint" id="background-hint">重启后生效</p>
-      <div class="setting-row"><span>费用上限</span><label>每天 ¥<input id="limit-daily" type="number" min="1" max="1000" step="1" inputmode="decimal"></label><label>每月 ¥<input id="limit-monthly" type="number" min="1" max="30000" step="1" inputmode="decimal"></label><button id="save-limits" type="button">保存</button></div>
+      <div class="setting-row"><span>费用上限</span><label>每天 ¥<input id="limit-daily" type="number" min="0.01" max="1000" step="any" inputmode="decimal"></label><label>每月 ¥<input id="limit-monthly" type="number" min="0.01" max="30000" step="any" inputmode="decimal"></label><button id="save-limits" type="button">保存</button></div>
       <h4>接口</h4><div id="endpoint-list" class="model-list"><p class="muted">还没有接口</p></div>
       <button id="add-endpoint" type="button">添加接口</button>
       <form id="endpoint-form" class="model-form" hidden>
@@ -226,7 +226,8 @@
         <label>接口地址<input id="endpoint-url" maxlength="300" placeholder="https://xxx.com/v1"></label>
         <label>API Key<input id="endpoint-key" type="password" maxlength="500" autocomplete="off" placeholder="sk-…"></label>
         <p class="setting-hint" id="endpoint-key-hint">留空即保持原 key</p>
-        <div class="tool-row"><button type="submit">保存接口</button><button type="button" id="endpoint-cancel">取消</button></div>
+        <div class="tool-row"><button type="submit">保存接口</button><button type="button" id="endpoint-fetch">测试并拉取模型</button><button type="button" id="endpoint-cancel">取消</button></div>
+        <p id="endpoint-fetch-status" class="setting-hint" role="status" hidden></p>
       </form>
       <h4>模型</h4><div id="model-list" class="model-list"></div>
       <form id="model-output-limits-form" class="model-form">
@@ -249,15 +250,20 @@
       </form>
       <button id="add-model" type="button">添加模型</button>
       <form id="model-form" class="model-form" hidden>
-        <label>接口<select id="model-endpoint"></select></label>
-        <label>模型名（照中转站抄）<input id="model-name" maxlength="200" placeholder="例如 [k]claude-sonnet-5.5"></label>
+        <div class="setting-row"><label>接口<select id="model-endpoint"></select></label><button type="button" id="model-fetch-btn">拉取模型列表</button></div>
+        <p id="model-fetch-status" class="setting-hint" role="status" hidden></p>
+        <div id="model-fetch-box" class="model-fetch-box" hidden>
+          <input id="model-fetch-filter" type="search" placeholder="筛选模型名（例如 claude、gemini、gpt）" aria-label="筛选拉取的模型">
+          <div id="model-fetch-list" class="model-fetch-list" role="listbox" aria-label="可选模型列表"></div>
+        </div>
+        <label>模型名（可从上方列表点选或手动填写）<input id="model-name" maxlength="200" placeholder="例如 [k]claude-sonnet-5.5"></label>
         <label>显示名（可不填）<input id="model-label" maxlength="40" placeholder="例如 Sonnet 5.5"></label>
         <div class="segmented" role="group" aria-label="计费方式"><button type="button" data-billing="call">按次</button><button type="button" data-billing="tokens">按 token</button></div>
         <label data-billing-field="call">每次 ¥<input id="model-per-call" type="number" min="0" step="any" inputmode="decimal" placeholder="0.06"></label>
         <label data-billing-field="tokens">输入 ¥/百万 tokens<input id="model-input-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">缓存输入 ¥/百万 tokens<input id="model-cached-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">输出 ¥/百万 tokens<input id="model-output-price" type="number" min="0" step="any" inputmode="decimal"></label>
-        <label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label>
+        <div class="setting-row"><label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label><label>推理返回字段<select id="model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label><label>输入能力<select id="model-modalities"><option value="text">文字</option><option value="image">文字与图片</option></select></label></div>
         <label class="check-row"><input id="model-thinking" type="checkbox" checked>思考模式（DeepSeek 必开）</label>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>

@@ -943,7 +943,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   box-sizing: border-box;
 }
 
-#diagnostics-view .diag-system,
 #diagnostics-view .surface {
   width: 100%;
   border-radius: 16px !important;
@@ -951,6 +950,87 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   border: 1px solid var(--veil-rule) !important;
   padding: 18px 22px !important;
   margin-bottom: 14px;
+}
+#diagnostics-view .diag-system {
+  width: 100%;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+.diag-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.diag-block-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.diag-links-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.diag-fold {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--veil-rule);
+}
+.diag-fold > summary {
+  cursor: pointer;
+  color: var(--veil-soft);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 0;
+}
+.diag-fold > summary:hover { color: var(--veil-accent); }
+.diag-log-pre {
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  font: 11.5px/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+}
+.budget-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)) !important;
+  margin-bottom: 14px;
+}
+.budget-edit-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--veil-rule);
+  gap: 10px 14px;
+}
+.budget-form-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--veil-ink);
+}
+.budget-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--veil-ink);
+}
+.budget-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.budget-save-note {
+  color: var(--veil-soft);
+  font-size: 12px;
+}
+.budget-subnote {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--veil-soft);
+  font-variant-numeric: tabular-nums;
 }
 
 #mcp-view .mcp-master,

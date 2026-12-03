@@ -99,3 +99,24 @@ class BudgetWorkspaceRouteTest(TestCase):
         del self.request.headers['X-Token']
         self.request.do_GET()
         self.assertEqual(403, self.request._send.call_args.args[0])
+
+    def test_summary_never_formats_zero_decimal_as_0E_minus_8(self):
+        store = self.budget.store
+        day = self.budget.clock()
+        store.append('costs.jsonl', {
+            'type': 'reserve', 'id': 'zero-exp', 'category': 'chat', 'amount': '0.00000000',
+            'character': 'fixture', 'model': 'model-z', 'period': day,
+        })
+        store.append('costs.jsonl', {
+            'type': 'settle', 'id': 'zero-exp', 'amount': '0.00000000',
+            'prompt_tokens': 10, 'completion_tokens': 0, 'cached_tokens': 0,
+        })
+        self.request.do_GET()
+        status, data = self.request._send.call_args.args
+        self.assertEqual(200, status)
+        import json
+        dumped = json.dumps(data)
+        self.assertNotIn('0E-8', dumped)
+        zero_row = next(r for r in data['breakdown'] if r['model'] == 'model-z')
+        self.assertEqual('0', zero_row['spent_cny'])
+        self.assertEqual('0', zero_row['pending_cny'])

@@ -10,7 +10,34 @@
     calendar_agreements: '日历约定',
     cognitive_consolidation: '认知巩固',
   };
-  const currency = value => (value == null ? '—' : `¥${value}`);
+
+  function formatCnyValue(value) {
+    if (value == null || value === '') return null;
+    const raw = String(value).trim();
+    if (!raw) return null;
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return raw;
+    if (num === 0) return '0';
+    // Convert scientific notation (e.g. 0E-8, 5E-7) to plain decimal text without trailing noise.
+    if (/[eE][+-]?\d+$/.test(raw)) {
+      const fixed = num.toFixed(8).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+      return fixed === '-0' ? '0' : fixed;
+    }
+    if (raw.includes('.')) {
+      const [whole, frac] = raw.split('.');
+      if (frac.length > 2) {
+        const trimmed = frac.replace(/0+$/, '');
+        if (!trimmed) return whole;
+        return `${whole}.${trimmed.length < 2 ? trimmed.padEnd(2, '0') : trimmed}`;
+      }
+    }
+    return raw;
+  }
+
+  const currency = value => {
+    const formatted = formatCnyValue(value);
+    return formatted == null ? '—' : `¥${formatted}`;
+  };
 
   function create(tag, className, text) {
     const node = document.createElement(tag);
@@ -27,13 +54,13 @@
   }
 
   window.renderWorkspaceBudget = function (host, request) {
-    const root = create('div', 'workspace-content');
+    const root = create('div', 'workspace-content budget-workspace');
 
-    // Summary & editable controls header card
+    // 1. Summary & editable total budget header card
     const summaryCard = create('article', 'veil-card');
     const head = create('div', 'veil-card-head');
     const titleWrap = create('div');
-    const title = create('h3', '', '预算账本与消费上限');
+    const title = create('h3', '', '预算总览与每日/每月上限');
     const status = create('small', '', '正在读取本机账本…');
     status.setAttribute('role', 'status');
     titleWrap.append(title, status);
@@ -41,103 +68,115 @@
     refresh.type = 'button';
     head.append(titleWrap, refresh);
 
-    const kpiGrid = create('div', 'kpi-grid');
-    kpiGrid.style.marginBottom = '14px';
+    const kpiGrid = create('div', 'kpi-grid budget-kpi-grid');
 
-    const editForm = create('form', 'filter-bar');
-    editForm.style.padding = '12px 14px';
-    editForm.style.borderRadius = '12px';
-    editForm.style.background = 'var(--surface-muted)';
-    editForm.style.border = '1px solid var(--veil-rule)';
-
-    const dailyLbl = create('label', '', '每日消费上限 ¥');
+    const editForm = create('form', 'filter-bar budget-edit-box');
+    const editTitle = create('span', 'budget-form-title', '可修改基础预算上限');
+    const dailyLbl = create('label', 'budget-field', '每日消费上限 ¥');
     const dailyInput = document.createElement('input');
     dailyInput.type = 'number';
     dailyInput.min = '0.01';
     dailyInput.max = '1000';
     dailyInput.step = 'any';
-    dailyInput.style.width = '96px';
+    dailyInput.style.width = '104px';
     dailyLbl.append(dailyInput);
 
-    const monthlyLbl = create('label', '', '每月消费上限 ¥');
+    const monthlyLbl = create('label', 'budget-field', '每月消费上限 ¥');
     const monthlyInput = document.createElement('input');
     monthlyInput.type = 'number';
     monthlyInput.min = '0.01';
     monthlyInput.max = '30000';
     monthlyInput.step = 'any';
-    monthlyInput.style.width = '110px';
+    monthlyInput.style.width = '112px';
     monthlyLbl.append(monthlyInput);
 
     const saveBtn = create('button', 'veil-btn primary sm workspace-budget-save', '保存预算上限');
     saveBtn.type = 'submit';
-    const saveNote = create('small', '', '');
-    editForm.append(dailyLbl, monthlyLbl, saveBtn, saveNote);
+    const saveNote = create('small', 'budget-save-note', '');
+    saveNote.setAttribute('role', 'status');
+    editForm.append(editTitle, dailyLbl, monthlyLbl, saveBtn, saveNote);
     summaryCard.append(head, kpiGrid, editForm);
 
-    // Categories & model usage card
+    // 2. Consolidation budget & cadence card
+    const consCard = create('article', 'veil-card');
+    consCard.hidden = true;
+    let consLoaded = null;
+    let consRevision = null;
+    const consHead = create('div', 'veil-card-head');
+    const consTitle = create('h3', '', '后台认知巩固 · 当前角色（默认关闭灰度）');
+    const consBadge = create('span', 'veil-pill', '默认关闭');
+    consHead.append(consTitle, consBadge);
+    const consCost = create('p', 'budget-subnote');
+    const consCounts = create('p', 'budget-subnote');
+    const consForm = create('form', 'filter-bar budget-edit-box');
+    const consEnLabel = create('label', 'budget-check', '启用后台巩固 ');
+    const consEnInput = document.createElement('input');
+    consEnInput.type = 'checkbox';
+    consEnLabel.append(consEnInput);
+    const consCapLabel = create('label', 'budget-field', '巩固日上限 ¥（0 暂停）');
+    const consCapInput = document.createElement('input');
+    Object.assign(consCapInput, { type: 'number', min: '0', max: '5', step: 'any', required: true });
+    consCapInput.style.width = '92px';
+    consCapLabel.append(consCapInput);
+    const consIntervalLabel = create('label', 'budget-field', '间隔（小时）');
+    const consIntervalInput = document.createElement('input');
+    Object.assign(consIntervalInput, { type: 'number', min: '1', max: '168', step: '1', required: true });
+    consIntervalInput.style.width = '76px';
+    consIntervalLabel.append(consIntervalInput);
+    const consMaxLabel = create('label', 'budget-field', '每日最多次数');
+    const consMaxInput = document.createElement('input');
+    Object.assign(consMaxInput, { type: 'number', min: '1', max: '12', step: '1', required: true });
+    consMaxInput.style.width = '76px';
+    consMaxLabel.append(consMaxInput);
+    const consSave = create('button', 'veil-btn primary sm', '保存巩固预算与频率');
+    consSave.type = 'submit';
+    const consNote = create('small', 'budget-save-note');
+    consNote.setAttribute('role', 'status');
+    consForm.append(consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
+    consCard.append(consHead, consCost, consCounts, consForm);
+
+    // 3. Module budget controls + breakdown card
     const catCard = create('article', 'veil-card');
     const catHead = create('div', 'veil-card-head');
-    catHead.append(create('h3', '', '今日分项结算与模型明细'));
-    const catBody = create('div', 'workspace-content');
-    const capForm = create('form', 'filter-bar');
+    const catTitleWrap = create('div');
+    catTitleWrap.append(
+      create('h3', '', '各模块预算上限与今日支出明细'),
+      create('small', '', '自主活动、瞄一眼、经历整理有独立日上限；其余模块共用上方总预算'),
+    );
+    catHead.append(catTitleWrap);
+
+    const capForm = create('form', 'filter-bar budget-edit-box');
     const capInputs = {};
     for (const [id, label] of [['autonomy', '自主活动每日费用上限 ¥'], ['glance', '瞄一眼每日费用上限 ¥']]) {
-      const field = create('label', '', label);
+      const field = create('label', 'budget-field', label);
       const input = document.createElement('input');
-      Object.assign(input, { type: 'number', min: '0', max: '1000', step: '0.01', required: true });
+      Object.assign(input, { type: 'number', min: '0', max: '1000', step: 'any', required: true });
+      input.style.width = '96px';
       capInputs[id] = input;
       field.append(input);
       capForm.append(field);
     }
     const capSave = create('button', 'veil-btn primary sm', '保存分类上限');
     capSave.type = 'submit';
-    const capNote = create('small', '', '');
+    const capNote = create('small', 'budget-save-note', '');
     capNote.setAttribute('role', 'status');
     capForm.append(capSave, capNote);
-    catCard.append(catHead, capForm, catBody);
 
-    const expForm = create('form', 'filter-bar');
-    const expLabel = create('label', '', '经历整理每日费用上限 ¥');
+    const expForm = create('form', 'filter-bar budget-edit-box');
+    const expLabel = create('label', 'budget-field', '经历整理每日费用上限 ¥');
     const expInput = document.createElement('input');
-    Object.assign(expInput, { type: 'number', min: '0', max: '1000', step: '0.01', required: true });
+    Object.assign(expInput, { type: 'number', min: '0', max: '1000', step: 'any', required: true });
+    expInput.style.width = '96px';
     expLabel.append(expInput);
     const expSave = create('button', 'veil-btn primary sm', '保存经历整理上限');
     expSave.type = 'submit';
-    const expNote = create('small');
+    const expNote = create('small', 'budget-save-note');
     expNote.setAttribute('role', 'status');
     expForm.append(expLabel, expSave, expNote);
-    catCard.append(expForm);
 
-    const consCard = create('article', 'veil-card');
-    consCard.hidden = true;
-    let consLoaded = null;
-    let consRevision = null;
-    const consTitle = create('h3', '', '后台认知巩固 · 当前角色（默认关闭灰度）');
-    const consCost = create('p');
-    const consCounts = create('p');
-    const consForm = create('form', 'filter-bar');
-    const consEnLabel = create('label', '', '启用后台巩固 ');
-    const consEnInput = document.createElement('input');
-    consEnInput.type = 'checkbox';
-    consEnLabel.append(consEnInput);
-    const consCapLabel = create('label', '', '巩固日上限 ¥（0 暂停）');
-    const consCapInput = document.createElement('input');
-    Object.assign(consCapInput, { type: 'number', min: '0', max: '5', step: '0.01', required: true });
-    consCapLabel.append(consCapInput);
-    const consIntervalLabel = create('label', '', '间隔（小时）');
-    const consIntervalInput = document.createElement('input');
-    Object.assign(consIntervalInput, { type: 'number', min: '1', max: '168', step: '1', required: true });
-    consIntervalLabel.append(consIntervalInput);
-    const consMaxLabel = create('label', '', '每日最多次数');
-    const consMaxInput = document.createElement('input');
-    Object.assign(consMaxInput, { type: 'number', min: '1', max: '12', step: '1', required: true });
-    consMaxLabel.append(consMaxInput);
-    const consSave = create('button', 'veil-btn primary sm', '保存巩固预算与频率');
-    consSave.type = 'submit';
-    const consNote = create('small');
-    consNote.setAttribute('role', 'status');
-    consForm.append(consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
-    consCard.append(consTitle, consCost, consCounts, consForm);
+    const catBody = create('div', 'workspace-content');
+    // Keep editable forms grouped above the long settlement & token breakdown list.
+    catCard.append(catHead, capForm, expForm, catBody);
 
     root.append(summaryCard, consCard, catCard);
     host.replaceChildren(root);
@@ -154,27 +193,32 @@
         }
         status.textContent = data.ledger_unverified
           ? '账本存在待核实记录，付费请求已暂停'
-          : '全部角色共用实时账本 · 修改限额后即时生效';
+          : '全部角色共用实时账本 · 修改限额后保存即生效并跨重启保留';
 
         // limit_cny includes today's approved raise; the editable field must show the base limit,
         // otherwise saving an untouched form folds the raise into the base and inflates the cap.
-        const dailyBase = data.daily.base_limit_cny ?? data.daily.limit_cny;
-        const monthlyBase = data.monthly.base_limit_cny ?? data.monthly.limit_cny;
-        if (dailyBase != null) dailyInput.value = String(dailyBase);
-        if (monthlyBase != null) monthlyInput.value = String(monthlyBase);
+        const dailyBase = formatCnyValue(data.daily.base_limit_cny ?? data.daily.limit_cny);
+        const monthlyBase = formatCnyValue(data.monthly.base_limit_cny ?? data.monthly.limit_cny);
+        if (dailyBase != null) dailyInput.value = dailyBase;
+        if (monthlyBase != null) monthlyInput.value = monthlyBase;
+
+        const raiseVal = Number(data.daily.raise_cny || 0);
+        const dailyCapNote = raiseVal > 0
+          ? `上限 ${currency(data.daily.limit_cny)}（基础 ${currency(dailyBase)} + 今日临时提额 ${currency(data.daily.raise_cny)}）· 余额 ${currency(data.daily.remaining_cny)}`
+          : `上限 ${currency(data.daily.limit_cny)} · 余额 ${currency(data.daily.remaining_cny)}`;
 
         kpiGrid.replaceChildren();
-        for (const [label, spent, limit, rem] of [
-          [`今日结算 (${data.day})`, data.daily.spent_cny, data.daily.limit_cny, data.daily.remaining_cny],
-          [`本月结算 (${data.month})`, data.monthly.spent_cny, data.monthly.limit_cny, data.monthly.remaining_cny],
-          ['待核对预留', data.pending_cny, null, null],
+        for (const [label, spent, limit, subText] of [
+          [`今日实际支出 (${data.day})`, data.daily.spent_cny, data.daily.limit_cny, dailyCapNote],
+          [`本月实际支出 (${data.month})`, data.monthly.spent_cny, data.monthly.limit_cny, `上限 ${currency(data.monthly.limit_cny)} · 余额 ${currency(data.monthly.remaining_cny)}`],
+          ['预留金额（待核对）', data.pending_cny, null, '请求进行中按上限预留，结算后转入实际支出'],
         ]) {
           const card = create('div', 'veil-card');
           card.style.padding = '12px 14px';
           card.append(
             create('div', 'kpi-top', label),
             create('div', 'kpi-val', currency(spent)),
-            create('div', 'kpi-sub', limit != null ? `上限 ${currency(limit)} · 余额 ${currency(rem)}` : '跨日自动结算'),
+            create('div', 'kpi-sub', subText),
           );
           if (limit != null) {
             const meter = create('div', 'budget-meter');
@@ -188,22 +232,25 @@
 
         const cons = data.cognitive_consolidation;
         expForm.hidden = !data.experience_memory;
-        if (data.experience_memory) expInput.value = data.experience_memory.daily_budget_cny;
+        if (data.experience_memory) expInput.value = formatCnyValue(data.experience_memory.daily_budget_cny) ?? '1';
         consCard.hidden = !cons;
         if (cons) {
+          const capText = formatCnyValue(cons.daily_cap_cny ?? '0.05') ?? '0.05';
           consLoaded = {
             enabled: Boolean(cons.enabled),
-            daily_budget_cny: Number(cons.daily_cap_cny ?? 0.05),
+            daily_budget_cny: Number(capText),
             interval_hours: Number(cons.interval_hours ?? 24),
             max_runs_per_day: Number(cons.max_runs_per_day ?? 2),
           };
           consRevision = typeof cons.settings_revision === 'number' ? cons.settings_revision : null;
           consEnInput.checked = consLoaded.enabled;
-          consCapInput.value = String(cons.daily_cap_cny ?? '0.05');
+          consCapInput.value = capText;
           consIntervalInput.value = String(cons.interval_hours ?? 24);
           consMaxInput.value = String(cons.max_runs_per_day ?? 2);
+          consBadge.textContent = cons.enabled ? '已启用' : '已关闭（灰度）';
+          consBadge.className = `veil-pill ${cons.enabled ? 'good' : ''}`;
           consCost.textContent = '今日已用 ' + currency(cons.spent_cny)
-            + ' · 预留 ' + currency(cons.pending_cny) + ' · 额度余额 '
+            + ' · 预留金额 ' + currency(cons.pending_cny) + ' · 可用余额 '
             + currency(cons.remaining_cny) + ' · ' + (cons.status_text || (cons.enabled ? '已启用' : '已关闭'));
           consCounts.textContent = '今日运行 ' + (cons.runs_today ?? 0) + '/' + (cons.max_runs_per_day ?? 2)
             + ' 次 · 累计认知新增 ' + (cons.cognition_written ?? 0)
@@ -211,16 +258,20 @@
         }
 
         catBody.replaceChildren();
-        for (const item of data.categories) if (capInputs[item.id] && item.limit_cny != null) capInputs[item.id].value = item.limit_cny;
+        for (const item of data.categories) {
+          if (capInputs[item.id] && item.limit_cny != null) {
+            capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);
+          }
+        }
         const grid = create('div', 'layer-list');
         if (data.categories.length) {
           for (const item of data.categories) {
             const box = create('div', 'layer-item');
             const top = create('div', 'layer-item-top');
-            top.append(create('strong', '', categoryNames[item.id] || item.id), create('span', 'veil-pill', currency(item.spent_cny)));
+            top.append(create('strong', '', categoryNames[item.id] || item.id), create('span', 'veil-pill', `支出 ${currency(item.spent_cny)}`));
             const sub = item.limit_cny != null
-              ? `预留 ${currency(item.pending_cny)} · 分类日上限 ${currency(item.limit_cny)}`
-              : `预留 ${currency(item.pending_cny)}`;
+              ? `预留 ${currency(item.pending_cny)} · 独立日上限 ${currency(item.limit_cny)}`
+              : `预留 ${currency(item.pending_cny)} · 共用总预算`;
             box.append(top, create('small', '', sub));
             grid.append(box);
           }
@@ -228,7 +279,8 @@
         } else {
           catBody.append(create('p', '', '今日暂无分类结算明细，全部消费以总账本为准。'));
         }
-        catBody.append(create('h4', '', '今日已结算模型'), create('p', '', data.model_summary || '今日暂无已结算模型请求。'));
+        const modelSummaryLine = create('p', 'budget-subnote', data.model_summary || '今日暂无已结算模型请求。');
+        catBody.append(create('h4', '', '今日已结算模型'), modelSummaryLine);
 
         const breakdown = Array.isArray(data.breakdown) ? data.breakdown : [];
         const bdHead = create('h4', '', '模块 × 模型 × Token 明细');
@@ -264,7 +316,7 @@
           for (const m of modelNames) addOpt(modelSelect, m, m);
 
           filterRow.append(dateSelect, catSelect, modelSelect);
-          const bdSummary = create('small', '', '');
+          const bdSummary = create('small', 'budget-subnote', '');
           const bdList = create('div', 'layer-list');
           catBody.append(filterRow, bdSummary, bdList);
 
@@ -315,7 +367,7 @@
                 parts.push(`估算/恢复 ${r.estimated_calls} 次（约 ${Number(r.estimated_tokens || 0).toLocaleString()} tokens）`);
               }
               if (Number(r.pending_calls || 0) > 0) {
-                parts.push(`待核对预留 ${r.pending_calls} 笔 ${currency(r.pending_cny)}`);
+                parts.push(`预留 ${r.pending_calls} 笔 ${currency(r.pending_cny)}`);
               }
               box.append(top, create('small', '', parts.join(' · ')));
               bdList.append(box);
@@ -344,12 +396,16 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ limits: { daily_cny: dailyInput.value, monthly_cny: monthlyInput.value } }),
         });
-        if (!res.ok) throw new Error('保存失败');
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(payload?.message || payload?.error || '保存失败');
         const domDaily = document.getElementById('limit-daily');
         const domMonthly = document.getElementById('limit-monthly');
         if (domDaily) domDaily.value = dailyInput.value;
         if (domMonthly) domMonthly.value = monthlyInput.value;
-        saveNote.textContent = '预算上限已保存';
+        if (payload?.models && typeof window?.syncModelsView === 'function') {
+          window.syncModelsView(payload.models);
+        }
+        saveNote.textContent = '预算上限已保存，重启后保留';
         await load();
       } catch (err) {
         saveNote.textContent = err.message || '保存失败';
@@ -369,7 +425,7 @@
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw Error(payload?.error || '保存失败');
-        capNote.textContent = '分类上限已保存，下一次活动起生效。';
+        capNote.textContent = '分类上限已保存，下一次活动起生效并持久化。';
         await load();
       } catch (error) { capNote.textContent = error.message || '保存失败'; }
       finally { capSave.disabled = false; }
@@ -386,7 +442,7 @@
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw Error(payload?.error || '保存失败');
-        expNote.textContent = '经历整理上限已保存，即时生效。';
+        expNote.textContent = '经历整理上限已保存，即时生效并持久化。';
         await load();
       } catch (error) { expNote.textContent = error.message || '保存失败'; }
       finally { expSave.disabled = false; }

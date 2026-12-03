@@ -19,6 +19,35 @@
 
   function clear(host) { while (host && host.firstChild) host.removeChild(host.firstChild); }
 
+  function formatCny(value) {
+    if (value == null || value === '') return '0';
+    var raw = String(value).trim();
+    var num = Number(raw);
+    if (!isFinite(num)) return raw;
+    if (num === 0) return '0';
+    if (/[eE][+-]?\d+$/.test(raw)) {
+      var fixed = num.toFixed(8).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+      return fixed === '-0' ? '0' : fixed;
+    }
+    if (raw.indexOf('.') >= 0) {
+      var parts = raw.split('.');
+      if (parts[1].length > 2) {
+        var trimmed = parts[1].replace(/0+$/, '');
+        if (!trimmed) return parts[0];
+        return parts[0] + '.' + (trimmed.length < 2 ? trimmed.padEnd(2, '0') : trimmed);
+      }
+    }
+    return raw;
+  }
+
+  function makeFold(summaryText, openByDefault) {
+    var details = document.createElement('details');
+    details.className = 'diag-fold';
+    if (openByDefault) details.open = true;
+    details.appendChild(node('summary', '', summaryText));
+    return details;
+  }
+
   // Ticket 432 review: a failed read must never look like "nothing is wrong".
   function fetchJson(path) {
     return api(path).then(function (response) {
@@ -109,23 +138,38 @@
     var memoryText = memory.percent !== undefined
       ? memory.percent + '%（可用 ' + kb(memory.free) + ' / 共 ' + kb(memory.total) + '）'
       : (memory.load1 !== undefined ? 'load ' + memory.load1 : '未知');
-    var rows = [
-      ['版本', (service.commit || '未知') + '（' + (service.branch || '?') + '）· 远端 ' + (service.remote_commit || '未知')],
+
+    var summaryRows = [
       ['服务', (service.stopped ? '已停止' : service.ready ? '运行中' : '启动中')
         + (service.uptime_seconds ? ' · 已运行 ' + Math.floor(service.uptime_seconds / 60) + ' 分' : '')
         + (service.started_at ? ' · 上次启动 ' + shortTime(service.started_at) : '')],
-      ['系统', (service.platform || '?') + ' · ' + (service.cpu_count || '?') + ' 核 · 内存 ' + memoryText],
-      ['数据', (service.data_bytes_complete === false ? '至少 ' : '') + kb(service.data_bytes)
-        + ' · 模型 ' + (service.model || '未配置') + ' · Python ' + (service.python || '?')],
-      ['崩溃', service.error_file || '无记录']
+      ['当前模型', (service.model || '未配置') + ' · 提交 ' + (service.commit || '未知') + '（' + (service.branch || '?') + '）'],
     ];
-    if (service.traceback) rows.push(['崩溃栈帧', service.traceback]);
-    rows.forEach(function (pair) {
+    summaryRows.forEach(function (pair) {
       var item = row();
       item.head.appendChild(node('strong', '', pair[0]));
       item.head.appendChild(node('span', 'meta', pair[1]));
       host.appendChild(item.box);
     });
+
+    var hasCrash = Boolean(service.traceback || service.error_file);
+    var detailFold = makeFold(hasCrash ? '系统环境与崩溃记录（有记录）' : '展开环境、数据大小与崩溃详情', hasCrash);
+    var detailRows = [
+      ['版本', (service.commit || '未知') + '（' + (service.branch || '?') + '）· 远端 ' + (service.remote_commit || '未知')],
+      ['系统', (service.platform || '?') + ' · ' + (service.cpu_count || '?') + ' 核 · 内存 ' + memoryText],
+      ['数据', (service.data_bytes_complete === false ? '至少 ' : '') + kb(service.data_bytes)
+        + ' · Python ' + (service.python || '?')],
+      ['崩溃', service.error_file || '无记录']
+    ];
+    if (service.traceback) detailRows.push(['崩溃栈帧', service.traceback]);
+    detailRows.forEach(function (pair) {
+      var item = row();
+      item.head.appendChild(node('strong', '', pair[0]));
+      item.head.appendChild(node('span', 'meta', pair[1]));
+      detailFold.appendChild(item.box);
+    });
+    host.appendChild(detailFold);
+
     var version = $('diag-version');
     if (version) version.textContent = shortTime(data.generated_at);
   }
@@ -135,14 +179,15 @@
     if (!host) return;
     clear(host);
     var modules = Array.isArray(data.modules) ? data.modules : [];
+    var attention = modules.filter(function (m) {
+      return m.state === 'attention' || m.state === 'error';
+    });
     var summary = $('diag-modules-summary');
     if (summary) {
-      var attention = modules.filter(function (m) {
-        return m.state === 'attention' || m.state === 'error';
-      }).length;
-      summary.textContent = attention ? attention + ' 个需要看' : '未发现异常（含历史证据与实时状态）';
+      summary.textContent = attention.length ? attention.length + ' 个需要注意' : '全部正常或空闲（共 ' + modules.length + ' 个）';
     }
-    modules.forEach(function (module) {
+
+    function buildModuleRow(module, showEvidenceInline) {
       var item = row();
       item.head.appendChild(node('strong', '', module.name));
       item.head.appendChild(node('span', stateClass(module.state), module.state_label));
@@ -154,11 +199,40 @@
       } else if (Array.isArray(module.depends_on_labels) && module.depends_on_labels.length) {
         meta(item.box, '依赖：' + module.depends_on_labels.join('、'));
       }
-      var evidence = node('div', 'meta', '依据：' + (module.evidence || ''));
-      evidence.title = module.dependency_note || module.evidence || '';
-      item.box.appendChild(evidence);
-      host.appendChild(item.box);
+      if (module.evidence) {
+        if (showEvidenceInline) {
+          var evidence = node('div', 'meta', '依据：' + module.evidence);
+          evidence.title = module.dependency_note || module.evidence || '';
+          item.box.appendChild(evidence);
+        } else {
+          var evFold = makeFold('查看状态依据', false);
+          evFold.appendChild(node('div', 'meta', module.evidence));
+          item.box.appendChild(evFold);
+        }
+      }
+      return item.box;
+    }
+
+    var priority = [];
+    var calm = [];
+    modules.forEach(function (module) {
+      if (module.state === 'error' || module.state === 'attention' || module.state === 'paused' || module.state === 'connecting' || (module.upstream_issues && module.upstream_issues.length)) {
+        priority.push(module);
+      } else {
+        calm.push(module);
+      }
     });
+
+    priority.forEach(function (module) { host.appendChild(buildModuleRow(module, true)); });
+    if (calm.length) {
+      if (!priority.length) {
+        calm.forEach(function (module) { host.appendChild(buildModuleRow(module, false)); });
+      } else {
+        var calmFold = makeFold('其余 ' + calm.length + ' 个正常 / 空闲模块', false);
+        calm.forEach(function (module) { calmFold.appendChild(buildModuleRow(module, false)); });
+        host.appendChild(calmFold);
+      }
+    }
   }
 
   function renderRecovery(data) {
@@ -170,7 +244,7 @@
     var manualItems = Array.isArray(rec.manual_actions) ? rec.manual_actions : [];
     var summary = $('diag-recovery-summary');
     if (summary) {
-      summary.textContent = '自动恢复 ' + autoItems.length + ' 项 · 待人工 ' + manualItems.length + ' 项';
+      summary.textContent = '待人工 ' + manualItems.length + ' 项 · 自动恢复 ' + autoItems.length + ' 项';
     }
     if (!autoItems.length && !manualItems.length) {
       host.appendChild(node('p', 'muted', '当前没有自动恢复记录或需要人工处理的问题。'));
@@ -182,7 +256,7 @@
       box.head.appendChild(node('strong', '', (item.module ? item.module + ' · ' : '') + (item.title || '')));
       if (item.time) box.head.appendChild(node('time', '', shortTime(item.time)));
       if (item.page) {
-        var btn = node('button', '', '去处理');
+        var btn = node('button', 'veil-btn sm primary', '去处理');
         btn.type = 'button';
         btn.onclick = function () { setPage(item.page); };
         box.head.appendChild(btn);
@@ -190,14 +264,24 @@
       if (item.detail) meta(box.box, item.detail);
       host.appendChild(box.box);
     });
-    autoItems.forEach(function (item) {
+
+    function buildAutoRow(item) {
       var box = row();
       box.head.appendChild(node('span', 'note-status done', '自动恢复'));
       box.head.appendChild(node('strong', '', (item.module ? item.module + ' · ' : '') + (item.title || '')));
       if (item.time) box.head.appendChild(node('time', '', shortTime(item.time)));
       if (item.detail) meta(box.box, item.detail);
-      host.appendChild(box.box);
+      return box.box;
+    }
+
+    autoItems.slice(0, 3).forEach(function (item) {
+      host.appendChild(buildAutoRow(item));
     });
+    if (autoItems.length > 3) {
+      var autoFold = makeFold('展开其余 ' + (autoItems.length - 3) + ' 条自动恢复记录', false);
+      autoItems.slice(3).forEach(function (item) { autoFold.appendChild(buildAutoRow(item)); });
+      host.appendChild(autoFold);
+    }
   }
 
   function renderCostAndBrain(data, budget) {
@@ -216,7 +300,7 @@
       bh.scheduler && bh.scheduler.status === 'error' ? 'error' :
         (bhSum.error_count ? 'error' : (bhSum.warn_count || bh.incomplete ? 'attention' : 'observed'))
     ), bhStatus));
-    var bhBtn = node('button', '', '打开 Brain 巡检');
+    var bhBtn = node('button', 'veil-btn sm', '打开 Brain 巡检');
     bhBtn.type = 'button';
     bhBtn.onclick = function () { setPage('brain-health'); };
     bhRow.head.appendChild(bhBtn);
@@ -228,37 +312,43 @@
       var dayRows = (Array.isArray(budget.breakdown) ? budget.breakdown : []).filter(function (r) {
         return r.date === budget.day;
       });
-      if (summary) summary.textContent = '今日 ¥' + budget.daily.spent_cny + ' / ¥' + budget.daily.limit_cny;
+      var spentToday = formatCny(budget.daily.spent_cny);
+      var limitToday = formatCny(budget.daily.limit_cny);
+      if (summary) summary.textContent = '今日 ¥' + spentToday + ' / ¥' + limitToday;
       var totalRow = row();
       totalRow.head.appendChild(node('strong', '', '今日账本汇总'));
       totalRow.head.appendChild(node('span', 'note-status ' + (budget.ledger_unverified ? 'expired' : 'done'),
-        budget.ledger_unverified ? '待核实（已暂停付费）' : '¥' + budget.daily.spent_cny + ' / ¥' + budget.daily.limit_cny));
-      var budgetBtn = node('button', '', '查看模块×模型×Token明细');
+        budget.ledger_unverified ? '待核实（已暂停付费）' : '¥' + spentToday + ' / ¥' + limitToday));
+      var budgetBtn = node('button', 'veil-btn sm primary', '预算管理与明细');
       budgetBtn.type = 'button';
       budgetBtn.onclick = function () { setPage('workspace-budget'); };
       totalRow.head.appendChild(budgetBtn);
-      meta(totalRow.box, '本月 ¥' + (budget.monthly ? budget.monthly.spent_cny : '?')
-        + ' · 待核对预留 ¥' + (budget.pending_cny || '0'));
+      meta(totalRow.box, '本月 ¥' + formatCny(budget.monthly ? budget.monthly.spent_cny : 0)
+        + ' · 预留金额 ¥' + formatCny(budget.pending_cny || 0));
       host.appendChild(totalRow.box);
 
-      dayRows.slice(0, 8).forEach(function (r) {
-        var bRow = row();
-        bRow.head.appendChild(node('strong', '', (CATEGORY_LABELS[r.category] || r.category) + ' · ' + r.model));
-        bRow.head.appendChild(node('span', 'note-status', '¥' + r.spent_cny + ' · ' + (r.calls || 0) + ' 次'));
-        var cacheInfo = Number(r.cache_reported_calls || 0) > 0
-          ? '缓存 ' + Number(r.cached_tokens || 0).toLocaleString()
-          : (Number(r.cache_unknown_calls || 0) > 0 ? '缓存未知(' + r.cache_unknown_calls + '次)' : '缓存 0/未知');
-        meta(bRow.box, '输入 ' + Number(r.prompt_tokens || 0).toLocaleString()
-          + ' · 输出 ' + Number(r.completion_tokens || 0).toLocaleString()
-          + ' · ' + cacheInfo
-          + (Number(r.estimated_calls || 0) > 0 ? ' · 含估算 ' + r.estimated_calls + ' 次' : ''));
-        host.appendChild(bRow.box);
-      });
+      if (dayRows.length) {
+        var costFold = makeFold('展开今日模块 × 模型明细（' + dayRows.length + ' 组）', false);
+        dayRows.slice(0, 12).forEach(function (r) {
+          var bRow = row();
+          bRow.head.appendChild(node('strong', '', (CATEGORY_LABELS[r.category] || r.category) + ' · ' + r.model));
+          bRow.head.appendChild(node('span', 'note-status', '¥' + formatCny(r.spent_cny) + ' · ' + (r.calls || 0) + ' 次'));
+          var cacheInfo = Number(r.cache_reported_calls || 0) > 0
+            ? '缓存 ' + Number(r.cached_tokens || 0).toLocaleString()
+            : (Number(r.cache_unknown_calls || 0) > 0 ? '缓存未知(' + r.cache_unknown_calls + '次)' : '缓存 0/未知');
+          meta(bRow.box, '输入 ' + Number(r.prompt_tokens || 0).toLocaleString()
+            + ' · 输出 ' + Number(r.completion_tokens || 0).toLocaleString()
+            + ' · ' + cacheInfo
+            + (Number(r.estimated_calls || 0) > 0 ? ' · 含估算 ' + r.estimated_calls + ' 次' : ''));
+          costFold.appendChild(bRow.box);
+        });
+        host.appendChild(costFold);
+      }
     } else {
       if (summary) summary.textContent = '账本未读取';
       var fallbackRow = row();
       fallbackRow.head.appendChild(node('strong', '', '费用账本'));
-      var openBudget = node('button', '', '打开预算与明细页');
+      var openBudget = node('button', 'veil-btn sm', '打开预算与明细页');
       openBudget.type = 'button';
       openBudget.onclick = function () { setPage('workspace-budget'); };
       fallbackRow.head.appendChild(openBudget);
@@ -272,10 +362,10 @@
     clear(host);
     var items = data.config || [];
     var summary = $('diag-config-summary');
-    if (summary) summary.textContent = items.length ? items.length + ' 条' :
-      (data.generated_at ? '没有发现问题' : '还没算过');
+    if (summary) summary.textContent = items.length ? items.length + ' 条需关注' :
+      (data.generated_at ? '未发现问题' : '还没算过');
     if (!items.length) {
-      host.appendChild(node('p', 'muted', '没有发现配置问题（工具预算需要发生过一次真实请求才能计算）。'));
+      host.appendChild(node('p', 'muted', '没有发现配置问题（工具预算需发生过一次真实请求后计算）。'));
       return;
     }
     items.forEach(function (item) {
@@ -284,7 +374,7 @@
       box.head.appendChild(node('span', 'note-status ' + chip, item.level === 'unknown' ? '还没算' :
         item.level === 'error' ? '要处理' : item.level === 'warning' ? '超出/警告' : '提醒'));
       box.head.appendChild(node('strong', '', item.title || ''));
-      var copyButton = node('button', '', '复制');
+      var copyButton = node('button', 'veil-btn sm', '复制');
       copyButton.type = 'button';
       copyButton.onclick = function () {
         copy([item.title, item.detail, '证据：' + (item.evidence || ''), item.hint || ''].join('\n'),
@@ -324,7 +414,8 @@
       host.appendChild(node('p', 'muted', '最近 ' + activeHours + ' 小时没有匹配的异常。'));
       return;
     }
-    items.forEach(function (issue) {
+
+    function buildIssueRow(issue) {
       var box = row();
       var when = shortTime(issue.time);
       if (!when) when = issue.observed_at
@@ -333,7 +424,7 @@
       box.head.appendChild(node('span', 'note-status ' + (issue.severity === 'error' ? 'expired' :
         issue.severity === 'attention' ? 'active' : ''), issue.module_label || ''));
       box.head.appendChild(node('strong', '', issue.title || ''));
-      var copyButton = node('button', '', '复制');
+      var copyButton = node('button', 'veil-btn sm', '复制');
       copyButton.type = 'button';
       copyButton.onclick = function () {
         var hoursEl = $('diag-hours');
@@ -348,28 +439,57 @@
           .catch(function () { notify('这条暂时复制不了。', 'error'); });
       };
       box.head.appendChild(copyButton);
-      var traceButton = node('button', '', '这一轮');
+      var traceButton = node('button', 'veil-btn sm', '这一轮');
       traceButton.type = 'button';
       traceButton.onclick = function () { loadTrace(issue); };
       box.head.appendChild(traceButton);
       var badges = issueBadges(issue);
       if (badges) meta(box.box, badges);
-      if (issue.detail) meta(box.box, String(issue.detail).slice(0, 240));
-      host.appendChild(box.box);
+      if (issue.detail) {
+        var detailStr = String(issue.detail);
+        if (detailStr.length > 140) {
+          var fold = makeFold(detailStr.slice(0, 120) + '…（展开详情）', false);
+          fold.appendChild(node('pre', 'diag-log-pre', detailStr.slice(0, 1200)));
+          box.box.appendChild(fold);
+        } else {
+          meta(box.box, detailStr);
+        }
+      }
+      return box.box;
+    }
+
+    items.slice(0, 8).forEach(function (issue) {
+      host.appendChild(buildIssueRow(issue));
     });
+    if (items.length > 8) {
+      var moreFold = makeFold('展开其余 ' + (items.length - 8) + ' 条异常日志', false);
+      items.slice(8).forEach(function (issue) {
+        moreFold.appendChild(buildIssueRow(issue));
+      });
+      host.appendChild(moreFold);
+    }
   }
 
   function renderLinks() {
     var host = $('diag-links');
     if (!host) return;
     clear(host);
+
+    function addShortcut(label, hint, onClick, primary) {
+      var btn = node('button', 'veil-btn sm' + (primary ? ' primary' : ''), label);
+      btn.type = 'button';
+      if (hint) btn.title = hint;
+      btn.onclick = onClick;
+      host.appendChild(btn);
+    }
+
+    addShortcut('预算与上限管理', '查看实时支出、预留并修改每日/每月及模块预算', function () { setPage('workspace-budget'); }, true);
+    addShortcut('模型与中转站设置', '管理中转站接口、抓取模型与高级参数', function () { setPage('more'); }, false);
+    addShortcut('Brain 健康巡检', '执行只读记忆库健康检查', function () { setPage('brain-health'); }, false);
+
     links.forEach(function (item) {
-      var box = row();
-      box.head.appendChild(node('strong', '', item.name));
       if (item.state === 'ready' && item.url) {
-        var open = node('button', '', '打开');
-        open.type = 'button';
-        open.onclick = function () {
+        addShortcut(item.name, item.hint || '', function () {
           if (window.veilDesktop && window.veilDesktop.openMaintenance) {
             window.veilDesktop.openMaintenance(item.id).then(function (ok) {
               if (!ok) notify('打不开这个地址。', 'error');
@@ -377,16 +497,10 @@
           } else {
             notify('这个版本还不支持打开外部维护页。', 'error');
           }
-        };
-        box.head.appendChild(open);
-      } else if (item.state === 'page') {
-        var page = node('button', '', '去这一页');
-        page.type = 'button';
-        page.onclick = function () { setPage(item.page); };
-        box.head.appendChild(page);
+        }, false);
+      } else if (item.state === 'page' && item.page !== 'workspace-budget' && item.page !== 'brain-health') {
+        addShortcut(item.name, item.hint || '', function () { setPage(item.page); }, false);
       }
-      meta(box.box, item.hint || '');
-      host.appendChild(box.box);
     });
   }
 
@@ -444,12 +558,12 @@
 
     var actions = node('div', 'diag-actions');
     if (chain.request_id && typeof openSnapshot === 'function') {
-      var snapshot = node('button', '', '打开这一轮的请求快照');
+      var snapshot = node('button', 'veil-btn sm', '打开这一轮的请求快照');
       snapshot.type = 'button';
       snapshot.onclick = function () { openSnapshot(chain.request_id, ''); };
       actions.appendChild(snapshot);
     }
-    var close = node('button', '', '收起');
+    var close = node('button', 'veil-btn sm', '收起');
     close.type = 'button';
     close.onclick = function () { box.hidden = true; };
     actions.appendChild(close);
@@ -503,7 +617,7 @@
       ['consolidation', '认知巩固'], ['brain_health', 'Brain 健康巡检'],
       ['runtime', '运行安全摘要'], ['chat', '聊天服务']
     ], '');
-    var qbtn = node('button', '', '查询日志');
+    var qbtn = node('button', 'veil-btn sm', '查询日志');
     qbtn.id = 'diag-query-btn';
     qbtn.type = 'button';
     qbtn.onclick = queryIssues;
@@ -542,9 +656,9 @@
       links = (all[1] || {}).items || [];
       budgetSummary = all[2] || null;
       if (!overview.generated_at) throw new Error('返回里没有 overview 数据');
-      renderService(overview);
-      renderModules(overview);
+      renderLinks();
       renderRecovery(overview);
+      renderModules(overview);
       renderCostAndBrain(overview, budgetSummary);
       renderConfig(overview);
       var hoursEl = $('diag-hours');
@@ -552,7 +666,7 @@
       var customFilter = (hoursEl && hoursEl.value && hoursEl.value !== '72') || (modEl && modEl.value);
       if (customFilter) queryIssues();
       else renderIssues(overview);
-      renderLinks();
+      renderService(overview);
       if (state) state.textContent = '更新于 ' + shortTime(overview.generated_at);
     }).catch(function (error) {
       renderFailure(error && error.message ? error.message : '连接问题');

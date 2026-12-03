@@ -27,7 +27,7 @@ from veil import prompts
 
 from veil import prompts
 
-from veil.core.agent_types import RequestFailed, UserError
+from veil.core.agent_types import RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.memory_sidecar import Sidecar
@@ -232,7 +232,7 @@ class ExperienceMemory:
         if not cap.is_finite() or not 0 <= cap <= 1000:
             raise ValueError('经历整理每日上限需在 0 到 1000 元之间。')
         with self._lock:
-            self.store.replace(self.switch_path, {'enabled': self.enabled(), 'daily_budget_cny': str(cap)})
+            self.store.replace(self.switch_path, {'enabled': self.enabled(), 'daily_budget_cny': format_cny(cap)})
             self.settings['daily_budget_cny'] = cap
         return cap
 
@@ -1810,7 +1810,7 @@ class ExperienceMemory:
         except Exception:
             pending = []
         try:
-            spent = str(self.spent_today().quantize(Decimal('0.0001')))
+            spent = format_cny(self.spent_today())
         except Exception:
             spent = None
         return {'enabled': self.enabled(), 'available': self.memory is not None,
@@ -1827,5 +1827,5 @@ class ExperienceMemory:
                 'recovery': self.recovery_summary(),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,
-                'daily_budget_cny': str(self.settings['daily_budget_cny']),
+                'daily_budget_cny': format_cny(self.settings['daily_budget_cny']),
                 'entries': sum(1 for e in events if e.get('kind') == 'entry')}

@@ -1,5 +1,9 @@
 # HANDOFF
 
+> #513 首次部署（待 Lan 授权）：旧版 `update.bat` 会先拉代码，无法自行清掉已知的本机打包改动。确认 #513 已合入远端 main、正式目录在 main，且 `git diff --cached -- desktop/package-desktop.cjs` 为空、`git diff -- desktop/package-desktop.cjs` 只有删除 `--tmpdir=.build` 一行。先另存该文件作为回退，再用 `git restore --worktree -- desktop/package-desktop.cjs` 只恢复它，接着正常走 `update.bat` 备份与升级。遇到不同改动就停止核对，不整库 stash/reset。复审代码已取消往正式安装目录直接复制，及阻止更换中转站地址时隐式复用旧 Key。
+
+> 4.0 停点（2026-12-03）：独立工作树 `worktrees/4.0-daily-fixes`，分支 `fix/4.0-daily-fixes`，基线 `origin/main ad56789`（含 #511、#512）。完成 Windows 一键更新旁路打包与失败回滚/重试、预算修改与 `0E-8` 修复、预算及诊断页信息层级整理与折叠、M1 中转站拉取筛选与独立模型参数运行时生效修复，以及实测定位的拉取提示 `[role="status"]` 被 CSS 隐藏和默认 `output_limits` 对比误拦截两处缺陷。开发侧隔离验收已全部跑通（隔离打包升级/保旧重试、Playwright + mock OpenAI 端到端、VEIL Lab `acc40-worktree-20261203T213201` mock `run verify` 与 `run chat`）；正式目录与真实 API 未触碰（注意正式目录 `veil-agent/desktop/package-desktop.cjs` 本机原有未暂存 `--tmpdir=.build` 改动保留未动，本分支已正式吸收该修复，更新前请确认工作树冲突策略）。下一步等待本 PR 远端 CI 全绿及 Lan 在 [B-35](docs/ACCEPTANCE.md) 核验后合并，不自行合并或部署。
+
 > 第三阶段 S2 停点（2026-12-03）：PR #512，独立工作树 `worktrees/p3-s2-dev-maintenance`，分支 `ticket/p3-s2-dev-maintenance`，基线 `origin/main 35d70bf`（含 S1 #511）。完成模块实时/历史状态区分与依赖联动、MCP 错误原始时间戳与自动重连记录、健康调度器与后台整理/巩固异常收集、崩溃脱敏栈帧、自动恢复与待人工处理区块、模块×模型×Token 明细筛选、日志时间窗/模块查询与加强脱敏。隔离验收已由开发侧通过：Playwright Chromium 连接真实隔离服务端跑通 B-34 全部 5 步（0 控制台/页面报错），并修复 `setPage('diagnostics')` 未触发加载与 `cognitive-consolidation-state.json` 文件名两处实测缺陷；VEIL Lab（`peter-20261127T170245/r14` mock run）`run verify` 与诊断核查通过。正式目录、正式数据与真实 API 未触碰；下一步等待 PR #512 远端 CI 全绿及 Lan 确认合并，不自行合并。
 
 > #511 复审三项补修已完成并通过 280 项定向离线回归；不新增模型档位、配置入口或账本，后续只等此版 CI。
