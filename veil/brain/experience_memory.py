@@ -179,6 +179,13 @@ class ExperienceMemory:
         self.chat_path, self.memory, self.settings = chat_path, memory, settings
         self.path = f'{cfg.id}/experience-memory.jsonl'
         self.switch_path = f'{cfg.id}/experience-memory.json'
+        try:
+            saved = json.loads((store.root / self.switch_path).read_text(encoding='utf-8'))
+            cap = Decimal(str(saved.get('daily_budget_cny')))
+            if cap.is_finite() and 0 <= cap <= 1000:
+                self.settings['daily_budget_cny'] = cap
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+            pass
         self.failures_path = f'{cfg.id}/{FAILURES_PATH_SUFFIX}'
         self._worst = None      # the most one call may cost, set by _digest; the cut-off retry checks it
         self._retried = 0       # cut-off answers asked again without thinking during this run
@@ -213,8 +220,23 @@ class ExperienceMemory:
 
     def set_enabled(self, enabled):
         with self._lock:
-            self.store.replace(self.switch_path, {'enabled': bool(enabled)})
+            self.store.replace(self.switch_path, {'enabled': bool(enabled),
+                               'daily_budget_cny': str(self.settings['daily_budget_cny'])})
             return self.enabled()
+
+    def set_daily_budget(self, amount):
+        try:
+            cap = Decimal(str(amount))
+        except (ArithmeticError, ValueError):
+            raise ValueError('经历整理每日上限要填数字。') from None
+        if not cap.is_finite() or not 0 <= cap <= 1000:
+            raise ValueError('经历整理每日上限需在 0 到 1000 元之间。')
+        with self._lock:
+            self.store.replace(self.switch_path, {'enabled': self.enabled(), 'daily_budget_cny': str(cap)})
+            self.settings['daily_budget_cny'] = cap
+            if self.events is not None:
+                self.events.daily_cap = cap
+        return cap
 
     # --- scheduling ---------------------------------------------------------------------------
     def start(self):

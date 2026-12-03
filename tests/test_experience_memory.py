@@ -764,6 +764,16 @@ class WritingTests(Fixture):
 
 
 class ControlTests(Fixture):
+    def test_daily_budget_persists_across_switch_and_restart(self):
+        self.assertEqual(self.feature.set_daily_budget('0.25'), Decimal('0.25'))
+        self.feature.set_enabled(False)
+        restarted = self.make()
+        self.assertEqual(restarted.settings['daily_budget_cny'], Decimal('0.25'))
+        self.assertFalse(restarted.enabled())
+        for amount in ('-1', 'NaN', 'too much'):
+            with self.assertRaises(ValueError):
+                restarted.set_daily_budget(amount)
+
     def write_one(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'

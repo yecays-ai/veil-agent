@@ -78,7 +78,34 @@
     const catHead = create('div', 'veil-card-head');
     catHead.append(create('h3', '', '今日分项结算与模型明细'));
     const catBody = create('div', 'workspace-content');
-    catCard.append(catHead, catBody);
+    const capForm = create('form', 'filter-bar');
+    const capInputs = {};
+    for (const [id, label] of [['autonomy', '自主活动每日费用上限 ¥'], ['glance', '瞄一眼每日费用上限 ¥']]) {
+      const field = create('label', '', label);
+      const input = document.createElement('input');
+      Object.assign(input, { type: 'number', min: '0', max: '1000', step: '0.01', required: true });
+      capInputs[id] = input;
+      field.append(input);
+      capForm.append(field);
+    }
+    const capSave = create('button', 'veil-btn primary sm', '保存分类上限');
+    capSave.type = 'submit';
+    const capNote = create('small', '', '');
+    capNote.setAttribute('role', 'status');
+    capForm.append(capSave, capNote);
+    catCard.append(catHead, capForm, catBody);
+
+    const expForm = create('form', 'filter-bar');
+    const expLabel = create('label', '', '经历整理每日费用上限 ¥');
+    const expInput = document.createElement('input');
+    Object.assign(expInput, { type: 'number', min: '0', max: '1000', step: '0.01', required: true });
+    expLabel.append(expInput);
+    const expSave = create('button', 'veil-btn primary sm', '保存经历整理上限');
+    expSave.type = 'submit';
+    const expNote = create('small');
+    expNote.setAttribute('role', 'status');
+    expForm.append(expLabel, expSave, expNote);
+    catCard.append(expForm);
 
     const consCard = create('article', 'veil-card');
     consCard.hidden = true;
@@ -159,6 +186,8 @@
         }
 
         const cons = data.cognitive_consolidation;
+        expForm.hidden = !data.experience_memory;
+        if (data.experience_memory) expInput.value = data.experience_memory.daily_budget_cny;
         consCard.hidden = !cons;
         if (cons) {
           consLoaded = {
@@ -181,6 +210,7 @@
         }
 
         catBody.replaceChildren();
+        for (const item of data.categories) if (capInputs[item.id] && item.limit_cny != null) capInputs[item.id].value = item.limit_cny;
         const grid = create('div', 'layer-list');
         if (data.categories.length) {
           for (const item of data.categories) {
@@ -227,6 +257,40 @@
       } finally {
         saveBtn.disabled = false;
       }
+    });
+
+    capForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      capSave.disabled = true;
+      capNote.textContent = '正在保存…';
+      try {
+        const res = await request('/api/budget/category', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limits: { autonomy: capInputs.autonomy.value, glance: capInputs.glance.value } }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw Error(payload?.error || '保存失败');
+        capNote.textContent = '分类上限已保存，下一次活动起生效。';
+        await load();
+      } catch (error) { capNote.textContent = error.message || '保存失败'; }
+      finally { capSave.disabled = false; }
+    });
+
+    expForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      expSave.disabled = true;
+      expNote.textContent = '正在保存…';
+      try {
+        const res = await request('/api/experience-memory', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ daily_budget_cny: expInput.value }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) throw Error(payload?.error || '保存失败');
+        expNote.textContent = '经历整理上限已保存，即时生效。';
+        await load();
+      } catch (error) { expNote.textContent = error.message || '保存失败'; }
+      finally { expSave.disabled = false; }
     });
 
     consForm.addEventListener('submit', async event => {

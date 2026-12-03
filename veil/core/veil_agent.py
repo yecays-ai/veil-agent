@@ -1071,6 +1071,7 @@ def load_character(root, character_id):
         from veil.core.model_settings import ModelSettings
         # Ticket 134: Lan's own model list on this computer picks Peter's and the background's models.
         models = ModelSettings(root, character_id, builtins, default_name)
+        models.max_output_tokens = positive_int(cfg.get('max_output_tokens', 1024))
         peter_choice = models.startup_choice('peter')
         if peter_choice is None:
             provider_name, provider = '', dict(MISSING_PROVIDER)
@@ -1404,11 +1405,54 @@ class ActivityState:
             tmp = self.path.with_suffix(self.path.suffix + '.tmp')
             with tmp.open('w', encoding='utf-8', newline='\n') as handle:
                 stamp = now() if enabled and not previous['enabled'] else previous['enabled_at']
-                handle.write(json.dumps({'enabled': enabled, 'enabled_at': stamp}) + '\n')
+                limits = {key: str(self.budget_limit(key, None)) for key in ('autonomy', 'glance')
+                          if self.budget_limit(key, None) is not None}
+                handle.write(json.dumps({'enabled': enabled, 'enabled_at': stamp, **limits}) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
             return enabled
+
+    def budget_limit(self, category, fallback):
+        if category not in ('autonomy', 'glance'):
+            raise ValueError('invalid budget category')
+        with self.lock:
+            try:
+                raw = json.loads(self.path.read_text(encoding='utf-8')).get(category)
+            except FileNotFoundError:
+                return fallback
+            except (ValueError, UnicodeError, AttributeError, OSError):
+                return Decimal(0)
+            if raw is None:
+                return fallback
+            try:
+                value = Decimal(str(raw))
+                return value if value.is_finite() and 0 <= value <= 1000 else Decimal(0)
+            except (ArithmeticError, ValueError):
+                return Decimal(0)
+
+    def set_budget_limits(self, amounts):
+        if not isinstance(amounts, dict) or set(amounts) != {'autonomy', 'glance'}:
+            raise UserError('预算分类无效。')
+        values = {}
+        for category, amount in amounts.items():
+            try:
+                value = Decimal(str(amount))
+            except (ArithmeticError, ValueError):
+                raise UserError('预算金额要填数字。') from None
+            if not value.is_finite() or not 0 <= value <= 1000:
+                raise UserError('预算金额需在 0 到 1000 元之间。')
+            values[category] = value
+        with self.lock:
+            previous = self.snapshot()
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(self.path.suffix + '.tmp')
+            with tmp.open('w', encoding='utf-8', newline='\n') as handle:
+                handle.write(json.dumps({**previous, **{k: str(v) for k, v in values.items()}}) + '\n')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, self.path)
+        return values
 
 
 # Reservations that are estimates made before an external call whose start is not recorded:
@@ -4467,6 +4511,9 @@ class Chat:
         The request runs on a helper thread and is abandoned (its answer is dropped) on stop; its
         reservation stays charged because the provider may have received it. The turn already holds
         the model-settings locks, so the helper calls the lock-free request function directly."""
+        if getattr(self.model, '__dict__', {}).get('raw') is not None:
+            kwargs['_purpose'] = ('glance' if self.glance_mode else
+                                  'autonomy' if self.autonomy_mode else 'peter')
         if self.autonomy_mode:
             return self.model(*args, **kwargs)
         fn = getattr(self.model, '__dict__', {}).get('raw') or self.model
@@ -6381,7 +6428,7 @@ class Chat:
         step_cfg = replace(self.cfg, provider=provider, provider_name=provider_name,
                            max_output_tokens=min(self.cfg.max_output_tokens, 1200))
         try:
-            clients, model = make_model(ROOT, step_cfg, provider=provider, timeout=45)
+            clients, model = make_model(ROOT, step_cfg, provider=provider, timeout=45, purpose='delegate')
         except Exception as exc:
             return DelegateResult('委派模型无法启动：' + str(exc)[:300], '出错')
 
@@ -7820,7 +7867,7 @@ class Chat:
 MODEL_TIMEOUT_SECONDS = 180
 
 
-def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS):
+def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
     """Return (clients, call). Without `provider` every call uses cfg.provider as it is at that moment,
     so a model Lan switches to on the settings page answers from the next request (ticket 134)."""
     from dotenv import dotenv_values
@@ -7855,7 +7902,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS):
             pass
 
     def call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
-             tools=None, message_output=False, request_timeout=None):
+             tools=None, message_output=False, request_timeout=None, _purpose=None):
         models = getattr(cfg, 'models', None)
         if models is not None:
             with models.env_lock, models.lock:
@@ -7865,13 +7912,13 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS):
                     raise UserError(str(exc)) from None
                 return _call(messages, json_output=json_output, max_tokens=max_tokens,
                              thinking=thinking, detail=detail, tools=tools, message_output=message_output,
-                             request_timeout=request_timeout)
+                             request_timeout=request_timeout, _purpose=_purpose)
         return _call(messages, json_output=json_output, max_tokens=max_tokens,
                      thinking=thinking, detail=detail, tools=tools, message_output=message_output,
-                     request_timeout=request_timeout)
+                     request_timeout=request_timeout, _purpose=_purpose)
 
     def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
-              tools=None, message_output=False, request_timeout=None, _provider=None):
+              tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
         # `_provider` is a snapshot taken before an abandonable request starts, so a model Lan switches
         # to after pressing stop is never read by the abandoned request.
         p = dict(_provider if _provider is not None else current())
@@ -7880,13 +7927,25 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS):
         client = client_for(p)
         if request_timeout is not None:
             client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
+        role = _purpose or purpose or ('background' if provider is not None else 'peter')
+        models = getattr(cfg, 'models', None)
+        options = (models.data.get('request_options', {}).get(role, {}) if models is not None else {})
         extra = {}
+        for field in ('temperature', 'top_p', 'reasoning_effort'):
+            if field in options:
+                extra[field] = options[field]
+        if options.get('extra_body'):
+            extra['extra_body'] = dict(options['extra_body'])
+        if options.get('extra_headers'):
+            extra['extra_headers'] = dict(options['extra_headers'])
         if (thinking or p.get('thinking')) == 'disabled':
-            extra['extra_body'] = {'thinking': {'type': 'disabled'}}
+            extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}
         request = {'model': p['model'], 'messages': messages,
-                   'max_tokens': max_tokens or cfg.max_output_tokens, 'stream': False, **extra}
+                   'max_tokens': min(max_tokens or cfg.max_output_tokens,
+                                     options.get('max_tokens', cfg.max_output_tokens)),
+                   'stream': False, **extra}
         if tools is not None:
             request['tools'] = tools
         response = client.chat.completions.create(**request)
@@ -8021,6 +8080,11 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     from veil.life.calendar_agreements import CalendarAgreements
     calendar_agreements = CalendarAgreements(chat, output)
     activity = activity or ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')
+    chat.budget.autonomy_daily = activity.budget_limit('autonomy', chat.budget.autonomy_daily)
+    chat.cfg.autonomy['daily_budget_cny'] = chat.budget.autonomy_daily
+    if chat.cfg.glance:
+        chat.budget.glance_daily = activity.budget_limit('glance', chat.budget.glance_daily)
+        chat.cfg.glance['daily_budget_cny'] = chat.budget.glance_daily
     chat.activity_enabled = activity.enabled
     if start_notes:
         chat.start_memory_background_tasks()
@@ -8294,7 +8358,8 @@ def main():
                 print(budget.model_display() or '今天按模型：还没有花费。')
                 return 0
             client, model = make_model(ROOT, cfg)
-            background_client, background_model = make_model(ROOT, cfg, provider=cfg.background_provider)
+            background_client, background_model = make_model(ROOT, cfg, provider=cfg.background_provider,
+                                                             purpose='background')
             voice = make_voice(ROOT, cfg, store, budget)
             use_memory = memory_available(cfg)
             if (cfg.memory and cfg.memory.get('enabled')) and not use_memory:

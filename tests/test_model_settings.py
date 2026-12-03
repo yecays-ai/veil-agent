@@ -835,6 +835,65 @@ model = "sonnet"
         with self.assertRaises(SettingsError):
             cfg.models.save({'limits': {'daily_cny': 'abc'}})
 
+    def test_advanced_options_and_presets_persist_and_reject_credentials(self):
+        cfg = load_character(self.root, 'test')
+        options = {'temperature': 0.4, 'top_p': 0.8, 'max_tokens': 30,
+                   'extra_body': {'vendor_mode': 'fast'}, 'extra_headers': {'X-Route': 'test'}}
+        view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
+        self.assertEqual(view['request_options']['peter'], options)
+        self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
+        for invalid in ({'max_tokens': 51}, {'temperature': 3},
+                        {'extra_body': {'api_key': 'oops'}},
+                        {'extra_headers': {'Authorization': 'Bearer secret'}}):
+            with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
+                cfg.models.save({'request_options': {'peter': invalid}})
+        cfg.models.save({'request_options': {}})
+        self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], {})
+
+    def test_advanced_options_reach_the_selected_purpose_request(self):
+        import httpx
+        from openai import OpenAI
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
+            'max_tokens': 25, 'extra_body': {'vendor_mode': 'fast'},
+            'extra_headers': {'X-Route': 'local'}}, 'background': {'temperature': 0.7}}})
+        seen = []
+
+        def transport(request):
+            seen.append((request.headers.get('x-route'), json.loads(request.content)))
+            return httpx.Response(200, json={
+                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
+
+        def factory(**kwargs):
+            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+
+        with patch('openai.OpenAI', side_effect=factory):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                model([{'role': 'user', 'content': 'test'}])
+                model([{'role': 'user', 'content': 'test'}], _purpose='background')
+        self.assertEqual(seen[0][0], 'local')
+        self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
+                         (0.3, 0.9, 25))
+        self.assertEqual(seen[0][1]['vendor_mode'], 'fast')
+        self.assertEqual(seen[1][1]['temperature'], 0.7)
+        self.assertNotIn('vendor_mode', seen[1][1])
+
+    def test_activity_category_caps_survive_switch_and_restart(self):
+        from veil.core.veil_agent import ActivityState
+        path = self.root / 'data' / 'test' / 'resident-state.json'
+        state = ActivityState(path)
+        state.set_budget_limits({'autonomy': '3.5', 'glance': '0.25'})
+        state.set(True)
+        restarted = ActivityState(path)
+        self.assertEqual(restarted.budget_limit('autonomy', Decimal(2)), Decimal('3.5'))
+        self.assertEqual(restarted.budget_limit('glance', Decimal(1)), Decimal('0.25'))
+        with self.assertRaises(UserError):
+            restarted.set_budget_limits({'autonomy': '-1', 'glance': '0.25'})
+
 
     def test_settings_page_requests_save_switch_and_never_return_the_key(self):
         import socket

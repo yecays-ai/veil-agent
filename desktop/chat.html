@@ -188,6 +188,9 @@
   </section>
   <section id="more-view" class="page" data-page-view="more" hidden>
     <div class="page-heading"><div><h2>设置</h2></div></div>
+    <article class="surface models-card"><div class="section-heading"><div><h3>功能设置</h3><p class="muted">打开现有设置页修改，保存后仍由各功能自己的规则生效。</p></div></div>
+      <div class="tool-row"><button type="button" data-setting-page="brain-home">P7 经验注入与认知巩固</button><button type="button" data-setting-page="workspace-budget">预算与自主活动上限</button><button type="button" data-setting-page="activity">自主活动与瞄一眼</button><button type="button" data-setting-page="mcp">MCP 工具</button><button type="button" data-setting-page="instructions">提示词</button></div>
+    </article>
     <article class="surface models-card" id="config-overview-card">
       <div class="section-heading"><div><h3>配置总览 · 模型</h3><p class="muted">只读：对照配置选择与运行证据，不会探测供应商或启动任务。</p></div><button type="button" id="config-overview-refresh">读取配置总览</button></div>
       <p id="config-overview-status" class="setting-hint" role="status">此预览先覆盖五种模型用途。</p>
@@ -231,6 +234,15 @@
         <label class="check-row"><input id="model-thinking" type="checkbox" checked>思考模式（DeepSeek 必开）</label>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>
+      <h4>按用途设置高级参数</h4>
+      <p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p>
+      <div class="setting-row"><label>用途<select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></label></div>
+      <div class="setting-row"><label>Temperature<input id="model-advanced-temperature" type="number" min="0" max="2" step="any" placeholder="使用接口默认值"></label><label>Top P<input id="model-advanced-top-p" type="number" min="0" max="1" step="any" placeholder="使用接口默认值"></label><label>输出上限<input id="model-advanced-max-tokens" type="number" min="1" step="1" placeholder="使用角色上限"></label><label>推理强度<select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label></div>
+      <div class="setting-row"><label>自定义请求体 JSON<textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></label><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
+      <p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p>
+      <div class="tool-row"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>
+      <div class="setting-row"><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
+      <div class="setting-row"><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
     </article>
     <article class="surface models-card workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
       <div class="segmented" role="group" aria-label="工作台开关"><button type="button" id="workbench-on" aria-pressed="false">开</button><button type="button" id="workbench-off" aria-pressed="true">关</button></div></div>

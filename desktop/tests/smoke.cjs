@@ -533,6 +533,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Verify settings, MCP, and Peter profile cards span full workspace width cleanly (not collapsed strips)
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && (document.querySelector("#more-view .settings-section")?.getBoundingClientRect().width || 0) >= 500'), 'settings card collapsed narrow');
+  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#model-advanced-body") && !!document.querySelector("#model-advanced-headers") && !!document.querySelector("#model-advanced-presets")'), true, 'advanced model controls missing');
+  await chat.webContents.executeJavaScript('document.querySelector("[data-setting-page=workspace-budget]").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#workspace-budget-view").hidden'), 'settings budget shortcut did not open');
+  await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');
+  await chat.webContents.executeJavaScript('document.querySelector("[data-setting-page=brain-home]").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view").hidden'), 'settings Brain shortcut did not open');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=mcp]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#mcp-view").hidden && (document.querySelector("#mcp-view .mcp-master")?.getBoundingClientRect().width || 0) >= 500'), 'mcp master card collapsed narrow');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=peter]").click()');

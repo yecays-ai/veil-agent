@@ -6,6 +6,7 @@ for chat, delegated work, autonomous activity, glance, and background work. The 
 character.toml stay available as built-in models and are the defaults.
 """
 import json
+import math
 import os
 import re
 import secrets
@@ -30,6 +31,9 @@ DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')
 MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
+REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort', 'extra_body', 'extra_headers'})
+PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
+                            'max_completion_tokens', 'response_format', 'api_key', 'authorization'})
 MAX_ENDPOINTS = 20
 MAX_MODELS = 60
 ID_PATTERN = re.compile(r'[em][0-9a-f]{6}')
@@ -346,7 +350,8 @@ class ModelSettings:
 
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
-        data = {'endpoints': [], 'models': [], 'use': {}, 'limits': {}}
+        data = {'endpoints': [], 'models': [], 'use': {}, 'limits': {},
+                'request_options': {}, 'presets': {}}
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
             if field in raw and not isinstance(raw[field], kind):
                 raise SettingsError(f'模型配置 models.json 的 {field} 格式错误；原文件已保留。')
@@ -382,7 +387,72 @@ class ModelSettings:
         migration = raw.get('migration')
         if isinstance(migration, dict) and migration:
             data['migration'] = migration
+        data['request_options'] = self._request_options(raw.get('request_options', {}))
+        data['presets'] = self._presets(raw.get('presets', {}))
         return data
+
+    @staticmethod
+    def _request_options(raw):
+        if not isinstance(raw, dict) or any(role not in ROLES for role in raw):
+            raise SettingsError('高级参数用途无效。')
+        result = {}
+        for role, value in raw.items():
+            if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
+                raise SettingsError('高级参数包含不支持的字段。')
+            options = {}
+            for key in ('temperature', 'top_p'):
+                if key in value:
+                    number = value[key]
+                    if type(number) not in (int, float) or not math.isfinite(number) or not 0 <= number <= (2 if key == 'temperature' else 1):
+                        raise SettingsError(f'{key} 超出范围。')
+                    options[key] = number
+            if 'max_tokens' in value:
+                number = value['max_tokens']
+                if type(number) is not int or not 1 <= number <= 8192:
+                    raise SettingsError('输出长度必须在 1 到 8192 tokens 之间。')
+                options['max_tokens'] = number
+            if 'reasoning_effort' in value:
+                if value['reasoning_effort'] not in ('low', 'medium', 'high'):
+                    raise SettingsError('推理强度只能是 low、medium 或 high。')
+                options['reasoning_effort'] = value['reasoning_effort']
+            body = value.get('extra_body', {})
+            if not isinstance(body, dict) or any(not isinstance(k, str) or k.casefold() in PROTECTED_BODY or
+                                                  re.search(r'key|token|secret|password', k, re.I) for k in body):
+                raise SettingsError('自定义请求体包含保留字段或凭据字段。')
+            try:
+                body_size = len(json.dumps(body, ensure_ascii=False, allow_nan=False))
+            except (TypeError, ValueError):
+                raise SettingsError('自定义请求体必须是有效 JSON。') from None
+            if body_size > 4096:
+                raise SettingsError('自定义请求体过长。')
+            if body:
+                options['extra_body'] = body
+            headers = value.get('extra_headers', {})
+            if not isinstance(headers, dict) or len(headers) > 12:
+                raise SettingsError('自定义请求头格式无效或数量过多。')
+            for name, content in headers.items():
+                if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,60}', name)
+                        or re.search(r'authorization|cookie|key|token|secret|password|host|content-length', name, re.I)
+                        or not isinstance(content, str) or not content or len(content) > 256
+                        or not content.isprintable() or re.search(r'(?i)(sk-|gh[pousr]_|bearer\s)', content)):
+                    raise SettingsError('自定义请求头不能包含凭据或受保护字段。')
+            if headers:
+                options['extra_headers'] = headers
+            if options:
+                result[role] = options
+        return result
+
+    @classmethod
+    def _presets(cls, raw):
+        if not isinstance(raw, dict) or len(raw) > 12:
+            raise SettingsError('预设格式无效或数量过多。')
+        result = {}
+        for name, options in raw.items():
+            if not isinstance(name, str) or not re.fullmatch(r'[\w\u4e00-\u9fff -]{1,40}', name):
+                raise SettingsError('预设名称无效。')
+            # Presets are purpose-independent; validate through the same request path.
+            result[name] = cls._request_options({'peter': options}).get('peter', {})
+        return result
 
     def _endpoint(self, item, existing):
         endpoint_id = item.get('id')
@@ -611,6 +681,8 @@ class ModelSettings:
             return {'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {role: role in self.data['use'] for role in ROLES},
                     'migration_notice': notice,
+                    'request_options': self.data['request_options'], 'presets': self.data['presets'],
+                    'output_ceiling': getattr(self, 'max_output_tokens', 8192),
                     'limits': {'daily_cny': str(daily), 'monthly_cny': str(monthly)}}
 
     # ---- changes from the settings page -------------------------------
@@ -670,7 +742,16 @@ class ModelSettings:
                     raise SettingsError('两个模型不能使用相同 ID。')
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
                       else dict(self.data['limits']))
-            data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits}
+            request_options = self._request_options(payload.get('request_options', self.data['request_options']))
+            if any(options.get('max_tokens', 0) > getattr(self, 'max_output_tokens', 8192)
+                   for options in request_options.values()):
+                raise SettingsError('输出长度不能超过角色当前的输出上限。')
+            presets = self._presets(payload.get('presets', self.data['presets']))
+            if any(options.get('max_tokens', 0) > getattr(self, 'max_output_tokens', 8192)
+                   for options in presets.values()):
+                raise SettingsError('预设输出长度不能超过角色当前的输出上限。')
+            data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
+                    'request_options': request_options, 'presets': presets}
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 model_id = use.get(role, self.data['use'].get(role))
