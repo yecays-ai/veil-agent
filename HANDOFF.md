@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 第四阶段 · 记忆系统优化专项启动（2026-12-03，基线 `main 8af0c24`）：M0 开工前只读核查已通过并结案，总案、八条维护与减法原则、M1–M6 边界、P7 裁撤决策（M2 关停、M5 裁撤）及 **M1 最小施工范围**已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md)。新窗口可直接基于最新 `main` 建独立 worktree 开工 **M1（公共预算预留与后台运行修复）**，严格按该文档范围执行，不提前改动 M2–M5、不触碰正式运行数据。
+
 > 4.1–4.2 停点（2026-12-03）：独立工作树 `worktrees/4.1-4.2-context-cache-search`，分支 `ticket/4.1-4.2-context-cache-search`，基线 `origin/main 8af0c24`。仅把近期经历笔记从历史前移到每轮历史后，更新相关测试及 [B-36](docs/ACCEPTANCE.md)；100K 输入上限保持。`veil-lab` 快照 `peter-20261127T170245/r15` 的两路干净副本 `p41-ab-before-clean-20261203T225310` / `p41-ab-after-clean-20261203T225326` 均 verify 通过，三轮同模型/API 真实对照已记录；更新事件只写入两份实验副本。现有官方 `web_search` 隔离实调返回 2 个可核查来源并按 ¥0.005 结算，Lan 确认不重复接 Flash 工具。定向 383/383 通过；下一步推单一 PR、等 CI，再由 Lan 决定合并和部署。正式 Peter、正式记忆与运行配置未改，Lab 私有内容不要提交。
 
 > #513 首次部署（待 Lan 授权）：旧版 `update.bat` 会先拉代码，无法自行清掉已知的本机打包改动。确认 #513 已合入远端 main、正式目录在 main，且 `git diff --cached -- desktop/package-desktop.cjs` 为空、`git diff -- desktop/package-desktop.cjs` 只有删除 `--tmpdir=.build` 一行。先另存该文件作为回退，再用 `git restore --worktree -- desktop/package-desktop.cjs` 只恢复它，接着正常走 `update.bat` 备份与升级。遇到不同改动就停止核对，不整库 stash/reset。复审代码已取消往正式安装目录直接复制，及阻止更换中转站地址时隐式复用旧 Key。
