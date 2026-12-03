@@ -62,6 +62,20 @@ class CacheOrderTests(unittest.TestCase):
         self.assertNotIn('recalled: blue', [m['content'] for m in second[:len(prefix) + 2]])
         self.assertIn('recalled: blue', [m['content'] for m in second[-3:-1]])
 
+    def test_updated_experience_notes_follow_chat_history(self):
+        self.chat.experience = Mock()
+        self.chat.experience.context.side_effect = [
+            {'role': 'system', 'content': 'recent note: old'},
+            {'role': 'system', 'content': 'recent note: updated'},
+        ]
+        self.chat.send('one')
+        self.chat.send('two')
+        first, second = self.sent
+        note_at = next(i for i, row in enumerate(first) if row['content'] == 'recent note: old')
+        self.assertEqual(second[:note_at], first[:note_at])
+        self.assertIn({'role': 'user', 'content': 'one'}, second[:next(
+            i for i, row in enumerate(second) if row['content'] == 'recent note: updated')])
+
     def test_history_start_moves_in_chunks_not_every_message(self):
         starts = {}
         for total in range(1, 61):
