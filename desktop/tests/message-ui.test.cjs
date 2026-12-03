@@ -54,3 +54,23 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
   audio.onloadedmetadata();
   assert.equal(clock.textContent, '0:12');
 });
+
+test('accepted cards have no follow-up action and the mini window uses its avatar as the only avatar control', () => {
+  const cardSandbox = {};
+  vm.runInNewContext(functionSource('function virtualCardActions(card)', 'async function submitVirtualCardAction(') +
+    '\nthis.virtualCardActions=virtualCardActions;', cardSandbox);
+  assert.equal(cardSandbox.virtualCardActions({ type: 'transfer', recipient: 'user', status: 'received' }).length, 0);
+  assert.deepEqual(Array.from(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'user', status: 'pending' }), x => x[0]), ['收下', '婉拒']);
+  const html = fs.readFileSync(path.join(__dirname, '..', 'chat.html'), 'utf8');
+  assert.doesNotMatch(html, /id="detach-current-btn"|id="detached-avatar"/);
+  assert.match(html, /id="detached-avatar-trigger"/);
+});
+
+test('voice time stays unknown until a real duration is available', () => {
+  const voice = {};
+  vm.runInNewContext(functionSource('function formatVoiceTime(', 'function updateVoiceMessage(') +
+    '\nthis.formatVoiceTime=formatVoiceTime;', voice);
+  assert.equal(voice.formatVoiceTime(0), '--:--');
+  assert.equal(voice.formatVoiceTime(0.5), '0:01');
+  assert.equal(voice.formatVoiceTime(63), '1:03');
+});
