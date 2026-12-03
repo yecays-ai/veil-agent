@@ -937,7 +937,7 @@ class AutonomyController:
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
         return False
 
-    def due(self):
+    def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
         if not state['enabled']:
             return False
@@ -947,10 +947,12 @@ class AutonomyController:
             return False
         if due_alarms:
             return True
+        if not allow_periodic:
+            return False
         next_at = self.next_wake()
         return next_at is not None and current_time >= next_at
 
-    def claim_due(self):
+    def claim_due(self, *, allow_periodic=True):
         """Claim one idle wake and durably consume its alarms before it can run."""
         state = self.activity.snapshot()
         if not state['enabled']:
@@ -966,6 +968,8 @@ class AutonomyController:
             notes = [alarm['reason'] for alarm in due_alarms]
             self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
+        if not allow_periodic:
+            return False
         next_at = self.next_wake()
         if next_at is None or current_time < next_at:
             return False
@@ -1271,7 +1275,7 @@ class AutonomyController:
             # Ticket 352 / phase 2B: same compact life-record lines as ordinary chat.
             from veil.life.life_state import state_brief
             life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
-                                    moods=self.chat.life_records.moods())
+                                    moods=self.chat.life_records.moods(), reference=stamp.isoformat())
             life_text = life_text + '\n' if life_text else ''
         except (OSError, ValueError, AttributeError):
             pass

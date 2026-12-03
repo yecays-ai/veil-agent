@@ -623,14 +623,20 @@ class FilesystemTools:
         row['capability_updates'] = updates
 
     @capability_transaction
-    def record_capability_change(self, event):
-        """Persist a dated runtime ability change in the existing role history."""
+    def record_capability_change(self, event, *, notify=False):
+        """Record a runtime ability change and optionally deliver it with the next chat."""
         try:
             row = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else {}
             if not isinstance(row, dict):
                 raise ValueError('invalid capability record')
             self._record_update(row, event)
+            if notify:
+                previous = row.get("pending_event")
+                pending = previous + "\n" + event if previous else "Capability update: " + event
+                row["pending_event"] = row["pending_event_model"] = pending
             save_capabilities(self.cap_path, row)
+            if notify:
+                self.capability_event = self.capability_event_model = pending
         except Exception as exc:
             raise UserError('能力清单无法更新，未切换自主活动状态；请保留 data 文件夹。') from exc
 
