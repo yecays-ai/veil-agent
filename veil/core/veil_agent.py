@@ -2631,6 +2631,7 @@ class Chat:
         self.autonomy_deferred_thoughts = []
         self.autonomy_mode = False
         self.activity_enabled = lambda: False
+        self.glance_enabled = lambda: False
         self._capability_request_active = False
         self._active_capability_schemas = None
         self.autonomy_should_yield = None
@@ -3058,6 +3059,8 @@ class Chat:
         activity = (True if self.autonomy_mode else
                     self.activity_enabled() if callable(self.activity_enabled) else False)
         rows.append(f'- Autonomous activity: {"enabled" if activity else "paused or unavailable"}.')
+        glance = self.glance_enabled() if callable(getattr(self, 'glance_enabled', None)) else False
+        rows.append(f'- Glance: {"enabled" if glance else "paused or unavailable"}.')
         rows.append('- VEIL enforces permissions; this list grants none.')
         return 'CURRENT CAPABILITIES (live runtime):\n' + '\n'.join(rows)
 
@@ -3194,13 +3197,13 @@ class Chat:
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
-    def record_capability_change(self, event):
+    def record_capability_change(self, event, *, notify=False):
         files = getattr(self.tools, 'files', None) if self.tools else None
         if files is None:
             files = self.tools
         recorder = getattr(files, 'record_capability_change', None) if files else None
         if callable(recorder):
-            return recorder(event)
+            return recorder(event, notify=True) if notify else recorder(event)
         from veil.core.capability_state import capability_lock, save_capabilities
         path = self.store.root / self.cfg.id / 'capabilities.json'
         with capability_lock(path):
@@ -3805,8 +3808,7 @@ class Chat:
                     event['time'] = received[event['message_id']]
                 row_media = row.get('media')
                 if isinstance(row_media, dict):
-                    event['media'] = {key: row_media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
-                                      if isinstance(row_media.get(key), str)}
+                    event['media'] = self._compact_media(row_media)
                 if event['message_id'] not in in_history:
                     self.store.append(self.path, event)
                     in_history.add(event['message_id'])
@@ -3925,7 +3927,8 @@ class Chat:
         try:
             parts.append(state_brief(self.long_tasks.read(),
                                     self.store.read(f'{self.cfg.id}/long-task-history.jsonl')[-MAX_FINISHED:],
-                                    self.life_records.read(), (), stamp[:10], moods=self.life_records.moods()))
+                                    self.life_records.read(), (), stamp[:10], moods=self.life_records.moods(),
+                                    reference=stamp))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
             pass
         return '\n'.join(part for part in parts if part)
@@ -4040,7 +4043,9 @@ class Chat:
                 content = '[voice message] ' + content
             if message['role'] == 'user' and isinstance(message.get('media'), dict):
                 if message['media'].get('kind') == 'voice':
-                    model_history.append({'role': message['role'], 'content': content})
+                    voice_content = ('[Message recalled]' if message.get('recalled')
+                                     else self._format_voice_text(content, message['media']))
+                    model_history.append({'role': message['role'], 'content': voice_content})
                     continue
                 fallback = PHOTO_PLACEHOLDER + (('\n' + content) if content != '[图片]' else '')
                 try:
@@ -4239,13 +4244,40 @@ class Chat:
             callback(row)
         return True
 
+    @staticmethod
+    def _compact_media(media):
+        compact = {key: media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
+                   if isinstance(media.get(key), str)}
+        duration = media.get('duration')
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            val = float(duration)
+            if math.isfinite(val) and 0 < val <= 1200:
+                compact['duration'] = int(val) if val.is_integer() else round(val, 1)
+        return compact
+
+    @staticmethod
+    def _format_voice_text(text, media):
+        body = str(text or '')
+        if body.startswith('[voice message]'):
+            body = body[len('[voice message]'):].lstrip()
+        duration = media.get('duration') if isinstance(media, dict) else None
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            val = float(duration)
+            if math.isfinite(val) and 0 < val <= 1200:
+                secs = int(val) if val.is_integer() else round(val, 1)
+                prefix = f'[voice message, {secs:g}s]'
+            else:
+                prefix = '[voice message]'
+        else:
+            prefix = '[voice message]'
+        return f'{prefix} {body}' if body else prefix
+
     def persist_incoming(self, text, message_id, media=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
                  'time': now(), 'state': 'received'}
         if isinstance(media, dict):
-            event['media'] = {key: media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
-                              if isinstance(media.get(key), str)}
+            event['media'] = self._compact_media(media)
         # HTTP admission runs on a request thread; Store.append is already synchronized and fsynced.
         # The signal-masking saving() context is main-thread-only.
         self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', event)
@@ -4422,7 +4454,7 @@ class Chat:
         if not isinstance(media, dict):
             return text
         if media.get('kind') == 'voice':
-            return text
+            return self._format_voice_text(text, media)
         filename, mime = media.get('filename'), media.get('mime')
         if (not isinstance(filename, str) or Path(filename).name != filename
                 or not isinstance(mime, str) or mime not in PHOTO_MIME_TYPES):
@@ -4468,6 +4500,8 @@ class Chat:
                     parts.extend(photo)
                 elif photo:
                     parts.append({'type': 'text', 'text': photo})
+            elif isinstance(row_media, dict) and row_media.get('kind') == 'voice':
+                parts.append({'type': 'text', 'text': self._format_voice_text(content, row_media)})
             elif content:
                 parts.append({'type': 'text', 'text': content})
         if not parts:
@@ -4912,7 +4946,7 @@ class Chat:
                                                else None)
         self.pending_recall_message_id = None
         self.long_tasks.begin_tool_run()
-        if not self.pending_capability_event and self.tools:
+        if self.tools and self.tools.capability_event:
             self.pending_capability_event = self.tools.capability_event
             self.pending_capability_event_model = capability_model_notice(self.tools)
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode and not self.codex_watch_mode)
@@ -5466,8 +5500,7 @@ class Chat:
                         event['time'] = incoming_times[event['message_id']]
                     row_media = row.get('media')
                     if isinstance(row_media, dict):
-                        event['media'] = {key: row_media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
-                                          if isinstance(row_media.get(key), str)}
+                        event['media'] = self._compact_media(row_media)
                     if event['message_id'] not in in_history:
                         self.store.append(self.path, event)
                 self.mark_incoming_processing([row.get('message_id') for row in rows])

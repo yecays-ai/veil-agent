@@ -636,7 +636,7 @@ daily_budget_cny = "2"
         self.activity.set(True)
         self.hub.autonomy = self.controller
 
-        def due_with_chat():
+        def due_with_chat(*, allow_periodic=True):
             self.hub.inbox.put('continue chat')
             return True
         self.controller.due = due_with_chat

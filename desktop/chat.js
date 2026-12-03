@@ -2072,14 +2072,17 @@ function stopVoice(cancel){
   if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}voiceCancelled=voiceCancelled||cancel;resetVoiceButton();
   if(voiceRecorder.state!=='inactive')voiceRecorder.stop();
 }
-async function uploadVoice(blob,mime){
+async function uploadVoice(blob,mime,duration){
   const dataUrl=await fileAsDataUrl(blob),comma=dataUrl.indexOf(',');
-  const r=await api('/api/voice',{mime,name:'voice-'+Date.now(),data:dataUrl.slice(comma+1),send_first:true},15000);
+  const payload={mime,name:'voice-'+Date.now(),data:dataUrl.slice(comma+1),send_first:true};
+  if(Number.isFinite(duration)&&duration>0)payload.duration=duration;
+  const r=await api('/api/voice',payload,15000);
   let result={};try{result=await r.json()}catch(e){}
   if(!r.ok||!result.media)throw new Error(result.error||'录音保存失败');
   return result.media;
 }
 async function finishVoice(){
+  const duration=voiceStarted?Math.max(1,Math.round((Date.now()-voiceStarted)/1000)):0;
   const recorder=voiceRecorder;voiceRecorder=null;stopVoiceTracks();resetVoiceButton();
   if(voiceCancelled){voiceCancelled=false;syncComposing();setBusy(busy);add('notice','录音已取消');return}
   const mime=(recorder.mimeType||voiceChunks[0]?.type||'audio/webm').split(';')[0];
@@ -2089,7 +2092,7 @@ async function finishVoice(){
   voiceSending=true;syncComposing();setBusy(busy);voiceHold.title='正在发送…';
   let savedMedia=null;
   try{
-    savedMedia=await uploadVoice(blob,mime);
+    savedMedia=await uploadVoice(blob,mime,duration);
     savedMedia.transcription_pending=true;
     flushRevealQueue();
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
@@ -2097,7 +2100,7 @@ async function finishVoice(){
   }catch(e){
     const id='local-'+crypto.randomUUID(),localUrl=URL.createObjectURL(blob);
     savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
-    unsentVoiceBlobs.set(id,{blob,mime});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
+    unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
 }
@@ -2113,7 +2116,7 @@ async function retryVoice(media,button,wrap){
   try{
     const local=unsentVoiceBlobs.get(media.id);
     if(local){
-      const localId=media.id,uploaded=await uploadVoice(local.blob,local.mime);Object.assign(media,uploaded);delete media.localUrl;media.transcription_pending=true;unsentVoiceBlobs.delete(localId);
+      const localId=media.id,uploaded=await uploadVoice(local.blob,local.mime,local.duration);Object.assign(media,uploaded);delete media.localUrl;media.transcription_pending=true;unsentVoiceBlobs.delete(localId);
       const message=wrap.closest('.msg');if(message)message.dataset.mediaId=media.id;
       await sendVoice(media);updateVoiceMessage(message,media);return;
     }

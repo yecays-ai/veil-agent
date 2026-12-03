@@ -246,6 +246,34 @@ class StateBriefTests(unittest.TestCase):
     def test_nothing_saved_adds_nothing(self):
         self.assertEqual(state_brief(None, (), (), (), '2026-11-12'), '')
 
+    def test_today_mood_includes_relative_time_anchor_and_tolerates_missing_at(self):
+        text = state_brief(
+            None, (), (), (), '2026-11-12',
+            moods={'2026-11-12': {'Lan': {'emoji': '🌧️', 'at': '2026-11-12T14:20:00+08:00'},
+                                  'Peter': {'emoji': '🙂'}}},
+            reference='2026-11-12T15:00:00+08:00',
+        )
+        self.assertIn('Lan: 🌧️ (updated today 14:20)', text)
+        self.assertIn('Peter 🙂', text)
+
+    def test_lan_completed_todo_and_updated_event_include_relative_time_anchors(self):
+        rows = [
+            {'id': 'e1', 'kind': 'event', 'title': '看电影', 'date': '2026-11-12', 'time': '19:30',
+             'state': 'active', 'created_by': 'Lan', 'updated_by': 'Lan',
+             'updated_at': '2026-11-12T11:05:00+08:00'},
+            {'id': 'e2', 'kind': 'event', 'title': '旧日程', 'date': '2026-11-13',
+             'state': 'active', 'created_by': 'Lan'},
+            {'id': 'n1', 'kind': 'note', 'title': '买牛奶', 'date': '2026-11-12',
+             'state': 'completed', 'updated_by': 'Lan', 'completed_at': '2026-11-12T14:20:00+08:00'},
+            {'id': 'n2', 'kind': 'note', 'title': '无时间旧待办', 'date': '2026-11-12',
+             'state': 'completed'},
+        ]
+        text = state_brief(None, (), rows, (), '2026-11-12', reference='2026-11-12T15:00:00+08:00')
+        self.assertIn('11-12 19:30 看电影 [Lan] (updated today 11:05)', text)
+        self.assertIn('11-13 旧日程 [Lan]', text)
+        self.assertIn('checked today by Lan: 买牛奶 (today 14:20)', text)
+        self.assertNotIn('无时间旧待办', text)
+
 
 class ChatPlacementTests(unittest.TestCase):
     def setUp(self):
