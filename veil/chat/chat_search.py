@@ -18,7 +18,8 @@ TOOL_NAME = 'search_chat_history'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': ('When you cannot recall something, search the saved chat by clue words; you get '
-                    'matching messages with their time, nearby messages, and saved web search results. '
+                    'matching messages, nearby messages, and saved web search results. For past tool calls '
+                    'instead, use tool (name or alias, or * for all), keywords for the subject, and dates if known. '
                     'Work out dates '
                     'like "yesterday" yourself; since/until alone gives an overview. Saved user '
                     'messages carry a citeable chat:<id>. Read-only.'),
@@ -26,6 +27,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40},
                      'maxItems': MAX_KEYWORDS,
                      'description': 'One or a few clue words; add synonyms or variants.'},
+        'tool': {'type': 'string', 'maxLength': 120, 'description': 'Search the tool log by name or alias; * for any tool.'},
         'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
         'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
     }, 'additionalProperties': False},
@@ -250,3 +252,90 @@ def search_chat(rows, keywords, since=None, until=None, *, web_searches=None, wr
         text = text.encode('utf-8')[:RESULT_BYTES].decode('utf-8', 'ignore').rstrip() + (
             '\n…(cut; narrow with more specific words or since/until)')
     return text, True
+
+
+def _classify_tool_fact_row(row, *, orphaned=False):
+    if orphaned:
+        return '[unconfirmed]', 'unconfirmed'
+    state = str(row.get('state') or '')
+    result_state = str(row.get('result_state') or '')
+    detail = str(row.get('detail') or '')
+    if state == '成功':
+        # Long confirmation guidance may have been truncated when written to the audit log.
+        if re.match(r'^\{\s*"status"\s*:\s*"write_confirmation_required"', detail):
+            return '[confirmed]', 'not executed (confirmation requested)'
+        if result_state in ('已截断', '结果过长'):
+            return '[confirmed]', 'partial'
+        return '[confirmed]', 'succeeded'
+    if state == '已存在':
+        return '[confirmed]', 'succeeded'
+    if state == '已暂缓':
+        return '[confirmed]', 'partial'
+    if state == '结果未知':
+        return '[unconfirmed]', 'unconfirmed'
+    if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
+        return '[unconfirmed]', 'unconfirmed'
+    return '[confirmed]', 'failed'
+
+
+def tool_fact_rows(rows):
+    """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
+    calls = {}
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        if not row.get('tool') or not row.get('state'):
+            continue
+        call_id = row.get('call_id') or f'_legacy_{idx}'
+        entry = calls.get(call_id)
+        if entry is None:
+            entry = {'start': None, 'terminal': None}
+            calls[call_id] = entry
+        if row.get('state') == '进行中':
+            entry['start'] = row
+        else:
+            entry['terminal'] = row
+    for entry in calls.values():
+        yield {**(entry['start'] or {}), **(entry['terminal'] or {})}, entry['terminal'] is None
+
+
+def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitize, wrap_result):
+    """Query the role's existing audit log, with no reinvocation and no new stored data."""
+    first, last = _parse_day(since), _parse_day(until)
+    if first is False or last is False:
+        return 'since and until must look like 2026-11-05.'
+    if not isinstance(tool, str) or not 0 < len(tool.strip()) <= 120:
+        return 'Give a tool name or * to search saved tool calls.'
+    selector = tool.strip().casefold()
+    words = [word.casefold() for word in split_keywords(keywords)]
+    if selector == '*' and not (first or last or words):
+        return 'With tool *, give a keyword or date to narrow the search.'
+    lines = []
+    for row, orphaned in reversed(list(tool_fact_rows(rows))):
+        names = [str(row[k]) for k in ('canonical_name', 'canonical_tool', 'tool') if row.get(k)]
+        if selector != '*' and not any(selector in name.casefold() for name in names):
+            continue
+        when = _local(row.get('time'))
+        if (first or last) and (not when or (first and when.date() < first) or (last and when.date() > last)):
+            continue
+        _tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
+        target = str(row.get('tool_target') or row.get('path') or '')
+        if target in names:
+            target = ''
+        result_id = str(row.get('result_id') or '')
+        detail = ('' if status == 'not executed (confirmation requested)' else sanitize(row['detail']) if row.get('detail') else '')
+        if words and not any(word in ' '.join([*names, target, result_id, detail,
+                                               str(row.get('tool_input') or '')]).casefold() for word in words):
+            continue
+        action = names[0] + (f' (alias: {names[-1]})' if names[0] != names[-1] else '')
+        stamp = when.strftime('%Y-%m-%d %H:%M:%S') if when else 'unknown time'
+        result = '; '.join(filter(None, [result_id, detail if detail != result_id else '']))
+        lines.append(sanitize(
+            f'{stamp} | {action} | status: {status} | target: {target or "not recorded"}'
+            f' | result: {_shorten(result, words) if result else "not recorded"}',
+            limit=600))
+        if len(lines) == 5:
+            break
+    if not lines:
+        return 'No matching saved tool calls. Do not guess their targets or results.'
+    return wrap_result('Saved tool calls, newest first (up to five):\n' + '\n'.join(lines))
