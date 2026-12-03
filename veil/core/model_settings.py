@@ -408,7 +408,7 @@ class ModelSettings:
 
     def _builtin_overrides(self, raw):
         fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million'}
+                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities'}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
@@ -427,6 +427,12 @@ class ModelSettings:
             if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
                                                   or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
                 raise SettingsError('内置模型输出上限必须在 1 到 65536 tokens 之间。')
+            if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
+                raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
+            modalities = merged.get('input_modalities', ['text'])
+            if (not isinstance(modalities, list) or not modalities or 'text' not in modalities
+                    or any(item not in ('text', 'image') for item in modalities) or len(set(modalities)) != len(modalities)):
+                raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
                 merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
             if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
@@ -717,6 +723,8 @@ class ModelSettings:
                                'api_key_env': provider['api_key_env'], 'thinking': effective.get('thinking', 'enabled'),
                                'max_input_tokens': effective['max_input_tokens'],
                                'max_output_tokens': effective.get('max_output_tokens'),
+                               'reasoning_field': effective.get('reasoning_field', ''),
+                               'input_modalities': effective.get('input_modalities', ['text']),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
                                'output_cny_per_million': str(effective['output_cny_per_million']),
@@ -805,6 +813,13 @@ class ModelSettings:
             presets = self._presets(payload.get('presets', self.data['presets']))
             builtin_overrides = self._builtin_overrides(payload.get('builtin_overrides', self.data['builtin_overrides']))
             output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
+            builtin_keys = payload.get('builtin_keys', {})
+            if not isinstance(builtin_keys, dict) or set(builtin_keys) - set(self.builtins):
+                raise SettingsError('内置模型密钥设置无效。')
+            for name, key in builtin_keys.items():
+                if not isinstance(key, str):
+                    raise SettingsError('API Key 格式无效。')
+                new_keys[self.builtins[name]['api_key_env']] = _key(key)
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
                     'request_options': request_options, 'presets': presets,
                     'builtin_overrides': builtin_overrides, 'output_limits': output_limits}

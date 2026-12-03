@@ -142,7 +142,7 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(css, /\.veil-select-menu\.open\{display:block\}/);
   assert.match(js, /function enhanceVeilSelects\(root=document\)/);
   assert.match(js, /select\.dispatchEvent\(new Event\('change',\{bubbles:true\}\)\)/);
-  assert.equal([...html.matchAll(/<select\b/g)].length, 14, 'all static dropdowns are accounted for');
+  assert.equal([...html.matchAll(/<select\b/g)].length, 16, 'all static dropdowns are accounted for');
   assert.match(html, /data-page-view="peter"/);
   assert.match(html, /id="peter-persona"/);
   assert.match(html, /id="peter-ongoing"/);

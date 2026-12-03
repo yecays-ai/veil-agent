@@ -859,10 +859,16 @@ model = "sonnet"
         edited = {'model': 'fake-large', 'base_url': 'https://relay.invalid/v1',
                   'thinking': 'disabled', 'max_input_tokens': 120000, 'max_output_tokens': 12000,
                   'input_cny_per_million': '3', 'cached_input_cny_per_million': '1',
-                  'output_cny_per_million': '9'}
+                  'output_cny_per_million': '9', 'reasoning_field': 'reasoning',
+                  'input_modalities': ['text', 'image']}
         view = cfg.models.save({'builtin_overrides': {'fake': edited},
+                                'builtin_keys': {'fake': 'sk-isolated-test-key'},
                                 'output_limits': {'chat': 4096, 'tools': 6000}})
         self.assertEqual(view['output_limits'], {'chat': 4096, 'tools': 6000})
+        self.assertNotIn('sk-isolated-test-key', (self.root / 'data' / 'test' / 'models.json').read_text(encoding='utf-8'))
+        self.assertNotIn('sk-isolated-test-key', json.dumps(view))
+        self.assertIn('FAKE_KEY', (self.root / '.env').read_text(encoding='utf-8'))
+        self.assertIn('sk-isolated-test-key', (self.root / '.env').read_text(encoding='utf-8'))
         restarted = load_character(self.root, 'test')
         self.assertEqual(restarted.max_output_tokens, 12000)
         self.assertEqual(restarted.provider['model'], 'fake-large')
@@ -870,8 +876,11 @@ model = "sonnet"
         self.assertEqual(restarted.provider['max_input_tokens'], 120000)
         self.assertEqual(restarted.provider['output_cny_per_million'], Decimal(9))
         self.assertEqual(restarted.provider['api_key_env'], 'FAKE_KEY')
+        self.assertEqual(restarted.provider['reasoning_field'], 'reasoning')
+        self.assertEqual(restarted.provider['input_modalities'], ['text', 'image'])
         for bad in ({'max_input_tokens': 0}, {'base_url': 'http://unsafe.invalid'},
-                    {'api_key_env': 'OTHER_KEY'}, {'cached_input_cny_per_million': '99'}):
+                    {'api_key_env': 'OTHER_KEY'}, {'cached_input_cny_per_million': '99'},
+                    {'reasoning_field': 'unknown'}, {'input_modalities': ['image']}):
             with self.subTest(bad=bad), self.assertRaises(SettingsError):
                 restarted.models.save({'builtin_overrides': {'fake': bad}})
         restarted.models.save({'builtin_overrides': {}, 'output_limits': {}})

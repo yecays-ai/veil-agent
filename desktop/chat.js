@@ -3192,12 +3192,17 @@ function openBuiltinForm(model){
   editingBuiltin=model;
   $('builtin-model-form').hidden=false;
   $('builtin-model-title').textContent=model.label;
-  $('builtin-model-key-env').textContent='API Key 从 '+model.api_key_env+' 读取；这里不显示密钥。';
+  $('builtin-model-key-env').textContent='API Key '+(model.key_set?'已保存':'尚未填写')+' · 本机变量 '+model.api_key_env;
+  $('builtin-model-key').value='';
   for(const [id,value] of [['name',model.model],['url',model.base_url],['max-input',model.max_input_tokens],['max-output',model.max_output_tokens??''],
     ['thinking',model.thinking],['input-price',model.input_cny_per_million],
     ['cached-price',model.cached_input_cny_per_million],['output-price',model.output_cny_per_million]])$('builtin-model-'+id).value=value;
   $('builtin-model-reset').hidden=!model.overridden;
+  $('builtin-model-reasoning-field').value=model.reasoning_field||'';
+  $('builtin-model-modalities').value=(model.input_modalities||[]).includes('image')?'image':'text';
   syncVeilSelect($('builtin-model-thinking'));
+  syncVeilSelect($('builtin-model-reasoning-field'));
+  syncVeilSelect($('builtin-model-modalities'));
   $('builtin-model-name').focus();
 }
 function closeBuiltinForm(){$('builtin-model-form').hidden=true;editingBuiltin=null}
@@ -3209,9 +3214,13 @@ $('builtin-model-form').onsubmit=async event=>{
     max_input_tokens:Number($('builtin-model-max-input').value),thinking:$('builtin-model-thinking').value,
     input_cny_per_million:$('builtin-model-input-price').value,
     cached_input_cny_per_million:$('builtin-model-cached-price').value,
-    output_cny_per_million:$('builtin-model-output-price').value};
+    output_cny_per_million:$('builtin-model-output-price').value,
+    reasoning_field:$('builtin-model-reasoning-field').value,
+    input_modalities:$('builtin-model-modalities').value==='image'?['text','image']:['text']};
   if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
-  if(await saveModels({builtin_overrides:{...modelsView.builtin_overrides,[editingBuiltin.endpoint_name]:next}},'内置模型已保存。'))closeBuiltinForm();
+  const changes={builtin_overrides:{...modelsView.builtin_overrides,[editingBuiltin.endpoint_name]:next}};
+  if($('builtin-model-key').value)changes.builtin_keys={[editingBuiltin.endpoint_name]:$('builtin-model-key').value};
+  if(await saveModels(changes,'内置模型已保存。'))closeBuiltinForm();
 };
 $('model-output-limits-form').onsubmit=event=>{event.preventDefault();saveModels({output_limits:{chat:Number($('model-chat-output-limit').value),tools:Number($('model-tools-output-limit').value)}},'回复上限已保存，下次请求生效。')};
 function showAdvanced(options={}){
