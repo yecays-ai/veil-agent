@@ -209,7 +209,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
             locked_mid = native.events.events()[locked_eid]['memory_id']
             native.sidecar.set_locked(locked_mid, True)
-            self.assertEqual(native.events.attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+            self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
 
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -268,13 +268,19 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(tl_st, '成功')
             self.assertIn('fixed the old router DNS issue', tl_res)
 
-            # New development reopens the finished event.
-            native.events.record('On Dec 4 the router DNS blinked again.', 'Old router setup', why='follow-up', event_id=eid)
+            # A pending stage recovered after an interruption is still a new development.
+            memory.store.append(native.events.stages_path, {
+                'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
+                'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.',
+                'event_row': ev,
+            })
+            self.assertEqual(native.events.retry_pending(), 1)
+            self.assertEqual(len(native.events.stages(eid)), 2)
             reopened_ev = native.events.events()[eid]
             self.assertEqual(reopened_ev['status'], 'open')
             self.assertNotIn('closed_reason', reopened_ev)
             native.sidecar.lan_edited(mid)
-            self.assertEqual(native.events.close_event(eid, 'Try to close after an edit'), 'edited')
+            self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
             self.assertFalse(is_finished(native.events.events()[eid]))
 
     def test_failure_and_apply_interruption_follow_m1_recovery(self):

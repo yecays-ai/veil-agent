@@ -978,6 +978,8 @@ class EventMemory:
             if current:
                 # Never overwrite a newer index with the pending snapshot: keep its memory_id and latest
                 # state, fold this stage into the story, and leave the projection for retry_dirty().
+                if is_finished(current):
+                    current = _reopened(current)
                 story = self._story(event_id, extra=clean)
                 event = {**current, 'story': story,
                          'stage_count': len(self.stages(event_id)) + 1,

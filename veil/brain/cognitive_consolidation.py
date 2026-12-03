@@ -2562,7 +2562,7 @@ class CognitiveConsolidator:
             return None
         from veil.brain.event_memory import EventMemory
         from veil.brain.memory_sidecar import Sidecar
-        sidecar = Sidecar(self.store, self.cfg.id, self._now)
+        sidecar = Sidecar(self.memory.store, self.cfg.id, self._now)
         events = EventMemory(self.memory, settings, model=None, sidecar=sidecar, budget=self.budget)
         events.locked = sidecar.locked
         return events

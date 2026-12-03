@@ -672,9 +672,13 @@ class Memory:
         unique.update(own)
         # Phase 4 M3: a matter Peter let rest (event status closed / closed_reason finished) is cold. It is not
         # archived: automatic recall and the opening skip it, breath_search and the memory page still find it.
-        cold = frozenset(row['memory_id'] for row in latest.values()
-                         if row.get('status') == 'closed' and row.get('closed_reason') == 'finished'
-                         and isinstance(row.get('memory_id'), str) and row['memory_id'])
+        finished = {event_id for event_id, row in latest.items()
+                    if row.get('status') == 'closed' and row.get('closed_reason') == 'finished'}
+        active = {event_id for event_id, row in latest.items()
+                  if row.get('status') not in ('closed', 'merged')}
+        cold = frozenset(memory_id for memory_id, event_ids in claims.items()
+                         if own.get(memory_id) in finished
+                         or (finished.intersection(event_ids) and not active.intersection(event_ids)))
         ledger = {'unique': unique,
                   'owners': {memory_id: frozenset(event_ids)
                              for memory_id, event_ids in claims.items()},
