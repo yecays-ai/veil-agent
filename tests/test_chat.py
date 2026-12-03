@@ -1702,6 +1702,32 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in reopened.history if m['role'] == 'user'], ['2', '3'])
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 8)
 
+    def test_old_chat_bridge_fits_and_respects_deletion_and_conversation_boundary(self):
+        self.cfg.history_rounds = 2
+        self.cfg.provider['max_input_tokens'] = 10000
+        old_text = 'Paper-fold sample blue-anchor ' + 'x' * 500
+        self.chat.send(old_text, message_id='old-blue')
+        for text in ('next one', 'next two', 'next three'):
+            self.chat.send(text)
+        reopened = Chat(self.cfg, self.store, self.budget, self.model)
+        reopened.send('and now?')
+        messages = self.model.call_args.args[0]
+        bridge = next(m for m in messages if 'Older chat from this conversation' in m['content'])
+        self.assertIn('[chat:old-blue]', bridge['content'])
+        self.assertIn('blue-anchor', bridge['content'])
+        self.assertNotIn(old_text, str(messages))
+        self.assertIn('search_chat_history', bridge['content'])
+        self.assertEqual(self.store.read('test/chat.jsonl')[0]['content'], old_text)
+        reopened.cfg.history_rounds = 20
+        reopened.history, reopened.rounds = reopened.recent()
+        reopened.delete_messages(['old-blue'])
+        reopened.cfg.history_rounds = 2
+        reopened.send('after deleting')
+        self.assertNotIn('blue-anchor', str(self.model.call_args.args[0]))
+        reopened.start_new_conversation()
+        reopened.send('new chat')
+        self.assertNotIn('Older chat from this conversation', str(self.model.call_args.args[0]))
+
     def test_too_long_input_never_sends_or_reserves(self):
         with self.assertRaises(UserError):
             self.chat.send('中文' * 3000)

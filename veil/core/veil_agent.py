@@ -4012,6 +4012,7 @@ class Chat:
         total_groups = len(groups)
         keep = history_keep(total_groups, self.cfg.history_rounds)
         dropped = groups[:max(0, total_groups - keep)]
+        self.rolled_chat_rows = [row for group in dropped[-3:] for row in group][-18:]
         groups = groups[-keep:]
         # Ticket 390: how much of the conversation this request no longer sends, so it can be shown to Lan and
         # used as the moment to re-offer an unfinished work checkpoint.
@@ -4845,7 +4846,7 @@ class Chat:
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
-              transient_images=None, on_input_committed=None):
+              transient_images=None, on_input_committed=None, retry_of_request_id=None):
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted = False
@@ -5409,6 +5410,18 @@ class Chat:
             self.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：'
                               + '、'.join(usage) + f'；上限 {limit}。完整聊天仍保存在本机。）')
 
+        # Only use leftover space; never evict a fresh turn, photo, or recalled fact for an old excerpt.
+        if not self.glance_mode and not self.codex_watch_mode:
+            from veil.chat.chat_search import rolled_chat_excerpt
+            omitted = max(0, len(self.history_events) - len(history))
+            excerpt = rolled_chat_excerpt([*self.rolled_chat_rows, *self.history_events[:omitted]])
+            if excerpt:
+                bridge = {'role': 'system', 'content': excerpt}
+                bridged_history = [bridge, *history]
+                if bound(bridged_history, recalled_memories, auxiliary_context) <= limit:
+                    history = bridged_history
+                    labels[id(bridge)] = 'history'
+
         for message in recalled_memories:
             content = message.get('content')
             opening = isinstance(content, str) and content.startswith(prompts.text('memory.opening.head'))
@@ -5657,7 +5670,8 @@ class Chat:
                                                             checkpoint_resuming=bool(resume_context),
                                                             has_transient_glance=bool(valid_transient),
                                                             has_user_uploaded_photo=has_user_uploaded_photo,
-                                                            refresh_input=refresh_input)
+                                                            refresh_input=refresh_input,
+                                                            retry_of_request_id=retry_of_request_id)
                 finally:
                     save_turn_debug()
                 self._capture_work_checkpoint(autonomy)
@@ -6469,14 +6483,15 @@ class Chat:
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
                    p7_experience_hints=None, capability_compact=False,
-                   has_transient_glance=False, has_user_uploaded_photo=False, refresh_input=None):
+                   has_transient_glance=False, has_user_uploaded_photo=False, refresh_input=None,
+                   retry_of_request_id=None):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS, display_call
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from veil.windows.windows_observer import observation_image_message
         summaries = []
         self.last_tool_summaries = summaries
         regeneration_checkpoint = None
-        regeneration_tools = {}
+        prior_actions = {}
         if not autonomy and self.regeneration_parent_message_id:
             parent = next((row for row in self.history_events
                            if row.get('message_id') == self.regeneration_parent_message_id), None)
@@ -6488,20 +6503,28 @@ class Chat:
                     if (row.get('request_id') == parent.get('request_id')
                             or row.get('regeneration_parent_message_id') == self.regeneration_parent_message_id):
                         if row.get('call_id'):
-                            regeneration_tools.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+                            prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+
+        # Request Reply belongs to the current failed message even if the role's single
+        # investigation checkpoint still belongs to an unrelated older task.
+        if not autonomy and retry_of_request_id:
+            for row in self.store.read(f'{self.cfg.id}/tools.jsonl'):
+                if (row.get('call_id') and retry_of_request_id in
+                        (row.get('request_id'), row.get('retry_of_request_id'))):
+                    prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
 
         def replay_guard(name, arguments, canonical_name, side_effect):
             from veil.autonomy.long_tasks import READ_ONLY_TOOLS
             if side_effect is None:
                 side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
-            if side_effect and regeneration_tools:
+            if side_effect and prior_actions:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
-                for row in regeneration_tools.values():
+                for row in prior_actions.values():
                     if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
                             and row.get('arguments_hash') == arguments_hash
                             and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
                         return ('This side effect was already completed or has an unconfirmed outcome in an '
-                                'earlier reply version; check the recorded result before doing anything else. '
+                                'earlier attempt; check the recorded result before doing anything else. '
                                 + str(row.get('detail') or row.get('path') or '')[:600])
             return (self.investigation.resume_guard(name, arguments, recorded=regeneration_checkpoint)
                     if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
@@ -6549,6 +6572,8 @@ class Chat:
             row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
                    'time': now()}
             row['canonical_name'] = self._resolve_tool_name(name, offered) or name
+            if not autonomy and retry_of_request_id:
+                row['retry_of_request_id'] = retry_of_request_id
             if not autonomy and self.regeneration_parent_message_id:
                 row['regeneration_parent_message_id'] = self.regeneration_parent_message_id
             if call_id:
@@ -8074,6 +8099,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     reply = chat.send(
                         'continue investigation' if resume else 'Lan pressed Request Reply.',
                         persist_user=False, force_reply=True,
+                        retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
                         extra_context='\n\n'.join(x for x in (
                             'Lan pressed Request Reply: she wants an actual reply now.', pending_later) if x))
                     chat.emit_reply_bubbles(output, reply)

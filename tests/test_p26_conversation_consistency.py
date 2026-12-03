@@ -326,6 +326,38 @@ class ConversationConsistencyTests(unittest.TestCase):
                          ['save a fact'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
 
+    def test_reopened_request_reply_does_not_replay_when_old_checkpoint_is_unrelated(self):
+        from veil.core.veil_agent import _ToolExecution
+        execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))
+        args = {'text': 'fictional record'}
+        initial = iter([_tool_message(('write', 'profile_append', args)),
+                        RuntimeError('provider unavailable')])
+
+        def model(messages, **kwargs):
+            result = next(initial)
+            if isinstance(result, Exception):
+                raise result
+            return result, 10, 2, 0
+
+        chat, _, _ = self.make_chat(model)
+        chat._execute_tool_call = execute
+        chat.investigation.record('separate unfinished task', 'old-request', 'profile_append',
+                                  {'text': 'unrelated'}, '\u6210\u529f', 'other file', 'saved')
+        chat.investigation.interrupt('tool_failure', 'old-request')
+        with self.assertRaises(RequestFailed):
+            chat.send('save the current fact')
+        self.assertEqual(chat.investigation.read()['request_id'], 'old-request')
+
+        actions = iter([_tool_message(('again', 'profile_append', args)),
+                        _text_message('the current fact was already saved')])
+        reopened, _, shown = self.make_chat(lambda *a, **k: (next(actions), 10, 2, 0))
+        reopened._execute_tool_call = execute
+        inputs = iter([ChatAction('request_reply', {}), '/quit'])
+        run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+        self.assertEqual(reopened.investigation.read()['request_id'], 'old-request')
+
     def test_regeneration_keeps_old_execution_fact_without_repeating_it(self):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
