@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -890,7 +891,7 @@ class Hub(ScreenPopMixin):
             self.pending_media_times[media_id] = time.monotonic()
         return dict(row)
 
-    def save_voice(self, mime, raw, original_name='voice'):
+    def save_voice(self, mime, raw, original_name='voice', duration=None):
         """Durably save a recording before transcription so failures can be retried."""
         if (self.media_root is None or mime not in VOICE_TYPES or not isinstance(original_name, str)
                 or not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES):
@@ -906,6 +907,10 @@ class Hub(ScreenPopMixin):
         row = {'id': media_id, 'filename': filename, 'mime': mime, 'kind': 'voice',
                'name': Path(original_name).name[:120] or 'voice', 'request_id': 'voice-' + media_id,
                'transcript': '', 'transcription_error': ''}
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            val = float(duration)
+            if math.isfinite(val) and 0 < val <= 1200:
+                row['duration'] = int(val) if val.is_integer() else round(val, 1)
         target = self.media_root / filename
         index = self.media_root / 'index.jsonl'
         marker = self.media_root / ('.' + media_id + '.voice-pending')
@@ -1459,19 +1464,20 @@ class Hub(ScreenPopMixin):
                         self.busy = True
                         self.autonomy_interrupted.clear()
                         return CODEX_WATCH_WAKE
-            if self.glance is not None and self.glance.due():
+            if self.glance is not None and not self.is_user_composing() and self.glance.due():
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.inbox.empty()
-                            and not self.submission_pending and self.glance.claim_due()):
+                            and not self.submission_pending and not self.is_user_composing()
+                            and self.glance.claim_due()):
                         self.autonomy_busy = True
                         self.busy = True
                         self.autonomy_interrupted.clear()
                         return GLANCE_WAKE
-            if self.autonomy is not None and self.autonomy.due():
+            if self.autonomy is not None and not self.is_user_composing() and self.autonomy.due():
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.activity.enabled()
                             and self.inbox.empty() and not self.submission_pending
-                            and self.autonomy.claim_due()):
+                            and not self.is_user_composing() and self.autonomy.claim_due()):
                         self.autonomy_busy = True
                         self.busy = True
                         self.autonomy_interrupted.clear()
@@ -1536,7 +1542,17 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if self.stopping or self.stopped or self.glance is None:
                 return False
-            self.glance.set_enabled(enabled)
+            previous = self.glance.enabled()
+            after = self.glance.set_enabled(enabled)
+            if after != previous:
+                state = 'enabled' if after else 'paused'
+                recorder = getattr(self.chat, 'record_capability_change', None)
+                if callable(recorder):
+                    try:
+                        recorder(f'Glance was {state} by Lan.')
+                    except Exception:
+                        self.glance.set_enabled(previous)
+                        raise
             return True
 
     def set_quiet_hours(self, enabled):
@@ -3232,7 +3248,7 @@ def make_handler(hub, token):
                 if not isinstance(mime, str) or not isinstance(encoded, str):
                     raise ValueError
                 raw = base64.b64decode(encoded, validate=True)
-                media = hub.save_voice(mime, raw, body.get('name', 'voice'))
+                media = hub.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
                 if not media:
                     raise ValueError
             except (ValueError, TypeError, base64.binascii.Error):
@@ -4340,6 +4356,7 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
     hub.capability_record = lambda: chat.capability_history_record
     hub.activity_transition = lambda enabled: chat.set_activity_enabled(hub.activity, enabled)
     chat.activity_enabled = hub.activity.enabled
+    chat.glance_enabled = hub.glance.enabled if hub.glance is not None else (lambda: False)
     hub.current_capabilities = chat.current_capability_snapshot
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)

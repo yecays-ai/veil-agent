@@ -1271,7 +1271,7 @@ class AutonomyController:
             # Ticket 352 / phase 2B: same compact life-record lines as ordinary chat.
             from veil.life.life_state import state_brief
             life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
-                                    moods=self.chat.life_records.moods())
+                                    moods=self.chat.life_records.moods(), reference=stamp.isoformat())
             life_text = life_text + '\n' if life_text else ''
         except (OSError, ValueError, AttributeError):
             pass

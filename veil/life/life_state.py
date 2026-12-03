@@ -5,7 +5,7 @@ No model call, no new storage. Ordinary chat puts the result in the per-turn tai
 so the cached prefix is untouched); the autonomous wake uses the same task/life text.
 """
 import json
-from datetime import datetime
+from datetime import date as calendar_date, datetime
 
 from veil import prompts
 
@@ -171,12 +171,55 @@ def _item(title, status, date, **extra):
     return {'title': _short(title), 'status': status, 'date': str(date or '')[:10], **extra}
 
 
-def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
-    """The current task / plans / life records as one dict, or (None, 0) when nothing is saved.
+def _today_reference(today, reference=None):
+    if reference is not None and _time(reference) is not None:
+        return reference
+    if today and _time(today) is not None:
+        return today
+    if today:
+        try:
+            day = calendar_date.fromisoformat(str(today)[:10])
+            tz = datetime.now().astimezone().tzinfo
+            return datetime(day.year, day.month, day.day, 12, 0, tzinfo=tz).isoformat()
+        except ValueError:
+            pass
+    return None
 
-    Status comes from the stored records, never from the model. Only items under `in_progress` are
-    things Peter is doing now; everything else is history or on hold and is labelled as such."""
+
+def _is_same_local_day(stamp_text, day_str, reference=None):
+    if not day_str:
+        return False
+    stamp = _time(stamp_text)
+    if stamp is not None:
+        ref = _time(reference) if reference is not None else None
+        local = stamp.astimezone(ref.tzinfo if ref is not None else None)
+        return local.date().isoformat() == str(day_str)[:10]
+    return str(stamp_text or '')[:10] == str(day_str)[:10]
+
+
+def _is_recent_day(stamp_text, day_str, reference=None):
+    stamp = _time(stamp_text)
+    if stamp is None:
+        return False
+    ref = _time(reference) if reference is not None else None
+    tz = ref.tzinfo if ref is not None else None
+    local = stamp.astimezone(tz)
+    if ref is not None:
+        ref_day = ref.astimezone(tz).date()
+    elif day_str:
+        try:
+            ref_day = calendar_date.fromisoformat(str(day_str)[:10])
+        except ValueError:
+            return False
+    else:
+        return False
+    return 0 <= (ref_day - local.date()).days <= 1
+
+
+def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
+    """The current task / plans / life records as one dict, plus mood timestamps and reference."""
     from veil.life.life_records import effective
+    today_stamp = _today_reference(today, reference)
     in_progress, not_in_progress, finished = [], [], []
     if isinstance(task, dict) and isinstance(task.get('title'), str):
         status = task.get('status')
@@ -214,20 +257,38 @@ def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', mo
     last_day = _plus_days(today, EVENT_DAYS)
     upcoming = sorted((r for r in rows if r['kind'] == 'event' and today <= str(r.get('date') or '') <= last_day),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))
-    events = [_item(r['title'], r.get('state'), r.get('date'),
-                    **({'time': r['time']} if r.get('time') else {}),
-                    **({'written_by': r['created_by']} if r.get('created_by') in ('Lan', 'Peter') else {}))
-              for r in upcoming[:MAX_EVENTS]]
+    events = []
+    for r in upcoming[:MAX_EVENTS]:
+        actor = r.get('updated_by') or r.get('created_by')
+        recent_lan_update = (actor == 'Lan' and _is_recent_day(r.get('updated_at'), today, today_stamp))
+        events.append(_item(
+            r['title'], r.get('state'), r.get('date'),
+            **({'time': r['time']} if r.get('time') else {}),
+            **({'written_by': r['created_by']} if r.get('created_by') in ('Lan', 'Peter') else {}),
+            **({'updated_at': r['updated_at'], 'updated_by': 'Lan'} if recent_lan_update else {})))
     hidden_events = max(0, len(upcoming) - MAX_EVENTS)
-    today_moods = {person: slot.get('emoji') for person, slot in ((moods or {}).get(today) or {}).items()
+    mood_slots = (moods or {}).get(today) or {}
+    today_moods = {person: slot.get('emoji') for person, slot in mood_slots.items()
                    if isinstance(slot, dict) and slot.get('emoji')}
+    today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
+                        if isinstance(slot, dict) and slot.get('emoji') and _time(slot.get('at')) is not None}
     todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active']
     open_todos = [_item(r['title'], 'unchecked', r.get('date'),
                         **({'repeat': 'daily'} if r.get('repeat') == 'daily' else {}))
                   for r in todos[:MAX_OPEN_TODOS]]
+    completed_today_by_lan = sorted(
+        (_item(r['title'], 'completed', r.get('completed_at') or r.get('date'),
+               completed_at=r.get('completed_at'))
+         for r in rows
+         if r.get('kind') == 'note' and r.get('state') == 'completed'
+         and r.get('updated_by') == 'Lan'
+         and _is_same_local_day(r.get('completed_at'), today, today_stamp)),
+        key=lambda item: str(item.get('completed_at') or ''),
+        reverse=True,
+    )[:MAX_FINISHED]
     in_progress = in_progress[:1 + MAX_PLANS]
-    if not (in_progress or not_in_progress or finished or events or todos or today_moods):
-        return None, 0
+    if not (in_progress or not_in_progress or finished or events or todos or today_moods or completed_today_by_lan):
+        return None, 0, {}, today_stamp
     data = {'in_progress': in_progress,
             'not_in_progress_paused_or_blocked': not_in_progress[:MAX_PLANS],
             'recently_finished_history': finished[:MAX_FINISHED],
@@ -235,8 +296,19 @@ def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', mo
             **({'calendar_events_not_shown': hidden_events} if hidden_events else {}),
             'todays_moods': today_moods,
             'unchecked_todo_count': len(todos),
-            'unchecked_todos': open_todos}
+            'unchecked_todos': open_todos,
+            'completed_today_by_lan': completed_today_by_lan}
     data = {key: value for key, value in data.items() if value or key == 'unchecked_todo_count'}
+    return data, hidden_events, today_mood_times, today_stamp
+
+
+def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
+    """The current task / plans / life records as one dict, or (None, 0) when nothing is saved.
+
+    Status comes from the stored records, never from the model. Only items under `in_progress` are
+    things Peter is doing now; everything else is history or on hold and is labelled as such."""
+    data, hidden_events, _, _ = _state_data_with_meta(
+        task, task_history, life_rows, plans, today, moods, reference=reference)
     return data, hidden_events
 
 
@@ -253,9 +325,10 @@ def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moo
     return text
 
 
-def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
+def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
     """The same stored state as a few compact lines for the request tail (no JSON field names)."""
-    data, hidden_events = _state_data(task, task_history, life_rows, plans, today, moods)
+    data, hidden_events, mood_times, today_stamp = _state_data_with_meta(
+        task, task_history, life_rows, plans, today, moods, reference=reference)
     if data is None:
         return ''
     lines = []
@@ -289,7 +362,10 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
             if item.get('time'):
                 when += ' ' + str(item['time'])
             source = f" [{item['written_by']}]" if item.get('written_by') else ''
-            shown.append((when + ' ' + (item.get('title') or '')).strip() + source)
+            updated = ''
+            if item.get('updated_by') == 'Lan' and item.get('updated_at'):
+                updated = f" (updated {local_time_label(item['updated_at'], reference=today_stamp)})"
+            shown.append((when + ' ' + (item.get('title') or '')).strip() + source + updated)
         lines.append('next: ' + '; '.join(shown))
     if hidden_events:
         lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
@@ -303,9 +379,24 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
     if done:
         titles = '; '.join(item.get('title') or '' for item in done[:3])
         lines.append(f'done recently ({len(done)}): {titles}')
+    checked_today = data.get('completed_today_by_lan') or []
+    if checked_today:
+        checked_items = []
+        for item in checked_today:
+            when = (f" ({local_time_label(item['completed_at'], reference=today_stamp)})"
+                    if _time(item.get('completed_at')) is not None else '')
+            checked_items.append((item.get('title') or '') + when)
+        lines.append('checked today by Lan: ' + '; '.join(checked_items))
     moods = data.get('todays_moods') or {}
     if moods:
-        lines.append('today: ' + ', '.join(f'{person} {emoji}' for person, emoji in moods.items()))
+        mood_parts = []
+        for person, emoji in moods.items():
+            at = mood_times.get(person)
+            if at:
+                mood_parts.append(f'{person}: {emoji} (updated {local_time_label(at, reference=today_stamp)})')
+            else:
+                mood_parts.append(f'{person} {emoji}')
+        lines.append('today: ' + ', '.join(mood_parts))
     text = prompts.fill(prompts.text('life.state.brief'), {'lines': '\n'.join(lines)})
     text += '\n' + prompts.text('life.state.brief.rules')
     return text
