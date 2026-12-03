@@ -5195,12 +5195,10 @@ class Chat:
                 labels[id(relationship_base_message)] = 'relationship_base'
         head.append({'role': 'system', 'content': stable})
         labels[id(head[-1])] = 'system.facts'
-        # Ticket 354: his own notes on the last few days sit after the cached prefix and before the
-        # history. They change only when a new note is written (a few times a day at most).
+        # Recent notes change independently of chat history, so place them after the reusable history prefix.
         experience_message = (self.experience.context()
                               if getattr(self, 'experience', None) and not skip_recall else None)
         if experience_message:
-            head.append(experience_message)
             labels[id(experience_message)] = 'memory.experience'
         tool_schema = self.current_request_tool_schemas()
         self._active_capability_schemas = tool_schema
@@ -5303,6 +5301,8 @@ class Chat:
         capability_state = None
         capability_compact = False
         runtime_required = []
+        if experience_message:
+            runtime_required.append(experience_message)
         tools_enabled = isinstance(self.cfg.tools, dict) and self.cfg.tools.get('enabled', True)
         if tool_schema or self.tools is not None or tools_enabled:
             # Phase 2: tool names already travel in this request's tool definitions; keep only policy groups.

@@ -1,5 +1,7 @@
 # HANDOFF
 
+> 4.1–4.2 停点（2026-12-03）：独立工作树 `worktrees/4.1-4.2-context-cache-search`，分支 `ticket/4.1-4.2-context-cache-search`，基线 `origin/main 8af0c24`。仅把近期经历笔记从历史前移到每轮历史后，更新相关测试及 [B-36](docs/ACCEPTANCE.md)；100K 输入上限保持。`veil-lab` 快照 `peter-20261127T170245/r15` 的两路干净副本 `p41-ab-before-clean-20261203T225310` / `p41-ab-after-clean-20261203T225326` 均 verify 通过，三轮同模型/API 真实对照已记录；更新事件只写入两份实验副本。现有官方 `web_search` 隔离实调返回 2 个可核查来源并按 ¥0.005 结算，Lan 确认不重复接 Flash 工具。定向 383/383 通过；下一步推单一 PR、等 CI，再由 Lan 决定合并和部署。正式 Peter、正式记忆与运行配置未改，Lab 私有内容不要提交。
+
 > #513 首次部署（待 Lan 授权）：旧版 `update.bat` 会先拉代码，无法自行清掉已知的本机打包改动。确认 #513 已合入远端 main、正式目录在 main，且 `git diff --cached -- desktop/package-desktop.cjs` 为空、`git diff -- desktop/package-desktop.cjs` 只有删除 `--tmpdir=.build` 一行。先另存该文件作为回退，再用 `git restore --worktree -- desktop/package-desktop.cjs` 只恢复它，接着正常走 `update.bat` 备份与升级。遇到不同改动就停止核对，不整库 stash/reset。复审代码已取消往正式安装目录直接复制，及阻止更换中转站地址时隐式复用旧 Key。
 
 > 4.0 停点（2026-12-03）：独立工作树 `worktrees/4.0-daily-fixes`，分支 `fix/4.0-daily-fixes`，基线 `origin/main ad56789`（含 #511、#512）。完成 Windows 一键更新旁路打包与失败回滚/重试、预算修改与 `0E-8` 修复、预算及诊断页信息层级整理与折叠、M1 中转站拉取筛选与独立模型参数运行时生效修复，以及实测定位的拉取提示 `[role="status"]` 被 CSS 隐藏和默认 `output_limits` 对比误拦截两处缺陷。开发侧隔离验收已全部跑通（隔离打包升级/保旧重试、Playwright + mock OpenAI 端到端、VEIL Lab `acc40-worktree-20261203T213201` mock `run verify` 与 `run chat`）；正式目录与真实 API 未触碰（注意正式目录 `veil-agent/desktop/package-desktop.cjs` 本机原有未暂存 `--tmpdir=.build` 改动保留未动，本分支已正式吸收该修复，更新前请确认工作树冲突策略）。下一步等待本 PR 远端 CI 全绿及 Lan 在 [B-35](docs/ACCEPTANCE.md) 核验后合并，不自行合并或部署。

@@ -1742,7 +1742,7 @@ class ExperienceMemory:
                 if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
 
     def context(self):
-        """Recent entries for the block between the cached prefix and the history; None when off or empty.
+        """Recent entries for the per-turn block after chat history; None when off or empty.
 
         Read current bodies so edits and deletions take effect on the next request.
         """
