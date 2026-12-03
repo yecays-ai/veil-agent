@@ -7942,9 +7942,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}
+        requested_tokens = max_tokens or cfg.max_output_tokens
         request = {'model': p['model'], 'messages': messages,
-                   'max_tokens': min(max_tokens or cfg.max_output_tokens,
-                                     options.get('max_tokens', cfg.max_output_tokens)),
+                   'max_tokens': min(requested_tokens, options['max_tokens']) if 'max_tokens' in options
+                                 else requested_tokens,
                    'stream': False, **extra}
         if tools is not None:
             request['tools'] = tools

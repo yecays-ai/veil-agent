@@ -875,12 +875,14 @@ model = "sonnet"
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
                 model([{'role': 'user', 'content': 'test'}], _purpose='background')
+                model([{'role': 'user', 'content': 'test'}], _purpose='background', max_tokens=777)
         self.assertEqual(seen[0][0], 'local')
         self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
                          (0.3, 0.9, 25))
         self.assertEqual(seen[0][1]['vendor_mode'], 'fast')
         self.assertEqual(seen[1][1]['temperature'], 0.7)
         self.assertNotIn('vendor_mode', seen[1][1])
+        self.assertEqual(seen[2][1]['max_tokens'], 777)
 
     def test_activity_category_caps_survive_switch_and_restart(self):
         from veil.core.veil_agent import ActivityState
