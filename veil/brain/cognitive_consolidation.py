@@ -2284,7 +2284,7 @@ class CognitiveConsolidator:
 
         # 0.5 Dream: events, through the same entries Peter's own saves use. An unexpected write error
         # raises like any other apply failure, so the pending commit resumes without a second model call.
-        self._apply_event_ops(parsed, batch_refs, summary)
+        self._apply_event_ops(parsed, batch, summary)
 
         # 1. Cognition updates -> S3 LearnedContext.submit_candidate() (zero parallel store).
         # Apply space-freeing revisions before new additions so tight sections can compact first.
@@ -2567,14 +2567,17 @@ class CognitiveConsolidator:
         events.locked = sidecar.locked
         return events
 
-    def _apply_event_ops(self, parsed, batch_refs, summary):
+    def _apply_event_ops(self, parsed, batch, summary):
         moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
         if not moves and not closures:
             return
         events = self._dream_events()
+        batch_refs = batch['batch_refs']
+        new_refs = {'memory:' + mem['id'] for mem in batch['new_memories']}
         for op in moves:
             entry = {'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref']}
-            if op['memory_ref'] not in batch_refs or op['to_event_ref'] not in batch_refs:
+            if (op['memory_ref'] not in new_refs or not op['to_event_ref'].startswith('event:')
+                    or op['to_event_ref'] not in batch_refs):
                 summary['rejected_ungrounded'] += 1
                 continue
             entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
@@ -2583,7 +2586,7 @@ class CognitiveConsolidator:
             summary['event_moves'].append(entry)
         for op in closures:
             entry = {'event_ref': op['event_ref']}
-            if op['event_ref'] not in batch_refs:
+            if not op['event_ref'].startswith('event:') or op['event_ref'] not in batch_refs:
                 summary['rejected_ungrounded'] += 1
                 continue
             entry['outcome'] = ('events_unavailable' if events is None else events.close_event(
@@ -2653,19 +2656,19 @@ class CognitiveConsolidator:
                 cd_dt = _parse_dt(state['cooldown_until'])
                 if cd_dt is not None and now_dt is not None and now_dt < cd_dt:
                     return False, 'failure_backoff'
-        if trigger == 'scheduled' and not force and state.get('last_success_at'):
-            last_dt = _parse_dt(state['last_success_at'])
-            if last_dt is not None and now_dt is not None:
-                # Phase 4 M3: one chance per night. interval_hours counts whole nights (24 = every night),
-                # so the run time cannot creep later each day the way "24 hours after the last run" would.
-                nights = (self._night_of(now_dt) - self._night_of(last_dt.astimezone(now_dt.tzinfo))).days
+        if trigger == 'scheduled' and not force and now_dt is not None:
+            boundary = self._night_start(now_dt)
+            if now_dt >= boundary + timedelta(hours=8):
+                return False, 'outside_dream_window'
+            last_dt = _parse_dt(state.get('last_success_at'))
+            if last_dt is not None:
+                nights = (boundary.date() - self._night_start(last_dt.astimezone(now_dt.tzinfo)).date()).days
                 if nights * 24 < float(values['interval_hours']):
                     return False, 'interval_not_elapsed'
         return True, ''
 
-    def _night_of(self, moment):
-        """The night a moment belongs to: the date of the latest day_end (the experience tidy's own
-        setting, 23:30 by default) at or before it."""
+    def _night_start(self, moment):
+        """Anchor Dream to the existing local end-of-day setting, not the last run's clock time."""
         try:
             from veil.brain.experience_memory import load_settings
             raw = (getattr(self.cfg, 'memory', None) or {}).get('experience')
@@ -2675,7 +2678,7 @@ class CognitiveConsolidator:
         boundary = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if moment < boundary:
             boundary -= timedelta(days=1)
-        return boundary.date()
+        return boundary
 
     @staticmethod
     def _inputs_summary_for(batch):

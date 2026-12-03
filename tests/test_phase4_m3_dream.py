@@ -11,8 +11,9 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_event_memory import StubModel
+from test_phase4_m2_memory import _ScriptedModel
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.event_memory import CLOSED_EMPTIED, CLOSED_FINISHED, EventMemory, is_finished, is_retired
+from veil.brain.event_memory import CLOSED_FINISHED, EventMemory, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -34,6 +35,7 @@ def _make_env(tmp_dir, *, now_ref=None):
          'events': {'enabled': True}, 'experience': {'day_end': '23:30'}},
         {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200},
     )
+    cfg.profile = {'learned': True, 'file': 'learned-context.json'}
     clock = (lambda: now_ref[0]) if now_ref is not None else None
     budget = Budget(store, clock=clock)
     memory = Memory(cfg, store, budget, Mock())
@@ -72,6 +74,10 @@ class Phase4M3DreamTests(unittest.TestCase):
             )
             cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24, 'max_runs_per_day': 2})
 
+            now[0] = '2026-12-03T16:00:00+08:00'
+            self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
+            self.assertEqual(calls, [])
+            now[0] = '2026-12-03T23:40:00+08:00'
             first = cons.run_once(trigger='scheduled')
             self.assertTrue(first['ok'], first)
             self.assertEqual(first['status'], 'completed')
@@ -112,6 +118,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(s1, '成功', r1)
             old_eid = next(iter(native.events.events()))
             old_mid = native.events.events()[old_eid]['memory_id']
+            revised_story = 'I thought Lan wanted the long report first. What mattered to me was not leaving her waiting.'
+            self.assertTrue(native.events.revise(old_eid, revised_story))
 
             # Later separate memory that actually continues the same matter.
             r2, s2, _ = native.invoke('hold', {
@@ -166,6 +174,13 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('Lan prefers a short summary first', ctx)
             self.assertIn(lan_line, ctx)
             self.assertNotIn(peter_old, ctx)
+            chat_model = _ScriptedModel('Short version first.')
+            chat = Chat(cfg, store, budget, chat_model, memory=memory)
+            self.addCleanup(chat.stop_memory_background_tasks)
+            chat.send('How should we start the next project update?')
+            request = '\n'.join(m['content'] for m in chat_model.calls[-1] if isinstance(m.get('content'), str))
+            self.assertIn('Lan prefers a short summary first', request)
+            self.assertNotIn(peter_old, request)
 
             # Old stage & original wording are preserved in the event timeline.
             self.assertEqual(len(native.events.stages(old_eid)), 2)
@@ -173,10 +188,14 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(tl_status, '成功')
             self.assertIn('long report first', timeline_res)
             self.assertIn('short summary', timeline_res)
-            # Source shell event is emptied (not finished).
+            detail = native.events.detail(old_eid)
+            self.assertIn(revised_story, detail['story'])
+            self.assertIn(revised_story, [version['old_story'] for version in detail['versions']])
+            # Duplicate source is archived through the same transaction and is not a cold event.
             old_shell = native.events.events()[new_eid]
-            self.assertEqual(old_shell['status'], 'closed')
-            self.assertEqual(old_shell.get('closed_reason'), CLOSED_EMPTIED)
+            self.assertEqual(old_shell['status'], 'merged')
+            self.assertTrue(memory.is_archived(new_mid))
+            self.assertEqual(native.events.attach_memory(new_mid, old_eid), 'already')
             self.assertTrue(is_retired(old_shell))
             self.assertFalse(is_finished(old_shell))
 
@@ -238,6 +257,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             recalled = memory.context('router DNS')
             self.assertFalse(any(mid in blk for blk in recalled), recalled)
 
+            self.assertIn(eid, [event['event_id'] for event in native.events.visible_events()])
             # Direct search / memory_read / memory_timeline still find it with story & stages intact.
             search_res, search_st, _ = native.invoke('breath_search', {'query': 'router DNS'})
             self.assertEqual(search_st, '成功')
@@ -253,6 +273,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             reopened_ev = native.events.events()[eid]
             self.assertEqual(reopened_ev['status'], 'open')
             self.assertNotIn('closed_reason', reopened_ev)
+            native.sidecar.lan_edited(mid)
+            self.assertEqual(native.events.close_event(eid, 'Try to close after an edit'), 'edited')
+            self.assertFalse(is_finished(native.events.events()[eid]))
 
     def test_failure_and_apply_interruption_follow_m1_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

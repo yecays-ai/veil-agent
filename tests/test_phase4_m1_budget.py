@@ -50,7 +50,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.data.mkdir(parents=True, exist_ok=True)
         (self.root / 'persona.md').write_text('Test persona.', encoding='utf-8')
         (self.root / 'memory').mkdir(parents=True, exist_ok=True)
-        self.now = '2026-12-03T12:00:00+08:00'
+        self.now = '2026-12-03T23:40:00+08:00'
         self.store = Store(self.data)
         self.budget = Budget(self.store, clock=lambda: self.now)
         self.cfg = _make_cfg(self.root)

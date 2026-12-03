@@ -262,13 +262,13 @@ class BrainStore:
         connection = self._read_connect()
         try:
             rows = []
-            for raw in connection.execute('SELECT raw_json FROM sidecar_events ORDER BY seq'):
+            for raw in connection.execute('SELECT raw_json,time FROM sidecar_events ORDER BY seq'):
                 try:
                     item = json.loads(raw[0]) if raw[0] else {}
                 except ValueError:
                     continue
                 if isinstance(item, dict):
-                    item.setdefault('time', '')
+                    item['time'] = item.get('time') or raw[1]
                     rows.append(item)
             return rows
         finally:

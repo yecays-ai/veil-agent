@@ -390,7 +390,7 @@ class EventMemory:
 
     def visible_events(self):
         rows = [event for event in self.events().values()
-                if event.get('status') not in ('merged', 'closed') and self._visible(event)]
+                if not is_retired(event) and self._visible(event)]
         rows.sort(key=lambda event: str(event.get('last_at') or event.get('last_saved_at') or ''), reverse=True)
         return rows
 
@@ -853,7 +853,7 @@ class EventMemory:
             self.last_revise_status = 'write_failed'
             return False
         if authority is not None:
-            updated_event = dict(event)
+            updated_event = _reopened(event) if is_finished(event) else dict(event)
             updated_event.update({
                 'story': text, 'dirty': False, 'last_story_at': stamp,
                 'story_source': 'tidy', 'revision_id': revision_id,
@@ -927,6 +927,8 @@ class EventMemory:
             if written is not None and written.strip() != projection.strip():
                 self.last_revise_status = 'write_failed'
                 return False
+        if is_finished(event):
+            event = _reopened(event)
         event.update({'story': text, 'dirty': False, 'last_story_at': stamp,
                       'story_source': 'tidy', 'revision_id': revision_id,
                       'title': (title or event.get('title'))[:100]})
@@ -1896,6 +1898,8 @@ class EventMemory:
         memory_id = event.get('memory_id')
         if memory_id and callable(self.locked) and self.locked(memory_id):
             return 'locked'
+        if memory_id and self.sidecar is not None and self.sidecar.get(memory_id).get('lan_edited'):
+            return 'edited'
         stamp = datetime.now().astimezone().isoformat()
         reason = ' '.join(str(why or '').split())[:200]
         self.store.append(self.events_path, {**event, 'status': 'closed', 'closed_reason': CLOSED_FINISHED,
@@ -1905,27 +1909,32 @@ class EventMemory:
 
     @_serialized
     def attach_memory(self, memory_id, to_event_id, why='整理：接到旧事件'):
-        """Dream: a new, single-stage experience becomes a later stage of an older event (move_stage).
-
-        Returns 'moved', 'already', 'unknown', 'not_single' (the source holds several stages, so which one
-        to move is not clear), 'locked' or 'refused' (Lan's edits or visibility blocked the move)."""
+        """Attach a single-stage experience without rebuilding either story from raw stages."""
         source_id = self.event_for_memory(memory_id)
-        target = self.events().get(to_event_id)
-        if not source_id or target is None or target.get('status') == 'merged':
+        rows = self.events()
+        source, target = rows.get(source_id), rows.get(to_event_id)
+        if not source and self.sidecar is not None and target and (
+                self.sidecar.get(memory_id).get('merged_into') == target.get('memory_id')):
+            return 'already'
+        if not source or not target or is_retired(target) or not self._visible(target):
             return 'unknown'
         if source_id == to_event_id:
             return 'already'
-        stages = self.stages(source_id)
-        if not stages:
-            return 'already'   # an earlier attempt already moved it
-        if len(stages) != 1:
+        if is_retired(source) or not self._visible(source) or not target.get('memory_id'):
+            return 'unknown'
+        if len(self.stages(source_id)) != 1:
             return 'not_single'
-        source = self.events().get(source_id) or {}
-        if callable(self.locked):
-            for owner in (source, target):
-                if owner.get('memory_id') and self.locked(owner['memory_id']):
-                    return 'locked'
-        return 'moved' if self.move_stage(stages[0]['stage_id'], to_event_id, why) else 'refused'
+        if self._lan_edited(source) or self._lan_edited(target):
+            return 'edited'
+        source_body = self.memory.content_for(memory_id, refresh=True)
+        if not source_body:
+            return 'unknown'
+        story = ' '.join(filter(None, (target.get('story'), source.get('story') or source_body)))
+        if self.revise(to_event_id, story, why=why, merge_sources={memory_id: source_body}):
+            return 'moved'
+        if self.last_revise_status == 'write_failed':
+            raise RuntimeError('event_merge_write_failed')
+        return self.last_revise_status
 
     @_serialized
     def dream_pass(self, why='tick'):
