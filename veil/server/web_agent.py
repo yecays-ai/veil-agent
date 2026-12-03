@@ -1473,11 +1473,11 @@ class Hub(ScreenPopMixin):
                         self.busy = True
                         self.autonomy_interrupted.clear()
                         return GLANCE_WAKE
-            if self.autonomy is not None and not self.is_user_composing() and self.autonomy.due():
+            if self.autonomy is not None and self.autonomy.due(allow_periodic=not self.is_user_composing()):
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.activity.enabled()
                             and self.inbox.empty() and not self.submission_pending
-                            and not self.is_user_composing() and self.autonomy.claim_due()):
+                            and self.autonomy.claim_due(allow_periodic=not self.is_user_composing())):
                         self.autonomy_busy = True
                         self.busy = True
                         self.autonomy_interrupted.clear()
@@ -1545,11 +1545,11 @@ class Hub(ScreenPopMixin):
             previous = self.glance.enabled()
             after = self.glance.set_enabled(enabled)
             if after != previous:
-                state = 'enabled' if after else 'paused'
+                state = 'on' if after else 'off'
                 recorder = getattr(self.chat, 'record_capability_change', None)
                 if callable(recorder):
                     try:
-                        recorder(f'Glance was {state} by Lan.')
+                        recorder(f'Glance is now {state}.', notify=True)
                     except Exception:
                         self.glance.set_enabled(previous)
                         raise

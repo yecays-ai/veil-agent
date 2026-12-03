@@ -937,7 +937,7 @@ class AutonomyController:
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
         return False
 
-    def due(self):
+    def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
         if not state['enabled']:
             return False
@@ -947,10 +947,12 @@ class AutonomyController:
             return False
         if due_alarms:
             return True
+        if not allow_periodic:
+            return False
         next_at = self.next_wake()
         return next_at is not None and current_time >= next_at
 
-    def claim_due(self):
+    def claim_due(self, *, allow_periodic=True):
         """Claim one idle wake and durably consume its alarms before it can run."""
         state = self.activity.snapshot()
         if not state['enabled']:
@@ -966,6 +968,8 @@ class AutonomyController:
             notes = [alarm['reason'] for alarm in due_alarms]
             self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
+        if not allow_periodic:
+            return False
         next_at = self.next_wake()
         if next_at is None or current_time < next_at:
             return False

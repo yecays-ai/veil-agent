@@ -3146,13 +3146,13 @@ class Chat:
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
-    def record_capability_change(self, event):
+    def record_capability_change(self, event, *, notify=False):
         files = getattr(self.tools, 'files', None) if self.tools else None
         if files is None:
             files = self.tools
         recorder = getattr(files, 'record_capability_change', None) if files else None
         if callable(recorder):
-            return recorder(event)
+            return recorder(event, notify=True) if notify else recorder(event)
         from veil.core.capability_state import capability_lock, save_capabilities
         path = self.store.root / self.cfg.id / 'capabilities.json'
         with capability_lock(path):
@@ -4886,7 +4886,7 @@ class Chat:
                                                else None)
         self.pending_recall_message_id = None
         self.long_tasks.begin_tool_run()
-        if not self.pending_capability_event and self.tools:
+        if self.tools and self.tools.capability_event:
             self.pending_capability_event = self.tools.capability_event
             self.pending_capability_event_model = capability_model_notice(self.tools)
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode and not self.codex_watch_mode)

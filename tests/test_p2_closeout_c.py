@@ -1,5 +1,7 @@
 """Isolated unit tests for P2-closeout C."""
 import base64
+from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import queue
@@ -7,8 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Budget, Character, Chat, Store
+from veil.autonomy.autonomy import AutonomyController
+from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
+from veil.tools.tools_agent import FilesystemTools
 from veil.server.web_agent import AUTONOMY_WAKE, GLANCE_WAKE, Hub
 
 
@@ -68,15 +73,52 @@ class GlanceCapabilityTests(unittest.TestCase):
 
             self.assertTrue(hub.set_glance(False))
             self.assertIn('Glance: paused or unavailable.', chat.current_capability_snapshot())
-            self.assertIn('Glance was paused by Lan.', chat.capability_history_record)
+            self.assertIn('Glance is now off.', chat.capability_history_record)
 
             self.assertTrue(hub.set_glance(False))
             lines_after_noop = chat.capability_history_record.splitlines()
-            self.assertEqual(len([line for line in lines_after_noop if 'Glance was' in line]), 1)
+            self.assertEqual(len([line for line in lines_after_noop if 'Glance is now' in line]), 1)
 
             self.assertTrue(hub.set_glance(True))
             self.assertIn('Glance: enabled.', chat.current_capability_snapshot())
-            self.assertIn('Glance was enabled by Lan.', chat.capability_history_record)
+            self.assertIn('Glance is now on.', chat.capability_history_record)
+
+    def test_glance_switch_reaches_next_model_request_only_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = _make_chat(root)
+            chat.cfg.tools['folder'] = 'peter/workspace'
+            chat.tools = FilesystemTools(root, chat.cfg, chat.store)
+            model = Mock(return_value=('okay', 10, 5, 0))
+            chat.model = model
+            hub = _make_hub(chat)
+
+            class Glance:
+                enabled = lambda self: self.state
+                state = True
+
+                def set_enabled(self, value):
+                    self.state = value
+                    return value
+
+            hub.glance = Glance()
+            self.assertTrue(hub.set_glance(False))
+            self.assertTrue(hub.set_glance(False))
+            model.assert_not_called()
+            # Reopen the existing capability store before the first chat.
+            chat.tools = FilesystemTools(root, chat.cfg, chat.store)
+
+            def send_and_get_notices(message):
+                chat.send(message)
+                return '\n'.join(m['content'] for m in model.call_args.args[0]
+                                 if m['role'] == 'system'
+                                 and m['content'].startswith('Program-generated capability update: '))
+
+            first = send_and_get_notices('Hello.')
+            self.assertEqual(first.count('Glance is now off.'), 1)
+            self.assertEqual(send_and_get_notices('Still here.'), '')
+            self.assertTrue(hub.set_glance(True))
+            self.assertEqual(send_and_get_notices('Back.').count('Glance is now on.'), 1)
 
     def test_set_glance_unavailable_platform_records_no_change(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -195,10 +237,10 @@ class ComposingWakeGuardTests(unittest.TestCase):
                     return True
 
             class FakeAutonomy:
-                def due(self):
-                    return True
+                def due(self, *, allow_periodic=True):
+                    return allow_periodic
 
-                def claim_due(self):
+                def claim_due(self, *, allow_periodic=True):
                     calls['autonomy_claim'] += 1
                     return True
 
@@ -239,6 +281,31 @@ class ComposingWakeGuardTests(unittest.TestCase):
             woke2 = hub._input_fn()
             self.assertIs(woke2, AUTONOMY_WAKE)
             self.assertEqual(calls['autonomy_claim'], 1)
+
+
+    def test_due_alarm_is_claimed_while_composing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = _make_chat(root)
+            activity = ActivityState(root / 'peter' / 'resident-state.json')
+            activity.set(True)
+            hub = Hub(chat.cfg.name, activity)
+            chat.cfg = replace(chat.cfg, autonomy={
+                'interval_minutes': 180, 'daily_max_runs': 3, 'daily_budget_cny': Decimal('1'),
+            })
+            hub.autonomy = controller = AutonomyController(chat, hub)
+            controller._save_alarm({
+                'alarm_id': 'scheduled-example',
+                'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat(),
+                'reason': 'Test reminder.', 'state': 'pending',
+            })
+            hub.set_composing(True, 'win-1')
+            with patch.object(hub.inbox, 'get',
+                              side_effect=[queue.Empty, AssertionError('alarm was postponed')]):
+                self.assertIs(hub._input_fn(), AUTONOMY_WAKE)
+            self.assertTrue(hub.is_user_composing())
+            self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
+            self.assertEqual(controller._read_alarm()['state'], 'consumed')
 
 
 if __name__ == '__main__':
