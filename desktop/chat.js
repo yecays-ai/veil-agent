@@ -22,31 +22,64 @@ let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],d
 const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
+const canSyncComposing=canLoadChatMedia;
+const composingClientId=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('win-'+Math.random().toString(36).slice(2)+'-'+Date.now().toString(36));
 let selectedImages=[];const awaitingImages=new Map();
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false;
-let composingState=null,composingRetry=null,composingFailures=0;
+let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
+const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
+  if(!canSyncComposing)return;
   reportComposing(composerPanel==='stickers'||selectedImages.length>0||imageUploading||choosingImage
-    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending);
+    ||pickerOpen||!!voiceRecorder||voicePermissionPending||voiceSending||speechIsActive());
 }
 function reportComposing(value){
   // P2-1: the box, a recording, a sticker panel and photo picking/uploading are one composing state.
   // A failed sync is never remembered as delivered; the next change or one bounded retry sends it again.
-  if(value===composingState)return;
+  if(typeof canSyncComposing==='boolean'&&!canSyncComposing)return;
+  const now=Date.now();
+  if(value===composingState){
+    if(!value||now-lastComposingAt<COMPOSING_HEARTBEAT_MS)return;
+    lastComposingAt=now;
+    pushComposing(true);
+    scheduleComposingHeartbeat();
+    return;
+  }
   composingState=value;
+  if(composingRetry&&typeof clearTimeout==='function'){clearTimeout(composingRetry);composingRetry=null}
+  if(!value&&composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
+  lastComposingAt=now;
   pushComposing(value);
+  if(value)scheduleComposingHeartbeat();
+}
+function scheduleComposingHeartbeat(){
+  if(composingHeartbeat&&typeof clearTimeout==='function'){clearTimeout(composingHeartbeat);composingHeartbeat=null}
+  if(composingState!==true)return;
+  composingHeartbeat=setTimeout(()=>{
+    composingHeartbeat=null;
+    lastComposingAt=0;
+    syncComposing();
+  },COMPOSING_HEARTBEAT_MS);
+  if(composingHeartbeat&&typeof composingHeartbeat.unref==='function')composingHeartbeat.unref();
 }
 function pushComposing(value){
+  const seq=++composingSeq;
   const failed=()=>{
-    if(composingState!==value)return;      // a newer state already replaced this one
+    if(composingState!==value||seq!==composingSeq)return;      // a newer state already replaced this one
     composingState=null;
     composingFailures+=1;
     if(composingFailures>=(value?2:5)||composingRetry)return;
     composingRetry=setTimeout(()=>{composingRetry=null;syncComposing()},1000);
   };
-  api('/api/composing',{composing:value}).then(result=>{
-    if(result.ok){composingFailures=0;return}
+  const payload={composing:value,seq};
+  if(typeof composingClientId==='string'&&composingClientId)payload.client_id=composingClientId;
+  api('/api/composing',payload).then(result=>{
+    if(result.ok){
+      if(seq===composingSeq)composingFailures=0;
+      if(value&&composingState===true&&seq===composingSeq)scheduleComposingHeartbeat();
+      return;
+    }
     failed();
   }).catch(failed);
 }
@@ -111,6 +144,8 @@ function setSpeechStatus(state,message){
   speechButton.innerHTML=window.veilIcon('captions',16);
   box.disabled=active;
   sendBtn.disabled=sending||stopping||stopped||active;
+  if(typeof syncComposing==='function')syncComposing();
+  if(typeof setBusy==='function')setBusy(busy);
   if(state==='error')speechErrorTimer=setTimeout(()=>{if(speechState==='error')setSpeechStatus('idle','')},3000);
 }
 try{
@@ -158,12 +193,12 @@ async function finishSpeech(){
 }
 async function startSpeech(){
   if(speechRecorder){setSpeechStatus('processing','录音结束，转写中…');speechRecorder.stop();return}
-  if(speechPermissionPending||voiceRecorder||voicePermissionPending||voiceSending||busy||sending||stopping||stopped)return;
+  if(speechPermissionPending||speechState==='processing'||voiceRecorder||voicePermissionPending||voiceSending||sending||stopping||stopped)return;
   speechCancelled=false;speechPermissionPending=true;speechSession={base:box.value};
   speechDraftActive=true;saveSpeechDraft(box.value);setSpeechStatus('processing','启动麦克风中…');
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:{ideal:1},sampleRate:{ideal:16000}}});speechPermissionPending=false;
-    if(speechCancelled){stream.getTracks().forEach(track=>track.stop());return}
+    if(speechCancelled){stream.getTracks().forEach(track=>track.stop());syncComposing();return}
     speechStream=stream;speechChunks=[];
     const mime=speechMime();speechRecorder=new MediaRecorder(stream,{audioBitsPerSecond:48000,...(mime?{mimeType:mime}:{})});
     speechRecorder.ondataavailable=event=>{if(event.data?.size)speechChunks.push(event.data)};
@@ -254,6 +289,18 @@ function showEvent(e){
     card.classList.add('done');card.querySelector('.status').textContent='审批已结束';
   }
 }
+function applyRevealedEvent(e){
+  if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
+  if(e.kind==='assistant')roundHasReply=true;
+  try{showEvent(e)}catch(err){
+    console.error('event render failed',e&&e.id,err);
+    try{add('error','有一条消息显示不了（编号 '+(e&&e.id)+'），其余消息照常')}catch(_){}
+  }
+}
+function flushRevealQueue(){
+  if(revealTimer!==null){clearTimeout(revealTimer);revealTimer=null}
+  while(revealQueue.length)applyRevealedEvent(revealQueue.shift());
+}
 function revealNext(){
   if(revealTimer!==null||!revealQueue.length)return;
   const e=revealQueue[0];
@@ -261,12 +308,7 @@ function revealNext(){
   if(e.kind==='assistant')delay=Math.max(0,bubbleDelay(e.text)-(roundHasReply?0:Math.max(0,Date.now()-roundStartedAt)));
   const reveal=()=>{
     revealTimer=null;revealQueue.shift();
-    if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
-    if(e.kind==='assistant')roundHasReply=true;
-    try{showEvent(e)}catch(err){
-      console.error('event render failed',e&&e.id,err);
-      try{add('error','有一条消息显示不了（编号 '+(e&&e.id)+'），其余消息照常')}catch(_){}
-    }
+    applyRevealedEvent(e);
     setBusy(busy);revealNext();
   };
   if(delay)revealTimer=setTimeout(reveal,delay);else reveal();
@@ -280,6 +322,11 @@ function receiveEvent(e,initial){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;
     showEvent(e);
+  }else if(e.kind==='user'){
+    flushRevealQueue();
+    roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false;
+    showEvent(e);
+    setBusy(busy);
   }else{revealQueue.push(e);revealNext()}
 }
 
@@ -845,14 +892,17 @@ function updateSelectionBar(){
 }
 function setBusy(b){
   busy=b;const waiting=b||revealQueue.length>0;sendBtn.disabled=sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending;
-  voiceHold.disabled=(waiting||sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
+  voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
   if(waiting&&!typing&&!stopped){typing=document.createElement('div');typing.id='typing';typing.innerHTML='<span></span><button type="button" class="stop-turn" title="让他说完这一步就停">停下</button>';typing.querySelector('button').addEventListener('click',stopTurn);col.appendChild(typing)}
-  if(waiting&&typing){typing.firstChild.textContent=transcribingVoice?'转写中…':($('title').textContent||'')+' 正在回复…';const stopButton=typing.querySelector('button');stopButton.hidden=!b||transcribingVoice;if(!b)stopButton.disabled=false}
+  if(waiting&&typing){typing.firstChild.textContent=transcribingVoice?'转写中…':($('title').textContent||'')+' 正在回复…';const stopButton=typing.querySelector('button');const canStop=(b||revealQueue.length>0)&&!transcribingVoice;stopButton.hidden=!canStop;stopButton.title=b?'让他说完这一步就停':'立即显示剩余消息';if(b&&stopButton.textContent!=='正在停…')stopButton.textContent='停下';if(!b){stopButton.disabled=false;stopButton.textContent='立即显示'}}
   if((!waiting||stopped)&&typing){typing.remove();typing=null}
 }
 // Ticket 138: Lan can stop a reply that keeps going; Peter stops before his next step.
 async function stopTurn(e){
-  const button=e.currentTarget;button.disabled=true;const label=button.textContent;button.textContent='正在停…';
+  const button=e.currentTarget;
+  flushRevealQueue();
+  if(!busy){setBusy(busy);return}
+  button.disabled=true;const label=button.textContent;button.textContent='正在停…';
   try{const r=await api('/api/stop',{});if(!r.ok){button.disabled=false;button.textContent=label}}catch(err){button.disabled=false;button.textContent=label}
 }
 async function api(path,body,timeoutMs=30000){
@@ -2004,19 +2054,19 @@ function voiceMime(){
 function stopVoiceTracks(){if(voiceStream){voiceStream.getTracks().forEach(track=>track.stop());voiceStream=null}}
 function resetVoiceButton(){clearInterval(voiceTimer);voiceTimer=null;voiceHold.dataset.recording='false';voiceHold.setAttribute('aria-pressed','false');voiceHold.setAttribute('aria-label','录制语音消息');voiceHold.title='录制语音消息';voiceHold.innerHTML=window.veilIcon('mic',18);$('voice-record-status').hidden=true;$('voice-record-cancel').hidden=true}
 async function startVoice(){
-  if(voiceRecorder||voicePermissionPending||voiceSending||busy||sending||stopping||stopped||speechIsActive())return;
+  if(voiceRecorder||voicePermissionPending||voiceSending||sending||stopping||stopped||speechIsActive())return;
   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){add('error','这个环境不能录音');return}
   voiceCancelled=false;voicePermissionPending=true;voiceChunks=[];syncComposing();setBusy(busy);
   try{
-    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;syncComposing();
-    if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;resetVoiceButton();setBusy(busy);return}
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});voicePermissionPending=false;
+    if(voiceCancelled){stream.getTracks().forEach(track=>track.stop());voiceCancelled=false;resetVoiceButton();syncComposing();setBusy(busy);return}
     voiceStream=stream;
     const mime=voiceMime();voiceRecorder=new MediaRecorder(voiceStream,mime?{mimeType:mime}:undefined);voiceStarted=Date.now();
     voiceRecorder.ondataavailable=e=>{if(e.data?.size)voiceChunks.push(e.data)};
     voiceRecorder.onstop=finishVoice;
     voiceRecorder.start(500);syncComposing();voiceHold.dataset.recording='true';voiceHold.setAttribute('aria-pressed','true');voiceHold.setAttribute('aria-label','点一下结束并发送');voiceHold.title='点一下结束并发送';$('voice-record-status').hidden=false;$('voice-record-cancel').hidden=false;$('voice-record-label').textContent='录音中 0:00 · 再点一次发送';setBusy(busy);
     voiceTimer=setInterval(()=>{const seconds=Math.floor((Date.now()-voiceStarted)/1000);$('voice-record-label').textContent='录音中 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' · 再点一次发送';if(seconds>=120)stopVoice(false)},250);
-  }catch(e){voicePermissionPending=false;syncComposing();stopVoiceTracks();voiceRecorder=null;resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
+  }catch(e){voicePermissionPending=false;stopVoiceTracks();voiceRecorder=null;syncComposing();resetVoiceButton();setBusy(busy);if(!voiceCancelled)add('error','无法使用麦克风，请在设置里允许');voiceCancelled=false}
 }
 function stopVoice(cancel){
   if(!voiceRecorder){if(voicePermissionPending)voiceCancelled=true;return}voiceCancelled=voiceCancelled||cancel;resetVoiceButton();
@@ -2041,6 +2091,7 @@ async function finishVoice(){
   try{
     savedMedia=await uploadVoice(blob,mime);
     savedMedia.transcription_pending=true;
+    flushRevealQueue();
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
     try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
   }catch(e){
@@ -2141,6 +2192,7 @@ async function send(text){
           const isLast=image===remaining[remaining.length-1];
           const caption=isLast?(text||'[图片]'):'[图片]';
           const result=await sendOneImage(image,caption);
+          if(typeof flushRevealQueue==='function')flushRevealQueue();
           if(result.duplicate)duplicate=true;
           if(isLast&&text)captionSent=true;
           selectedImages=selectedImages.filter(item=>item!==image);
@@ -2170,6 +2222,7 @@ async function send(text){
           :'请求没成功，输入已保留');
       add('error',errMsg,null,null,null,null,requestId);
     }else{
+      if(typeof flushRevealQueue==='function')flushRevealQueue();
       if(fromBox){
         if(box.value.trim()===draftText){
           box.value='';resizeBox();

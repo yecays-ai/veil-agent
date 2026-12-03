@@ -382,7 +382,6 @@ daily_budget_cny = "2"
         context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
         self.assertIn('Recent experiences', context)
         self.assertIn('实验室整理', context)
-        self.assertIn('not standing orders', context)
 
         # P2-4: no one-shot consumption — follow-up turn and restarted chat still see the recent experience.
         self.model.reset_mock()
@@ -441,8 +440,7 @@ daily_budget_cny = "2"
         context = controller._context()
 
         self.assertIn('System record | Last autonomous activity | Occurred at: 2099-01-01T00:00:00+00:00', context)
-        self.assertIn('This is historical execution data', context)
-        self.assertIn('do not assume a past failure still exists', context)
+        self.assertIn('Historical execution data from that activity; current state is unknown.', context)
         self.assertIn('Synthetic read failure.', context)
 
     def test_long_task_survives_controller_restart_and_is_in_autonomy_status(self):

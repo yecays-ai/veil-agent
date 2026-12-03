@@ -427,8 +427,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             'result': '完成', 'result_reason': 'Shown.',
         })
 
-        # 1. Ordinary chat with profile + tool_mode enabled: concise relationship capture, relative p.s. time, full recent experiences.
-        from veil.persona.profile_notes import ProfileNotes
+        # 1. Ordinary chat with profile + tool_mode enabled: concise relationship capture, absolute p.s. time, full recent experiences.
         captured = []
         fake_tools = SimpleNamespace(
             tools=[SimpleNamespace(name='profile_append', description='p',
@@ -455,9 +454,11 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         chat.send('Remember we always have tea at 4pm.', message_id='u-rel-1')
         chat_joined = '\n'.join(str(m.get('content')) for m in captured[-1])
         self.assertIn('Use profile_append (section relationship)', chat_joined)
+        self.assertIn('status "confirmed"', chat_joined)
+        self.assertIn('chat:u-rel-1', chat_joined)
         self.assertNotIn('Before replying', chat_joined)
         self.assertNotIn('Then reply normally', chat_joined)
-        self.assertIn(f'[p.s. sent on your own at {local_time_label(auto_ts, now_dt.isoformat())}', chat_joined)
+        self.assertIn(f'[p.s. sent on your own at {local_time_label(auto_ts)}', chat_joined)
         self.assertIn('Tell Lan about the new post.', chat_joined)
         self.assertIn('Take a break!', chat_joined)
 

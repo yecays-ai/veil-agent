@@ -646,3 +646,101 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         batch = hub._input_fn()
         self.assertEqual(str(batch), 'hi')
         self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_composing_heartbeat_survives_max_wait_and_detached_window_cannot_clear_main(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        hub = self.hub()
+        hub.set_composing(True, client_id='main-win')
+        hub.set_composing(False, client_id='detached-activity')
+        self.assertTrue(hub.is_user_composing())
+        self.assertTrue(hub.composing)
+
+        hub.inbox.put(('first', None, None, 'id-1', False))
+
+        def keep_recording():
+            time.sleep(0.06)
+            hub.set_composing(True, client_id='main-win')
+            time.sleep(0.06)
+            hub.set_composing(True, client_id='main-win')
+            time.sleep(0.06)
+            hub.inbox.put(('voice-note', None, None, 'id-2', False))
+            hub.set_composing(False, client_id='main-win')
+
+        worker = threading.Thread(target=keep_recording)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.04),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
+            worker.start()
+            batch = hub._input_fn()
+        worker.join()
+        self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
+        self.assertFalse(hub.is_user_composing())
+        self.assertFalse(hub.composing)
+
+    def test_composing_total_max_wait_forces_dispatch_even_with_heartbeat(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        hub = self.hub()
+        hub.set_composing(True, client_id='main-win')
+        hub.inbox.put(('stuck-open-panel', None, None, 'id-1', False))
+        stop_heartbeat = threading.Event()
+
+        def spam_heartbeat():
+            while not stop_heartbeat.is_set():
+                hub.set_composing(True, client_id='main-win')
+                time.sleep(0.03)
+
+        worker = threading.Thread(target=spam_heartbeat)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.04),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.08),              patch('veil.server.web_agent.TYPING_TOTAL_MAX_WAIT_SECONDS', 0.16):
+            worker.start()
+            try:
+                started = time.monotonic()
+                batch = hub._input_fn()
+                elapsed = time.monotonic() - started
+            finally:
+                stop_heartbeat.set()
+                worker.join()
+        self.assertEqual(str(batch), 'stuck-open-panel')
+        self.assertLess(elapsed, 0.5)
+        self.assertFalse(hub.is_user_composing())
+        self.assertFalse(hub.composing)
+
+    def test_stale_composing_seq_is_ignored_and_total_wait_ignores_new_message_resets(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        hub = self.hub()
+        hub.set_composing(True, client_id='main-win', seq=1)
+        hub.set_composing(False, client_id='main-win', seq=2)
+        hub.set_composing(True, client_id='main-win', seq=1)
+        self.assertFalse(hub.is_user_composing())
+        self.assertFalse(hub.composing)
+
+        hub.set_composing(True, client_id='main-win', seq=3)
+        hub.inbox.put(('msg-1', None, None, 'id-1', False))
+        stop_heartbeat = threading.Event()
+
+        def feed_messages_and_heartbeat():
+            time.sleep(0.05)
+            hub.inbox.put(('msg-2', None, None, 'id-2', False))
+            while not stop_heartbeat.is_set():
+                hub.set_composing(True, client_id='main-win')
+                time.sleep(0.03)
+
+        worker = threading.Thread(target=feed_messages_and_heartbeat)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.03),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.08),              patch('veil.server.web_agent.TYPING_TOTAL_MAX_WAIT_SECONDS', 0.14):
+            worker.start()
+            try:
+                started = time.monotonic()
+                batch = hub._input_fn()
+                elapsed = time.monotonic() - started
+            finally:
+                stop_heartbeat.set()
+                worker.join()
+        self.assertEqual([row['content'] for row in batch.user_events], ['msg-1', 'msg-2'])
+        self.assertLess(elapsed, 0.5)
+        self.assertFalse(hub.is_user_composing())

@@ -1,3 +1,3 @@
-Use profile_append (section relationship) or profile_replace only when this turn explicitly establishes or revises a lasting shared agreement, boundary, or recurring exception, citing the matching user message reference below; skip ordinary chatter or one-off plans.
+Use profile_append (section relationship) or profile_replace with status "confirmed" for a lasting shared ritual, agreement, boundary, or recurring exception explicitly made or revised this turn. Cite the matching original user message below and keep the agreement’s conditions and exceptions.
 
 Current user message references, earliest first:
