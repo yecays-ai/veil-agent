@@ -142,7 +142,7 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(css, /\.veil-select-menu\.open\{display:block\}/);
   assert.match(js, /function enhanceVeilSelects\(root=document\)/);
   assert.match(js, /select\.dispatchEvent\(new Event\('change',\{bubbles:true\}\)\)/);
-  assert.equal([...html.matchAll(/<select\b/g)].length, 16, 'all static dropdowns are accounted for');
+  assert.equal([...html.matchAll(/<select\b/g)].length, 18, 'all static dropdowns are accounted for');
   assert.match(html, /data-page-view="peter"/);
   assert.match(html, /id="peter-persona"/);
   assert.match(html, /id="peter-ongoing"/);
@@ -470,5 +470,18 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
   assert.match(page, /上游影响：/);
   assert.match(page, /自动恢复/);
   assert.match(page, /待人工/);
+});
+
+test('model settings UI supports relay model fetching and custom capabilities (M1)', async () => {
+  const [html, js, main, redesign] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-redesign.css')]);
+  assert.match(html, /id="endpoint-fetch"/);
+  assert.match(html, /id="model-fetch-btn"/);
+  assert.match(html, /id="model-fetch-filter"/);
+  assert.match(html, /id="model-reasoning-field"/);
+  assert.match(html, /id="model-modalities"/);
+  assert.match(js, /\/api\/models\/fetch/);
+  assert.match(js, /window\.syncModelsView=/);
+  assert.match(main, /'\/api\/models\/fetch'/);
+  assert.match(redesign, /\.setting-hint:not\(\.models-error\):not\(\[role="status"\]\)/);
 });
 

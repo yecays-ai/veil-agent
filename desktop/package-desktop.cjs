@@ -7,7 +7,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const desktopDir = __dirname;
-const electronVersion = require('electron/package.json').version;
+const APP_DIR_NAME = 'VEIL-win32-x64';
+const BACKUP_DIR_NAME = `.${APP_DIR_NAME}.bak`;
+
 function mirrorOption(name, fallback) {
   const snakeName = name.replace(/([a-z])([A-Z])/g, (_, a, b) => `${a}_${b}`).toLowerCase();
   const candidates = [
@@ -21,62 +23,230 @@ function mirrorOption(name, fallback) {
   return candidates.find(Boolean) || fallback;
 }
 
-const artifactVersion = mirrorOption('customVersion', electronVersion).replace(/^v?/, 'v');
-const cacheRoot = path.join(
-  process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-  'electron',
-  'Cache',
-);
-const zipName = mirrorOption('customFilename', `electron-${artifactVersion}-win32-x64.zip`);
-const customDir = mirrorOption('customDir', artifactVersion).replace(
-  '{{ version }}',
-  artifactVersion.replace(/^v/, ''),
-);
-const downloadBase = mirrorOption('mirror', 'https://github.com/electron/electron/releases/download/');
-const downloadUrl = new URL(`${downloadBase}${customDir}/${zipName}`);
-downloadUrl.pathname = path.posix.dirname(downloadUrl.pathname);
-const cacheKey = createHash('sha256').update(downloadUrl.toString()).digest('hex');
-const cachedZipDir = path.join(cacheRoot, cacheKey);
-const cachedZipPath = path.join(cachedZipDir, zipName);
+function resolveElectronCache() {
+  const electronVersion = require('electron/package.json').version;
+  const artifactVersion = mirrorOption('customVersion', electronVersion).replace(/^v?/, 'v');
+  const cacheRoot = path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+    'electron',
+    'Cache',
+  );
+  const zipName = mirrorOption('customFilename', `electron-${artifactVersion}-win32-x64.zip`);
+  const customDir = mirrorOption('customDir', artifactVersion).replace(
+    '{{ version }}',
+    artifactVersion.replace(/^v/, ''),
+  );
+  const downloadBase = mirrorOption('mirror', 'https://github.com/electron/electron/releases/download/');
+  const downloadUrl = new URL(`${downloadBase}${customDir}/${zipName}`);
+  downloadUrl.pathname = path.posix.dirname(downloadUrl.pathname);
+  const cacheKey = createHash('sha256').update(downloadUrl.toString()).digest('hex');
+  const cachedZipDir = path.join(cacheRoot, cacheKey);
+  const cachedZipPath = path.join(cachedZipDir, zipName);
+  return { electronVersion, cacheRoot, cachedZipDir, cachedZipPath };
+}
 
-if (process.argv.includes('--check')) {
-  if (!fs.existsSync(cachedZipPath)) {
-    console.error('Electron package is not cached; offline packaging is unavailable.');
-    process.exit(2);
+function sleepSync(ms) {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isRetryableFsError(err) {
+  return Boolean(err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES'));
+}
+
+function renameWithRetry(src, dest, { attempts = 6, delayMs = 250, renameFn = fs.renameSync } = {}) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      renameFn(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableFsError(err) || i === attempts - 1) break;
+      sleepSync(delayMs * (i + 1));
+    }
   }
-  console.log('Electron package cache is ready.');
-  process.exit(0);
+  throw lastErr;
 }
 
-const packager = path.join(desktopDir, 'node_modules', '@electron', 'packager', 'bin', 'electron-packager.mjs');
-const args = [
-  packager,
-  '.',
-  'VEIL',
-  '--platform=win32',
-  '--arch=x64',
-  '--out=dist',
-  '--overwrite',
-  '--tmpdir=.build',
-  '--ignore=^/tests',
-  '--ignore=^/dist',
-  '--ignore=^/README.md',
-  '--ignore=^/.npm-cache',
-  '--ignore=^/.build',
-  '--ignore=^/test-output',
-  `--download.cacheRoot=${cacheRoot}`,
-];
-
-if (fs.existsSync(cachedZipPath)) {
-  console.log(`Using cached Electron ${electronVersion} package.`);
-  args.push(`--electron-zip-dir=${cachedZipDir}`);
-} else {
-  console.log(`Electron ${electronVersion} is not cached yet; the first packaging run will download it.`);
+function removeBestEffort(targetPath, { rmFn = fs.rmSync } = {}) {
+  try {
+    if (fs.existsSync(targetPath)) {
+      rmFn(targetPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-const result = spawnSync(process.execPath, args, { cwd: desktopDir, stdio: 'inherit' });
-if (result.error) {
-  console.error(result.error.message);
-  process.exit(1);
+function validateBuiltBundle(appDir) {
+  const exePath = path.join(appDir, 'VEIL.exe');
+  const asarPath = path.join(appDir, 'resources', 'app.asar');
+  if (!fs.existsSync(exePath)) {
+    throw new Error(`Staged bundle is missing ${exePath}`);
+  }
+  if (!fs.existsSync(asarPath)) {
+    throw new Error(`Staged bundle is missing ${asarPath}`);
+  }
 }
-process.exit(result.status ?? 1);
+
+function recoverInterruptedSwap(distDir, { renameFn = fs.renameSync, rmFn = fs.rmSync, log = console } = {}) {
+  const finalAppDir = path.join(distDir, APP_DIR_NAME);
+  const backupAppDir = path.join(distDir, BACKUP_DIR_NAME);
+  if (!fs.existsSync(finalAppDir) && fs.existsSync(backupAppDir)) {
+    log.log(`Recovering previous desktop version from ${backupAppDir}...`);
+    renameWithRetry(backupAppDir, finalAppDir, { renameFn });
+  }
+  if (fs.existsSync(backupAppDir)) {
+    removeBestEffort(backupAppDir, { rmFn });
+  }
+}
+
+function moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn = fs.renameSync, cpFn = fs.cpSync, rmFn = fs.rmSync } = {}) {
+  if (process.env.VEIL_PACKAGE_SIMULATE_REPLACE_FAIL === '1') {
+    const err = new Error('Simulated Windows directory replacement failure');
+    err.code = 'EPERM';
+    throw err;
+  }
+  try {
+    renameWithRetry(stagedAppDir, finalAppDir, { renameFn });
+  } catch (err) {
+    if (err.code === 'EXDEV' || isRetryableFsError(err)) {
+      removeBestEffort(finalAppDir, { rmFn });
+      cpFn(stagedAppDir, finalAppDir, { recursive: true, force: true, preserveTimestamps: true });
+      removeBestEffort(stagedAppDir, { rmFn });
+      return;
+    }
+    throw err;
+  }
+}
+
+function swapBuiltApp(stagingOutDir, distDir, hooks = {}) {
+  const renameFn = hooks.renameFn || fs.renameSync;
+  const cpFn = hooks.cpFn || fs.cpSync;
+  const rmFn = hooks.rmFn || fs.rmSync;
+  const log = hooks.log || console;
+
+  const stagedAppDir = path.join(stagingOutDir, APP_DIR_NAME);
+  const finalAppDir = path.join(distDir, APP_DIR_NAME);
+  const backupAppDir = path.join(distDir, BACKUP_DIR_NAME);
+
+  validateBuiltBundle(stagedAppDir);
+  fs.mkdirSync(distDir, { recursive: true });
+  recoverInterruptedSwap(distDir, { renameFn, rmFn, log });
+
+  let backupCreated = false;
+  if (fs.existsSync(finalAppDir)) {
+    if (fs.existsSync(backupAppDir)) {
+      rmFn(backupAppDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    }
+    try {
+      renameWithRetry(finalAppDir, backupAppDir, { renameFn });
+      backupCreated = true;
+    } catch (err) {
+      throw new Error(
+        `Cannot replace ${finalAppDir} (${err.code || err.message}). Close VEIL or any program holding files in that folder and run the updater again; the previous version is untouched.`
+      );
+    }
+  }
+
+  try {
+    moveStagedToFinal(stagedAppDir, finalAppDir, { renameFn, cpFn, rmFn });
+    validateBuiltBundle(finalAppDir);
+  } catch (err) {
+    if (backupCreated && fs.existsSync(backupAppDir)) {
+      removeBestEffort(finalAppDir, { rmFn });
+      try {
+        renameWithRetry(backupAppDir, finalAppDir, { renameFn });
+      } catch {
+        cpFn(backupAppDir, finalAppDir, { recursive: true, force: true, preserveTimestamps: true });
+        removeBestEffort(backupAppDir, { rmFn });
+      }
+    }
+    throw new Error(
+      `Failed to install new desktop build (${err.code || err.message}); previous working version was preserved.`
+    );
+  }
+
+  if (backupCreated) {
+    removeBestEffort(backupAppDir, { rmFn });
+  }
+  removeBestEffort(stagingOutDir, { rmFn });
+  return finalAppDir;
+}
+
+function main() {
+  const { electronVersion, cacheRoot, cachedZipDir, cachedZipPath } = resolveElectronCache();
+  if (process.argv.includes('--check')) {
+    if (!fs.existsSync(cachedZipPath)) {
+      console.error('Electron package is not cached; offline packaging is unavailable.');
+      process.exit(2);
+    }
+    console.log('Electron package cache is ready.');
+    process.exit(0);
+  }
+
+  const distDir = path.join(desktopDir, 'dist');
+  const buildDir = path.join(desktopDir, '.build');
+  const stagingOutDir = path.join(buildDir, 'staging-out');
+
+  recoverInterruptedSwap(distDir);
+  removeBestEffort(stagingOutDir);
+  fs.mkdirSync(stagingOutDir, { recursive: true });
+
+  const packager = path.join(desktopDir, 'node_modules', '@electron', 'packager', 'bin', 'electron-packager.mjs');
+  const args = [
+    packager,
+    '.',
+    'VEIL',
+    '--platform=win32',
+    '--arch=x64',
+    `--out=${stagingOutDir}`,
+    '--no-tmpdir',
+    '--overwrite',
+    '--ignore=^/tests',
+    '--ignore=^/dist',
+    '--ignore=^/README.md',
+    '--ignore=^/.npm-cache',
+    '--ignore=^/.build',
+    '--ignore=^/test-output',
+    `--download.cacheRoot=${cacheRoot}`,
+  ];
+
+  if (fs.existsSync(cachedZipPath)) {
+    console.log(`Using cached Electron ${electronVersion} package.`);
+    args.push(`--electron-zip-dir=${cachedZipDir}`);
+  } else {
+    console.log(`Electron ${electronVersion} is not cached yet; the first packaging run will download it.`);
+  }
+
+  const result = spawnSync(process.execPath, args, { cwd: desktopDir, stdio: 'inherit' });
+  if (result.error) {
+    console.error(result.error.message);
+    process.exit(1);
+  }
+  if ((result.status ?? 1) !== 0) {
+    process.exit(result.status ?? 1);
+  }
+
+  try {
+    const finalPath = swapBuiltApp(stagingOutDir, distDir);
+    console.log(`Desktop app updated at ${finalPath}`);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  APP_DIR_NAME,
+  BACKUP_DIR_NAME,
+  recoverInterruptedSwap,
+  swapBuiltApp,
+  validateBuiltBundle,
+};

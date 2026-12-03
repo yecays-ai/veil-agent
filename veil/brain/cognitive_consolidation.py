@@ -47,7 +47,7 @@ from veil.brain.learned_context import (
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
-from veil.core.agent_types import BudgetExceeded, UserError
+from veil.core.agent_types import BudgetExceeded, UserError, format_cny
 
 COST_CATEGORY = 'cognitive_consolidation'
 COST_ACCOUNTING = 'cognitive_consolidation'
@@ -1018,10 +1018,10 @@ class CognitiveConsolidator:
         remaining = max(Decimal('0'), cap - used - pending)
         return {
             'day': stamp[:10],
-            'daily_cap_cny': str(cap),
-            'spent_cny': str(used),
-            'pending_cny': str(pending),
-            'remaining_cny': str(remaining),
+            'daily_cap_cny': format_cny(cap),
+            'spent_cny': format_cny(used),
+            'pending_cny': format_cny(pending),
+            'remaining_cny': format_cny(remaining),
         }
 
     # ------------------------------------------------------------------ step 1: incremental batch selection

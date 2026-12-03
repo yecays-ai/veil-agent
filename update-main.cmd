@@ -116,6 +116,14 @@ if not errorlevel 1 (
     set "UPDATE_EXIT=1"
     goto end
 )
+if exist ".venv\Scripts\python.exe" if exist "data\session.lock" (
+    ".venv\Scripts\python.exe" -c "import msvcrt; h=open(r'data\session.lock','a+b'); h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)" >nul 2>&1
+    if errorlevel 1 (
+        echo VEIL background service is still running. Fully exit Peter, then run this updater again to package it.
+        set "UPDATE_EXIT=1"
+        goto end
+    )
+)
 if not exist "desktop\node_modules\.bin\electron-packager.cmd" (
     echo Desktop packaging dependencies are missing. Run setup-desktop.bat, then run this updater again.
     set "UPDATE_EXIT=1"
