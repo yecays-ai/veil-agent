@@ -1702,6 +1702,27 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in reopened.history if m['role'] == 'user'], ['2', '3'])
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 8)
 
+    def test_older_dialogue_stays_out_of_unrelated_requests_and_is_searchable(self):
+        from veil.chat.chat_search import search_chat
+
+        self.cfg.history_rounds = 2
+        self.cfg.provider['max_input_tokens'] = 10000
+        old_text = 'Paper-fold sample blue-anchor ' + 'x' * 500
+        self.chat.send(old_text, message_id='old-blue')
+        for text in ('next one', 'next two', 'next three'):
+            self.chat.send(text)
+        reopened = Chat(self.cfg, self.store, self.budget, self.model)
+        for text in ('brb, getting water', 'goodnight', 'show me a dinner idea'):
+            reopened.send(text)
+            messages = self.model.call_args.args[0]
+            self.assertNotIn('blue-anchor', str(messages))
+        raw = self.store.read('test/chat.jsonl')
+        self.assertEqual(raw[0]['content'], old_text)
+        recalled, found = search_chat(raw, ['blue-anchor'])
+        self.assertTrue(found)
+        self.assertIn('[chat:old-blue]', recalled)
+        self.assertIn('blue-anchor', recalled)
+
     def test_too_long_input_never_sends_or_reserves(self):
         with self.assertRaises(UserError):
             self.chat.send('中文' * 3000)

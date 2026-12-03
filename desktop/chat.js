@@ -293,7 +293,7 @@ function render(text){
   return parts.map((p,i)=>i%2?'<pre><code>'+p.replace(/^[^\n]*\n/,'').replace(/\n$/,'')+'</code></pre>'
     :p.replace(i>0?/^\n/:/^$/,'').replace(i<parts.length-1?/\n$/:/^$/,'').replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')).join('');
 }
-function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<=0)return'—:—';const n=Math.max(1,Math.floor(seconds));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
+function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<=0)return'--:--';const n=Math.max(1,Math.floor(seconds));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
 function updateVoiceMessage(node,media){
   const wrap=node.querySelector('.msg-voice');if(!wrap)return;
   const clock=wrap.querySelector('.voice-clock');
@@ -320,7 +320,7 @@ function createVoiceBubble(kind,text,media){
   const play=document.createElement('button');play.type='button';play.className='voice-play';play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');
   const wave=document.createElement('span');wave.className='voice-wave';wave.setAttribute('aria-hidden','true');
   for(let i=0;i<9;i++){const bar=document.createElement('i');wave.appendChild(bar)}
-  const clock=document.createElement('span');clock.className='voice-clock';clock.textContent=formatVoiceTime(media.duration||0);
+  const clock=document.createElement('span');clock.className='voice-clock';clock.textContent=formatVoiceTime(media.duration);
   const status=document.createElement('span');status.className='voice-status';
   const audio=document.createElement('audio');audio.preload='metadata';audio.hidden=true;
   audio.setAttribute('aria-label',kind==='assistant'?'Peter 的语音消息':'语音消息');
