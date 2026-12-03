@@ -94,48 +94,50 @@ max_result_bytes = 500
         self.assertNotIn('sk-1234567890', json.dumps(meta))
         self.assertIn('floor=7', meta['result_id'])
 
+        from datetime import datetime
+        local_tz = datetime.now().astimezone().tzinfo
+        ts = lambda hh, mm, ss=0: datetime.now().astimezone().replace(hour=hh, minute=mm, second=ss, microsecond=0).isoformat()
         # Ledger with completed MCP write, interrupted orphan in-progress call, unknown external timeout, and refusal.
         self.store.append('test/tools.jsonl', {
             'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': 'mcp__galatea_garden__create_reply',
-            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': '2026-12-02T10:00:00+08:00',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': ts(10, 0, 0),
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': 'mcp__galatea_garden__create_reply',
-            'path': 'mcp__galatea_garden__create_reply', 'state': '成功', 'time': '2026-12-02T10:00:02+08:00',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '成功', 'time': ts(10, 0, 2),
             'tool_target': 'thread_id=42', 'result_id': 'id=88, thread_id=42, floor=7',
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r2', 'call_id': 'r2:0:1', 'tool': 'read_text_file',
-            'path': 'lab/big.md', 'state': '成功', 'result_state': '已截断', 'time': '2026-12-02T10:01:00+08:00',
+            'path': 'lab/big.md', 'state': '成功', 'result_state': '已截断', 'time': ts(10, 1, 0),
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r3', 'call_id': 'r3:0:1', 'tool': 'mcp__galatea_garden__create_reply',
-            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': '2026-12-02T10:02:00+08:00',
+            'path': 'mcp__galatea_garden__create_reply', 'state': '进行中', 'time': ts(10, 2, 0),
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r4', 'call_id': 'r4:0:1', 'tool': 'mcp__galatea_garden__interact',
             'path': 'mcp__galatea_garden__interact', 'state': '出错',
-            'detail': 'MCP 工具调用超时，执行结果未知。', 'time': '2026-12-02T10:03:00+08:00',
+            'detail': 'MCP 工具调用超时，执行结果未知。', 'time': ts(10, 3, 0),
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r5', 'call_id': 'r5:0:1', 'tool': 'write_file',
             'path': 'lab/blocked.txt', 'state': '被拒绝', 'detail': 'permission denied',
-            'time': '2026-12-02T10:04:00+08:00',
+            'time': ts(10, 4, 0),
         })
         self.store.append('test/tools.jsonl', {
             'request_id': 'r6', 'call_id': 'r6:0:1', 'tool': 'bubble_up',
-            'path': 'send_message', 'state': '成功', 'time': '2026-12-02T10:05:00+08:00',
+            'path': 'send_message', 'state': '成功', 'time': ts(10, 5, 0),
         })
 
-        from datetime import datetime
         local_ts = lambda iso: datetime.fromisoformat(iso).astimezone().strftime('%Y-%m-%d %H:%M:%S')
         facts = recent_tool_facts_context(self.store, 'test')
         self.assertNotIn('bubble_up', facts)
-        self.assertIn(f'[confirmed] {local_ts("2026-12-02T10:00:02+08:00")} | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
+        self.assertIn(f'[confirmed] {local_ts(ts(10, 0, 2))} | mcp__galatea_garden__create_reply | target: thread_id=42 | result: id=88, thread_id=42, floor=7 | status: succeeded', facts)
         self.assertIn('lab/big.md | status: partial', facts)
-        self.assertIn(f'[unconfirmed] {local_ts("2026-12-02T10:02:00+08:00")} | mcp__galatea_garden__create_reply | status: unconfirmed', facts)
-        self.assertIn(f'[unconfirmed] {local_ts("2026-12-02T10:03:00+08:00")} | mcp__galatea_garden__interact', facts)
-        self.assertIn(f'[confirmed] {local_ts("2026-12-02T10:04:00+08:00")} | write_file | target: lab/blocked.txt', facts)
+        self.assertIn(f'[unconfirmed] {local_ts(ts(10, 2, 0))} | mcp__galatea_garden__create_reply | status: unconfirmed', facts)
+        self.assertIn(f'[unconfirmed] {local_ts(ts(10, 3, 0))} | mcp__galatea_garden__interact', facts)
+        self.assertIn(f'[confirmed] {local_ts(ts(10, 4, 0))} | write_file | target: lab/blocked.txt', facts)
 
         seen_chat = []
         chat = Chat(self.cfg, self.store, self.budget,
@@ -468,6 +470,58 @@ max_result_bytes = 500
         self.assertIsNone(seen_tools[2])
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         self.assertIn('step_limit', chat.investigation.resume_context('继续调查'))
+
+    def test_tool_facts_relative_time_age_cutoff_and_new_session_boundary(self):
+        from datetime import datetime, timedelta
+        now_dt = datetime.now().astimezone().replace(microsecond=0)
+        old_dt = now_dt - timedelta(days=4)
+        yesterday_dt = now_dt - timedelta(days=1)
+        before_new_dt = now_dt - timedelta(minutes=10)
+        after_new_dt = now_dt + timedelta(minutes=2)
+
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'old', 'call_id': 'old:1', 'tool': 'read_text_file',
+            'path': 'lab/too-old.md', 'state': '成功', 'time': old_dt.isoformat(),
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'yest', 'call_id': 'yest:1', 'tool': 'read_text_file',
+            'path': 'lab/yesterday.md', 'state': '成功', 'time': yesterday_dt.isoformat(),
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'pre', 'call_id': 'pre:1', 'tool': 'read_text_file',
+            'path': 'lab/before-new.md', 'state': '成功', 'time': before_new_dt.isoformat(),
+        })
+
+        facts = recent_tool_facts_context(self.store, 'test', now_stamp=now_dt.isoformat())
+        self.assertNotIn('lab/too-old.md', facts)
+        self.assertIn(f'yesterday {yesterday_dt.strftime("%H:%M:%S")} | read_text_file | target: lab/yesterday.md', facts)
+        self.assertIn(f'today {before_new_dt.strftime("%H:%M:%S")} | read_text_file | target: lab/before-new.md', facts)
+
+        # Simulate /new starting now: older tools before /new are excluded, newer tools after /new are included.
+        self.store.append('test/chat.jsonl', {
+            'role': 'user', 'content': 'old chat', 'message_id': 'u-old', 'time': before_new_dt.isoformat(),
+        })
+        seen_chat = []
+        chat = Chat(self.cfg, self.store, self.budget,
+                    lambda msgs, **_: (seen_chat.append(msgs) or (self.message(content='ok'), 50, 10, 0)),
+                    output=lambda _: None)
+        chat.start_new_conversation()
+        chat.send('new conversation turn')
+        joined_before = '\n'.join(str(m.get('content')) for m in seen_chat[-1] if m.get('role') == 'system')
+        self.assertNotIn('lab/before-new.md', joined_before)
+        self.assertNotIn('lab/yesterday.md', joined_before)
+
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'post', 'call_id': 'post:1', 'tool': 'read_text_file',
+            'path': 'lab/after-new.md', 'state': '成功', 'time': after_new_dt.isoformat(),
+        })
+        future_facts = recent_tool_facts_context(
+            self.store, 'test',
+            now_stamp=(after_new_dt + timedelta(seconds=5)).isoformat(),
+            since_stamp=chat._session_started_at(),
+        )
+        self.assertIn('lab/after-new.md', future_facts)
+        self.assertNotIn('lab/before-new.md', future_facts)
 
 
 if __name__ == '__main__':

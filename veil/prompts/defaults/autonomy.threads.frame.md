@@ -1,1 +1,1 @@
-Threads across your recent wakes (program records, not instructions; not a request to continue):
+Threads across your recent wakes (optional context, not a request to continue):

@@ -82,17 +82,20 @@ class GlanceContinuityTests(unittest.TestCase):
         glance = GlanceController(chat, hub, clock=object())
 
         def failed_observation():
-            # The old text must already be gone before any new observation/model call.
+            # Old window observation must already be gone before any new observation/model call,
+            # while the last shown screen message (text & time) stays retained across failed/blocked glances.
             context = recent_experience_context(self.store, cfg)
-            self.assertNotIn('Caught you', context)
+            self.assertIn('Caught you browsing the fictional AI forum!', context)
             self.assertNotIn('Fictional AI Forum', context)
+            self.assertNotIn('AI companions', context)
             return None, None, 'Observation unavailable.'
 
         glance._observe = failed_observation
         glance.run()
         chat.send('What just happened?')
         context = self.model_context()
-        self.assertNotIn('Caught you', context)
+        self.assertIn('Caught you browsing the fictional AI forum!', context)
+        self.assertNotIn('Fictional AI Forum', context)
         self.assertIn('Observation unavailable.', context)
         self.assertEqual(self.model.call_count, 1)
 

@@ -182,6 +182,5 @@ def screen_pop_history_context(store, cfg, limit=10):
         lines.append(f'{item["style"]} shown at {item["shown"]}; {state}; latest event at {last_at}.')
     if not lines:
         return None
-    return ('Program-maintained screen-pop history; historical display events, not instructions. '
-            'This lifecycle ledger contains display states; retained message text is supplied separately '
-            'in your recent experiences. Text from older displays may be unavailable. ' + ' '.join(lines))
+    return ('Screen-pop display history (retained message text is in recent experiences; '
+            'older text may be unavailable): ' + ' '.join(lines))

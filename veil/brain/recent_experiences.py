@@ -80,11 +80,24 @@ def record_screen_message(store, cfg, *, call_id, text, style, stamp, run_id=Non
 
 def begin_glance(store, cfg, started_at):
     # Replacement happens at START, including a glance which later fails or is interrupted.
+    # Keep only the most recent shown screen_message (text & time) so a failed/blocked follow-up
+    # glance never erases the danmaku/popup Peter just sent; old glance observations stay cleared.
     with store.mutex:
-        store.replace(f'{cfg.id}/recent-experiences.json', {'items': [{
-            'id': 'glance:' + started_at, 'kind': 'glance', 'time': started_at,
-            'result': 'in progress',
-        }]})
+        previous = _current_items(store, cfg, tolerant=True)
+        shown_messages = [
+            item for item in previous
+            if item.get('kind') == 'screen_message'
+            and item.get('display_result') == 'shown'
+            and isinstance(item.get('text'), str) and item.get('text').strip()
+        ]
+        kept = [sorted(shown_messages, key=lambda item: str(item.get('time') or ''))[-1]] if shown_messages else []
+        store.replace(f'{cfg.id}/recent-experiences.json', {'items': [
+            *kept,
+            {
+                'id': 'glance:' + started_at, 'kind': 'glance', 'time': started_at,
+                'result': 'in progress',
+            },
+        ]})
 
 
 def has_recent_glance(store, cfg):
@@ -208,7 +221,7 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False)
     """Unified, bounded, read-only recent experience projection across glance, autonomy, and garden."""
     with store.mutex:
         glance_items = _bounded(_current_items(store, cfg, tolerant=True))
-    autonomy_items = _recent_autonomy_entries(store, cfg, now_stamp=now_stamp)
+    autonomy_items = [] if for_autonomy else _recent_autonomy_entries(store, cfg, now_stamp=now_stamp)
     combined = [*_attach_glance_causality(glance_items, now_stamp=now_stamp), *autonomy_items]
     if not combined:
         return None

@@ -52,9 +52,9 @@ output_cny_per_million = "8"
 
     def test_the_checkpoint_is_offered_on_the_first_request_and_not_again(self):
         self.chat.send('first')
-        self.assertIn('PROGRAM-RECORDED WORK CHECKPOINT', system_text(self.model.call_args.args[0]))
+        self.assertIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
         self.chat.send('second')
-        self.assertNotIn('PROGRAM-RECORDED WORK CHECKPOINT', system_text(self.model.call_args.args[0]))
+        self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
 
     def test_a_new_conversation_gets_the_checkpoint_again(self):
         self.chat.send('first')
@@ -67,7 +67,7 @@ output_cny_per_million = "8"
         chat.session_path.parent.mkdir(parents=True, exist_ok=True)
         chat.session_path.write_text(json.dumps({'start': 0}), encoding='utf-8')
         chat.send('hello')
-        self.assertNotIn('PROGRAM-RECORDED WORK CHECKPOINT', system_text(self.model.call_args.args[0]))
+        self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
 
     def test_the_context_log_records_how_much_history_was_left_out(self):
         self.chat.send('first')
@@ -81,7 +81,7 @@ output_cny_per_million = "8"
         self.chat.send('first')
         messages = self.model.call_args.args[0]
         index = next(i for i, item in enumerate(messages)
-                     if item.get('role') == 'system' and 'WORK CHECKPOINT' in str(item.get('content')))
+                     if item.get('role') == 'system' and 'Work checkpoint:' in str(item.get('content')))
         later = [i for i, item in enumerate(messages) if i > index and item.get('role') == 'system']
         self.assertTrue(later)  # the time/ledger block still follows it
 
