@@ -505,6 +505,34 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertIn('最近一次整理失败', h9['status_label'])
         self.assertIn('最近一次整理：error', h9['impact'])
 
+    def test_scheduler_tick_persists_error_and_ok_status(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        hub = SimpleNamespace(
+            stopped=False, busy=False, data_root=self.root,
+            chat=SimpleNamespace(
+                cfg=SimpleNamespace(id='peter', autonomy={}),
+                store=SimpleNamespace(root=self.root),
+                memory=None, experience=None,
+            ),
+        )
+        brain_health.save_health_settings(self.root, 'peter', {
+            'enabled': True, 'schedule': 'every_6h', 'idle_only': True,
+        })
+        with patch.object(brain_health, 'run_health_scan', side_effect=RuntimeError('disk full')):
+            _ts, ran = brain_health._run_health_scheduler_tick(hub, 0.0)
+        self.assertFalse(ran)
+        err_status = brain_health.load_scheduler_status(self.root, 'peter')
+        self.assertEqual(err_status['status'], 'error')
+        self.assertEqual(err_status['error_type'], 'RuntimeError')
+        self.assertIn('disk full', err_status['detail'])
+
+        with patch.object(brain_health, 'run_health_scan', return_value={'incomplete': False}):
+            _ts, ran = brain_health._run_health_scheduler_tick(hub, 0.0)
+        self.assertTrue(ran)
+        ok_status = brain_health.load_scheduler_status(self.root, 'peter')
+        self.assertEqual(ok_status['status'], 'ok')
+
 
 if __name__ == '__main__':
     unittest.main()

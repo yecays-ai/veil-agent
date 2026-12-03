@@ -1,6 +1,7 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -383,6 +384,7 @@ class MCPServices:
         self.workers = {}
         self.retiring = {}
         self.errors = {}
+        self.error_times = {}
         self.failed = set()
         self.heal = {}
         self.recovered = {}
@@ -401,7 +403,7 @@ class MCPServices:
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError) as exc:
-            self.errors['_config'] = str(exc)[:300]
+            self._record_error('_config', str(exc))
         if initial_integrations and '_config' not in self.errors:
             existing = {item['id'] for item in self.config['services']}
             existing_adapters = {item.get('adapter', item['id']) for item in self.config['services']
@@ -428,7 +430,7 @@ class MCPServices:
                     os.replace(temp, self.path)
                     self.config = migrated
                 except OSError as exc:
-                    self.errors['_config'] = str(exc)[:300]
+                    self._record_error('_config', str(exc))
         if self.initial_services and '_config' not in self.errors:
             existing_managed = {item.get('managed'): index for index, item in enumerate(self.config['services'])
                                 if item.get('managed')}
@@ -469,7 +471,20 @@ class MCPServices:
                     os.replace(temp, self.path)
                     self.config = migrated
                 except (OSError, ValueError, TypeError) as exc:
-                    self.errors['_config'] = str(exc)[:300]
+                    self._record_error('_config', str(exc))
+
+    def _record_error(self, service_id, message, *, overwrite=True):
+        """Record an MCP error while keeping the original occurrence timestamp."""
+        if not overwrite and service_id in self.errors:
+            return
+        text = str(message)[:300]
+        if self.errors.get(service_id) != text or service_id not in self.error_times:
+            self.error_times[service_id] = datetime.now().astimezone().isoformat(timespec='seconds')
+        self.errors[service_id] = text
+
+    def _clear_error(self, service_id):
+        self.errors.pop(service_id, None)
+        self.error_times.pop(service_id, None)
 
     @staticmethod
     def _validate(raw):
@@ -546,6 +561,8 @@ class MCPServices:
             builtin_ids = {item['id'] for item in config['services'] if item.get('builtin')}
             self.errors = {key: value for key, value in self.errors.items()
                            if key in self.workers or key in builtin_ids}
+            self.error_times = {key: value for key, value in self.error_times.items()
+                                if key in self.errors}
             self.failed.intersection_update(self.workers)
         for key, worker in to_close.items():
             worker.close()
@@ -569,7 +586,7 @@ class MCPServices:
             if not self.config['enabled'] or not service['enabled']:
                 return None
             if service['cwd'] and not Path(service['cwd']).is_dir():
-                self.errors[service['id']] = '工作目录不存在。'
+                self._record_error(service['id'], '工作目录不存在。')
                 self.failed.add(service['id'])
                 worker = self.workers.get(service['id'])
                 if worker:
@@ -578,10 +595,10 @@ class MCPServices:
             retiring = self.retiring.get(service['id'])
             if retiring:
                 if retiring.thread.is_alive():
-                    self.errors[service['id']] = '旧 MCP 服务正在关闭，请稍后刷新。'
+                    self._record_error(service['id'], '旧 MCP 服务正在关闭，请稍后刷新。')
                     return None
                 self.retiring.pop(service['id'], None)
-                self.errors.pop(service['id'], None)
+                self._clear_error(service['id'])
             if service['id'] in self.failed and not retry:
                 return None
             worker = self.workers.get(service['id'])
@@ -590,10 +607,10 @@ class MCPServices:
                     try:
                         worker.ready.result()
                     except Exception as exc:
-                        self.errors.setdefault(service['id'], (str(exc) or type(exc).__name__)[:300])
+                        self._record_error(service['id'], str(exc) or type(exc).__name__, overwrite=False)
                         self.failed.add(service['id'])
                 elif time.monotonic() - worker.started_at > START_WATCHDOG:
-                    self.errors[service['id']] = 'MCP 服务连接超时。'
+                    self._record_error(service['id'], 'MCP 服务连接超时。')
                     self.failed.add(service['id'])
                     worker.stop()
                 if service['id'] in self.failed and not retry:
@@ -601,7 +618,7 @@ class MCPServices:
                 if worker.thread.is_alive() and service['id'] not in self.failed:
                     return worker
                 if not worker.thread.is_alive() and service['id'] not in self.failed:
-                    self.errors[service['id']] = 'MCP 服务已断开。'
+                    self._record_error(service['id'], 'MCP 服务已断开。')
                     self.failed.add(service['id'])
                     if not retry:
                         return None
@@ -616,7 +633,7 @@ class MCPServices:
                 self.workers.pop(service['id'], None)
             worker = _Worker(service, environment=self.managed_env.get(service.get('managed')))
             self.workers[service['id']] = worker
-            self.errors.pop(service['id'], None)
+            self._clear_error(service['id'])
             self.failed.discard(service['id'])
             return worker
 
@@ -639,7 +656,7 @@ class MCPServices:
             for tool in worker.tools:
                 name = self._usable_name(service, tool)
                 if name is None:
-                    self.errors[service['id']] = '部分 MCP 工具名称或参数说明不兼容，Peter 无法调用这些工具。'
+                    self._record_error(service['id'], '部分 MCP 工具名称或参数说明不兼容，Peter 无法调用这些工具。')
                     continue
                 params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
                 params = {key: value for key, value in params.items() if key != '$schema'}
@@ -728,21 +745,26 @@ class MCPServices:
                 try:
                     worker.ready.result()
                 except Exception as exc:
-                    self.errors.setdefault(service_id, (str(exc) or type(exc).__name__)[:300])
+                    self._record_error(service_id, str(exc) or type(exc).__name__, overwrite=False)
                     self.failed.add(service_id)
             if worker and not worker.ready.done() and now - worker.started_at > START_WATCHDOG:
-                self.errors[service_id] = 'MCP 服务连接超时。'
+                self._record_error(service_id, 'MCP 服务连接超时。')
                 self.failed.add(service_id)
                 worker.stop()
             if worker and worker.ready.done() and not worker.thread.is_alive() and service_id not in self.failed:
-                self.errors[service_id] = 'MCP 服务已断开。'
+                self._record_error(service_id, 'MCP 服务已断开。')
                 self.failed.add(service_id)
             if service_id in self.failed:
                 self.heal.setdefault(service_id, {'attempts': 0, 'next_at': now + HEAL_DELAYS[0],
                                                   'since': time.time(), 'last_try': None})
             elif self._is_up(service_id) and service_id in self.heal:
                 entry = self.heal.pop(service_id)
-                self.recovered[service_id] = {'at': time.monotonic(), 'attempts': entry['attempts']}
+                self._clear_error(service_id)
+                self.recovered[service_id] = {
+                    'at': time.monotonic(),
+                    'wall_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+                    'attempts': entry['attempts'],
+                }
 
     def heal_due(self, force=None):
         """Retry services whose clock is due (or `force`, a service id). Returns the ids retried."""
@@ -872,7 +894,8 @@ class MCPServices:
                     active = bool(self.config['enabled'] and service['enabled'] and adapter)
                     rows.append({**service, 'status': 'connected' if active else 'off',
                                  'tools': [tool.name for tool in adapter.tools] if active else [],
-                                 'error': self.errors.get(service['id'])})
+                                 'error': self.errors.get(service['id']),
+                                 'error_at': self.error_times.get(service['id'])})
                     continue
                 worker = self.workers.get(service['id'])
                 retiring = self.retiring.get(service['id'])
@@ -880,21 +903,21 @@ class MCPServices:
                     self.retiring.pop(service['id'], None)
                     retiring = None
                     if self.errors.get(service['id']) == '旧 MCP 服务正在关闭，请稍后刷新。':
-                        self.errors.pop(service['id'], None)
+                        self._clear_error(service['id'])
                 if retiring and retiring.thread.is_alive():
-                    self.errors[service['id']] = '旧 MCP 服务正在关闭，请稍后刷新。'
+                    self._record_error(service['id'], '旧 MCP 服务正在关闭，请稍后刷新。')
                 if worker and not worker.ready.done() and time.monotonic() - worker.started_at > START_WATCHDOG:
-                    self.errors[service['id']] = 'MCP 服务连接超时。'
+                    self._record_error(service['id'], 'MCP 服务连接超时。')
                     self.failed.add(service['id'])
                     worker.stop()
                 if worker and worker.ready.done():
                     try:
                         worker.ready.result()
                     except Exception as exc:
-                        self.errors.setdefault(service['id'], (str(exc) or type(exc).__name__)[:300])
+                        self._record_error(service['id'], str(exc) or type(exc).__name__, overwrite=False)
                         self.failed.add(service['id'])
                 if worker and not worker.thread.is_alive() and service['id'] not in self.failed:
-                    self.errors[service['id']] = 'MCP 服务已断开。'
+                    self._record_error(service['id'], 'MCP 服务已断开。')
                     self.failed.add(service['id'])
                 connected = bool(worker and worker.ready.done() and worker.thread.is_alive()
                                  and service['id'] not in self.failed and self.config['enabled'] and service['enabled'])
@@ -904,7 +927,8 @@ class MCPServices:
                              'tools': [tool.name for tool in worker.tools if self._usable_name(service, tool)] if connected else [],
                              'observer_url': worker.observer_url if connected and service.get('managed') == 'nowhere' else None,
                              'error': self.errors.get(service['id']) or (
-                                 '该服务工具超过 40 个，仅提供前 40 个。' if connected and worker.tool_limit_hit else None)})
+                                 '该服务工具超过 40 个，仅提供前 40 个。' if connected and worker.tool_limit_hit else None),
+                             'error_at': self.error_times.get(service['id'])})
             return {'enabled': self.config['enabled'], 'services': rows,
                     'revision': self.revision, 'error': self.errors.get('_config')}
 
@@ -938,9 +962,9 @@ class MCPServices:
             result = adapter.invoke(tool_name, args, approval, should_stop=should_stop)
             with self.lock:
                 if result[1] == '出错':
-                    self.errors[service_id] = str(result[0])[:300]
+                    self._record_error(service_id, str(result[0]))
                 elif result[1] == '成功':
-                    self.errors.pop(service_id, None)
+                    self._clear_error(service_id)
             return result
         if permission == 'ask':
             from veil.core.agent_types import NOT_ASKED
@@ -975,7 +999,7 @@ class MCPServices:
             return result, '成功', name
         except Exception as exc:
             with self.lock:
-                self.errors[service_id] = str(exc)[:300]
+                self._record_error(service_id, str(exc))
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
             return 'MCP 服务调用失败：' + str(exc)[:300], '出错', name

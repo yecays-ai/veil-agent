@@ -53,6 +53,45 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual('1.25', categories['autonomy']['spent_cny'])
         self.assertEqual(before, path.read_bytes())
 
+    def test_summary_includes_module_model_token_breakdown_with_cache_and_estimate_truth(self):
+        store = self.budget.store
+        day = self.budget.clock()
+        for row in (
+            {'type': 'reserve', 'id': 'chat-1', 'category': 'chat', 'amount': '0.5',
+             'character': 'fixture', 'model': 'model-a', 'period': day},
+            {'type': 'settle', 'id': 'chat-1', 'amount': '0.12',
+             'prompt_tokens': 1000, 'completion_tokens': 200, 'cached_tokens': 600,
+             'cache_reported': True, 'cache_status': 'reported'},
+            {'type': 'reserve', 'id': 'chat-2', 'category': 'chat', 'amount': '0.5',
+             'character': 'fixture', 'model': 'model-a', 'period': day},
+            {'type': 'settle', 'id': 'chat-2', 'amount': '0.08',
+             'prompt_tokens': 500, 'completion_tokens': 100, 'cached_tokens': 0,
+             'cache_reported': False, 'cache_status': 'unreported'},
+            {'type': 'reserve', 'id': 'emb-1', 'category': 'experience_memory', 'amount': '0.02',
+             'character': 'fixture', 'model': 'text-emb', 'period': day,
+             'accounting': 'embedding-estimate', 'estimated_tokens': 2500},
+            {'type': 'settle', 'id': 'emb-1', 'amount': '0.02', 'accounting': 'embedding-estimate',
+             'usage_tokens': 2400},
+        ):
+            store.append('costs.jsonl', row)
+
+        self.request.do_GET()
+        status, data = self.request._send.call_args.args
+        self.assertEqual(200, status)
+        rows = {(r['date'], r['category'], r['model']): r for r in data['breakdown']}
+        chat_row = rows[(day[:10], 'chat', 'model-a')]
+        self.assertEqual(2, chat_row['calls'])
+        self.assertEqual('0.20', chat_row['spent_cny'])
+        self.assertEqual(1500, chat_row['prompt_tokens'])
+        self.assertEqual(300, chat_row['completion_tokens'])
+        self.assertEqual(600, chat_row['cached_tokens'])
+        self.assertEqual(1, chat_row['cache_reported_calls'])
+        self.assertEqual(1, chat_row['cache_unknown_calls'])
+
+        emb_row = rows[(day[:10], 'experience_memory', 'text-emb')]
+        self.assertEqual(1, emb_row['estimated_calls'])
+        self.assertEqual(2400, emb_row['estimated_tokens'])
+
     def test_denies_unauthenticated_and_query_override(self):
         self.request.path += '?role=another'
         self.request.do_GET()

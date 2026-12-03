@@ -8,6 +8,7 @@ from __future__ import annotations
 import array
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -200,6 +201,32 @@ def _role_dir(data_root, role_id):
 
 def health_reports_dir(root, role_id):
     return _role_dir(root, role_id) / 'health-reports'
+
+
+def scheduler_status_path(root, role_id):
+    return health_reports_dir(root, role_id) / 'scheduler-status.json'
+
+
+def load_scheduler_status(root, role_id):
+    path = scheduler_status_path(root, role_id)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _save_scheduler_status(root, role_id, payload):
+    try:
+        rdir = health_reports_dir(root, role_id)
+        rdir.mkdir(parents=True, exist_ok=True)
+        tmp = rdir / '.scheduler-status.tmp'
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        tmp.replace(scheduler_status_path(root, role_id))
+    except OSError:
+        pass
 
 
 def load_health_settings(root, role_id):
@@ -1714,6 +1741,77 @@ def in_night_window(now, window):
     return start <= current < end if start < end else (current >= start or current < end)
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
+def _run_health_scheduler_tick(hub, last_run_at=0.0):
+    """Execute one health scheduler tick and persist success or failure status."""
+    chat = getattr(hub, 'chat', None)
+    cfg = getattr(chat, 'cfg', None)
+    store = getattr(chat, 'store', None)
+    if chat is None or cfg is None or store is None:
+        return last_run_at, False
+    data_root = getattr(hub, 'data_root', None) or Path(store.root)
+    schedule = 'unknown'
+    try:
+        settings = load_health_settings(data_root, cfg.id)
+        schedule = settings.get('schedule') or 'unknown'
+        if not settings.get('enabled') or schedule == 'manual_only':
+            return last_run_at, False
+        if settings.get('idle_only', True) and getattr(hub, 'busy', False):
+            return last_run_at, False
+        if schedule == 'daily_night' and not in_night_window(datetime.now(), night_window_for(cfg)):
+            # daily_night means the night slot, not "whatever time the app happened to start".
+            return last_run_at, False
+        now_ts = time.time()
+        min_gap = 6 * 3600 if schedule == 'every_6h' else 20 * 3600
+        latest = load_latest_report(data_root, cfg.id)
+        if latest and latest.get('incomplete'):
+            # An unfinished report must not postpone the next attempt by a whole night.
+            min_gap = min(min_gap, 10 * 60)
+        if latest and latest.get('scanned_at'):
+            dt = _parse_dt(latest['scanned_at'])
+            if dt and (datetime.now() - dt).total_seconds() < min_gap:
+                return last_run_at, False
+        if now_ts - last_run_at < min_gap:
+            return last_run_at, False
+        memory = getattr(chat, 'memory', None)
+        auth = getattr(memory, 'brain_authority', None)
+        db_path = Path(auth.db_path) if auth is not None and getattr(auth, 'db_path', None) else Path(data_root) / cfg.id / 'brain.db'
+        experience = getattr(chat, 'experience', None)
+        judge = getattr(memory, 'judge', None)
+        configured_model = ''
+        if auth is not None and hasattr(auth, 'embedding_model'):
+            try:
+                configured_model = auth.embedding_model() or ''
+            except Exception:
+                configured_model = ''
+        report = run_health_scan(
+            data_root, cfg.id, db_path,
+            experience_status=experience.status() if experience else None,
+            judge_status=judge.status() if judge else None,
+            configured_embedding_model=configured_model,
+            timeout_s=5.0,
+        )
+        _save_scheduler_status(data_root, cfg.id, {
+            'status': 'ok',
+            'time': datetime.now().astimezone().isoformat(timespec='seconds'),
+            'schedule': schedule,
+            'incomplete': bool((report or {}).get('incomplete')),
+        })
+        return time.time(), True
+    except Exception as exc:
+        _LOGGER.warning('veil-p5-health scheduler failed: %s: %s', type(exc).__name__, str(exc)[:200])
+        _save_scheduler_status(data_root, cfg.id, {
+            'status': 'error',
+            'time': datetime.now().astimezone().isoformat(timespec='seconds'),
+            'schedule': schedule,
+            'error_type': type(exc).__name__,
+            'detail': str(exc)[:300],
+        })
+        return last_run_at, False
+
+
 def start_health_scheduler(hub, *, interval_seconds=600):
     """Start a low-overhead periodic read-only P5 scheduler daemon if enabled."""
     def _loop():
@@ -1722,55 +1820,7 @@ def start_health_scheduler(hub, *, interval_seconds=600):
             time.sleep(interval_seconds)
             if getattr(hub, 'stopped', False):
                 continue
-            chat = getattr(hub, 'chat', None)
-            cfg = getattr(chat, 'cfg', None)
-            store = getattr(chat, 'store', None)
-            if chat is None or cfg is None or store is None:
-                continue
-            data_root = getattr(hub, 'data_root', None) or Path(store.root)
-            try:
-                settings = load_health_settings(data_root, cfg.id)
-                schedule = settings.get('schedule')
-                if not settings.get('enabled') or schedule == 'manual_only':
-                    continue
-                if settings.get('idle_only', True) and getattr(hub, 'busy', False):
-                    continue
-                if schedule == 'daily_night' and not in_night_window(datetime.now(), night_window_for(cfg)):
-                    # daily_night means the night slot, not "whatever time the app happened to start".
-                    continue
-                now_ts = time.time()
-                min_gap = 6 * 3600 if schedule == 'every_6h' else 20 * 3600
-                latest = load_latest_report(data_root, cfg.id)
-                if latest and latest.get('incomplete'):
-                    # An unfinished report must not postpone the next attempt by a whole night.
-                    min_gap = min(min_gap, 10 * 60)
-                if latest and latest.get('scanned_at'):
-                    dt = _parse_dt(latest['scanned_at'])
-                    if dt and (datetime.now() - dt).total_seconds() < min_gap:
-                        continue
-                if now_ts - last_run_at < min_gap:
-                    continue
-                memory = getattr(chat, 'memory', None)
-                auth = getattr(memory, 'brain_authority', None)
-                db_path = Path(auth.db_path) if auth is not None and getattr(auth, 'db_path', None) else Path(data_root) / cfg.id / 'brain.db'
-                experience = getattr(chat, 'experience', None)
-                judge = getattr(memory, 'judge', None)
-                configured_model = ''
-                if auth is not None and hasattr(auth, 'embedding_model'):
-                    try:
-                        configured_model = auth.embedding_model() or ''
-                    except Exception:
-                        configured_model = ''
-                run_health_scan(
-                    data_root, cfg.id, db_path,
-                    experience_status=experience.status() if experience else None,
-                    judge_status=judge.status() if judge else None,
-                    configured_embedding_model=configured_model,
-                    timeout_s=5.0,
-                )
-                last_run_at = time.time()
-            except Exception:
-                continue
+            last_run_at, _ = _run_health_scheduler_tick(hub, last_run_at)
 
     thread = threading.Thread(target=_loop, name='veil-p5-health', daemon=True)
     thread.start()

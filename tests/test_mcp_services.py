@@ -569,6 +569,25 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertEqual(state_missing, '出错')
             self.assertIn('99', missing)
 
+    def test_error_timestamp_recorded_and_cleared_on_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            manager._record_error('garden', 'bridge down')
+            first_time = manager.error_times.get('garden')
+            self.assertTrue(first_time)
+            # Re-recording the identical error must preserve the original occurrence timestamp.
+            manager._record_error('garden', 'bridge down')
+            self.assertEqual(manager.error_times.get('garden'), first_time)
+            manager.config = {'enabled': True, 'services': [{
+                'id': 'garden', 'command': 'fake', 'args': [], 'cwd': None,
+                'enabled': True, 'permission': 'direct',
+            }]}
+            manager.failed.add('garden')
+            row = manager.view()['services'][0]
+            self.assertEqual(row['error_at'], first_time)
+            manager._clear_error('garden')
+            self.assertNotIn('garden', manager.error_times)
+
 
 if __name__ == '__main__':
     unittest.main()
