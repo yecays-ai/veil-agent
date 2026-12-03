@@ -10,11 +10,10 @@ from unittest.mock import Mock, patch
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, _normalise_experience
 from veil.brain.experience_provider import (
-    MAX_CACHE_ENTRIES, EvidenceValidator, ExperienceHintProvider, SituationEnvelope,
+    MAX_CACHE_ENTRIES, EvidenceValidator,
 )
 from veil.brain.learned_context import LearnedContext
 from veil.brain.storage import brain_backup, brain_events, brain_writer, veil_brain
-from veil.core.config_registry import experience_injection_config_overview
 from veil.core.veil_agent import Store
 
 
@@ -74,11 +73,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
             self._fingerprinted(_candidate(), EvidenceValidator(
                 self.cfg, self.store, memory=self.memory, profile=self.profile))]
         self.cons._save_state(state)
-        self.provider = ExperienceHintProvider(
-            self.cfg, self.store, consolidator=self.cons,
-            memory=self.memory, profile=self.profile,
-        )
-
     def tearDown(self):
         self.temp.cleanup()
 
@@ -88,69 +82,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         refs = list(candidate.get('evidence_refs') or [])
         candidate['evidence_fingerprints'] = validator.current_fingerprints(refs, milliseconds=2000)
         return candidate
-
-    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
-    def test_default_off_persists_with_revision_and_zero_candidates(self):
-        situation = SituationEnvelope(
-            text='The fictional export failed.', query_vector=(1.0, 0.0),
-        )
-        original_query = self.cons.query_experience_candidates
-        self.cons.query_experience_candidates = Mock(side_effect=AssertionError('disabled P7 queried candidates'))
-        self.assertEqual(self.provider(situation), [])
-        self.cons.query_experience_candidates.assert_not_called()
-        self.cons.query_experience_candidates = original_query
-        self.assertFalse((self.role / 'experience-injection.json').exists())
-
-        saved = self.provider.update_settings({'enabled': True}, expected_revision=1)
-        self.assertTrue(saved['ok'])
-        self.assertEqual(saved['settings_revision'], 2)
-        self.assertEqual(len(self.provider(situation)), 1)
-        stale = self.provider.update_settings({'max_items': 2}, expected_revision=1)
-        self.assertEqual(stale['status_code'], 409)
-
-        overview = experience_injection_config_overview(
-            role_id='peter', persisted={'enabled': True}, runtime=self.provider.settings())
-        enabled = next(row for row in overview['entries'] if row['key'] == 'memory.p7.enabled')
-        self.assertTrue(enabled['effective']['value'])
-
-    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
-    def test_uncertain_self_learned_candidate_is_visible_with_provenance(self):
-        state = self.cons._load_state()
-        row = state['experience_candidates'][0]
-        row.update(status='uncertain', experience_type='unverified_improvement',
-                   origin_evidence_tier='L4_self_eval')
-        self.cons._save_state(state)
-        self.provider.update_settings({'enabled': True}, expected_revision=1)
-        [picked] = self.provider(SituationEnvelope(text='fictional export failure'))
-        self.assertEqual(picked['status'], 'uncertain')
-        self.assertEqual(picked['experience_type'], 'unverified_improvement')
-        self.assertEqual(picked['origin_evidence_tier'], 'L4_self_eval')
-
-    def test_role_isolation_and_veto_recheck(self):
-        self.provider.update_settings({'enabled': True}, expected_revision=1)
-        ghost_cfg = SimpleNamespace(id='ghost')
-        ghost_db = self.root / 'ghost' / 'brain.db'
-        _init_db(ghost_db)
-        ghost_cons = CognitiveConsolidator(
-            ghost_cfg, self.store, SimpleNamespace(), SimpleNamespace(),
-            memory=SimpleNamespace(brain_authority=SimpleNamespace(db_path=ghost_db)),
-        )
-        ghost = ExperienceHintProvider(ghost_cfg, self.store, consolidator=ghost_cons)
-        ghost.update_settings({'enabled': True}, expected_revision=1)
-        self.assertEqual(ghost('fictional export failure'), [])
-
-        original = self.cons.query_experience_candidates
-        calls = {'count': 0}
-
-        def veto_between_queries(**kwargs):
-            rows = original(**kwargs)
-            calls['count'] += 1
-            if calls['count'] == 1:
-                self.cons.decide_experience_candidate('exp-1', 'veto')
-            return rows
-
-        self.cons.query_experience_candidates = veto_between_queries
-        self.assertEqual(self.provider('fictional export failure'), [])
 
     def test_all_evidence_types_fail_closed_after_delete_or_change(self):
         self.store.append('peter/chat.jsonl', {
@@ -201,14 +132,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         backup_dir = self.root / 'backup'
         backed = brain_backup.backup_bundle(self.role, backup_dir)
         self.assertEqual(len(backed['manifest']['generation']), 32)
-        for name in ('cognitive-consolidation-state.json', 'experience-injection.json'):
-            if name == 'experience-injection.json':
-                self.provider.update_settings({'enabled': True}, expected_revision=1)
-                backed = brain_backup.backup_bundle(self.role, backup_dir / 'with-config')
-                self.assertIn(name, backed['manifest']['companions'])
-            else:
-                self.assertIn(name, backed['manifest']['companions'])
-
+        self.assertIn('cognitive-consolidation-state.json', backed['manifest']['companions'])
         self.cons.decide_experience_candidate('exp-1', 'veto', note='later veto')
         result = brain_backup.restore_bundle(backup_dir, self.role)
         restored = json.loads((self.role / 'cognitive-consolidation-state.json').read_text(encoding='utf-8'))
@@ -218,55 +142,10 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertEqual(len(result['generation']), 32)
         self.assertEqual(result['reconcile']['p7_candidates_vetoed'], 1)
 
-    @patch('veil.brain.experience_provider.P7_PAUSED', False)
-    def test_backup_waits_for_atomic_p7_config_write(self):
-        entered = threading.Event()
-        release = threading.Event()
-        backup_done = threading.Event()
-        original_replace = self.store.replace
-
-        def blocked_replace(name, value):
-            if str(name).endswith('experience-injection.json'):
-                entered.set()
-                self.assertTrue(release.wait(2))
-            return original_replace(name, value)
-
-        self.store.replace = blocked_replace
-        writer = threading.Thread(
-            target=lambda: self.provider.update_settings({'enabled': True}, expected_revision=1))
-        writer.start()
-        self.assertTrue(entered.wait(2))
-        backup_dir = self.root / 'concurrent-backup'
-
-        def backup():
-            brain_backup.backup_bundle(self.role, backup_dir)
-            backup_done.set()
-
-        reader = threading.Thread(target=backup)
-        reader.start()
-        time.sleep(0.05)
-        self.assertFalse(backup_done.is_set())
-        release.set()
-        writer.join(2)
-        reader.join(3)
-        self.assertTrue(backup_done.is_set())
-        saved = json.loads((backup_dir / 'experience-injection.json').read_text(encoding='utf-8'))
-        self.assertTrue(saved['enabled'])
-
-
     # ------------------------------------------------------------------ review regression (PR #470)
 
     def _enable(self):
         self.provider.update_settings({'enabled': True}, expected_revision=1)
-
-    @unittest.skip('Phase 4 M2: P7 paused; removal deferred to M5')
-    def test_veto_committed_after_query_is_rejected_before_render(self):
-        self._enable()
-        rows = self.provider('fictional export failure')
-        self.assertEqual([row['id'] for row in rows], ['exp-1'])
-        self.cons.decide_experience_candidate('exp-1', 'veto', note='concurrent veto')
-        self.assertEqual(self.provider.confirm(['exp-1']), [])
-        self.assertEqual(self.provider('fictional export failure'), [])
 
     def test_stale_state_save_cannot_resurrect_permanent_veto(self):
         stale = self.cons._load_state()
@@ -277,7 +156,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         row = next(item for item in state['experience_candidates'] if item['id'] == 'exp-1')
         self.assertEqual(row['status'], 'vetoed')
         self.assertIn('read the local error before retrying', state['vetoed_experiences'])
-        self.assertEqual(self.provider('fictional export failure'), [])
 
     def test_in_place_evidence_edit_invalidates_recorded_basis(self):
         validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
@@ -369,11 +247,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         # the only core (L2) reference is gone; a still-valid memory ref cannot stand in for it
         self.assertEqual(validator.validate(l2), 'invalid')
 
-    def test_unreadable_profile_veto_ledger_fails_closed(self):
-        self._enable()
-        self.profile.read = Mock(side_effect=RuntimeError('fictional io failure'))
-        self.assertEqual(self.provider('fictional export failure'), [])
-
     def test_long_task_read_is_bounded_by_budget(self):
         (self.role / 'long-task.json').write_text(
             json.dumps({'task_id': 'task-9', 'blob': 'x' * (1024 * 1024)}), encoding='utf-8')
@@ -420,19 +293,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertEqual(row['status'], 'confirmed')
         self.assertNotIn(guidance, state['vetoed_experiences'])
 
-
-    @patch('veil.brain.experience_provider.P7_PAUSED', False)
-    def test_restore_keeps_config_revision_monotonic(self):
-        self.provider.update_settings({'enabled': True}, expected_revision=1)
-        backup_dir = self.root / 'config-before-updates'
-        brain_backup.backup_bundle(self.role, backup_dir)
-        self.provider.update_settings({'max_items': 2}, expected_revision=2)
-        self.provider.update_settings({'max_items': 3}, expected_revision=3)
-        brain_backup.restore_bundle(backup_dir, self.role)
-        raw = json.loads((self.role / 'experience-injection.json').read_text(encoding='utf-8'))
-        self.assertGreaterEqual(raw['_revision'], 5)
-        stale = self.provider.update_settings({'max_items': 1}, expected_revision=4)
-        self.assertEqual(stale['status_code'], 409)
 
     def test_reconcile_reverifies_legacy_without_content_baseline(self):
         state = self.cons._load_state()

@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from veil.brain.experience_feedback import ExperienceFeedbackLedger
-from veil.brain.experience_provider import DEFAULTS as P7_DEFAULTS
 
 
 def _now():
@@ -33,10 +32,6 @@ def _role_dir(hub, cfg):
 
 def _consolidator(hub):
     return getattr(getattr(hub, 'chat', None), 'consolidation', None)
-
-
-def _provider(hub):
-    return getattr(getattr(hub, 'chat', None), 'experience_hint_provider', None)
 
 
 def _ledger(hub):
@@ -86,84 +81,6 @@ def _diff(old, new):
     old_lines = str(old or '').splitlines()
     new_lines = str(new or '').splitlines()
     return list(difflib.unified_diff(old_lines, new_lines, fromfile='旧版', tofile='新版', lineterm=''))[:40]
-
-
-def experience_injection_status(hub):
-    """P7 toggles, revision, live effectiveness and candidate counts for the Brain card."""
-    provider = _provider(hub)
-    cons = _consolidator(hub)
-    if provider is None:
-        return {'available': False, 'error': 'P7 Provider 尚未接入当前角色'}
-    try:
-        settings = provider.settings()
-        revision = provider.settings_revision()
-    except Exception as exc:
-        return {'available': False, 'error': type(exc).__name__}
-    try:
-        candidates = _candidates(cons)
-    except Exception as exc:
-        return {'available': False, 'error': 'candidate_state_unavailable:' + type(exc).__name__}
-    counts = {
-        'total': len(candidates),
-        'confirmed': sum(1 for item in candidates if item.get('status') == 'confirmed'),
-        'uncertain': sum(1 for item in candidates if item.get('status') == 'uncertain'),
-        'outdated': sum(1 for item in candidates if item.get('status') == 'outdated'),
-        'vetoed': sum(1 for item in candidates if item.get('status') == 'vetoed'),
-    }
-    injectable_all = [item for item in candidates
-                      if item.get('status') in ('confirmed', 'uncertain')]
-    injectable = injectable_all
-    try:
-        states = provider.validator.validate_many(injectable_all)
-        injectable = [item for item, state in zip(injectable_all, states)
-                      if state in ('valid', 'partial_stale')]
-    except Exception:
-        injectable = injectable_all
-    counts['injectable'] = len(injectable)
-    counts['evidence_filtered'] = max(0, len(injectable_all) - len(injectable))
-    if not settings.get('enabled'):
-        effective = {'code': 'disabled', 'status_text': '已关闭（默认关闭）',
-                     'reason': '总开关关闭；不查询候选、不注入、不产生额外费用'}
-    elif not injectable:
-        if injectable_all:
-            effective = {'code': 'enabled_evidence_filtered',
-                         'status_text': '已开启 · 当前经验暂无有效证据',
-                         'reason': f'{len(injectable_all)} 条经验因证据失效被拦截'}
-        else:
-            effective = {'code': 'enabled_no_candidates',
-                         'status_text': '已开启 · 尚无经验',
-                         'reason': '没有可触发的经验'}
-    else:
-        reasons = []
-        if not settings.get('allow_in_autonomy', True):
-            reasons.append('自主活动已关闭')
-        if not settings.get('allow_tool_step_recheck', True):
-            reasons.append('工具步骤补检已关闭')
-        effective = {'code': 'enabled_ready',
-                     'status_text': f"已开启 · {len(injectable)} 条可触发",
-                     'reason': '；'.join(reasons) if reasons else '下一轮对话按情境匹配注入'}
-    return {
-        'available': True,
-        'settings': settings,
-        'settings_revision': revision,
-        'defaults': dict(P7_DEFAULTS),
-        'effective': effective,
-        'counts': counts,
-        'candidates': injectable[:8],
-        'persistence_path': provider.settings_path(),
-    }
-
-
-def set_experience_injection_settings(hub, values, *, expected_revision=None):
-    provider = _provider(hub)
-    if provider is None:
-        return {'ok': False, 'status_code': 503, 'error': 'P7 Provider 尚未接入当前角色'}
-    try:
-        result = provider.update_settings(values if isinstance(values, dict) else {},
-                                          expected_revision=expected_revision)
-    except Exception as exc:
-        return {'ok': False, 'status_code': 500, 'error': type(exc).__name__}
-    return {**result, 'experience_injection': experience_injection_status(hub)}
 
 
 def _history(cons, target):
@@ -243,29 +160,6 @@ def _sync_pending_file(hub):
     return (role_dir / 'experience-feedback-sync-pending.json') if role_dir is not None else None
 
 
-def recover_feedback_state(hub):
-    """Retry a derived-state update that failed after a tombstone was written."""
-    from veil.brain.experience_provider import P7_PAUSED
-    path = _sync_pending_file(hub)
-    if P7_PAUSED or path is None or not path.is_file():
-        return {'ok': True, 'recovered': False}
-    payload = _read_json(path)
-    cons = _consolidator(hub)
-    if cons is None:
-        return {'ok': False, 'recovered': False, 'error': 'consolidator_unavailable',
-                'pending': payload}
-    try:
-        result = cons.sync_feedback_stats(reconcile=False, force_save=True)
-    except Exception as exc:
-        return {'ok': False, 'recovered': False, 'error': type(exc).__name__, 'pending': payload}
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
-    return {'ok': True, 'recovered': True, 'pending': payload,
-            'demoted': list(result.get('demoted') or [])}
-
-
 def _mark_sync_pending(hub, *, action, event_ids, exc):
     path = _sync_pending_file(hub)
     if path is None:
@@ -277,6 +171,25 @@ def _mark_sync_pending(hub, *, action, event_ids, exc):
         }, ensure_ascii=False, indent=2), encoding='utf-8')
     except OSError:
         pass
+
+def recover_feedback_state(hub):
+    """Finish a requested purge without settling unrelated feedback."""
+    path = _sync_pending_file(hub)
+    if path is None or not path.is_file():
+        return {'ok': True, 'recovered': False}
+    payload = _read_json(path)
+    if not isinstance(payload, dict) or payload.get('action') != 'purge':
+        return {'ok': True, 'recovered': False}
+    cons = _consolidator(hub)
+    if cons is None:
+        return {'ok': False, 'recovered': False, 'pending': payload}
+    try:
+        _purge_state_references(cons, payload.get('event_ids') or ())
+        path.unlink(missing_ok=True)
+    except Exception as exc:
+        return {'ok': False, 'recovered': False, 'error': type(exc).__name__, 'pending': payload}
+    return {'ok': True, 'recovered': True}
+
 
 def feedback_view(hub, *, exp_id='', limit=300):
     ledger = _ledger(hub)
@@ -365,12 +278,9 @@ def purge_feedback(hub, event_ids, *, note=''):
     cons = _consolidator(hub)
     state_ok = True
     state_error = ''
-    demoted = []
     if cons is not None:
         try:
             _purge_state_references(cons, event_ids)
-            sync_res = cons.sync_feedback_stats(reconcile=False, force_save=True)
-            demoted = list(sync_res.get('demoted') or [])
         except Exception as exc:
             state_ok = False
             state_error = type(exc).__name__
@@ -386,9 +296,7 @@ def purge_feedback(hub, event_ids, *, note=''):
         'status_code': 200 if state_ok else 503,
         'error': ('' if state_ok else '内容已删除，但派生状态更新失败；请重试恢复。'),
         'state_error': state_error,
-        'demoted': demoted,
         'feedback': feedback_view(hub, limit=1000),
-        'experience_injection': experience_injection_status(hub),
     }
 
 
@@ -401,30 +309,12 @@ def remove_feedback(hub, event_ids, *, action='remove', note=''):
     if action not in ('remove', 'restore'):
         return {'ok': False, 'status_code': 400, 'error': 'action 只能是 remove / restore / purge'}
     written = ledger.remove_events(event_ids, action=action, note=note)
-    cons = _consolidator(hub)
-    demoted = []
-    state_ok = True
-    state_error = ''
-    if cons is not None:
-        try:
-            sync_res = cons.sync_feedback_stats(reconcile=False, force_save=True)
-            demoted = list(sync_res.get('demoted') or [])
-        except Exception as exc:
-            state_ok = False
-            state_error = type(exc).__name__
-            _mark_sync_pending(hub, action=action, event_ids=event_ids, exc=exc)
     return {
-        'ok': state_ok,
+        'ok': True,
         'tombstone_written': bool(written),
-        'state_ok': state_ok,
-        'retryable': not state_ok,
-        'status_code': 200 if state_ok else 503,
-        'error': ('' if state_ok else '墓碑已写入，但派生状态更新失败；请重试或调用恢复。'),
-        'state_error': state_error,
+        'status_code': 200,
         'changed': len(written),
-        'demoted': demoted,
         'feedback': feedback_view(hub, limit=1000),
-        'experience_injection': experience_injection_status(hub),
     }
 
 

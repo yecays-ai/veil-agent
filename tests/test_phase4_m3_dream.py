@@ -78,10 +78,20 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
             self.assertEqual(calls, [])
             now[0] = '2026-12-03T23:40:00+08:00'
+            state = cons._load_state()
+            state['experience_candidates'] = [{'id': 'legacy-p7', 'status': 'confirmed',
+                                               'guidance': 'A historical note to keep out of Dream.'}]
+            cons._save_state(state)
             first = cons.run_once(trigger='scheduled')
             self.assertTrue(first['ok'], first)
             self.assertEqual(first['status'], 'completed')
             self.assertEqual(len(calls), 1)
+            self.assertNotIn('experience_candidates', calls[0][0]['content'])
+            payload = json.loads(calls[0][-1]['content'])
+            self.assertNotIn('existing_experience_candidates', payload)
+            self.assertNotIn('experience_feedback', payload)
+            self.assertNotIn('legacy-p7', json.dumps(payload))
+            self.assertEqual(cons.all_experience_candidates()[0]['id'], 'legacy-p7')
 
             # Same night (later before next day_end): does not retry.
             now[0] = '2026-12-04T02:00:00+08:00'

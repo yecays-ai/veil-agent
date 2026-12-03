@@ -20,41 +20,6 @@ FEEDBACK_SCHEMA_VERSION = 'p7.feedback.v1'
 VALID_STANCES = frozenset({'adopt', 'adjust', 'rebut', 'suspend', 'propose_revision'})
 VALID_EVIDENCE_REF_RE = re.compile(r'^(memory|event|chat|autonomy|tool|long_task|ongoing):[A-Za-z0-9._:@+-]{1,120}$')
 
-# Tool schema stays strictly under tool_groups.BUDGET['tool'] (1500 bytes).
-EXPERIENCE_REFLECT_TOOL = {
-    'type': 'function',
-    'function': {
-        'name': 'experience_reflect',
-        'description': (
-            'Record your situational judgment on an injected experience hint '
-            '(rebut, suspend, propose_revision, adjust, or adopt) with reasoning. '
-            'Writes feedback or an uncertain revision draft only; never alters confirmed entries, '
-            'Lan vetoes, or tool permissions.'
-        ),
-        'parameters': {
-            'type': 'object',
-            'properties': {
-                'experience_id': {'type': 'string', 'description': 'Injected experience ID.'},
-                'stance': {
-                    'type': 'string',
-                    'enum': ['adopt', 'adjust', 'rebut', 'suspend', 'propose_revision'],
-                },
-                'basis': {'type': 'string', 'description': 'Concrete situational reason (max 400 chars).'},
-                'suggested_exception': {'type': 'string', 'description': 'Optional exception condition.'},
-                'suggested_guidance': {'type': 'string', 'description': 'Optional revised guidance draft.'},
-                'evidence_refs': {
-                    'type': 'array',
-                    'items': {'type': 'string'},
-                    'description': 'Optional verifiable refs (chat:/memory:/event:/tool:/autonomy:/ongoing:).',
-                },
-            },
-            'required': ['experience_id', 'stance', 'basis'],
-            'additionalProperties': False,
-        },
-    },
-}
-
-
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 

@@ -525,7 +525,6 @@ function allowedChatRequest(pathname, method) {
       return keys.every(key => key === 'format') &&
         (url.searchParams.get('format') === null || ['markdown', 'json'].includes(url.searchParams.get('format')));
     }
-    if (url.pathname === '/api/brain/experience-injection') return keys.length === 0;
     if (url.pathname === '/api/brain/experience-detail') {
       return keys.length === 1 && keys[0] === 'id' &&
         /^[A-Za-z0-9_-]{1,80}$/.test(url.searchParams.get('id') || '');
@@ -589,7 +588,7 @@ function allowedChatRequest(pathname, method) {
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/memory-weights', '/api/brain/memory-proposal', '/api/brain/memory-reevaluate',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run', '/api/brain/consolidation/experience',
-    '/api/brain/experience-injection', '/api/brain/experience-feedback',
+    '/api/brain/experience-feedback',
     '/api/voice-style', '/api/peter-page', '/api/pending-approvals', '/api/instructions'].includes(pathname);
 }
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {

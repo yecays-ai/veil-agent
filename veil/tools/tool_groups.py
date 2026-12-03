@@ -38,7 +38,7 @@ GROUP_TOOL_NAMES = {
     'desktop_control': frozenset({'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps', 'desktop_icons_arrange',
                                   'desktop_icons_restore'}),
-    'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline', 'experience_reflect'}),
+    'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     'build': frozenset({'workbench', 'maintenance', 'delegate'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',

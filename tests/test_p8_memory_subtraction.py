@@ -5,7 +5,6 @@ import unittest
 
 from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
-from veil.brain.experience_provider import SituationEnvelope
 from veil.brain.json_response import parse_json_object
 from veil.brain.recall.recall_rotation import Cooldown
 
@@ -62,7 +61,6 @@ class P8MemorySubtractionTests(unittest.TestCase):
             self.assertIsNone(importlib.util.find_spec(name), name)
         self.assertFalse(hasattr(CognitiveConsolidator, '_preverify_facts_and_growth'))
         self.assertFalse(hasattr(CognitiveConsolidator, 'decide_pending_cognition'))
-        self.assertNotIn('context_signal', SituationEnvelope.__dataclass_fields__)
 
     def test_legacy_association_state_is_readable_but_not_rewritten(self):
         state = Cooldown({

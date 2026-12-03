@@ -1472,7 +1472,6 @@ class AutonomyController:
             try:
                 # Never replace this run's own snapshot with Chat's shared live list: a concurrent
                 # chat turn may have moved on. Only pop from _autonomy_snapshots if the try-block
-                # failed before capturing run_snap so normal runs preserve run_snap for p7_feedback.
                 if 'run_snap' not in locals() or run_snap is None:
                     snaps = getattr(self.chat, '_autonomy_snapshots', None)
                     run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
@@ -1517,28 +1516,8 @@ class AutonomyController:
                 self.active = False
                 self.hub.autonomy_busy = False
                 self.hub.autonomy_interrupted.clear()
-            snap_p7 = run_snap if 'run_snap' in locals() and isinstance(run_snap, dict) else {}
             if not self.rows or self.rows[-1].get('started_at') != started_at:
-                record['p7_feedback'] = {
-                    'request_id': str(snap_p7.get('request_id') or ''),
-                    'experience_ids': list(snap_p7.get('p7_injected_ids') or ()),
-                }
                 self._append(record)
-            from veil.brain.experience_provider import P7_PAUSED
-            fb_ledger = getattr(self.chat, 'experience_feedback', None)
-            if fb_ledger is not None and not P7_PAUSED:
-                try:
-                    from veil.brain.experience_feedback import autonomy_row_clean
-                    fb_ledger.record_autonomy_outcome(
-                        request_id=str(snap_p7.get('request_id') or ''),
-                        autonomy_run_id=started_at,
-                        clean=autonomy_row_clean(record),
-                        result=str(record.get('result') or ''),
-                        tools=record.get('tools') or (),
-                        injected_exp_ids=snap_p7.get('p7_injected_ids') or (),
-                    )
-                except Exception:
-                    pass
             self.active_path.unlink(missing_ok=True)
 
     def _append(self, record):
