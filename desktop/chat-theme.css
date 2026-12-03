@@ -11,7 +11,6 @@
   --custom-avatar-size: 36px;
   --custom-avatar-radius: 50%;
   --bubble-r: 18px;
-  --bubble-tail: 10px;
 }
 
 /* 全局 Peter 圆头像：零边框细纹、零阴影边线 */
@@ -32,27 +31,26 @@ body .msg-avatar-trigger {
   background: var(--custom-chat-bg, rgb(var(--veil-canvas-rgb) / var(--view-alpha, var(--window-alpha))));
 }
 
-/* 消息气泡：Apple iMessage 无缝 CSS mask 小尾巴 + yecays-ai/veil 连续分组圆角 + 仅首句左列圆头像 */
+/* 消息气泡与头像 */
 #log .col {
   padding: 18px 20px 28px;
   gap: 8px;
 }
 
 body .msg-assistant-head {
-  position: relative;
+  position: absolute;
+  left: 0;
+  top: -21px;
   display: flex;
   align-items: center;
   gap: 8px;
-  align-self: flex-start;
-  margin-left: 46px;
-  margin-top: 6px;
-  margin-bottom: -2px;
   min-height: 18px;
+  white-space: nowrap;
 }
 body .msg-assistant-head .msg-avatar-trigger {
   position: absolute;
   left: -46px;
-  top: 2px;
+  top: 21px;
   width: var(--custom-avatar-size, 36px) !important;
   height: var(--custom-avatar-size, 36px) !important;
   min-width: 36px !important;
@@ -75,7 +73,6 @@ body .msg-assistant-head .msg-assistant-name {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--veil-soft);
-  padding-left: var(--bubble-tail);
 }
 
 body .msg {
@@ -96,70 +93,25 @@ body .msg.grouped {
 
 body .msg.assistant {
   margin-left: 46px;
-  background: var(--custom-assistant-bubble-bg, rgb(var(--bubble-rgb)));
+  background: var(--custom-assistant-bubble-bg, rgb(var(--bubble-rgb) / var(--bubble-alpha)));
   color: var(--custom-assistant-bubble-text, var(--veil-ink));
 }
+body .msg.assistant:has(> .msg-assistant-head) { margin-top: 21px; }
 body .msg.user {
   margin-right: 6px;
-  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb)));
+  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb) / var(--bubble-alpha)));
   color: var(--custom-user-bubble-text, var(--veil-ink));
-}
-
-/* 行云流水的 iOS 底部小尾巴（保留四圆角，零贴纸接缝、零镂空裁剪问题） */
-body .msg.assistant:not(.sticker-msg):not(.virtual-card-message):not(:has(+ .msg.assistant.grouped)) {
-  border-bottom-left-radius: 6px !important;
-}
-body .msg.assistant:not(.sticker-msg):not(.virtual-card-message):not(:has(+ .msg.assistant.grouped))::after {
-  content: "";
-  position: absolute;
-  left: -7.5px;
-  bottom: 0;
-  width: 8px;
-  height: 14px;
-  background: var(--custom-assistant-bubble-bg, rgb(var(--bubble-rgb)));
-  clip-path: path("M 8 0 C 8 6.5 5 11.5 0 13.5 C 4 14 6.5 12.5 8 10 Z");
-  pointer-events: none;
-}
-body .msg.user:not(.sticker-msg):not(.virtual-card-message):not(:has(+ .msg.user.grouped)) {
-  border-bottom-right-radius: 6px !important;
-}
-body .msg.user:not(.sticker-msg):not(.virtual-card-message):not(:has(+ .msg.user.grouped))::after {
-  content: "";
-  position: absolute;
-  right: -7.5px;
-  bottom: 0;
-  width: 8px;
-  height: 14px;
-  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb)));
-  clip-path: path("M 0 0 C 0 6.5 3 11.5 8 13.5 C 4 14 1.5 12.5 0 10 Z");
-  pointer-events: none;
-}
-
-/* 连续气泡组内收紧圆角（yecays-ai/veil 同款） */
-body .msg.assistant:not(.grouped):has(+ .msg.assistant.grouped) {
-  border-bottom-left-radius: 6px !important;
-}
-body .msg.assistant.grouped:has(+ .msg.assistant.grouped) {
-  border-top-left-radius: 6px !important;
-  border-bottom-left-radius: 6px !important;
-}
-body .msg.assistant.grouped:not(:has(+ .msg.assistant.grouped)) {
-  border-top-left-radius: 6px !important;
-}
-body .msg.user:not(.grouped):has(+ .msg.user.grouped) {
-  border-bottom-right-radius: 6px !important;
-}
-body .msg.user.grouped:has(+ .msg.user.grouped) {
-  border-top-right-radius: 6px !important;
-  border-bottom-right-radius: 6px !important;
-}
-body .msg.user.grouped:not(:has(+ .msg.user.grouped)) {
-  border-top-right-radius: 6px !important;
 }
 
 /* 保持贴纸、虚拟卡片边界不被裁剪 */
 body .msg.virtual-card-message {
-  margin-left: 46px;
+  width: min(300px, calc(100% - 46px));
+  max-width: min(300px, calc(100% - 46px));
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
 body .msg.sticker-msg {
   background: transparent !important;

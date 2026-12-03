@@ -38,22 +38,22 @@
   ];
 
   const PAGE_META = {
-    chat: { crumb: '日常 · 对话', title: '聊天对话', detach: 'chat' },
-    life: { crumb: '日常 · 记录', title: '生活记录与日历', detach: 'life' },
-    activity: { crumb: '日常 · 节律', title: '自主活动与伴随', detach: 'activity' },
+    chat: { crumb: '日常 · 对话', title: '聊天对话' },
+    life: { crumb: '日常 · 记录', title: '生活记录与日历' },
+    activity: { crumb: '日常 · 节律', title: '自主活动与伴随' },
     'workspace-home': { crumb: '日常 · 总览', title: 'VEIL 工作台' },
     'brain-home': { crumb: 'VEIL Brain · 概览', title: '记忆系统总览' },
-    memory: { crumb: 'VEIL Brain · 记忆库', title: '统一记忆库', detach: 'memory' },
+    memory: { crumb: 'VEIL Brain · 记忆库', title: '统一记忆库' },
     'workspace-events': { crumb: 'VEIL Brain · 事件故事', title: '共同经历与时间线' },
-    'brain-cognition': { crumb: 'VEIL Brain · 关系与认知', title: '关系底座与习得认知', detach: 'peter' },
+    'brain-cognition': { crumb: 'VEIL Brain · 关系与认知', title: '关系底座与习得认知' },
     'brain-recall': { crumb: 'VEIL Brain · 召回诊断', title: '记忆检索与注入链路' },
     'brain-health': { crumb: 'VEIL Brain · 健康中心', title: '只读记忆健康检查' },
-    peter: { crumb: 'VEIL Brain · 角色档案', title: 'Peter 角色与关系页', detach: 'peter' },
-    mcp: { crumb: '管理 · 工具接入', title: 'MCP 与工具权限', detach: 'mcp' },
-    context: { crumb: '管理 · 统一配置', title: '上下文层与共享文件', detach: 'context' },
-    instructions: { crumb: '管理 · 统一配置', title: '系统指令与角色准则', detach: 'instructions' },
-    more: { crumb: '管理 · 统一配置', title: '模型、外观与系统设置', detach: 'more' },
-    diagnostics: { crumb: '管理 · 诊断证据', title: '原始请求快照与追踪', detach: 'diagnostics' },
+    peter: { crumb: 'VEIL Brain · 角色档案', title: 'Peter 角色与关系页' },
+    mcp: { crumb: '管理 · 工具接入', title: 'MCP 与工具权限' },
+    context: { crumb: '管理 · 统一配置', title: '上下文层与共享文件' },
+    instructions: { crumb: '管理 · 统一配置', title: '系统指令与角色准则' },
+    more: { crumb: '管理 · 统一配置', title: '模型、外观与系统设置' },
+    diagnostics: { crumb: '管理 · 诊断证据', title: '原始请求快照与追踪' },
     'workspace-work': { crumb: '管理 · 工作区', title: '开发工作区与 GitHub' },
     'workspace-budget': { crumb: '管理 · 账本预算', title: '实时费用与分类预算' },
     'workspace-inventory': { crumb: '管理 · 全量清单', title: '#446 668 项配置审计清单' },
@@ -145,14 +145,8 @@
     const track = document.getElementById('subnav-track');
     const indicator = document.getElementById('subnav-indicator');
     const crumb = document.getElementById('topbar-crumb');
-    const detachBtn = document.getElementById('detach-current-btn');
     const meta = PAGE_META[page] || { crumb: 'VEIL', title: page };
     if (crumb) crumb.textContent = meta.crumb;
-    if (detachBtn) {
-      const targetDetach = meta.detach || '';
-      detachBtn.hidden = !targetDetach || document.body.classList.contains('detached-window');
-      detachBtn.dataset.detachTarget = targetDetach;
-    }
     if (!shell || !track) return;
     const tabs = subnavTabsFor(page);
     if (!tabs || document.body.classList.contains('detached-window')) {
@@ -700,13 +694,6 @@
     initThemePills();
     ensureJumpButtons();
 
-    const detachBtn = document.getElementById('detach-current-btn');
-    if (detachBtn) {
-      detachBtn.addEventListener('click', () => {
-        const target = detachBtn.dataset.detachTarget || 'chat';
-        window.veilDesktop?.detachView?.(target).catch(() => {});
-      });
-    }
     updateSubnav(currentPage);
   }
 

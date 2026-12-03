@@ -25,7 +25,7 @@ test('4 visual themes, detached pin controls, and 3-tier custom CSS hooks are wi
   for (const themeId of ['rose', 'gold', 'blue', 'night']) {
     assert.match(html, new RegExp(`data-visual-theme-pick="${themeId}"`));
   }
-  for (const id of ['detached-pin', 'detached-css', 'detached-avatar', 'open-custom-css-file', 'reload-custom-css']) {
+  for (const id of ['detached-pin', 'detached-css', 'detached-avatar-trigger', 'open-custom-css-file', 'reload-custom-css']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   for (const ipc of ['chat:get-avatar', 'chat:save-avatar', 'chat:get-custom-css', 'chat:save-custom-css', 'view:set-pinned']) {

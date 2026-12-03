@@ -1,8 +1,7 @@
 """Virtual transfers and gifts, ported from the VEIL phone chat.
 
 A card is a chat gesture. It never moves money, property, or inventory. Either person can
-send one. Only the recipient can receive, decline, or return it, and a transfer that was
-already received can still be returned by that same recipient.
+send one. Only the recipient can receive or decline a pending card.
 """
 
 import json
@@ -37,7 +36,7 @@ GIFT_STATUS = {
     'accepted': '已收下',
     'declined': '已退回',
 }
-TRANSFER_ACTIONS = frozenset({'receive', 'decline', 'return'})
+TRANSFER_ACTIONS = frozenset({'receive', 'decline'})
 GIFT_ACTIONS = frozenset({'accept', 'decline'})
 
 
@@ -153,7 +152,7 @@ def can_apply(card, actor, action):
     if card.get('type') == 'transfer':
         if card.get('status') == 'pending':
             return action in ('receive', 'decline')
-        return card.get('status') == 'received' and action == 'return'
+        return False
     if card.get('type') == 'gift':
         return card.get('status') == 'pending' and action in GIFT_ACTIONS
     return False
@@ -163,7 +162,7 @@ def next_status(card, action):
     if not can_apply(card, card.get('recipient'), action):
         raise VirtualCardError('现在不能这样处理这张卡片。', 'This card action is not available.')
     if card['type'] == 'transfer':
-        return {'receive': 'received', 'decline': 'declined', 'return': 'returned'}[action]
+        return {'receive': 'received', 'decline': 'declined'}[action]
     return 'accepted' if action == 'accept' else 'declined'
 
 
@@ -218,9 +217,6 @@ def card_context(events, character_name):
         if card.get('type') == 'transfer' and card.get('status') == 'pending':
             lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} from Lan, '
                          f'note: {card.get("note") or "none"}. You may card_action receive or decline.')
-        elif card.get('type') == 'transfer' and card.get('status') == 'received':
-            lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} already received. '
-                         'You may card_action return.')
         elif card.get('type') == 'gift' and card.get('status') == 'pending':
             lines.append(f'- message_id={message_id} gift {card.get("icon") or ""} '
                          f'{card.get("content") or ""} from Lan. You may card_action accept or decline.')
@@ -236,10 +232,10 @@ def card_context(events, character_name):
 
 CARD_ACTION = {'type': 'function', 'function': {
     'name': 'card_action',
-    'description': 'Receive, decline, return, or accept a virtual card sent to you.',
+    'description': 'Receive or decline a pending virtual card sent to you.',
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100},
-        'action': {'type': 'string', 'enum': ['receive', 'decline', 'return', 'accept']},
+        'action': {'type': 'string', 'enum': ['receive', 'decline', 'accept']},
     }, 'required': ['message_id', 'action'], 'additionalProperties': False},
 }}
 
@@ -250,6 +246,6 @@ ANNOUNCE_TEXT = (
     'Send one with send_message transfer: {"amount": number, "note": string} or '
     'gift: {"icon": string, "content": string}; it is its own bubble, and any words go out as the next message. '
     'When a card is addressed to you, the conversation lists its message_id. Use card_action with that id to '
-    'receive or decline a pending transfer, return one you already received, or accept or decline a gift. '
+    'receive or decline a pending transfer, or accept or decline a gift. '
     'Do not only narrate the click. You never have to send or answer one.'
 )

@@ -196,13 +196,19 @@ function showEvent(e){
   }
   if(e.kind==='message_recalled'){
     const node=findMessageBubble(e.message_id);
-    if(node){closeMessageActions();node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
+    if(node){closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
     return;
   }
   if(e.kind==='message_updated'){
     const node=findMessageBubble(e.message_id);
     if(node){
-      if(e.edited===true&&typeof e.text==='string'){node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');if(!stickerBubble(node,e.text))node.innerHTML=render(e.text)}
+      if(e.edited===true&&typeof e.text==='string'){
+        const head=node.querySelector(':scope > .msg-assistant-head');
+        node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');
+        if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);
+        if(head)node.prepend(head);
+        updateFavoriteBadge(node,node.dataset.favorite==='true');
+      }
       if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
       if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
     }
@@ -287,9 +293,11 @@ function render(text){
   return parts.map((p,i)=>i%2?'<pre><code>'+p.replace(/^[^\n]*\n/,'').replace(/\n$/,'')+'</code></pre>'
     :p.replace(i>0?/^\n/:/^$/,'').replace(i<parts.length-1?/\n$/:/^$/,'').replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')).join('');
 }
-function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<0)return'0:00';const n=Math.floor(seconds);return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
+function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<=0)return'—:—';const n=Math.max(1,Math.floor(seconds));return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
 function updateVoiceMessage(node,media){
   const wrap=node.querySelector('.msg-voice');if(!wrap)return;
+  const clock=wrap.querySelector('.voice-clock');
+  if(clock&&Number.isFinite(media.duration)&&media.duration>0)clock.textContent=formatVoiceTime(media.duration);
   const transcript=(media.transcript||'').trim();
   let textBox=wrap.querySelector('.voice-transcript');
   if(!textBox){textBox=document.createElement('div');textBox.className='voice-transcript';textBox.hidden=true;wrap.appendChild(textBox)}
@@ -410,7 +418,7 @@ function updateFavoriteBadge(node,favorite){
   node.dataset.favorite=String(favorite);
   node.classList.toggle('is-favorite',favorite);
   let badge=node.querySelector('.msg-favorite');
-  if(favorite&&!badge){badge=document.createElement('span');badge.className='msg-favorite';badge.innerHTML=window.veilIcon('star',13);badge.title='Favorite';badge.setAttribute('aria-label','Favorite');node.appendChild(badge)}
+  if(favorite&&!badge){badge=document.createElement('span');badge.className='msg-favorite';badge.innerHTML=window.veilIcon('star',13);badge.title='已收藏';badge.setAttribute('aria-label','已收藏');node.appendChild(badge)}
   else if(!favorite&&badge)badge.remove();
 }
 function characterName(){return (($('title')&&$('title').textContent)||'Peter').trim()||'Peter'}
@@ -427,7 +435,6 @@ function cardStatusText(card){
 function virtualCardActions(card){
   if(card.recipient!=='user')return [];
   if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
-  if(card.type==='transfer'&&card.status==='received')return [['退回','card_return']];
   if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
   return [];
 }
@@ -452,7 +459,7 @@ function renderVirtualCard(node,card){
   const cardNode=document.createElement('section');cardNode.className='virtual-card';
   const head=document.createElement('div');head.className='virtual-card-head';
   const icon=document.createElement('span');icon.className='virtual-card-icon';
-  if(card.type==='gift')icon.textContent=card.icon||'🎁';
+  if(card.type==='gift')icon.innerHTML=window.veilIcon('gift',18);
   else icon.innerHTML=window.veilIcon('wallet',18);
   const title=document.createElement('span');title.textContent=card.type==='transfer'?'虚拟转账':'虚拟礼物';head.append(icon,title);
   const value=document.createElement('strong');value.className='virtual-card-value';
@@ -473,7 +480,9 @@ function renderVirtualCard(node,card){
     cardNode.append(actions);
   }
   const favorite=node.dataset.favorite==='true';
+  const avatarHead=node.querySelector(':scope > .msg-assistant-head');
   node.replaceChildren(cardNode);
+  if(avatarHead)node.prepend(avatarHead);
   updateFavoriteBadge(node,favorite);
 }
 function renderVirtualCardEvent(node,event){
@@ -482,7 +491,7 @@ function renderVirtualCardEvent(node,event){
   const cardNode=document.createElement('section');cardNode.className='virtual-card virtual-card-event';
   const head=document.createElement('div');head.className='virtual-card-head';
   const icon=document.createElement('span');icon.className='virtual-card-icon';
-  if(event.type==='gift')icon.textContent=event.icon||'🎁';
+  if(event.type==='gift')icon.innerHTML=window.veilIcon('gift',18);
   else icon.innerHTML=window.veilIcon('wallet',18);
   const title=document.createElement('span');title.textContent=event.type==='transfer'?'转账结果':'礼物结果';head.append(icon,title);
   const who=event.actor==='user'?'你':characterName();
@@ -494,7 +503,9 @@ function renderVirtualCardEvent(node,event){
   const state=document.createElement('div');state.className='virtual-card-state';state.textContent='仅改这张虚拟卡片';
   cardNode.append(head,value,note,state);
   const favorite=node.dataset.favorite==='true';
+  const avatarHead=node.querySelector(':scope > .msg-assistant-head');
   node.replaceChildren(cardNode);
+  if(avatarHead)node.prepend(avatarHead);
   updateFavoriteBadge(node,favorite);
 }
 function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null){
@@ -548,18 +559,17 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       const b=document.createElement('button');b.type='button';b.dataset.answer=ans;b.innerHTML=window.veilIcon(iconName,14)+' '+label;b.className=cls;d.appendChild(b);
     }
   } else {d.className=kind==='error'?'error':'notice';d.textContent=text}
-  if(kind==='assistant'&&!d.previousElementSibling){
-    const grouped=previousMessage?.kind==='assistant'&&d.classList.contains('grouped');
-    if(!grouped){
+  if(kind==='assistant'){
+    if(!d.classList.contains('grouped')){
       const head=document.createElement('div');head.className='msg-assistant-head';
       const avatarBtn=document.createElement('button');avatarBtn.type='button';avatarBtn.className='msg-avatar-trigger';avatarBtn.title='点击自定义 Peter 头像';
       const avatarImg=document.createElement('img');avatarImg.className='peter-avatar';
-      avatarImg.src=document.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
+      avatarImg.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
       avatarImg.alt='Peter';
       avatarBtn.appendChild(avatarImg);
       const nameTag=document.createElement('span');nameTag.className='msg-assistant-name';nameTag.textContent=characterName();
       head.append(avatarBtn,nameTag);
-      if(typing)col.insertBefore(head,typing);else col.appendChild(head);
+      d.prepend(head);
     }
   }
   if(typing)col.insertBefore(d,typing);else col.appendChild(d);
@@ -605,11 +615,17 @@ function findMessageBubble(messageId){
   if(!messageId)return null;
   return [...col.querySelectorAll('.msg[data-message-id]')].find(node=>node.dataset.messageId===messageId)||null;
 }
+function moveAssistantHeadToNext(node){
+  const head=node.querySelector(':scope > .msg-assistant-head');
+  const next=node.nextElementSibling;
+  if(head&&next?.matches('.msg.assistant.grouped')){next.prepend(head);next.classList.remove('grouped')}
+}
 function removeMessageBubble(messageId){
   const node=findMessageBubble(messageId);
   if(!node)return;
   selectedMessageIds.delete(messageId);updateSelectionBar();
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
+  moveAssistantHeadToNext(node);
   node.remove();
   const last=[...col.querySelectorAll('.msg')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
@@ -726,14 +742,14 @@ function showMessageActions(event,node){
   const user=node.classList.contains('user'),favorite=node.dataset.favorite==='true';
   const actions=voice?[
     ['transcribe',transcript&&!transcript.hidden?'Hide text':'Transcribe','file-text',!transcript?.textContent.trim()],
-    ['favorite',favorite?'Unfavorite':'Favorite','star',false],['download','Download','download',!node.dataset.mediaFilename],
+    ['favorite',favorite?'取消收藏':'收藏','star',false],['download','Download','download',!node.dataset.mediaFilename],
     ['request','This request','eye',false],['delete','Delete','trash',false],...(user?[['recall','Recall','undo',!recallAllowed(node)]]:[])
   ]:[
     ['copy','Copy','copy',!(node.dataset.messageText||'').trim()||!!node.dataset.mediaFilename],
     ['edit','Edit','pencil',node.classList.contains('virtual-card-message')||!((node.dataset.messageText||'').trim())||!!node.dataset.mediaFilename],
     ['quote','Quote','quote',!(node.dataset.messageText||'').trim()],
     ['memory','Memory','brain',user],['request','This request','eye',false],['select','Select','select',false],
-    [user?'recall':'favorite',user?'Recall':(favorite?'Unfavorite':'Favorite'),user?'undo':'star',user&&!recallAllowed(node)],
+    ['favorite',favorite?'取消收藏':'收藏','star',false],...(user?[['recall','Recall','undo',!recallAllowed(node)]]:[]),
     ['delete','Delete','trash',false],['regenerate','Regenerate','rotate-ccw',user||!canRegenerateMessage(node)]
   ];
   const layer=document.createElement('div');layer.className='chat-action-layer';layer.dataset.messageId=node.dataset.messageId;
@@ -3405,7 +3421,6 @@ window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener(
 
   document.getElementById('avatar-change')?.addEventListener('click',openAvatarModal);
   document.getElementById('detached-avatar-trigger')?.addEventListener('click',openAvatarModal);
-  document.getElementById('detached-avatar')?.addEventListener('click',openAvatarModal);
   document.getElementById('open-avatar-modal')?.addEventListener('click',openAvatarModal);
   document.getElementById('detached-css')?.addEventListener('click',openCssQuickModal);
   col.addEventListener('click',e=>{if(e.target.closest('.msg-avatar-trigger'))openAvatarModal()});

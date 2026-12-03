@@ -295,12 +295,12 @@ body.detached-window[data-current-page="chat"] .composer>.chat-input-shell{flex:
 body.detached-window[data-current-page="chat"] #composer-tray{flex:1 0 100%;width:100%;min-width:0;overflow:hidden}
 body.detached-window[data-current-page="chat"] #composer-tray>button{min-width:0;overflow:hidden}
 body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucide]{width:32px;height:32px;max-width:100%}
-.virtual-card{width:min(320px,100%);padding:15px;border-radius:14px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)));box-shadow:0 4px 18px #29251f12}
+.virtual-card{width:100%;min-height:242px;box-sizing:border-box;display:flex;flex-direction:column;padding:16px;border:1px solid var(--veil-rule);border-radius:16px;background:var(--veil-paper);box-shadow:none}
 .virtual-card-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;color:var(--veil-ink);font-weight:650}
 .virtual-card-icon{width:36px;height:36px;display:grid;place-items:center;border-radius:12px;background:var(--veil-accent-soft);color:var(--veil-accent)}
 .virtual-card-icon .lucide-icon{width:19px;height:19px}
 .virtual-card-value{font-size:21px;font-weight:700;color:var(--veil-ink)}.virtual-card-note{margin:5px 0 12px;color:var(--veil-soft);font-size:12px;overflow-wrap:anywhere}
-.virtual-card-state{padding-top:10px;border-top:1px solid var(--veil-rule);color:var(--veil-soft);font-size:11px}
+.virtual-card-state{margin-top:auto;padding-top:10px;border-top:1px solid var(--veil-rule);color:var(--veil-soft);font-size:11px}
 .virtual-card-actions{display:flex;gap:8px;margin-top:10px}.virtual-card-actions button{min-height:32px;padding:0 12px;border:1px solid var(--veil-rule);border-radius:10px;background:transparent;color:var(--veil-ink);font-size:12px}
 .virtual-card-actions button:first-child{border-color:transparent;background:var(--veil-accent);color:white}
 .virtual-card-dialog{width:min(420px,calc(100vw - 32px));padding:0;border:1px solid var(--veil-rule);border-radius:18px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)));color:var(--veil-ink);box-shadow:0 24px 80px #10182045}
@@ -311,8 +311,8 @@ body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucid
 
 /* Consistent virtual card sizing for both sides */
 .virtual-card, .virtual-card-event {
-  width: min(300px, 100%);
-  max-width: 300px;
+  width: 100%;
+  max-width: none;
   box-sizing: border-box;
 }
 .msg.user .virtual-card, .msg.assistant .virtual-card {
