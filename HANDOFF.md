@@ -1,5 +1,7 @@
 # HANDOFF
 
+> M4：短闲聊、相关问句、点名搜索、少候选与自主醒来使用虚构离线样本。Windows 暂离线，云端验证源码、现有数据库夹具与聊天入口；不将假向量的效果或延迟当作真实模型体验。现有关系边和叙述保留，未验证有净收益的第二套情绪检索不接入。
+
 > #518 复审停车点：沿用 M2 的事件事务合并，替代本单逐步 move_stage 写法；Brain Sidecar 回读复用现有时间列识别 Lan 编辑。自动 Dream 用现有日终开端 8 小时，手动与零费用断点恢复不受该窗口限制。未部署。
 
 > 第四阶段 M3 停点（2026-12-04）：独立工作树 `worktrees/phase4-m3-dream`，分支 `fix/phase4-m3-dream`，基线 `origin/main f7ad08c`（含 #517）。复用 `CognitiveConsolidator` 调度与预算，按 `experience.day_end` 划分自然夜每晚给一次 Dream 整理机会；[veil/prompts/defaults/memory.consolidation.prompt.md](veil/prompts/defaults/memory.consolidation.prompt.md) 交还决定权，主动不改记为正常 `completed` 不重跑，`MAX_INPUT_TOKENS` 字节上限由 `16_000` 调至 `24_000` 以适配真实提示词与满区认知快照；新增 `attach_memory`（经 `move_stage` 接入旧事件）与 `close_event`（`status='closed', closed_reason='finished'`，保留正文/阶段/时间线且不归档，`Memory.context` 自动召回与开场跳过 `cold`、`breath_search`/`memory_read`/`memory_timeline` 仍可点名查回）；`closed`/冷存/按需回查字段约定已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md) 供 M4 使用。定向回归 336/336、`compileall` 与 `git diff --check` 通过；隔离 VEIL Lab（`peter-20261127T170245/r15` 副本 `p4-m3-mock-20261204T025720`，离线 mock，正式 Peter 与数据未动）`run verify` 通过且三条场景与失败恢复实测通过。下一步等待 PR/CI 与 Lan 确认后由 Lan 决定合并，不提前做 M4–M6、不合并、不部署。

@@ -359,7 +359,43 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual(['cactus'], picked.last_recall_debug['relevant_recall'])
         self.setUp()
         failed = self.memory(rows, model=FakeJudgeModel(error=ConnectionError('down')), recall=recall)
-        self.assertIn('wander', self.recall(failed)[1])        # technical failure keeps the expanded pool
+        refs, _ = self.recall(failed)
+        self.assertIn('junk', refs)  # local query hits survive the failure
+        self.assertNotIn('wander', refs)  # unjudged associations do not
+
+    def test_judged_opening_keeps_pins_without_reintroducing_unrelated_memories(self):
+        memory = self.memory(model=FakeJudgeModel(pick=[]))
+        memory.opening = '[bucket_id:junk]\nUnrelated weather talk'
+        memory.context('hi')
+        self.assertNotIn('junk', memory.last_context_refs)
+        self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
+        memory.opening = '[bucket_id:junk] 核心准则\nA user pin'
+        memory.context('hi')
+        self.assertIn('junk', memory.last_context_refs)
+
+    def test_a_timed_out_shared_embedding_does_not_block_a_second_time(self):
+        memory = self.memory()
+        memory.retrieval_settings['backend'] = 'brain'
+        (self.store.root / 'fake' / 'brain.db').touch()
+        future = Mock()
+        future.result.side_effect = TimeoutError
+        memory.judge.prefetch = lambda query: future
+        refs, _ = self.recall(memory)
+        waits = [call.kwargs['timeout'] for call in future.result.call_args_list]
+        self.assertEqual([1.4, 0], waits)
+        self.assertEqual('TimeoutError', memory.last_recall_debug['retrieval']['embedding_failure'])
+        self.assertIn('junk', refs)
+        self.assertEqual(self.model.calls, [])
+
+    def test_cold_event_cannot_reenter_by_vector_on_chat_or_wake(self):
+        memory = self.memory()
+        ledger = memory._event_ledger()
+        memory._event_ledger = lambda: {**ledger, 'cold': frozenset({'cactus'})}
+        for wake in (False, True):
+            refs, _ = self.recall(memory, wake=wake)
+            self.assertNotIn('cactus', memory.last_recall_debug['judge']['vector'])
+            self.assertNotIn('cactus', refs)
+        self.assertIn('mint needs a schedule', memory.raw_content_for('cactus'))
 
     def test_a_memory_the_judge_picked_is_not_added_twice(self):
         rows = {'cactus': ROWS['cactus']}

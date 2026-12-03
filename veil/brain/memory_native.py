@@ -1516,19 +1516,21 @@ class NativeMemoryTools:
         found = self.memory.context_visible(ordinary_hits(text, limit=3 + SEARCH_SPARE_HITS))[:3]
         # Keep earlier results so a memory found a moment ago can still be extended (ticket 183).
         self.memory.mark_surfaced([key for key, _ in found])
+        event_ids = self.events.event_map() if self.events and found else {}
         rendered = []
         for key, body in found:
             title = self.memory.title_for(key) or '标题未登记'
+            timeline = f' | memory_timeline event_id: {event_ids[key]}' if key in event_ids else ''
             exact_content = self.memory.content_for(key)
             if exact_content is not None:
                 self.search_results.pop(key, None)
                 self.search_results[key] = exact_content
                 while len(self.search_results) > self.SEARCH_RESULTS_LIMIT:
                     self.search_results.pop(next(iter(self.search_results)))
-                rendered.append(f'[Memory ID: {key} | Title: {title}]\n{exact_content}')
+                rendered.append(f'[Memory ID: {key} | Title: {title}{timeline}]\n{exact_content}')
             else:
                 display = body.removeprefix(f'[bucket_id:{key}]').strip()
-                rendered.append(f'[Memory ID: {key} | Title: {title} | exact local text unavailable; cannot update]\n{display}')
+                rendered.append(f'[Memory ID: {key} | Title: {title}{timeline} | exact local text unavailable; cannot update]\n{display}')
         result = '\n---\n'.join(rendered) or 'No relevant memories were found.'
         raw = result.encode('utf-8')
         if len(raw) > self.max_result_bytes:

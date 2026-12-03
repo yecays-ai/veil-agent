@@ -431,7 +431,7 @@ class RecallJudge:
         return output
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
-               recent=None):
+               recent=None, excluded=(), embedding_wait_expired=False):
         """(key, body) pairs the judge picked, best first; [] when it says none. Raises JudgeFailed on a technical failure."""
         started = self.clock()
         # P6-S1 G-A12: the embedding request and the judge model request are separate calls with
@@ -452,7 +452,9 @@ class RecallJudge:
             self._files = self._scan()
             pool = list(pool)[:self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit]
             try:
-                query_vector = prefetched.result(timeout=max(0.05, embed_deadline - self.clock()))
+                # Brain retrieval already waited the full interval on this same future.
+                wait = 0 if embedding_wait_expired else max(0.05, embed_deadline - self.clock())
+                query_vector = prefetched.result(timeout=wait)
                 timings['embedding_seconds'] = round(self.clock() - started, 3)
             except FutureTimeout as exc:
                 timings['embedding_seconds'] = round(self.clock() - started, 3)
@@ -462,7 +464,7 @@ class RecallJudge:
             except Exception as exc:
                 raise JudgeFailed('embedding_error', type(exc).__name__) from exc
             try:
-                extra = self._vector_candidates(query_vector, {key for key, _ in pool})
+                extra = self._vector_candidates(query_vector, {key for key, _ in pool}.union(excluded))
             except JudgeFailed:
                 raise
             except Exception as exc:
