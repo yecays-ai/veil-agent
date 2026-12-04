@@ -407,7 +407,7 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
         fact_text = "Lan 周日不接工作电话。"
         chat.consolidation.model = _CaptureConsolidationModel({
             "cognition_updates": [{
-                "kind": "new", "section": "facts", "text": fact_text,
+                "kind": "rewrite", "section": "facts", "text": fact_text,
                 "replace_old_text": "", "reason": "Lan explicitly stated the boundary",
                 "evidence_refs": ["memory:mem-fact"], "claim_status": "evidence_backed",
             }],
@@ -426,7 +426,7 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
         self.assertEqual(update["evidence_refs"], ["memory:mem-fact"])
 
 class TightGrowthBudgetTests(P7S5GrowthLoopTestBase):
-    def test_tight_growth_budget_runs_revision_before_new_and_collapses_blank_lines(self):
+    def test_tight_growth_budget_rewrites_section_and_collapses_blank_lines(self):
         self.init_db()
         _add_memory(self.root, {
             "id": "mem-tight",
@@ -434,31 +434,20 @@ class TightGrowthBudgetTests(P7S5GrowthLoopTestBase):
             "body": "经历整理时当 growth 接近上限，可以先精简合并旧段落，再写入新的成长总结。",
             "user_quote": "growth 满了要先精简合并再写新的",
         })
-        filler_old = "Old repeated note: " + ("word " * 340) + "end."
+        filler_old = "Old repeated note: " + ("word " * 560) + "end."
         filler_tail = "Keep tail: " + ("item " * 20) + "ok."
         chat, _store, _worker = self.build_chat(model=_ReplyModel("ok"))
         chat.profile.invoke("profile_append", {"section": "growth", "text": filler_old})
         chat.profile.invoke("profile_append", {"section": "growth", "text": filler_tail})
-        # Deliberately emit `new` BEFORE `revision` so consolidation must reorder revisions first.
         new_note = "New lesson: " + ("step " * 25) + "done."
         compact_old = "Condensed old note: run checks before shipping."
         payload = {
             "cognition_updates": [
                 {
-                    "kind": "new",
+                    "kind": "rewrite",
                     "section": "growth",
-                    "text": new_note,
-                    "replace_old_text": "",
-                    "reason": "new takeaway needs freed room",
-                    "evidence_refs": ["memory:mem-tight"],
-                    "claim_status": "evidence_backed",
-                },
-                {
-                    "kind": "revision",
-                    "section": "growth",
-                    "text": compact_old,
-                    "replace_old_text": filler_old,
-                    "reason": "compress verbose older paragraph",
+                    "text": "\n\n\n".join((compact_old, filler_tail, new_note)),
+                    "reason": "compress the old paragraph to make room for the new takeaway",
                     "evidence_refs": ["memory:mem-tight"],
                     "claim_status": "evidence_backed",
                 },
@@ -470,7 +459,7 @@ class TightGrowthBudgetTests(P7S5GrowthLoopTestBase):
         res = chat.consolidation.run_once(trigger="manual", force=True)
         self.assertTrue(res.get("ok"), res)
         outcomes = {u["kind"]: u["effective_status"] for u in res["results"]["cognition_updates"]}
-        self.assertEqual(outcomes, {"revision": "effective_learned", "new": "effective_learned"}, res["results"])
+        self.assertEqual(outcomes, {"rewrite": "effective_learned"}, res["results"])
         growth_text = chat.profile.status(with_text=True)["sections"]["growth"]["text"]
         self.assertEqual(growth_text, '\n\n'.join((compact_old, filler_tail, new_note)))
         self.assertIn(new_note, growth_text)

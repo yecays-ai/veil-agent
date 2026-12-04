@@ -2047,6 +2047,11 @@ class CognitiveConsolidator:
                     else:
                         entry['governance_outcome'] = 'rejected'
                         entry['effective_status'] = 'rejected'
+                        if kind == 'rewrite' and lower.startswith('section changed since the request;'):
+                            # Keep the sent material for the next normal Dream. A rewrite can
+                            # cite an event, chat, or anchor instead of a new memory's own ref.
+                            retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
+                            retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
             else:
                 retryable_refs.update(valid_refs)
             summary['cognition_updates'].append(entry)

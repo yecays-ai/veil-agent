@@ -83,6 +83,60 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(calls[0]['previous_night']['date'], previous.isoformat())
             self.assertIn('reason is not known', calls[0]['previous_night']['summary'])
 
+    def test_rewrite_conflict_keeps_material_for_next_scheduled_dream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            day = datetime.now(timezone(timedelta(hours=8))).date()
+            now = [f'{day}T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, status, _ = native.invoke('hold', {
+                'title': 'The paper lighthouse',
+                'content': 'Lan asked me to listen before helping to repair the lamp.',
+                'why_remembered': 'I was too quick to start fixing it.',
+            })
+            self.assertEqual(status, '成功')
+            event_id = next(iter(native.events.events()))
+            evidence = f'event:{event_id}'
+            old = 'Ask before making changes.'
+            edited = 'Give Lan time to finish what she is saying.'
+            insight = 'Sometimes company is all she wants.'
+            profile.save_section('growth', old)
+            calls = []
+
+            def dream(messages, **kwargs):
+                payload = json.loads(messages[-1]['content'])
+                calls.append(payload)
+                existing = payload['existing_cognition']['growth']
+                if len(calls) == 1:
+                    profile.save_section('growth', edited)
+                return json.dumps({'cognition_updates': [{
+                    'kind': 'rewrite', 'section': 'growth',
+                    'text': existing + '\n\n' + insight,
+                    'reason': 'The paper lighthouse conversation changed my understanding.',
+                    'evidence_refs': [evidence],
+                }]}), 120, 20, 0, 'stop'
+
+            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
+                                         profile=profile, now_fn=lambda: now[0])
+            cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24,
+                                  'max_runs_per_day': 2})
+
+            first = cons.run_once(trigger='scheduled')
+            self.assertIn('Section changed since the request',
+                          first['results']['cognition_updates'][0]['message'])
+            self.assertEqual(profile.status()['sections']['growth']['text'], edited)
+            self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
+            self.assertEqual(len(calls), 1)
+
+            now[0] = f'{day + timedelta(days=1)}T23:40:00+08:00'
+            second = cons.run_once(trigger='scheduled')
+            self.assertEqual(second['status'], 'completed', second)
+            self.assertEqual(second['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
+            self.assertEqual(len(calls), 2)
+            self.assertIn(evidence, [item['event_ref'] for item in calls[1]['new_experiences']])
+            self.assertEqual(profile.status()['sections']['growth']['text'], edited + '\n\n' + insight)
+
     def test_dream_does_not_silently_drop_later_event_actions(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
         moves = [{'memory_ref': f'memory:{i}', 'to_event_ref': 'event:destination', 'reason': 'continues'}
