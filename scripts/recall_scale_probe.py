@@ -84,7 +84,7 @@ def probe(count):
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
                       'base_url': 'https://example.invalid/v1',
-                      'recall': {'cooldown_turns': 0, 'random_chance': 0}}
+                      'recall': {'cooldown_turns': 0}}
         cfg = Character('probe', 'Probe', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
         backend = ProbeBackend(vault, hit_ids)
         tracemalloc.start()

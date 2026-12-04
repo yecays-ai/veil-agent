@@ -23,7 +23,6 @@ from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_budget import (fit, partial_text, protected_recent_tokens, split,
                            tokens_for, tokens_for_messages)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
-from veil.brain.recall.recall_rotation import asks_about_past, is_followup
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
 from test_recall_rotation import FictionalOmbre
 from veil.core.veil_agent import Budget, Character, Store, estimate_message_tokens
@@ -94,25 +93,6 @@ class BudgetArithmeticTests(unittest.TestCase):
         tight = fit(blocks, tokens_for(blocks[0]['text'], 0.4) * 2 + 2, 0.4)
         self.assertEqual(['b0', 'b1'], [item['id'] for item in tight[0]])
         self.assertEqual(['b2', 'b3', 'b4'], [item['id'] for item in tight[1]])
-
-
-class FollowUpTests(unittest.TestCase):
-    def test_a_follow_up_sentence_is_recognised(self):
-        self.assertTrue(is_followup('那我当时是什么反应？'))
-        self.assertTrue(is_followup('后来呢'))
-        self.assertTrue(is_followup('what happened next'))
-        self.assertFalse(is_followup('我有点烦'))
-        self.assertFalse(is_followup('今天吃什么'))
-        self.assertTrue(asks_about_past('还记得那次海边的旅行吗'))
-        self.assertFalse(asks_about_past('今天天气不错'))
-
-    def test_a_follow_up_after_a_past_question_counts(self):
-        recent = [{'role': 'user', 'content': '你还记得我们第一次挑视频吗'},
-                  {'role': 'assistant', 'content': '记得，是那个黄铜精炼的。'}]
-        self.assertTrue(is_followup('嗯，好', recent))
-        self.assertFalse(is_followup('嗯，好', [{'role': 'user', 'content': '今天吃什么'}]))
-        # A new explicit past question is not a continuation of the previous subject.
-        self.assertFalse(is_followup('还记得另一件完全不同的事吗', recent))
 
 
 class MemoryLevelBudgetTests(unittest.TestCase):
@@ -533,17 +513,6 @@ class ReadBackTests(MemoryLevelBudgetTests):
             if offset is None:
                 break
         self.assertIn('The unique closing fact is the brass key', ''.join(chunks))
-
-
-class FollowUpReviewTests(unittest.TestCase):
-    def test_only_the_immediately_preceding_user_message_counts(self):
-        recent = [{'role': 'user', 'content': '还记得 V50 吗'},
-                  {'role': 'assistant', 'content': '记得'},
-                  {'role': 'user', 'content': '今天吃什么'},
-                  {'role': 'assistant', 'content': '面'}]
-        self.assertFalse(is_followup('嗯，好', recent))       # unrelated topic after the past question
-        self.assertTrue(is_followup('那我当时是什么反应？', recent))  # explicit continuation phrase
-        self.assertFalse(is_followup('还记得另一件完全不同的事吗', recent))  # a new past topic
 
 
 class FinalStateTests(MemoryLevelBudgetTests):
