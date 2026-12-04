@@ -384,7 +384,8 @@ class LearnedContext:
     def _empty(self, facts=''):
         return {
             'version': VERSION,
-            'facts': {'text': facts, 'updated_at': _now() if facts else ''},
+            'facts': {'text': facts, 'updated_at': _now() if facts else '',
+                      'lan_text': [p.strip() for p in re.split(r'\n[ \t]*\n', facts) if p.strip()]},
             'growth': {'text': '', 'updated_at': ''},
             'relationship': {'items': [], 'vetoed': [], 'updated_at': ''},
             'ongoing': {'items': [], 'updated_at': ''},
@@ -395,6 +396,25 @@ class LearnedContext:
         if self.path.exists():
             return
         self._commit_with_version('migrate', None, self._empty(self._legacy_text()))
+
+    def _restore_legacy_facts_authorship(self, facts):
+        if not facts['text'] or 'lan_text' in facts:
+            return
+        # The original migration record identifies Lan's words even in a mixed block.
+        # Only mark paragraphs still present; a deleted note must not come back.
+        legacy = ''
+        try:
+            with self.versions.open(encoding='utf-8') as handle:
+                row = json.loads(handle.readline())
+            if row['tool'] == 'migrate':
+                legacy = json.loads(row['after'])['facts']['text']
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        if not isinstance(legacy, str) or not legacy:
+            legacy = self._legacy_text()
+        original = {p.strip() for p in re.split(r'\n[ \t]*\n', legacy) if p.strip()}
+        facts['lan_text'] = [p.strip() for p in re.split(r'\n[ \t]*\n', facts['text'])
+                             if p.strip() in original]
 
     def _load(self):
         with self.lock:
@@ -415,6 +435,7 @@ class LearnedContext:
             self._upgrade_ongoing(data)
             self._upgrade_relationship(data)
             self._validate(data)
+            self._restore_legacy_facts_authorship(data['facts'])
             return data
 
     @staticmethod

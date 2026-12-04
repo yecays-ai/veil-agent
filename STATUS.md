@@ -1,6 +1,6 @@
 # 当前状态
 
-> M6-Fix：Dream 对 facts/growth 使用整区重写，growth 上限调整为 3000 字节；保留 Lan 编辑保护、版本与恢复；整理期间若 Lan 改了分区，本次不覆盖，素材留给下一次正常整理。隔离回归通过，VEIL Lab 真实快照上的 DeepSeek Dream 已成功写入 growth；待 PR 与 Lan 验收，不部署。
+> M6-Fix：Dream 对 facts/growth 使用整区重写，growth 上限调整为 3000 字节；保留 Lan 编辑保护、版本与恢复；整理期间若 Lan 改了分区，本次不覆盖，素材留给下一次正常整理。旧版档案迁入 facts 的手写段落沿用 Lan 编辑保护。隔离回归通过，VEIL Lab 真实快照上的 DeepSeek Dream 已成功写入 growth；待 PR 与 Lan 验收，不部署。
 
 > M5 · 裁撤 P7 的情境注入与聊天/醒来/工具反馈执行：移除注入提供者、提示词和设置开关；Dream 不再写新的独立情境候选，也不回灌旧经验/反馈。旧候选、反馈管理与备份证据保留，认知与经历整理照常。
 
