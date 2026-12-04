@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.brain.event_memory import EventMemory, entities
@@ -26,26 +26,6 @@ from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Character, Store
-from test_memory import Backend
-
-
-class SearchBackend(Backend):
-    """Fake Ombre: only rows sharing a real word come back, so an unrelated save cannot ride a hit."""
-
-    def call(self, name, args):
-        if name == 'breath_search':
-            self.calls.append((name, args))
-            words = {word.strip('.,;:!?').lower() for word in str(args.get('query') or '').split()
-                     if len(word.strip('.,;:!?')) >= 4}
-            hits = []
-            for key, row in self.rows.items():
-                text = str(row.get('content') or '').lower()
-                if any(word in text for word in words):
-                    hits.append(f'[bucket_id:{key}]')
-            return '\n'.join(hits)
-        return super().call(name, args)
-
-
 class RouterModel:
     """One fake model for both the tidy and the event layer: group by shared entities, write a story
     from the stages it was given, and answer the tidy with the queued entry JSON."""
@@ -111,11 +91,23 @@ class Fixture(unittest.TestCase):
              'events': {'enabled': True, 'story_batch_chars': 1200}},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
         self.budget = Budget(self.store)
-        self.backend = SearchBackend(self.store.root / 'fake' / 'memory' / 'dynamic')
+        self.base_store = self.store
         self.model = RouterModel()
-        self.memory = Memory(self.cfg, self.store, self.budget, Mock(), self.backend)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        self.open_memory(self.budget)
+
+    def open_memory(self, budget):
+        memory = Memory(self.cfg, self.base_store, budget, Mock())
+        memory.embedder = lambda: None
+        self.addCleanup(memory.__exit__, None, None, None)
+        self.memory, self.store = memory, memory.store
         self.native = self.open_tools()
+
+    def rows(self):
+        from contextlib import closing
+        import sqlite3
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            return {key: {'content': body} for key, body in db.execute(
+                'SELECT id,body FROM memories WHERE is_deleted=0')}
 
     def open_tools(self):
         files = SimpleNamespace(tools=[], capability_event=None, description='No files. ',
@@ -216,7 +208,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(len(events), 1, 'one experience, not three fragments')
         event = next(iter(events.values()))
         self.assertEqual(len(self.events.stages(event['event_id'])), 3)
-        self.assertEqual(len(self.backend.rows), 1, 'one Ombre memory for the whole experience')
+        self.assertEqual(len(self.rows()), 1, 'one memory for the whole experience')
         story = self.events.detail(event['event_id'])['story']
         for fragment in ('read receipt', 'tease', 'fun', 'feel bad'):
             self.assertIn(fragment, story)
@@ -277,7 +269,7 @@ class ContinuationTests(Fixture):
         # Archived target: an explicit link_to must not silently write into something Lan cannot see.
         self.memory.call('trace', {'bucket_id': key, 'archive': True})
         self.assertFalse(self.memory.refresh_visibility(key))
-        self.native.native.search_results[key] = self.backend.rows[key]['content']
+        self.native.native.search_results[key] = self.rows()[key]['content']
         result, state, _ = self.save('A hidden continuation.', 'The blue lamp', link_to=key)
         self.assertEqual(state, '被拒绝', result)
         self.assertEqual(len(self.events.stages(event_id)), 1)
@@ -289,7 +281,7 @@ class ContinuationTests(Fixture):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
         event_id = next(iter(self.events.events()))
         key = self.events.events()[event_id]['memory_id']
-        before = self.backend.rows[key]['content']
+        before = self.rows()[key]['content']
         self.native.native.sidecar.set_locked(key, True)
         result, state, _ = self.save('Later she moved the lamp to the desk.', 'The blue lamp')
         self.assertEqual(state, '成功', result)
@@ -299,7 +291,7 @@ class ContinuationTests(Fixture):
         self.assertNotIn('desk', event.get('story') or '')
         self.assertIn('desk', self.events.stages(event_id)[-1]['text'])
         self.assertTrue(event.get('story_pending'))
-        self.assertEqual(self.backend.rows[key]['content'], before, 'the reviewed projection was not rewritten')
+        self.assertEqual(self.rows()[key]['content'], before, 'the reviewed projection was not rewritten')
         self.assertTrue(event.get('pending_review'))
         self.assertTrue(self.store.read('fake/event-review.jsonl'))
 
@@ -576,7 +568,7 @@ class ContinuationTests(Fixture):
         self.assertTrue(ok, message)
         result, state, _ = self.save('Later the lamp moved to the desk.', 'The blue lamp')
         self.assertEqual(state, '成功', result)
-        self.assertEqual(self.backend.rows[key]['content'], 'Lan rewrote this memory herself.')
+        self.assertEqual(self.rows()[key]['content'], 'Lan rewrote this memory herself.')
         event = self.events.events()[event_id]
         self.assertNotIn('desk', event.get('story') or '')
         self.assertIn('desk', self.events.stages(event_id)[-1]['text'])
@@ -596,19 +588,19 @@ class ContinuationTests(Fixture):
 
 class RepairTests(Fixture):
     def test_a_projection_failure_keeps_the_stage_and_is_recovered_by_the_next_save(self):
-        self.backend.fail = True
-        result, state, _ = self.save('She wrote meh on the charcoal note.', 'The charcoal note')
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle',
+                          side_effect=OSError('fixture interrupted bundle')):
+            result, state, _ = self.save('She wrote meh on the charcoal note.', 'The charcoal note')
         self.assertEqual(state, '出错', result)
-        event_id = next(iter(self.events.events()))
-        self.assertEqual(len(self.events.stages(event_id)), 1)
-        self.assertTrue(self.events.events()[event_id].get('dirty'))
-        self.backend.fail = False
-        # The unknown-result hold is never resent; the next real save folds the stage into one projection.
+        self.assertEqual(len(self.events.pending_stages()), 1)
+        event_id = self.events.pending_stages()[0]['event_id']
+        self.assertEqual(len(self.rows()), 0)
+        self.events.retry_pending()
         result, state, _ = self.save('Later the charcoal note was still on the desk.', 'The charcoal note')
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]
         self.assertEqual(len(self.events.stages(event_id)), 2)
-        self.assertEqual(len(self.backend.rows), 1)
+        self.assertEqual(len(self.rows()), 1)
         self.assertFalse(event.get('dirty'))
 
     def test_an_invisible_event_cannot_be_read_or_moved_into(self):
@@ -632,9 +624,7 @@ class BackgroundFlowTests(Fixture):
 
     def make_feature(self, clock):
         budget = Budget(self.store, clock=lambda: clock[0])
-        self.memory = Memory(self.cfg, self.store, budget, Mock(), self.backend)
-        self.addCleanup(self.memory.__exit__, None, None, None)
-        self.native = self.open_tools()
+        self.open_memory(budget)
         return ExperienceMemory(self.cfg, self.store, budget, self.model, 'fake/chat.jsonl', self.memory,
                                 load_settings({'enabled': True}))
 
@@ -666,13 +656,14 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['kind'], 'chat')
         self.assertEqual(stage['source']['count'], 8)
         self.assertEqual(stage['source']['message_ids'][0], 'u0')
-        self.assertTrue(self.backend.rows)
+        self.assertTrue(self.rows())
         checkpoint = [row for row in self.store.read('fake/experience-memory.jsonl')
                       if row.get('kind') == 'checkpoint'][-1]
         self.assertEqual(checkpoint['written'], 1)
         self.assertEqual(checkpoint['covers']['to'][:16], '2026-11-20T10:07')
         # A new Memory (a new chat session) still reads the complete experience.
-        reopened = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
+        reopened = Memory(self.cfg, self.base_store, Budget(self.base_store), Mock())
+        reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
         self.assertIn('我没同意', reopened.content_for(event['memory_id'], refresh=True) or '')
         # A new session's recall (the same entry point chat uses) carries the whole story.
@@ -760,17 +751,15 @@ class BackgroundFlowTests(Fixture):
                                                   'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
         clock[0] = '2026-11-20T11:00:00+08:00'
         self.model.entries = [{'title': 'First lamp title', 'text': 'The first wording of the lamp story.'}]
-        append = self.store.append
-        failed = {'done': False}
+        from veil.brain.storage import brain_events
+        upsert = brain_events.upsert_stage
 
-        def interrupt_before_commit(name, row):
-            if (name == 'fake/event-stages.jsonl' and row.get('state') == 'committed'
-                    and not failed['done']):
-                failed['done'] = True
+        def interrupt_before_commit(connection, stage, **kwargs):
+            if stage.get('state') == 'committed':
                 raise OSError('fictional interruption before the stage commit')
-            return append(name, row)
+            return upsert(connection, stage, **kwargs)
 
-        with mock.patch.object(self.store, 'append', side_effect=interrupt_before_commit):
+        with patch.object(brain_events, 'upsert_stage', side_effect=interrupt_before_commit):
             with self.assertRaises(UserError):
                 feature.run_if_due()
         pending = self.events.pending_stages()
@@ -838,10 +827,10 @@ class BackgroundFlowTests(Fixture):
             return item
 
         feature._offer = race
-        before = self.backend.rows[memory_id]['content']
+        before = self.rows()[memory_id]['content']
         self.model.updates = [{'id': memory_id, 'text': 'A draft for a closed experience.'}]
         self.assertEqual(feature.run_if_due(), 'skipped')
-        self.assertEqual(self.backend.rows[memory_id]['content'], before)
+        self.assertEqual(self.rows()[memory_id]['content'], before)
         rejected = [row for row in self.store.read('fake/experience-memory.jsonl')
                     if row.get('kind') == 'update-rejected']
         self.assertEqual(len(rejected), 1)
@@ -866,8 +855,16 @@ class ScaleTests(Fixture):
                          'last_at': (now - timedelta(days=1)).isoformat(), 'stage_count': 1,
                          'entities': [f'word{index}', 'lamp'], 'story': f'A tiny fictional story {index}.',
                          'memory_id': None, 'dirty': False})
-        for row in rows:
-            self.store.append('fake/events.jsonl', row)
+        from contextlib import closing
+        import sqlite3
+        from veil.brain.storage import brain_events, brain_writer
+        # Seed the fixture in one transaction; only the subsequent save is under test.
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            brain_events.ensure_schema(db)
+            for row in rows:
+                brain_events.upsert_event(db, row, commit=False, ensure=False)
+            db.commit()
+            brain_writer.refresh_digest(db)
         self.events.settings['investigate_rows'] = 20
         started = time.monotonic()
         result, state, _ = self.save('The thousandth and first fictional experience about the lamp.',
