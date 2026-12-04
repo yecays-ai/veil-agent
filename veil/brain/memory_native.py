@@ -436,36 +436,6 @@ class NativeMemoryTools:
                 records[key] = (meta.get('title') or meta.get('name') or key, raw)
         return records
 
-    def _panel_records(self):
-        """id -> (title, raw_markdown, body_sha256) from one consistent read.
-
-        Reading the body and the hash together means the memory page can never show one body
-        with another version's lock token. Brain is authoritative after the P3 switch.
-        """
-        auth = getattr(self.memory, 'brain_authority', None)
-        if auth is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            with BrainRead(auth.db_path) as reader:
-                pending = {row[0] for row in reader.connection.execute(
-                    "SELECT memory_id FROM delete_requests WHERE status='pending'")}
-                rows = reader.connection.execute(
-                    'SELECT id,title,name,bucket,raw_markdown,body,body_sha256 FROM memories '
-                    'WHERE is_tombstone=0 AND is_deleted=0').fetchall()
-            records = {}
-            for row in rows:
-                if row['bucket'] not in ('dynamic', 'permanent') or row['id'] in pending:
-                    continue
-                body = row['body'] or ''
-                sha = row['body_sha256'] or hashlib.sha256(body.encode('utf-8')).hexdigest()
-                records[row['id']] = (row['title'] or row['name'] or row['id'],
-                                      row['raw_markdown'] or '', sha)
-            return records
-        records = {}
-        for key, (title, raw) in self._visible_records().items():
-            _meta, body = parse_frontmatter(raw)
-            records[key] = (title, raw, hashlib.sha256(body.encode('utf-8')).hexdigest())
-        return records
-
     def _visible_id(self, memory_id):
         """Existence by ID, never by a bounded list; same bucket/delete rules as the page."""
         if not isinstance(memory_id, str) or not memory_id:
@@ -487,53 +457,6 @@ class NativeMemoryTools:
                 return False
         return memory_id in self._visible_records()
 
-    def panel_entries(self, recent_requests=100):
-        """Readable memory list for Lan's memory page; never sent to the model."""
-        recalled = {}
-        try:
-            rows = self.memory.store.read_tail(f'{self.memory.cfg.id}/context-log.jsonl', recent_requests)
-        except Exception:
-            rows = []
-        for row in rows:
-            for memory_id in row.get('memory_ids') or []:
-                recalled[memory_id] = recalled.get(memory_id, 0) + 1
-        entries = []
-        for key, (title, raw, sha) in self._panel_records().items():
-            meta, body = parse_frontmatter(raw)
-            tags = as_list(meta.get('tags'))
-            # P3-3: old surprise tags are historical data, not a page visibility rule.
-            entries.append({
-                'memory_id': key, 'title': title, 'created': meta.get('created', ''),
-                'kind': meta.get('type', ''), 'domain': as_list(meta.get('domain')),
-                'tags': tags, 'importance': meta.get('importance', ''),
-                'why': meta.get('why_remembered', ''),
-                'body': body.strip(), 'surprise': False,
-                'sha256': sha,
-                'source_record': title.strip() == '原文来源', 'recalled': recalled.get(key, 0)})
-        try:
-            notes = self.sidecar.all()
-        except Exception:
-            notes = {}
-        titles = {entry['memory_id']: entry['title'] for entry in entries}
-        merged_from = {}
-        for key, note in notes.items():
-            if note.get('merged_into'):
-                merged_from.setdefault(note['merged_into'], []).append(key)
-        for entry in entries:
-            note = notes.get(entry['memory_id'], {})
-            entry['locked'] = bool(note.get('locked'))
-            entry['lan_edited'] = note.get('lan_edited')
-            entry['peter_after_lan'] = note.get('peter_after_lan')
-            entry['links'] = [{'memory_id': key, 'title': titles.get(key, '')} for key in note.get('links', [])
-                              if key in titles]
-            entry['continued_by'] = [{'memory_id': key, 'title': titles[key]} for key, other in notes.items()
-                                     if entry['memory_id'] in other.get('links', []) and key in titles]
-            entry['sources'] = note.get('sources', [])[-5:]
-            entry['merged_from'] = len(merged_from.get(entry['memory_id'], []))
-        entries.sort(key=lambda entry: entry['created'], reverse=True)
-        return {'items': entries, 'recent_requests': len(rows)}
-
-    # Ticket 363: what Lan can do on the memory page besides edit and delete.
     def panel_versions(self, memory_id):
         """Earlier versions of one memory, newest first, as plain text Lan can read and restore."""
         if not self._visible_id(memory_id):

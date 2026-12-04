@@ -159,3 +159,45 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
   assert.equal(allowed('/api/not-peter', 'GET'), false);
 });
+test('memory IPC keeps main/chat/detached flows and rejects retired routes', async () => {
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const start = source.indexOf('const MEMORY_POSTS');
+  const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
+  let handler;
+  const forwarded = [];
+  const context = {
+    URL, AbortSignal,
+    ipcMain: { handle: (_name, fn) => { handler = fn; } },
+    detachedViewFromEvent: event => event.view,
+    fromChatPage: event => event.trusted,
+    agentEndpoint: { url: 'http://127.0.0.1:1234/?t=fixture-token', origin: 'http://127.0.0.1:1234' },
+    fetch: async (url, options) => {
+      forwarded.push({ url, options });
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  for (const view of [null, 'chat', 'memory', 'workspace-events']) {
+    for (const [route, body] of [
+      ['/api/memory/library?q=fictional&status=all', null],
+      ['/api/memory/read?id=fictional&offset=0', null],
+      ['/api/memory/events', null], ['/api/memory/event?id=fictional', null],
+      ['/api/memory/event/split', { id: 'event', stage_ids: ['stage'] }],
+      ['/api/memory/event/move', { id: 'stage', to: 'event' }],
+      ['/api/memory/restore-version', { id: 'memory', index: 0 }],
+      ['/api/memory/lock', { id: 'memory', locked: true }],
+    ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
+  }
+  assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');
+  const count = forwarded.length;
+  for (const view of [null, 'chat', 'memory', 'workspace-events', 'context']) {
+    for (const [route, body] of [
+      ['/api/memory/panel', null], ['/api/memory/catalog', null],
+      ['/api/memory/archived', { id: '' }], ['/api/recall-judge', { enabled: true }],
+    ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 403);
+  }
+  assert.equal((await handler({ view: 'context', trusted: true }, '/api/memory/event/move', { id: 's', to: 'e' })).status, 403);
+  assert.equal((await handler({ trusted: false }, '/api/memory/read?id=m')).status, 403);
+  assert.equal(forwarded.length, count);
+});

@@ -1,0 +1,154 @@
+"""Fictional memories through the shipped pages, HTTP handlers and temporary Brain DB."""
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+import test_event_memory as fixtures
+from veil.core.veil_agent import ActivityState
+from veil.brain.brain_p4_api import memory_sha256
+from veil.server.web_agent import Hub, make_handler
+
+
+class MemoryUIFlowTests(unittest.TestCase):
+    def test_library_events_and_chat_use_one_memory_surface(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest('Playwright is not installed')
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        events = fixture.native.events
+        events.model = fixtures.StoryModel()
+        for day, text in enumerate(['We argued about the charcoal note.',
+                                    'Later the charcoal note said meh.',
+                                    'The charcoal note stayed on the desk.'], 20):
+            result = events.record(text, 'The charcoal note', at=f'2026-11-{day}T12:00:00+08:00')
+            self.assertTrue(result)
+        event_id = next(iter(events.events()))
+        memory_id = events.events()[event_id]['memory_id']
+        self.assertEqual(len(events.stages(event_id)), 3)
+        hub = Hub('Example', ActivityState(fixture.store.root / 'fake' / 'resident-state.json'))
+        hub.memory_tools = fixture.native
+        hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory,
+                                   message_record=lambda _: (0, {'role': 'assistant', 'memory_refs': [memory_id]}))
+        server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, 'fixture-token'))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        requests = []
+
+        def request(route, body=None):
+            requests.append(route)
+            if not route.startswith('/api/memory/') and route != '/api/message/action':
+                data = {'events': [], 'ready': False, 'items': [], 'records': [], 'packs': []}
+                return {'ok': True, 'status': 200, 'data': data}
+            req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}{route}',
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={'X-Token': 'fixture-token', 'Content-Type': 'application/json'})
+            try:
+                response = urllib.request.urlopen(req, timeout=5)
+            except urllib.error.HTTPError as exc:
+                response = exc
+            with response:
+                return {'ok': response.status < 400, 'status': response.status,
+                        'data': json.loads(response.read())}
+
+        pw = self.enterContext(sync_playwright())
+        try:
+            browser = pw.chromium.launch()
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc):
+                self.skipTest('Playwright Chromium is not installed')
+            raise
+        self.addCleanup(browser.close)
+        for detached in [False, True]:
+            page = browser.new_page(viewport={'width': 1100 if not detached else 600, 'height': 850})
+            errors = []
+            page.set_default_timeout(8000)
+            page.on('pageerror', lambda exc: errors.append(str(exc)))
+            page.expose_function('fixtureRequest', request)
+            page.add_init_script("""window.veilDesktop = new Proxy({
+                request: (path, body) => window.fixtureRequest(path, body),
+                detachedViews: async () => [], getVisualTheme: async () => 'rose',
+                getCustomCss: async () => ({}), getAvatar: async () => '',
+                getBackground: async () => '', getPinned: async () => false,
+            }, {get: (target, key) => target[key] || (async () => null)});""")
+            url = (Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri()
+            page.goto(url + ('?view=memory&detached=1' if detached else ''))
+            page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
+            page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+            page.wait_for_timeout(300)
+            self.assertFalse(errors, errors)
+            page.get_by_role('textbox', name='记忆正文', exact=True).wait_for()
+            self.assertEqual(page.locator('#memory-list, #memory-detail, [data-memory-group]').count(), 0)
+            page.get_by_role('button', name='查看历史版本', exact=True).click()
+            page.get_by_role('button', name='恢复成这个版本', exact=True).first.wait_for()
+            self.assertTrue(page.locator('#brain-library-addon').inner_text())
+            if not detached:
+                page.evaluate('(id) => window.veilWorkspace.openEvent(id)', event_id)
+                page.get_by_role('checkbox').first.check()
+                page.get_by_role('button', name='拆出所选阶段', exact=True).click()
+                page.wait_for_function("() => document.querySelectorAll('#workspace-events-view input[type=checkbox]').length === 1")
+                self.assertEqual(len(events.visible_events()), 2)
+                page.get_by_role('checkbox').check()
+                page.get_by_role('button', name='目标经历', exact=True).click()
+                page.locator('.veil-select-menu.open .veil-select-option').nth(1).click()
+                page.get_by_role('button', name='移到所选经历', exact=True).click()
+                page.wait_for_function("() => document.querySelectorAll('#workspace-events-view input[type=checkbox]').length === 3")
+                page.get_by_text('历史版本（', exact=False).wait_for()
+                self.assertEqual(len(events.stages(event_id)), 3)
+                page.evaluate("""() => { const n=document.createElement('button'); n.dataset.messageId='fixture-message'; document.body.append(n); showMessageMemory(n); }""")
+                page.wait_for_function("() => document.querySelector('.message-memory-entry pre')?.textContent !== '正在读取…'")
+                self.assertIn('charcoal', page.locator('.message-memory-entry pre').inner_text().lower())
+                page.get_by_role('button', name='Close', exact=True).click()
+            page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+            if detached:
+                page.evaluate('(id) => window.veilWorkspace.openEvent(id)', event_id)
+                page.locator('#workspace-events-view .reader-prose').first.wait_for()
+                self.assertTrue(page.locator('#memory-view').is_hidden())
+                page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+            editor = page.get_by_role('textbox', name='记忆正文', exact=True)
+            editor.wait_for()
+            if not detached:
+                editor.fill('My unsaved draft')
+                ok, message = fixture.native.panel_edit(memory_id, {'content': 'Background correction'},
+                                                        expected_sha256=memory_sha256(hub, memory_id))
+                self.assertTrue(ok, message)
+                page.get_by_role('button', name='保存修改', exact=True).click()
+                page.get_by_text('并发冲突 (409)', exact=False).wait_for()
+                self.assertEqual(editor.input_value(), 'My unsaved draft')
+                page.get_by_role('button', name='刷新全库', exact=True).click()
+                page.get_by_role('button', name='丢弃我的草稿，改用服务器版本', exact=True).click()
+                self.assertEqual(editor.input_value(), 'Background correction')
+            editor.fill('Fictional user correction to the charcoal story.')
+            page.get_by_role('button', name='保存修改', exact=True).click()
+            page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value === 'Fictional user correction to the charcoal story.'")
+            page.get_by_role('button', name='查看历史版本', exact=True).click()
+            restore = page.get_by_role('button', name='恢复成这个版本', exact=True).first
+            restore.wait_for()
+            restore.click()
+            page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value !== 'Fictional user correction to the charcoal story.'")
+            page.get_by_role('button', name='锁定（他不能改）', exact=True).click()
+            page.get_by_role('button', name='解锁', exact=True).wait_for()
+            self.assertTrue(fixture.native.sidecar.get(memory_id)['locked'])
+            page.get_by_role('button', name='解锁', exact=True).click()
+            page.get_by_role('button', name='锁定（他不能改）', exact=True).wait_for()
+            page.get_by_text('原始文件', exact=True).click()
+            page.wait_for_function("() => document.querySelector('#brain-library-addon details pre')?.dataset.loaded === 'true'")
+            if detached:
+                page.goto(url + '?view=workspace-events&detached=1')
+                page.locator('#workspace-events-view .reader-prose').first.wait_for()
+                self.assertEqual(page.locator('body').get_attribute('data-current-page'), 'workspace-events')
+            self.assertFalse(errors, errors)
+            page.close()
+        for route, body in [('/api/memory/panel', None), ('/api/memory/catalog', None),
+                            ('/api/memory/archived', {'id': ''})]:
+            self.assertEqual(request(route, body)['status'], 404)
+        self.assertFalse(any('/api/memory/panel' in path for path in requests[:-3]))

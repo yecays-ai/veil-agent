@@ -64,25 +64,6 @@ class MemoryPanelTests(unittest.TestCase):
         self.assertIn('memories', data['stats'])
         self.assertIn('events', data['stats'])
 
-    def test_entries_are_newest_first_with_recall_counts(self):
-        self.write('older', '2026-10-20T10:00:00+08:00', 'Older')
-        self.write('newer', '2026-10-27T10:00:00+08:00', 'Newer')
-        self.store.append('fake/context-log.jsonl', {'memory_ids': ['newer', 'older']})
-        self.store.append('fake/context-log.jsonl', {'memory_ids': ['newer']})
-        items = self.native().panel_entries()['items']
-        self.assertEqual([item['memory_id'] for item in items][:2], ['newer', 'older'])
-        self.assertEqual(items[0]['recalled'], 2)
-        self.assertEqual(items[0]['body'], 'body of newer')
-
-    def test_legacy_surprise_tags_do_not_hide_page_content(self):
-        self.write('hunt', '2026-10-25T06:46:28+08:00', 'The hunt key', tags='[惊喜, 生日]',
-                   extra='why_remembered: birthday surprise\n')
-        item = next(item for item in self.native().panel_entries()['items'] if item['memory_id'] == 'hunt')
-        self.assertFalse(item['surprise'])
-        self.assertEqual(item['body'], 'body of hunt')
-        self.assertEqual(item['why'], 'birthday surprise')
-        self.assertEqual(item['tags'], ['惊喜', '生日'])
-
     def test_lan_edit_goes_through_archived_trace(self):
         ok, message = self.native().panel_edit('mem001', {'content': 'corrected by Lan'})
         self.assertTrue(ok, message)

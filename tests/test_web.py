@@ -415,15 +415,12 @@ output_cny_per_million = "8"
                          [('trace', 'thought', 'req-1'), ('trace', 'tool', 'req-1')])
         self.assertEqual(events[1]['elapsed'], 4.0)
 
-    def test_ombre_memory_catalog_and_read_endpoints_are_authenticated_and_read_only(self):
+    def test_memory_read_endpoint_is_authenticated_and_read_only(self):
         calls = []
 
         class FixtureMemoryTools:
             def invoke(self, name, args):
                 calls.append((name, args))
-                if name == 'memory_catalog':
-                    return json.dumps({'items': [{'memory_id': 'fixture-id', 'title': 'Fictional memory'}],
-                                       'next_after': ''}), '成功', '记忆目录'
                 if name == 'memory_read':
                     return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
                                        'text': 'Fictional exact memory text', 'next_offset': None,
@@ -431,15 +428,11 @@ output_cny_per_million = "8"
                 raise AssertionError('unexpected memory tool')
 
         self.hub.memory_tools = FixtureMemoryTools()
-        self.assertEqual(self.call('/api/memory/catalog', token='wrong')[0], 403)
-        status, catalog = self.call('/api/memory/catalog?after=fixture-start')
-        self.assertEqual(status, 200)
-        self.assertEqual(catalog['items'][0]['memory_id'], 'fixture-id')
+        self.assertEqual(self.call('/api/memory/read?id=fixture-id', token='wrong')[0], 403)
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('memory_catalog', {'after': 'fixture-start'}),
-                                 ('memory_read', {'memory_id': 'fixture-id', 'offset': 0,
+        self.assertEqual(calls, [('memory_read', {'memory_id': 'fixture-id', 'offset': 0,
                                                   'version': 'a' * 64})])
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
@@ -474,9 +467,6 @@ output_cny_per_million = "8"
         calls = []
 
         class FixtureMemoryTools:
-            def panel_entries(self):
-                return {'items': [{'memory_id': 'fixture-id', 'title': 'Fictional memory'}], 'recent_requests': 0}
-
             def panel_edit(self, memory_id, changes, expected_sha256=''):
                 calls.append(('edit', memory_id, changes))
                 return True, 'saved'
@@ -486,9 +476,6 @@ output_cny_per_million = "8"
                 return False, 'not confirmed'
 
         self.hub.memory_tools = FixtureMemoryTools()
-        self.assertEqual(self.call('/api/memory/panel', token='wrong')[0], 403)
-        status, listing = self.call('/api/memory/panel')
-        self.assertEqual((status, listing['items'][0]['memory_id']), (200, 'fixture-id'))
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}}, token='wrong')[0], 403)
         # Ticket 456 review: an edit without a concurrency token is refused, never written blindly.
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}})[0], 400)

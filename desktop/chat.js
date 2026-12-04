@@ -12,10 +12,7 @@ let pollFailures=0;
 const recentErrors=new Map();
 const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
-let memoryAvailable=false,memoryLoaded=false,memoryLoading=false,memoryCursor='',memoryItems=[],memoryGroup='all',memoryShown=50;
 // Ticket P3-3: browse by memory lifecycle, not by legacy tags/domains.
-const MEMORY_GROUPS={all:{label:'全部'},recent:{label:'最近'},events:{label:'经历',events:true},archived:{label:'已归档',archived:true}};
-let eventItems=[];
 let pendingQuote=null;
 let quietEnabled=false;
 let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],detachedViews=new Set();
@@ -106,7 +103,7 @@ function notify(text,kind='notice'){
 }
 function setPage(name){
   if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
-  if(detachedView&&name!==detachedView)return;
+  if(detachedView&&name!==detachedView&&!(['memory','workspace-events'].includes(detachedView)&&['memory','workspace-events'].includes(name)))return;
   document.body.dataset.currentPage=name;
   document.querySelectorAll('[data-page]').forEach(button=>{
     const active=button.dataset.page===name;button.classList.toggle('active',active);
@@ -124,7 +121,6 @@ function setPage(name){
     $('instructions-pane-snapshots').hidden=false;
     loadSnapshots(true);
   }
-  if(name==='memory'&&memoryAvailable&&!memoryLoaded&&!memoryLoading)loadMemoryCatalog(true);
   if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 }
 function saveSpeechDraft(value){try{sessionStorage.setItem(speechDraftKey,value)}catch(e){}}
@@ -724,6 +720,18 @@ function memoryDisplay(raw){
   const parsed=Date.parse(date);if(Number.isFinite(parsed))date=new Date(parsed).toLocaleString();
   return {date,tags:tags.slice(0,3),body:match[2].trim()};
 }
+async function readRawMemory(memoryId){
+  let offset=0,version='',text='';
+  do{
+    const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
+    const response=await api('/api/memory/read?'+params.toString());const page=await response.json();
+    if(!response.ok)throw new Error(page.error||'这条记忆读不了');
+    if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
+    version=page.version;text+=page.text;offset=page.next_offset;
+  }while(offset!==null);
+  return text;
+}
+window.veilReadMemory=readRawMemory;
 async function showMessageMemory(node){
   const layer=document.createElement('div');layer.className='chat-confirm-layer';
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Close memory details');
@@ -746,14 +754,7 @@ async function showMessageMemory(node){
       const heading=document.createElement('h3');heading.textContent='Memory';
       const body=document.createElement('pre');body.textContent='正在读取…';section.append(heading,body);content.appendChild(section);
       try{
-        let offset=0,version='',text='';
-        do{
-          const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
-          const pageResponse=await api('/api/memory/read?'+params.toString());const page=await pageResponse.json();
-          if(!pageResponse.ok)throw new Error(page.error||'这条记忆读不了');
-          if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
-          version=page.version;text+=page.text;offset=page.next_offset;
-        }while(offset!==null);
+        const text=await readRawMemory(memoryId);
         const memory=memoryDisplay(text);const kind=data.kinds&&typeof data.kinds[memoryId]==='string'?data.kinds[memoryId]:'';heading.textContent=[kind,memory.date,...memory.tags].filter(Boolean).join(' · ')||'Memory';
         body.textContent=memory.body||'（空记忆）';
       }catch(error){body.textContent=error.message||'这条记忆读不了'}
@@ -910,335 +911,6 @@ async function stopTurn(e){
 async function api(path,body,timeoutMs=30000){
   const result=await window.veilDesktop.request(path,body,timeoutMs);
   return {ok:result.ok,status:result.status,json:async()=>result.data};
-}
-function memoryDay(created){
-  const date=new Date(created);if(!created||Number.isNaN(date.getTime()))return '没有日期';
-  const today=new Date();today.setHours(0,0,0,0);const day=new Date(date);day.setHours(0,0,0,0);
-  const diff=Math.round((today-day)/86400000);
-  return diff===0?'今天':diff===1?'昨天':`${date.getMonth()+1}月${date.getDate()}日`;
-}
-function memoryTime(created){
-  const date=new Date(created);if(!created||Number.isNaN(date.getTime()))return '';
-  return `${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`;
-}
-function isRecentMemory(created){
-  const date=new Date(created);if(!created||Number.isNaN(date.getTime()))return false;
-  const cutoff=new Date();cutoff.setDate(cutoff.getDate()-30);cutoff.setHours(0,0,0,0);
-  return date>=cutoff;
-}
-function memoryMatches(item,query){
-  if(!query)return true;
-  const fields=[item.title,item.why,item.body];
-  return fields.some(text=>String(text||'').toLocaleLowerCase().includes(query));
-}
-async function loadEvents(){
-  const list=$('memory-list');list.textContent='读取经历中…';
-  try{const r=await api('/api/memory/events');const d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');eventItems=d.items||[];renderEventList()}
-  catch(error){list.textContent=error.message||'经历暂时读不了'}
-}
-function renderEventList(){
-  const list=$('memory-list'),query=$('memory-search').value.trim().toLocaleLowerCase();list.replaceChildren();
-  $('memory-heading').textContent='经历';
-  const filtered=eventItems.filter(item=>!query||String(item.title||'').toLocaleLowerCase().includes(query));
-  if(!filtered.length){const empty=document.createElement('p');empty.className='muted';empty.textContent=query?'没有匹配的经历。':'还没有形成经历';list.appendChild(empty)}
-  let lastDay='';
-  for(const item of filtered){
-    const day=item.last_at_known===false?'日期未知':memoryDay(item.last_at);
-    if(day!==lastDay){const heading=document.createElement('h4');heading.className='memory-day';heading.textContent=day;list.appendChild(heading);lastDay=day}
-    const button=document.createElement('button');button.type='button';button.className='memory-entry';
-    const top=document.createElement('span');top.className='memory-entry-top';
-    const title=document.createElement('span');title.className='memory-entry-title';title.textContent=item.title||item.event_id;
-    const flags=[item.story_pending?'故事待整理':(item.dirty?'投影待重试':''),item.pending_review?'已锁新发展':''].filter(Boolean).join(' · ');
-    const time=document.createElement('time');time.textContent=(item.status==='uncertain'?'未定 · ':'')+`${item.stage_count||0} 段 · `+(item.last_at_known===false?'日期未知':memoryTime(item.last_at))+(flags?' · '+flags:'');top.append(title,time);
-    const preview=document.createElement('span');preview.className='memory-entry-preview';preview.textContent=`${item.first_at_known===false?'日期未知':memoryDay(item.first_at)} → ${item.last_at_known===false?'日期未知':memoryDay(item.last_at)}`;
-    button.append(top,preview);button.onclick=()=>readEvent(item);list.appendChild(button);
-  }
-  $('memory-count').textContent=`共 ${eventItems.length} 段经历`;
-}
-async function readEvent(item){
-  const detail=$('memory-detail');delete detail.dataset.memoryId;detail.textContent='读取经历中…';
-  try{
-    const r=await api('/api/memory/event?id='+encodeURIComponent(item.event_id));const d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');
-    const eyebrow=document.createElement('p');eyebrow.className='eyebrow';eyebrow.textContent='EVENT STORY';
-    const heading=document.createElement('h3');heading.textContent=d.title||d.event_id;
-    const facts=document.createElement('p');facts.className='memory-facts';
-    facts.textContent=[`${d.first_at_known===false?'日期未知':memoryDay(d.first_at)} → ${d.last_at_known===false?'日期未知':memoryDay(d.last_at)}`,d.status==='uncertain'?'未定':d.status,
-      d.stages.length?`${d.stages.length} 段`:'',typeof d.confidence==='number'?`置信度 ${Math.round(d.confidence*100)}%`:'',
-      d.story_pending?'故事待整理':(d.dirty?'投影待重试':''),d.pending_stages?`${d.pending_stages} 段待恢复`:'',d.pending_review?'已锁：新发展留在本机':''].filter(Boolean).join('　');
-    const story=document.createElement('pre');story.style.whiteSpace='pre-wrap';story.style.fontFamily='inherit';story.textContent=d.story||'';
-    const stages=document.createElement('details');stages.className='memory-raw';
-    const summary=document.createElement('summary');summary.textContent=`阶段与证据（${d.stages.length}）`;stages.appendChild(summary);
-    if(d.stages.length>1){
-      const editor=document.createElement('div');editor.className='memory-status';editor.style.marginTop='8px';
-      const pickEvent=document.createElement('select');pickEvent.setAttribute('aria-label','目标经历');
-      const blank=document.createElement('option');blank.value='';blank.textContent='移到…';pickEvent.appendChild(blank);
-      for(const other of eventItems){if(other.event_id!==d.event_id){const option=document.createElement('option');option.value=other.event_id;option.textContent=other.title;pickEvent.appendChild(option)}}
-      const split=document.createElement('button');split.type='button';split.textContent='拆出所选';
-      const move=document.createElement('button');move.type='button';move.textContent='移到所选经历';
-      const status=document.createElement('span');status.className='muted';
-      const chosen=()=>[...stages.querySelectorAll('input.event-stage-pick:checked')].map(box=>box.value);
-      split.onclick=async()=>{const ids=chosen();if(ids.length<1||ids.length>=d.stages.length){status.textContent='勾选要拆出的阶段（不能全部）';return}
-        try{const response=await api('/api/memory/event/split',{id:d.event_id,stage_ids:ids});if(!response.ok){const data=await response.json();throw new Error(data.error||'拆分失败')}status.textContent='已拆出';await loadEvents();await readEvent(item)}catch(error){status.textContent=error.message||'拆分失败'}};
-      move.onclick=async()=>{const ids=chosen();if(ids.length!==1||!pickEvent.value){status.textContent='勾选一个阶段并选目标经历';return}
-        try{const response=await api('/api/memory/event/move',{id:ids[0],to:pickEvent.value});if(!response.ok){const data=await response.json();throw new Error(data.error||'移动失败')}status.textContent='已移动';await loadEvents();await readEvent(item)}catch(error){status.textContent=error.message||'移动失败'}};
-      editor.append(pickEvent,split,move,status);stages.appendChild(editor);
-    }
-    for(const stage of d.stages){
-      const box=document.createElement('div');box.className='memory-status';box.style.marginTop='10px';
-      const pick=document.createElement('input');pick.type='checkbox';pick.className='event-stage-pick';pick.value=stage.stage_id;box.appendChild(pick);
-      const time=document.createElement('time');time.textContent=stage.at_known===true?`发生 ${strTime(stage.at)}${stage.saved_at?` · 记于 ${strTime(stage.saved_at)}`:''}`:`日期未知（记于 ${strTime(stage.saved_at||stage.at)}）`;box.appendChild(time);
-      const text=document.createElement('p');text.textContent=stage.text;box.appendChild(text);
-      if(stage.source){const src=stage.source,span=[src.from,src.to].filter(Boolean).map(strTime).join(' → ');const line=document.createElement('p');line.className='muted';line.textContent=`来源 ${src.kind||'未知'}${span?' · '+span:''}${src.count?` · ${src.count} 条`:''}`;box.appendChild(line)}
-      if(stage.interpretation){const read=document.createElement('p');read.className='muted';read.textContent='他当时理解：'+stage.interpretation;box.appendChild(read)}
-      for(const proof of stage.evidence||[]){const line=document.createElement('p');line.className='muted';line.textContent=`${proof.kind} · ${String(proof.text||'').slice(0,200)}`;box.appendChild(line)}
-      stages.appendChild(box);
-    }
-    detail.replaceChildren(eyebrow,heading,facts,story);
-    if((d.belief_history||[]).length){
-      const beliefs=document.createElement('details');beliefs.className='memory-raw';
-      const bsum=document.createElement('summary');bsum.textContent=`理解变化（${d.belief_history.length}）`;beliefs.appendChild(bsum);
-      for(const belief of d.belief_history){
-        const line=document.createElement('p');line.className='memory-status';
-        line.textContent=`${strTime(belief.at)}　${belief.belief}`;beliefs.appendChild(line);
-      }
-      detail.appendChild(beliefs);
-    }
-    if((d.related||[]).length){
-      const related=document.createElement('div');related.className='memory-status';
-      const label=document.createElement('p');label.className='muted';label.textContent='相关经历';related.appendChild(label);
-      for(const item of d.related){
-        const line=document.createElement('p');line.textContent=`${item.title} · ${memoryDay(item.last_at)}`;related.appendChild(line);
-      }
-      detail.appendChild(related);
-    }
-    detail.appendChild(stages);
-    if((d.versions||[]).length){
-      const versions=document.createElement('details');versions.className='memory-raw';
-      const vsum=document.createElement('summary');vsum.textContent=`历史版本（${d.versions.length}）`;versions.appendChild(vsum);
-      for(const version of d.versions){
-        const box=document.createElement('div');box.className='memory-status';box.style.marginTop='10px';
-        const when=document.createElement('time');when.textContent=strTime(version.at);box.appendChild(when);
-        const old=document.createElement('pre');old.style.whiteSpace='pre-wrap';old.style.fontFamily='inherit';
-        old.textContent=version.old_story||version.old_content||'';box.appendChild(old);versions.appendChild(box);
-      }
-      detail.appendChild(versions);
-    }
-  }catch(error){detail.textContent=error.message||'这段经历读不了'}
-}
-function strTime(value){const date=new Date(value);return Number.isNaN(date.getTime())?'':`${date.getFullYear()}.${date.getMonth()+1}.${date.getDate()} ${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`}
-function renderMemoryList(){
-  if(MEMORY_GROUPS[memoryGroup].events){renderEventList();return}
-  if(MEMORY_GROUPS[memoryGroup].archived){renderArchivedList();return}
-  const list=$('memory-list'),query=$('memory-search').value.trim().toLocaleLowerCase(),group=MEMORY_GROUPS[memoryGroup];list.replaceChildren();
-  $('memory-heading').textContent=group.label;
-  const filtered=memoryItems.filter(item=>!item.source_record&&(memoryGroup!=='recent'||isRecentMemory(item.created))&&memoryMatches(item,query));
-  if(!filtered.length){const empty=document.createElement('p');empty.className='muted';empty.textContent=query?'没有匹配的记忆。':'还没有记忆';list.appendChild(empty)}
-  let lastDay='';
-  for(const item of filtered.slice(0,memoryShown)){
-    const day=memoryDay(item.created);
-    if(day!==lastDay){const heading=document.createElement('h4');heading.className='memory-day';heading.textContent=day;list.appendChild(heading);lastDay=day}
-    const button=document.createElement('button');button.type='button';button.className='memory-entry';
-    const top=document.createElement('span');top.className='memory-entry-top';
-    const title=document.createElement('span');title.className='memory-entry-title';title.textContent=item.title;
-    const time=document.createElement('time');time.textContent=(item.locked?'🔒 ':'')+(item.peter_after_lan?'他改过你改的 · ':'')+(item.auto?'自动整理 · ':'')+memoryTime(item.created);top.append(title,time);
-    const preview=document.createElement('span');preview.className='memory-entry-preview';
-    preview.textContent=(item.body||item.why).replace(/\s+/g,' ').slice(0,90);
-    button.append(top,preview);
-    button.setAttribute('aria-current',String($('memory-detail').dataset.memoryId===item.memory_id));
-    button.onclick=()=>readMemory(item);list.appendChild(button);
-  }
-  if(filtered.length>memoryShown){const more=document.createElement('button');more.type='button';more.className='memory-entry more';more.textContent=`看更早的（还有 ${filtered.length-memoryShown} 条）`;more.onclick=()=>{memoryShown+=50;renderMemoryList()};list.appendChild(more)}
-  const total=memoryItems.filter(item=>!item.source_record).length;
-  $('memory-count').textContent=query?`显示 ${filtered.length} 条 · 共 ${total} 条记忆`:`共 ${total} 条记忆`;
-}
-// Ticket 363: memories folded into another one (or let fade by Ombre) are archived, not deleted; Lan can bring one back.
-async function renderArchivedList(){
-  const list=$('memory-list');$('memory-heading').textContent='已归档';list.textContent='读取归档记忆中…';
-  try{const r=await api('/api/memory/archived',{id:''});const d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');
-    list.replaceChildren();
-    if(!d.items.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='没有归档记忆';list.appendChild(empty)}
-    for(const item of d.items){const box=document.createElement('div');box.className='memory-entry';
-      const top=document.createElement('span');top.className='memory-entry-top';const title=document.createElement('span');title.className='memory-entry-title';title.textContent=item.title;
-      const time=document.createElement('time');time.textContent=memoryTime(item.created);top.append(title,time);
-      const preview=document.createElement('span');preview.className='memory-entry-preview';
-      preview.textContent=(item.merged_into?'并进了「'+(item.merged_into_title||item.merged_into)+'」 · ':'')+item.body.replace(/\s+/g,' ').slice(0,140);
-      const back=document.createElement('button');back.type='button';back.textContent='恢复';
-      back.onclick=async()=>{back.disabled=true;try{const r2=await api('/api/memory/unarchive',{id:item.memory_id});const d2=await r2.json();if(!r2.ok)throw new Error(d2.error||'没能恢复。');notify(d2.message||'已恢复。');memoryItems=[];await loadMemoryCatalog(true)}
-        catch(error){notify(error.message||'没能恢复。','error');back.disabled=false}};
-      box.append(top,preview,back);list.appendChild(box)}
-    $('memory-count').textContent=`已归档 ${d.items.length} 条`;
-  }catch(error){list.textContent=error.message||'读取失败'}
-}
-// Ticket 354: the program writes down what Peter would remember of the chat; Lan can see the last result and switch it off.
-let experienceEnabled=false;
-function renderExperience(x){
-  const row=$('experience-row');if(!x||x.available!==true){row.hidden=true;return}
-  row.hidden=false;experienceEnabled=x.enabled===true;
-  let last='还没有整理过';
-  if(x.last){const at=new Date(x.last.time);const when=Number.isNaN(at.getTime())?'':`${at.getMonth()+1}月${at.getDate()}日 ${memoryTime(x.last.time)}`;
-    if(x.last.kind==='budget')last=when+' 今天已到 ¥'+x.daily_budget_cny+' 上限，没再整理';
-    else if(x.last.kind==='error'){
-      // Ticket 386: say why in one line, and when it is tried again (30 minutes, 2 hours, then the next day).
-      const detail=String(x.last.detail||'');
-      const why=detail.includes('思考超字数')?(x.last.retried_without_thinking?'思考超字数，重试失败':'思考超字数，额度不够')
-        :detail.includes('请求失败')?'模型请求失败':'模型没给出可用结果';
-      let again='下次再试';
-      if(x.retry_at){const r=new Date(x.retry_at);if(!Number.isNaN(r.getTime()))again=(r.getDate()!==new Date().getDate()?'明天':memoryTime(x.retry_at))+' 再试'}
-      last=when+' 没整理成：'+why+'，'+again;}
-    else if(x.last.written||x.last.updated)last=when+' 记了 '+(x.last.written||0)+' 条'+(x.last.updated?'，补充了 '+x.last.updated+' 条':'');
-    else if(x.last.rejected)last=when+' 有 '+x.last.rejected+' 条更新被拒绝，草稿已留存';
-    else if(!x.last.unfixed)last=when+' 他觉得没什么可记';
-    else last=when+' 看过了';
-    if(x.last.kind==='checkpoint'&&x.last.retried_without_thinking)last+='（关掉思考后重试成功）';
-    if(x.last.kind==='checkpoint'&&x.last.unfixed)last+='；有 '+x.last.unfixed+' 条草稿没存上，原文已留存';
-    if(x.last.kind==='checkpoint'&&x.last.deferred)last+='；有 '+x.last.deferred+' 条想改的被锁定的记忆，已存下待你处理';
-    if(x.last.kind==='checkpoint'&&x.last.rejected)last+='；有 '+x.last.rejected+' 条更新被拒绝（经历已关闭或合并），草稿已留存';
-    if(x.last.kind==='checkpoint'&&x.last.covers&&x.last.covers.from){const a=new Date(x.last.covers.from),b=new Date(x.last.covers.to);
-      if(!Number.isNaN(a.getTime())&&!Number.isNaN(b.getTime()))last+='；覆盖 '+strTime(x.last.covers.from)+' → '+strTime(x.last.covers.to);}}
-  $('experience-status').textContent=experienceEnabled
-    ?'自动整理经历：开 · 上次：'+last+' · 攒了 '+x.pending_chars+' / '+x.min_chars+' 字 · 今天花了 ¥'+(x.spent_today||'?')+'（上限 ¥'+x.daily_budget_cny+'）'
-    :'自动整理经历：关';
-  $('experience-toggle').textContent=experienceEnabled?'关闭自动整理':'开启自动整理';
-}
-$('experience-toggle').onclick=async()=>{
-  $('experience-toggle').disabled=true;
-  try{const r=await api('/api/experience-memory',{enabled:!experienceEnabled});const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'');renderExperience(d.experience)}
-  catch(e){notify('开关没存上，稍后再试','error')}
-  finally{$('experience-toggle').disabled=false}
-};
-// Ticket 382: a small judge picks which memories fit what she just said; Lan can see its last result and switch it off.
-let judgeEnabled=true;
-function renderJudge(x){
-  const row=$('judge-row');if(!x||x.available!==true){row.hidden=true;return}
-  row.hidden=false;judgeEnabled=x.enabled===true;
-  let last='还没有判断过';
-  if(x.last){const at=new Date(x.last.time);const when=Number.isNaN(at.getTime())?'':memoryTime(x.last.time);
-    if(x.last.kind==='failed')last=when+' 判官没成功（'+(x.last.reason||'')+'），这轮照旧';
-    else if(x.last.kind==='empty')last=when+' 这轮没带旧事';
-    else last=when+' 选了 '+(x.last.picked||0)+' 条';}
-  $('judge-status').textContent=judgeEnabled
-    ?'想起判官：开 · 上次：'+last+(x.breaker_open?' · 连续失败，暂停中':'')+' · 今天花了 ¥'+(x.spent_today||'?')
-    :'想起判官：关';
-  $('judge-toggle').textContent=judgeEnabled?'关闭想起判官':'开启想起判官';
-}
-$('judge-toggle').onclick=async()=>{
-  $('judge-toggle').disabled=true;
-  try{const r=await api('/api/recall-judge',{enabled:!judgeEnabled});const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'');renderJudge(d.recall_judge)}
-  catch(e){notify('开关没存上，稍后再试','error')}
-  finally{$('judge-toggle').disabled=false}
-};
-async function loadMemoryCatalog(reset=false){
-  if(memoryLoading)return;
-  memoryLoading=true;memoryCursor='';
-  if(reset){memoryLoaded=false;memoryItems=[];$('memory-list').textContent='读取记忆中…'}
-  try{
-    const r=await api('/api/memory/panel');const data=await r.json();
-    if(!r.ok)throw new Error(data.error||'记忆暂时读不了');
-    if(!data||!Array.isArray(data.items))throw new Error('记忆格式无法识别');
-    memoryItems=data.items.filter(item=>item&&typeof item.memory_id==='string'&&typeof item.title==='string')
-      .map(item=>({...item,domain:Array.isArray(item.domain)?item.domain:[],tags:Array.isArray(item.tags)?item.tags:[]}));
-    memoryLoaded=true;memoryAvailable=true;renderExperience(data.experience);renderJudge(data.recall_judge);renderMemoryList();
-    const current=memoryItems.find(item=>item.memory_id===$('memory-detail').dataset.memoryId);if(current)readMemory(current);
-  }catch(error){
-    memoryLoaded=true;$('memory-list').textContent=error.message||'记忆暂时读不了';$('memory-unavailable').hidden=false;
-    $('memory-count').textContent='读取失败';
-  }finally{memoryLoading=false}
-}
-async function readRawMemory(memoryId){
-  let offset=0,version='',content='';
-  do{
-    const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
-    const r=await api('/api/memory/read?'+params.toString());const page=await r.json();
-    if(!r.ok)throw new Error(page.error||'这条记忆读不了');
-    if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
-    version=page.version;content+=page.text;offset=page.next_offset;
-  }while(offset!==null);
-  return content;
-}
-function memoryField(label,value,multiline,rows=3){
-  const wrap=document.createElement('label');wrap.className='memory-field';
-  const name=document.createElement('span');name.textContent=label;
-  const input=document.createElement(multiline?'textarea':'input');input.value=value;if(multiline)input.rows=rows;
-  wrap.append(name,input);return {wrap,input};
-}
-function readMemory(item){
-  const detail=$('memory-detail');detail.dataset.memoryId=item.memory_id;renderMemoryList();
-  const eyebrow=document.createElement('p');eyebrow.className='eyebrow';eyebrow.textContent='MEMORY DETAIL';
-  const heading=document.createElement('h3');heading.textContent=item.title;
-  const date=new Date(item.created);
-  const facts=document.createElement('p');facts.className='memory-facts';
-  facts.textContent=[Number.isNaN(date.getTime())?'':`记录于 ${date.getFullYear()}.${date.getMonth()+1}.${date.getDate()} ${memoryTime(item.created)}`,
-    item.importance?`重要度 ${item.importance}`:'',item.recalled?`最近想起过 ${item.recalled} 次`:''].filter(Boolean).join('　');
-  const title=memoryField('标题',item.title,false),why=memoryField('他为什么记这条',item.why,true,2),body=memoryField('记忆内容',item.body,true,8);
-  const status=document.createElement('p');status.className='memory-status';status.setAttribute('aria-live','polite');
-  const actions=document.createElement('div');actions.className='memory-actions';
-  const save=document.createElement('button');save.type='button';save.className='primary';save.textContent='保存修改';
-  const reset=document.createElement('button');reset.type='button';reset.textContent='还原';
-  const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent='删除这条';
-  actions.append(save,reset,remove);
-  const original={title:item.title,why_remembered:item.why,content:item.body};
-  const inputs={title:title.input,why_remembered:why.input,content:body.input};
-  const changes=()=>Object.fromEntries(Object.entries(inputs).filter(([key,input])=>input.value!==original[key]).map(([key,input])=>[key,input.value]));
-  const sync=()=>{const dirty=Object.keys(changes()).length>0;save.disabled=!dirty;reset.disabled=!dirty};
-  Object.values(inputs).forEach(input=>input.addEventListener('input',sync));sync();
-  reset.onclick=()=>{for(const [key,input] of Object.entries(inputs))input.value=original[key];status.textContent='';sync()};
-  save.onclick=async()=>{
-    save.disabled=true;status.textContent='正在保存…';
-    // Ticket 456 review: send the hash captured when the editor opened so a background update
-    // turns into a 409 instead of being silently overwritten by this older draft.
-    try{const r=await api('/api/memory/edit',{id:item.memory_id,changes:changes(),expected_sha256:item.sha256||''});const data=await r.json();
-      if(!r.ok)throw new Error(data.error||'没能保存。');
-      await loadMemoryCatalog(false);const after=$('memory-detail').querySelector('.memory-status');if(after)after.textContent=data.message||'已保存。';
-    }catch(error){status.textContent=error.message||'没能保存。';sync()}
-  };
-  let armed=null;
-  remove.onclick=async()=>{
-    if(!armed){remove.textContent='确定删除？再点一次';remove.classList.add('armed');armed=setTimeout(()=>{armed=null;remove.textContent='删除这条';remove.classList.remove('armed')},4000);return}
-    clearTimeout(armed);armed=null;remove.disabled=true;status.textContent='正在删除…';
-    try{const r=await api('/api/memory/delete',{id:item.memory_id});const data=await r.json();
-      if(!r.ok)throw new Error(data.error||'没能删除。');
-      delete detail.dataset.memoryId;const done=document.createElement('p');done.className='muted';done.textContent='已删除「'+item.title+'」。删了不能恢复';
-      detail.replaceChildren(done);await loadMemoryCatalog(false);
-    }catch(error){status.textContent=error.message||'没能删除。';remove.disabled=false;remove.textContent='删除这条';remove.classList.remove('armed')}
-  };
-  const raw=document.createElement('details');raw.className='memory-raw';
-  const summary=document.createElement('summary');summary.textContent='原始文件';const pre=document.createElement('pre');raw.append(summary,pre);
-  raw.ontoggle=async()=>{if(!raw.open||pre.dataset.loaded)return;pre.textContent='正在读取…';
-    try{pre.textContent=await readRawMemory(item.memory_id);pre.dataset.loaded='true'}catch(error){pre.textContent=error.message||'这条记忆读不了'}};
-  const hint=document.createElement('p');hint.className='memory-hint';hint.textContent='保存留旧版，删除不可恢复';
-  // Ticket 363: links, lock, earlier versions, and a flag when he rewrote something Lan had corrected.
-  const lock=document.createElement('button');lock.type='button';lock.textContent=item.locked?'解锁':'锁定（他不能改）';actions.append(lock);
-  lock.onclick=async()=>{lock.disabled=true;try{const r=await api('/api/memory/lock',{id:item.memory_id,locked:!item.locked});const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'没能保存。');await loadMemoryCatalog(false);const after=$('memory-detail').querySelector('.memory-status');if(after)after.textContent=d.message||''}
-    catch(error){status.textContent=error.message||'没能保存。';lock.disabled=false}};
-  const extra=[];
-  if(item.peter_after_lan){const flag=document.createElement('p');flag.className='memory-surprise';flag.textContent='他又改了，可恢复或锁定';
-    const ok=document.createElement('button');ok.type='button';ok.textContent='知道了';ok.onclick=async()=>{await api('/api/memory/seen',{id:item.memory_id});await loadMemoryCatalog(false)};flag.append(' ',ok);extra.push(flag)}
-  const relations=[];
-  for(const link of item.links||[])relations.push('接着「'+link.title+'」');
-  for(const link of item.continued_by||[])relations.push('后来的「'+link.title+'」');
-  if(item.merged_from)relations.push('并进来 '+item.merged_from+' 条重复（已归档）');
-  if(Array.isArray(item.sources)&&item.sources.length){const last=new Date(item.sources[item.sources.length-1].time);if(!Number.isNaN(last.getTime()))relations.push(`最近一次写于 ${last.getMonth()+1}月${last.getDate()}日 ${memoryTime(item.sources[item.sources.length-1].time)}`)}
-  if(relations.length){const rel=document.createElement('p');rel.className='memory-facts';rel.textContent=relations.join('　');extra.push(rel)}
-  const history=document.createElement('details');history.className='memory-raw';
-  const historySummary=document.createElement('summary');historySummary.textContent='历史版本';const historyBody=document.createElement('div');history.append(historySummary,historyBody);
-  history.ontoggle=async()=>{if(!history.open||historyBody.dataset.loaded)return;historyBody.textContent='正在读取…';
-    try{const r=await api('/api/memory/versions',{id:item.memory_id});const d=await r.json();if(!r.ok)throw new Error(d.error||'读取失败');
-      historyBody.replaceChildren();historyBody.dataset.loaded='true';
-      if(!d.versions.length){historyBody.textContent='还没有旧版本。';return}
-      for(const version of d.versions){const box=document.createElement('div');box.className='memory-version';
-        const when=new Date(version.time);const head=document.createElement('p');head.className='memory-facts';
-        head.textContent=(Number.isNaN(when.getTime())?'':`${when.getMonth()+1}月${when.getDate()}日 ${memoryTime(version.time)} 之前的样子`)+(version.reason?' · '+version.reason:'');
-        const text=document.createElement('pre');text.textContent=(version.title?version.title+'\n\n':'')+version.body;
-        const back=document.createElement('button');back.type='button';back.textContent='恢复成这个版本';
-        back.onclick=async()=>{back.disabled=true;try{const r2=await api('/api/memory/restore-version',{id:item.memory_id,index:version.index});const d2=await r2.json();
-          if(!r2.ok)throw new Error(d2.error||'没能恢复。');await loadMemoryCatalog(false);const after=$('memory-detail').querySelector('.memory-status');if(after)after.textContent=d2.message||'已恢复。'}
-          catch(error){status.textContent=error.message||'没能恢复。';back.disabled=false}};
-        box.append(head,text,back);historyBody.appendChild(box)}
-    }catch(error){historyBody.textContent=error.message||'读取失败'}};
-  detail.replaceChildren(eyebrow,heading,facts,...extra,title.wrap,why.wrap,body.wrap,actions,status,hint,history,raw);
 }
 const LIFE_LABEL={event:'日历记录',note:'待办便签',plan:'长期计划',diary:'日记'};let lifeRows=[],lifeOwner='all',lifeKind='all',lifeDay='';const lifeDateKey=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');const lifeToday=()=>lifeDateKey(new Date());
 let lifeRevision=0,lifeLoadRevision=0,lifeFolded=0;
@@ -1926,12 +1598,6 @@ async function poll(){
     if($('capability-record-text').textContent!==capabilityText)$('capability-record-text').textContent=capabilityText;
     const currentCapabilities=s.current_capabilities||'Current capabilities are not available.';
     if($('current-capabilities-text').textContent!==currentCapabilities)$('current-capabilities-text').textContent=currentCapabilities;
-    memoryAvailable=s.memory_available===true;
-    $('memory-unavailable').hidden=memoryAvailable;
-    if(document.body.dataset.currentPage==='memory'&&!memoryLoaded){
-      if(memoryAvailable&&!memoryLoading)loadMemoryCatalog(true);
-      else if(!memoryAvailable){$('memory-list').textContent='没有记忆数据';$('memory-count').textContent='不可用'}
-    }
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
     const initial=after===0;pendingApproval=s.pending;
     if(initial)syncComposing();
@@ -2821,14 +2487,6 @@ $('reload-custom-css')?.addEventListener('click',async()=>{
   }catch(error){notify(error.message,'error')}
 });
 $('reset-appearance').onclick=async()=>{appearance={...appearanceDefaults,pageOpacity:{...appearanceDefaults.pageOpacity}};applyAppearance();storeAppearance();window.veilDesktop.setPetSize(appearance.petSize);$('custom-css').value='';$('custom-style').textContent='';localStorage.removeItem(`${APPEARANCE_KEY}-css`);await window.veilDesktop?.resetCustomCss?.().catch(()=>{});await window.veilDesktop.clearBackground();setBackground(null,'');notify('已恢复默认')};
-$('memory-search').addEventListener('input',()=>{memoryShown=50;renderMemoryList()});
-document.querySelectorAll('[data-memory-group]').forEach(button=>button.onclick=()=>{
-  memoryGroup=button.dataset.memoryGroup;memoryShown=50;
-  document.querySelectorAll('[data-memory-group]').forEach(other=>other.classList.toggle('active',other===button));
-  if(MEMORY_GROUPS[memoryGroup].events){loadEvents();return}
-  renderMemoryList();
-});
-$('memory-reload').onclick=()=>{memoryItems=[];memoryCursor='';memoryLoaded=false;loadMemoryCatalog(true)};
 document.querySelectorAll('[data-page]').forEach(button=>button.onclick=async()=>{
   if(detachedViews.has(button.dataset.page)){window.veilDesktop.focusView(button.dataset.page);return}
   if(document.body.dataset.currentPage==='peter'&&button.dataset.page!=='peter'&&window.peterLeaveGuard){
