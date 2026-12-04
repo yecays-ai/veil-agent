@@ -9,6 +9,7 @@ import json
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from veil.brain.storage.brain_lock import write_lock
@@ -274,7 +275,7 @@ class BrainAuthority:
                             old_story='', operation_reason='事件故事更新',
                             ledger_rows=(), quotes=(), seen_projection=None,
                             locked_event=None, locked_ledger_rows=(), abort_on_locked=False,
-                            merge_sources=None):
+                            merge_sources=None, seen_event=...):
         """P6-S2: atomically commit memory projection (single version), event, stage, and ledgers.
 
         Ticket 453: the caller's locked check runs outside this transaction, so it is re-read inside
@@ -301,6 +302,16 @@ class BrainAuthority:
                     if projection is not None and str(projection).strip():
                         vector, state = brain_writer._prepare_memory_vector(projection, None, embed)
                     connection.execute('BEGIN IMMEDIATE')
+                    if seen_event is not ...:
+                        row = connection.execute('SELECT payload_json FROM events WHERE event_id=?',
+                                                 (event['event_id'],)).fetchone()
+                        current = json.loads(row[0] or '{}') if row else None
+                        if current != seen_event:
+                            raise ProjectionConflict('event changed concurrently')
+                    if stage is not None and connection.execute(
+                            "SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')",
+                            (stage['stage_id'],)).fetchone():
+                        raise ProjectionConflict('stage already resolved')
                     # Ticket 453: the caller's locked check runs before this transaction, so the panel
                     # can lock the target in between. Re-read it under BEGIN IMMEDIATE: never rewrite a
                     # locked body. A prepared reviewed-story view is committed instead; without one a
@@ -423,8 +434,15 @@ class BrainAuthority:
                 old_id = payload['event_id']
                 if payload.get('status') == 'closed':
                     raise ProjectionConflict('merge source event is closed')
-                if row[2] and row[2] > (payload.get('last_story_at') or ''):
-                    raise ProjectionLocked('merge source was edited by the user')
+                if row[2]:
+                    saved = payload.get('last_story_at')
+                    try:
+                        edited = not saved or (datetime.fromisoformat(row[2]).astimezone()
+                                               > datetime.fromisoformat(saved).astimezone())
+                    except (ValueError, TypeError):
+                        edited = True
+                    if edited:
+                        raise ProjectionLocked('merge source was edited by the user')
                 if connection.execute(
                         "SELECT 1 FROM event_stages WHERE event_id=? "
                         "AND state NOT IN ('committed','superseded')", (old_id,)).fetchone():

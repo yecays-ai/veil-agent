@@ -170,6 +170,71 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(len(self.native.events.stages()), 1)
 
+    def test_old_revision_recovery_never_replaces_a_newer_story(self):
+        self.save('She left the charcoal note on the desk after the argument.', 'The charcoal note')
+        events = self.native.events
+        event_id, event = next(iter(events.events().items()))
+        self.store.append(events.revisions_path, {
+            'state': 'begin', 'event_id': event_id, 'revision_id': 'old-draft',
+            'story': 'An old draft that was never committed.', 'at': '2026-01-01T00:00:00+00:00',
+        })
+        self.assertTrue(events.revise(event_id, 'The newer story that was actually saved.'))
+        events.retry_dirty()
+        self.assertEqual(events.events()[event_id]['story'], 'The newer story that was actually saved.')
+        self.assertEqual(self.rows()[event['memory_id']]['content'], 'The newer story that was actually saved.')
+
+    def test_legacy_revision_confirms_an_already_written_story(self):
+        events = self.native.events
+        result = events.record('The charcoal note stayed on the desk.', 'The charcoal note',
+                               at='2026-01-01T00:00:00+00:00')
+        event_id, memory_id = result['event_id'], result['memory_id']
+        story = 'The note stayed on the desk after we talked.'
+        self.memory.call('trace', {'bucket_id': memory_id, 'content': story})
+        from datetime import datetime
+        self.store.append(events.revisions_path, {
+            'state': 'begin', 'event_id': event_id, 'revision_id': 'legacy-written',
+            'story': story, 'at': datetime.now().astimezone().isoformat(),
+        })
+        events.retry_dirty()
+        self.assertEqual(events.events()[event_id]['story'], story)
+        self.assertEqual(self.rows()[memory_id]['content'], story)
+        self.assertEqual(self.store.read(events.revisions_path)[-1]['state'], 'done')
+
+    def test_stale_recovery_cannot_replace_event_or_create_a_second_memory(self):
+        from veil.brain.storage.brain_authority import ProjectionConflict
+        auth = self.memory.brain_authority
+        event = {'event_id': 'e-fixture', 'story': 'First draft', 'status': 'open'}
+        stage = {'stage_id': 's-fixture', 'event_id': 'e-fixture', 'state': 'committed', 'text': 'first'}
+        auth.commit_event_bundle(event=event, stage=stage, projection='First draft', seen_event=None)
+        current = self.native.events.events()['e-fixture']
+        with self.assertRaises(ProjectionConflict):
+            auth.commit_event_bundle(event=event, stage=stage, projection='Duplicate', seen_event=None)
+        with self.assertRaises(ProjectionConflict):
+            auth.commit_event_bundle(event=event, stage=stage, projection='Duplicate', seen_event=current)
+        self.assertEqual(self.native.events.events()['e-fixture'], current)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_merge_preserves_a_source_edited_later_with_a_different_utc_offset(self):
+        from veil.brain.storage.brain_authority import ProjectionLocked
+        events = self.native.events
+        auth = self.memory.brain_authority
+        auth.commit_event_bundle(
+            event={'event_id': 'lamp', 'status': 'open', 'story': 'An orange lamp.'},
+            projection='An orange lamp.')
+        source = auth.commit_event_bundle(
+            event={'event_id': 'railway', 'status': 'open', 'story': 'A railway timetable.',
+                   'last_story_at': '2026-12-04T20:00:00+08:00'},
+            projection='A railway timetable.')
+        source_id = source['memory_id']
+        self.store.append('fake/memory-sidecar.jsonl', {
+            'kind': 'lan_edit', 'memory_id': source_id, 'time': '2026-12-04T13:00:00+00:00'})
+        target_event = events.events()['lamp']
+        with self.assertRaises(ProjectionLocked):
+            self.memory.brain_authority.commit_event_bundle(
+                event=target_event, seen_event=target_event,
+                merge_sources={source_id: self.rows()[source_id]['content']})
+        self.assertIn(source_id, self.rows())
+
     def test_archived_event_cannot_be_read_through_the_timeline(self):
         result, state, _ = self.save('She wrote meh on the charcoal note after the file list argument.',
                                      'The charcoal note')
