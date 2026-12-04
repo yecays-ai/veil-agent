@@ -1375,7 +1375,7 @@ def load_character(root, character_id):
 
 
 class ActivityState:
-    """Persist the user-controlled 4B activity switch; this does not run tasks."""
+    """Own the persisted activity switch and activity limits; this does not run tasks."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -1395,11 +1395,11 @@ class ActivityState:
         with self.lock:
             try:
                 value = json.loads(self.path.read_text(encoding='utf-8'))
-                return {'enabled': value.get('enabled') is True,
+                return {**value, 'enabled': value.get('enabled') is True,
                         'enabled_at': value.get('enabled_at')}
             except FileNotFoundError:
                 return {'enabled': False, 'enabled_at': None}
-            except (ValueError, UnicodeError, AttributeError):
+            except (ValueError, UnicodeError, AttributeError, TypeError):
                 return {'enabled': False, 'enabled_at': None}
 
     def set(self, enabled):
@@ -1412,14 +1412,14 @@ class ActivityState:
                 stamp = now() if enabled and not previous['enabled'] else previous['enabled_at']
                 limits = {key: str(self.budget_limit(key, None)) for key in ('autonomy', 'glance')
                           if self.budget_limit(key, None) is not None}
-                handle.write(json.dumps({'enabled': enabled, 'enabled_at': stamp, **limits}) + '\n')
+                handle.write(json.dumps({**previous, 'enabled': enabled, 'enabled_at': stamp, **limits}) + '\n')
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
             return enabled
 
     def budget_limit(self, category, fallback):
-        if category not in ('autonomy', 'glance'):
+        if category not in ('autonomy', 'glance', 'run_budget_cny', 'daily_max_runs'):
             raise ValueError('invalid budget category')
         with self.lock:
             try:
@@ -1432,12 +1432,15 @@ class ActivityState:
                 return fallback
             try:
                 value = Decimal(str(raw))
+                if category == 'daily_max_runs':
+                    return int(value) if value.is_finite() and value == value.to_integral_value() and 1 <= value <= 1000 else 0
                 return value if value.is_finite() and 0 <= value <= 1000 else Decimal(0)
             except (ArithmeticError, ValueError):
                 return Decimal(0)
 
     def set_budget_limits(self, amounts):
-        if not isinstance(amounts, dict) or set(amounts) != {'autonomy', 'glance'}:
+        if (not isinstance(amounts, dict) or not amounts
+                or set(amounts) - {'autonomy', 'glance', 'run_budget_cny', 'daily_max_runs'}):
             raise UserError('预算分类无效。')
         values = {}
         for category, amount in amounts.items():
@@ -1447,6 +1450,10 @@ class ActivityState:
                 raise UserError('预算金额要填数字。') from None
             if not value.is_finite() or not 0 <= value <= 1000:
                 raise UserError('预算金额需在 0 到 1000 元之间。')
+            if category == 'daily_max_runs':
+                if value != value.to_integral_value() or value < 1:
+                    raise UserError('每日唤醒次数需为 1 到 1000 的整数。')
+                value = int(value)
             values[category] = value
         with self.lock:
             previous = self.snapshot()
@@ -1458,6 +1465,21 @@ class ActivityState:
                 os.fsync(handle.fileno())
             os.replace(tmp, self.path)
         return values
+
+
+    def autonomy_settings(self, cfg):
+        with self.lock:
+            settings = dict(cfg.autonomy or {})
+            for key, stored in (('daily_budget_cny', 'autonomy'), ('run_budget_cny', 'run_budget_cny'),
+                                ('daily_max_runs', 'daily_max_runs')):
+                value = self.budget_limit(stored, settings.get(key))
+                if value is not None:
+                    settings[key] = value
+            return settings
+
+    def bind(self, chat):
+        chat.activity_settings = self
+        chat.budget.activity_settings = self
 
 
 # Reservations that are estimates made before an external call whose start is not recorded:
@@ -1580,6 +1602,24 @@ class Budget:
         # Budget is created under the data-folder lock, so any reservation without a settlement
         # belongs to an earlier process that stopped mid-request.
         self.recover_interrupted()
+
+    @property
+    def autonomy_daily(self):
+        owner = getattr(self, 'activity_settings', None)
+        return owner.budget_limit('autonomy', self._autonomy_daily) if owner else self._autonomy_daily
+
+    @autonomy_daily.setter
+    def autonomy_daily(self, value):
+        self._autonomy_daily = Decimal(str(value))
+
+    @property
+    def glance_daily(self):
+        owner = getattr(self, 'activity_settings', None)
+        return owner.budget_limit('glance', self._glance_daily) if owner else self._glance_daily
+
+    @glance_daily.setter
+    def glance_daily(self, value):
+        self._glance_daily = Decimal(str(value))
 
     # Lan-approved raise (ticket 340 step 3): Peter asks, lan approves on the card, and the day's limit goes up by
     # the shortfall for today only. It is memory-only, so a restart falls back to the configured limits.
@@ -1840,8 +1880,10 @@ class Budget:
             used, category_pending = self.category_totals(cfg.id, category=category)
             if used + category_pending + amount > cap:
                 raise BudgetExceeded(f'{category} 已达到 ¥{cap}/日上限，未发送。')
-        if day + pending + amount > self.daily_limit() or month + pending + amount > self.monthly_limit():
-            raise BudgetExceeded(f'本次费用上限会超过 ¥{self.daily_limit()}/天或 ¥{self.monthly_limit()}/月，未发送。输入 /cost 查看。')
+        if day + pending + amount > self.daily_limit():
+            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{self.daily_limit()}，未发送。输入 /cost 查看。')
+        if month + pending + amount > self.monthly_limit():
+            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{self.monthly_limit()}，未发送。输入 /cost 查看。')
         request_id = uuid.uuid4().hex
         event = {'type': 'reserve', 'id': request_id,
                           'period': self.clock(), 'amount': str(amount),
@@ -1881,8 +1923,10 @@ class Budget:
         day, month, pending = self.totals()
         category, active_character = self._reserve_category(amount)
         self._enforce_category_budget(category, active_character, amount)
-        if day + pending + amount > self.daily_limit() or month + pending + amount > self.monthly_limit():
-            raise BudgetExceeded(f'本次费用上限会超过 ¥{self.daily_limit()}/天或 ¥{self.monthly_limit()}/月，未发送。输入 /cost 查看。')
+        if day + pending + amount > self.daily_limit():
+            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{self.daily_limit()}，未发送。输入 /cost 查看。')
+        if month + pending + amount > self.monthly_limit():
+            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{self.monthly_limit()}，未发送。输入 /cost 查看。')
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
             'period': self.clock(), 'amount': str(amount), 'character': character,
@@ -2788,6 +2832,7 @@ class Chat:
         self.autonomy_step_limited = False
         self.autonomy_cost_limited = False
         self.autonomy_budget_limited = False
+        self.autonomy_budget_reason = ''
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
         self.autonomy_interrupted = False
@@ -4830,6 +4875,7 @@ class Chat:
         self.autonomy_step_limited = False
         self.autonomy_cost_limited = False
         self.autonomy_budget_limited = False
+        self.autonomy_budget_reason = ''
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
         self.last_reply_message_id = None
@@ -6723,7 +6769,8 @@ class Chat:
             return display_detail, result_state
 
         configured_steps = (self.cfg.tools or {}).get('max_steps', 1)
-        autonomy_config = self.cfg.autonomy or {}
+        owner = getattr(self, 'activity_settings', None)
+        autonomy_config = owner.autonomy_settings(self.cfg) if owner else self.cfg.autonomy or {}
         # Ticket 217: a normal wake is limited by what it spends; the step count is only a safety ceiling.
         run_cap = autonomy_config.get('run_budget_cny') if autonomy and not self.glance_mode else None
         if run_cap is not None:
@@ -7095,8 +7142,9 @@ class Chat:
                         next_cfg = (self.cfg if next_tools is None else replace(
                             self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
                         next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
-                    except BudgetExceeded:
+                    except BudgetExceeded as exc:
                         self.autonomy_budget_limited = autonomy
+                        self.autonomy_budget_reason = str(exc)
                     else:
                         output_recovered = True
                         self.tool_stop_reason = ''
@@ -7316,7 +7364,8 @@ class Chat:
                 next_cfg = (self.cfg if next_tools is None else
                             replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
                 next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
-            except BudgetExceeded:
+            except BudgetExceeded as exc:
+                self.autonomy_budget_reason = str(exc)
                 if not autonomy:
                     self.investigation.interrupt('budget_limit', request_id, checkpoint_resuming)
                     checkpoint_interrupted = True
@@ -7921,11 +7970,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     from veil.life.calendar_agreements import CalendarAgreements
     calendar_agreements = CalendarAgreements(chat, output)
     activity = activity or ActivityState(chat.store.root / chat.cfg.id / 'resident-state.json')
-    chat.budget.autonomy_daily = activity.budget_limit('autonomy', chat.budget.autonomy_daily)
-    chat.cfg.autonomy['daily_budget_cny'] = chat.budget.autonomy_daily
-    if chat.cfg.glance:
-        chat.budget.glance_daily = activity.budget_limit('glance', chat.budget.glance_daily)
-        chat.cfg.glance['daily_budget_cny'] = chat.budget.glance_daily
+    activity.bind(chat)
     chat.activity_enabled = activity.enabled
     if start_notes:
         chat.start_memory_background_tasks()

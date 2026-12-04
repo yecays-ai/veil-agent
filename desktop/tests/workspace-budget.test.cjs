@@ -78,20 +78,21 @@ test('category and experience budgets save through existing endpoints', async ()
   const payload = budgetPayload('10', '25', '10', '25');
   payload.categories = [{ id: 'autonomy', spent_cny: '0', pending_cny: '0', limit_cny: '2' },
     { id: 'glance', spent_cny: '0', pending_cny: '0', limit_cny: '1' }];
+  payload.autonomy_limits = { run_budget_cny: '0.25', daily_max_runs: 12, max_tool_steps: 60, max_runtime_minutes: 15, glance_max_steps: 4 };
   payload.experience_memory = { daily_budget_cny: '0.5' };
   const view = setup(payload);
   await view.render();
   const forms = view.descendants('form');
   const inputs = view.descendants('input');
   assert.equal(inputs.at(-1).value, '0.5');
-  inputs.at(-3).value = '3';
+  inputs.at(-5).value = '3';
   inputs.at(-2).value = '0.75';
   await forms[2].listeners.submit({ preventDefault() {} });
   inputs.at(-1).value = '0.8';
   await forms[3].listeners.submit({ preventDefault() {} });
   assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url),
     ['/api/budget/category', '/api/experience-memory']);
-  assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
+  assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', run_budget_cny: '0.25', daily_max_runs: 12, glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
 });
 

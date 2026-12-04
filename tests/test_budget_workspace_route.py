@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from veil.core.veil_agent import Budget, Store
+from veil.core.veil_agent import ActivityState, Budget, Store
 from veil.server.web_agent import make_handler
 
 
@@ -25,7 +25,11 @@ class BudgetWorkspaceRouteTest(TestCase):
              'character': 'fixture', 'model': 'fictional-model', 'period': '2026-11-24T14:00:00+08:00'},
         ):
             store.append('costs.jsonl', row)
-        self.hub = SimpleNamespace(chat=SimpleNamespace(budget=self.budget))
+        self.hub = SimpleNamespace(
+            activity=ActivityState(store.root / 'fixture' / 'resident-state.json'),
+            chat=SimpleNamespace(budget=self.budget, cfg=SimpleNamespace(
+                id='fixture', models=None, autonomy={'daily_max_runs': 12, 'run_budget_cny': Decimal('0.25'),
+                                                   'max_tool_steps': 60}, tools={}, glance=None)))
         handler = make_handler(self.hub, 'fictional-token')
         self.request = handler.__new__(handler)
         self.request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
@@ -120,3 +124,20 @@ class BudgetWorkspaceRouteTest(TestCase):
         zero_row = next(r for r in data['breakdown'] if r['model'] == 'model-z')
         self.assertEqual('0', zero_row['spent_cny'])
         self.assertEqual('0', zero_row['pending_cny'])
+
+    def test_live_settings_preserve_total_caps_and_pending_reservations(self):
+        from veil.core.veil_agent import BudgetExceeded
+        self.hub.activity.bind(self.hub.chat)
+        self.hub.activity.set_budget_limits({'autonomy': '100', 'run_budget_cny': '10'})
+        for daily, monthly, reason in (('2', '25', '全程序日额度'), ('10', '2', '全程序月额度')):
+            self.budget.daily, self.budget.monthly = Decimal(daily), Decimal(monthly)
+            before = self.budget.store.read('costs.jsonl')
+            with self.budget.autonomous('fixture'):
+                with self.assertRaisesRegex(BudgetExceeded, reason):
+                    self.budget.reserve_amount('fixture', 'fake-model', '0.5', 'fixture')
+            self.assertEqual(before, self.budget.store.read('costs.jsonl'))
+        self.budget.daily, self.budget.monthly = Decimal(10), Decimal(25)
+        self.hub.activity.set_budget_limits({'autonomy': '1.5'})
+        with self.budget.autonomous('fixture'):
+            with self.assertRaisesRegex(BudgetExceeded, '自主活动'):
+                self.budget.reserve_amount('fixture', 'fake-model', '0.5', 'fixture')

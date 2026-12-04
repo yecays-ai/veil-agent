@@ -254,7 +254,7 @@ daily_budget_cny = "2"
         self.assertNotIn('12', controller.rows[-1]['result_reason'])
         self.assertEqual(MAX_RUNTIME_SECONDS, 15 * 60)
 
-    def wake_with_endless_reads(self, autonomy_cfg, completion):
+    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50},
                       autonomy={**self.cfg.autonomy, **autonomy_cfg})
@@ -278,8 +278,87 @@ daily_budget_cny = "2"
             invoke=Mock(return_value=('ok', '成功', 'lab/note.md')))
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
         controller = AutonomyController(chat, self.hub)
+        if limits:
+            self.save_activity_limits(chat, limits)
         controller.run()
         return controller, tools, model
+
+    def save_activity_limits(self, chat, limits):
+        from veil.server.web_agent import make_handler
+        self.hub.chat = chat
+        handler = make_handler(self.hub, 'test-token')
+        request = handler.__new__(handler)
+        request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'test-token'}
+        request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
+        request._send = Mock()
+        request._post_category_budget({'limits': limits})
+        self.assertEqual(request._send.call_args.args[0], 200)
+
+    def test_settings_entry_changes_each_limit_independently_and_survives_restart(self):
+        baseline = dict(self.cfg.autonomy)
+        for change in ({'run_budget_cny': '0.5'}, {'autonomy': '4'}, {'daily_max_runs': 12}):
+            self.save_activity_limits(self.chat, change)
+        expected = {**baseline, 'run_budget_cny': Decimal('0.5'),
+                    'daily_budget_cny': Decimal('4'), 'daily_max_runs': 12}
+        self.assertEqual(self.activity.autonomy_settings(self.cfg), expected)
+        self.assertEqual(self.cfg.autonomy, baseline)
+        self.assertEqual(self.budget.autonomy_daily, Decimal('4'))
+        self.assertEqual(self.controller.daily_max_runs, 12)
+        self.assertEqual(self.controller.daily_budget, Decimal('4'))
+        restarted = ActivityState(self.activity.path)
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+        restarted.set(True)
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+        fresh_budget = Budget(self.store)
+        fresh_chat = Chat(self.cfg, self.store, fresh_budget, self.model)
+        fresh_controller = AutonomyController(fresh_chat, Hub('Test', restarted))
+        self.assertEqual(fresh_controller.daily_max_runs, 12)
+        self.assertEqual(fresh_budget.autonomy_daily, Decimal('4'))
+        # Invalid combined input cannot partly save one valid amount.
+        self.assertRaises(UserError, restarted.set_budget_limits,
+                          {'autonomy': '9', 'daily_max_runs': '1.5'})
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+
+    def test_expensive_model_more_tools_need_a_higher_run_threshold_not_daily_cap(self):
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
+                                               'output_cny_per_million': Decimal('800')})
+        steps = []
+        for limits in ({'autonomy': '2', 'run_budget_cny': '0.25', 'daily_max_runs': 12},
+                       {'autonomy': '20'}, {'run_budget_cny': '0.5'}):
+            controller, tools, model = self.wake_with_endless_reads(
+                {'run_budget_cny': Decimal('0.25'), 'max_tool_steps': 60}, 50, limits)
+            steps.append(tools.invoke.call_count)
+            self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
+            self.assertIn('停止开工具阈值', controller.rows[-1]['result_reason'])
+        self.assertEqual(steps[0], steps[1])
+        self.assertGreater(steps[2], steps[1])
+
+    def test_saved_daily_count_is_shared_by_natural_and_alarm_wakes(self):
+        self.activity.set(True)
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
+        self.controller.run()
+        self.assertEqual(self.controller._eligible_count(), 1)
+        self.assertFalse(self.controller.claim_due())
+        alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
+                 'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
+        self.controller._save_alarm(alarm)
+        self.assertFalse(self.controller.claim_due(allow_periodic=False))
+        self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
+        self.save_activity_limits(self.chat, {'daily_max_runs': 2})
+        alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
+        self.controller._save_alarm(alarm)
+        self.assertTrue(self.controller.claim_due(allow_periodic=False))
+
+    def test_activity_log_identifies_global_day_and_month_limits(self):
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
+                                               'output_cny_per_million': Decimal('800')})
+        for kind, reason in (('daily', '全程序日额度'), ('monthly', '全程序月额度')):
+            self.budget.daily, self.budget.monthly = Decimal('10'), Decimal('300')
+            setattr(self.budget, kind, Decimal('0.12'))
+            controller, tools, model = self.wake_with_endless_reads(
+                {'run_budget_cny': Decimal('5'), 'max_tool_steps': 60}, 50,
+                {'autonomy': '20', 'run_budget_cny': '5'})
+            self.assertIn(reason, controller.rows[-1]['result_reason'])
 
     def test_wake_stops_when_it_has_spent_the_run_budget_not_after_twenty_steps(self):
         # Ticket 217: ¥0.25 per wake; each fixture step costs about ¥0.04, so it runs past 20 steps and then stops.
@@ -291,7 +370,7 @@ daily_budget_cny = "2"
         row = controller.rows[-1]
         self.assertEqual(row['result'], '搁置')
         self.assertIn('0.25', row['result_reason'])
-        self.assertIn('花费', row['result_reason'])
+        self.assertIn('停止开工具阈值', row['result_reason'])
 
     def test_cheap_wake_runs_past_twenty_steps_until_the_safety_ceiling(self):
         controller, tools, model = self.wake_with_endless_reads(

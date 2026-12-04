@@ -3,7 +3,7 @@
 ## 当前交接 · 第五阶段
 
 - 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
-- G1/G5：[#527](https://github.com/yecays-ai/veil-agent/pull/527) 验完后，下一单对照实际发给模型的一轮请求删重复的提示语。旧记忆页先保留，等新版接住阶段拆分、移动再撤。
+- G1/G5 预算归位：基于 `origin/main 4ff97d2` 的 `fix/phase5-autonomy-budget`。现有 `ActivityState` 统一保存自主每日额度、单次停止开工具阈值和自然醒／闹钟共用次数；预算账本与后台直接读生效值，默认配置及 Dream 设置未改。隔离 Lab `g1g5-budget-mock-20261205T023917`（r18、mock）请求核验及页面设置→下一次醒来→重启读回通过；贵模型假结算 7／7／13 工具步，分别为单次 ¥0.25、只提高日额、单次 ¥0.50，含收尾实际 ¥0.28416／¥0.28416／¥0.52428。报告在该 run 的 `reports/latest.md`、`reports/budget-acceptance.json`，含私有快照仅本地保留，不提交。受影响 Python 394 项（2 项既有跳过）、桌面 93 项通过；CRLF 感知的差异检查通过。推 PR 后停；不合并、不部署、不跑付费 API。与 #528 共用 `web_agent.py` 及进度文档，合并前同步最新 main，保留其旧记忆页删除；#528 当前仍开放。
 - 记忆专项已合入至 #521。不重跑 M1–M5 的旧工单。设计与验收口径看[记忆专项总案](docs/phase4-memory-plan.md)；旧 P7 历史读取、管理和恢复不随退役运行路径裁掉。
 
 ## 历史交接
