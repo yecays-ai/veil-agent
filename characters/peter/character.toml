@@ -48,7 +48,6 @@ input_cny_per_million = "0"
 # dedup = true              # one memory per event: Ombre same_event/continuation links or stored vectors >= dedup_similarity
 # dedup_similarity = 0.88
 # excerpt_chars = 0         # 0 = whole story; the request budget decides how many fit. An old positive value still limits each memory, cut at a paragraph/sentence boundary
-# random_chance = 0.1       # legacy: still parsed, never used as a probability by ticket 422; 0 keeps association off for old configs
 # rotation_candidates = 8   # candidate pool for autonomous wakes; there is no fixed number shown
 # Optional candidate expansion for the recall judge. The program only widens the pool; the model
 # decides whether anything belongs in this turn. Put this key inside the [memory.recall] table above:

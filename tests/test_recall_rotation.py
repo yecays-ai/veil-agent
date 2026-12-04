@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, Memory, vault_path
 from veil.brain.memory_sidecar import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, asks_about_past, directory_line, excerpt, experience_chain,
+from veil.brain.recall.recall_rotation import (Cooldown, directory_line, excerpt, experience_chain,
                              front_matter, rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store, memory_ref_fields
 
@@ -271,7 +271,7 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_one_experience_can_supply_all_its_hit_stages(self):
         """Ticket 419: linked stages are not repeats; the budget, not a stage-slot count, decides how many fit."""
-        memory = self.story(recall={'association_enabled': False, 'stage_slots': 1})
+        memory = self.story(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'tiles domino letter fell')
         self.assertEqual(len(refs), 2)
         self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
@@ -377,8 +377,8 @@ class HelperTests(unittest.TestCase):
 
     def test_settings_defaults_and_bad_values(self):
         self.assertNotIn('cooldown_turns', settings({}))
-        self.assertEqual(settings({'recall': {'random_chance': 3}})['random_chance'], 0.1)
-        self.assertEqual(settings({'recall': {'enabled': False}})['random_chance'], 0.0)
+        self.assertNotIn('random_chance', settings({'recall': {'random_chance': 0.5}}))
+        self.assertNotIn('stage_slots', settings({'recall': {'stage_slots': 2}}))
 
     def test_front_matter_reads_links_and_importance(self):
         raw = ('---\nid: x\nimportance: 7\nrelation_links:\n- target_bucket_id: y\n  type: same_event\n'
@@ -392,12 +392,6 @@ class HelperTests(unittest.TestCase):
         order = rotate([('a', ''), ('b', ''), ('c', '')], metas, {'a': 3})
         self.assertEqual([key for key, _ in order], ['c', 'b', 'a'])
         self.assertEqual(excerpt('k', '[bucket_id:k]\nshort', {}, 600), '[bucket_id:k]\nshort')
-
-    def test_past_reference_detector(self):
-        for text in ('你还记得去年那张贺卡吗', '按钮那次是你自己修好的吧', 'do you remember it', 'last time we talked'):
-            self.assertTrue(asks_about_past(text), text)
-        for text in ('今天好热', '我的多肉长高了', '晚安', 'hello'):
-            self.assertFalse(asks_about_past(text), text)
 
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})

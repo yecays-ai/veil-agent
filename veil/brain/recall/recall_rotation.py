@@ -6,8 +6,7 @@ decides which of the candidates Ombre already returned are shown this turn, and 
 - Same event: two candidates count as one event (a repeat) when Ombre linked them as `same_event` or their
   stored content vectors are at least `dedup_similarity` apart; only the first is shown.
 - Stages (ticket 369): memories joined by `continuation_of`, `continues` or Peter's own link_to notes are
-  different stages of one experience, not repeats. Each may be recalled when it is itself a hit, but one
-  experience takes at most `stage_slots` of the recalled memories (the rest stay in the directory line).
+  different stages of one experience, not repeats. Each may be recalled within the shared memory budget.
 - Rotation (opening and autonomous wakes, whose query does not name a topic): candidates are
   ordered by importance, and among equal importance the one shown longest ago comes first.
 - Long memories: the whole body is shown by default. ``excerpt_chars`` is 0 (no per-memory cap);
@@ -23,11 +22,9 @@ DEFAULTS = {
     'dedup': True,
     'dedup_similarity': 0.88,
     'excerpt_chars': 0,
-    'random_chance': 0.1,
     'rotation_candidates': 8,
     'directory': True,
     'directory_members': 6,
-    'stage_slots': 2,
     'association_enabled': True,
 }
 EVENT_LINKS = frozenset({'same_event', 'continuation_of', 'continues'})   # everything that joins an experience
@@ -36,7 +33,7 @@ HISTORY_LIMIT = 400
 
 
 def blocks(text):
-    """Same split as memory_agent.blocks (kept here to avoid a circular import)."""
+    """Split a recall response into its memory ID blocks."""
     matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', text))
     return [(m.group(1), text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)])
             for i, m in enumerate(matches)]
@@ -49,7 +46,7 @@ def settings(memory_cfg):
     result = dict(DEFAULTS)
     if raw.get('enabled') is False:
         return {**result, 'dedup': False, 'excerpt_chars': 0,
-                'random_chance': 0.0, 'rotation_candidates': 0, 'directory': False,
+                'rotation_candidates': 0, 'directory': False,
                 'association_enabled': False}
     for key in ('excerpt_chars', 'rotation_candidates'):
         value = raw.get(key)
@@ -61,82 +58,14 @@ def settings(memory_cfg):
     members = raw.get('directory_members')
     if type(members) is int and 2 <= members <= 12:
         result['directory_members'] = members
-    slots = raw.get('stage_slots')
-    if type(slots) is int and 1 <= slots <= 3:
-        result['stage_slots'] = slots
-    for key in ('dedup_similarity', 'random_chance'):
-        value = raw.get(key)
-        if type(value) in (int, float) and 0 <= value <= 1:
-            result[key] = float(value)
+    similarity = raw.get('dedup_similarity')
+    if type(similarity) in (int, float) and 0 <= similarity <= 1:
+        result['dedup_similarity'] = float(similarity)
     if type(raw.get('association_enabled')) is bool:
         result['association_enabled'] = raw['association_enabled']
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
-
-
-_PAST = re.compile(
-    r'记得|还记不记得|想起|想起来|上次|上回|那次|那天|那晚|那时|当时|去年|前年|以前|之前|刚才说|'
-    r'remember|recall|last time|that time|back when|earlier|you said|we talked', re.I)
-
-# Ticket 419: a sentence that continues the thing just discussed. These are not queries on their
-# own ("那我呢", "后来呢"), so the previous turn's judged memories stay in play for this turn.
-# A bare "结果" / "那次" / "那时候" is an explicit past question, not a continuation, so it is not
-# here; only clear continuation phrases may carry the previous turn's memories.
-_FOLLOWUP = re.compile(
-    r'后来|然后|接着|之后|继续|结果呢|还有呢|那我|她的反应|我的反应|'
-    r'what happened next|and then|after that|how did (she|you) react|what about', re.I)
-
-
-def asks_about_past(text):
-    """The user is pointing at something that already happened ("还记得…", "上次那次…").
-
-    Cooldown only exists so unrelated old memories do not keep coming back unasked; when she asks
-    about the past herself, hiding the memory she means is the worse failure, so it is let through."""
-    return bool(isinstance(text, str) and _PAST.search(text))
-
-
-def _last_user_message(recent):
-    for row in reversed(list(recent or [])):
-        if isinstance(row, dict) and row.get('role') == 'user':
-            return row.get('content') if isinstance(row.get('content'), str) else ''
-    return ''
-
-
-_ACK_CLEAN = re.compile(r'[，,。.!！…~\s]')
-_ACK_WORDS = frozenset({'嗯', '哦', '对', '是', '好', '行', '可以', '继续', '然后', '还有',
-                        '呢', '啊', '呀', '吧', '嘛', '真的', '这样', '那样', '嗯好', '嗯嗯',
-                        '对对', '对啊', '是的', '好呀', '然后呢', '还有呢'})
-
-
-def _is_ack(text):
-    cleaned = _ACK_CLEAN.sub('', str(text or ''))
-    return bool(cleaned) and (cleaned in _ACK_WORDS
-                              or all(part in _ACK_WORDS for part in cleaned))
-
-
-def is_followup(query, recent=None):
-    """A short continuation of the previous turn, or a bare acknowledgement right after a past question.
-
-    Ticket 419: "同一对话连续问 V50，再问「那我当时是什么反应？」" used to lose V50 because the
-    follow-up sentence had no word Ombre could search for and the cooldown dropped the memory the
-    previous turn had just shown. Following up on the thing just discussed is the opposite of
-    unrelated chat, so it keeps that turn's context available.
-
-    Ticket 419 review: only the *immediately* preceding user message counts. A past question three
-    turns ago must not carry memories across an unrelated topic, and an explicit new past question
-    ("还记得 V78 吗") is not a continuation of the previous subject. A short new-topic sentence
-    ("今天吃什么") is not an acknowledgement either; only a plain "嗯/对/继续" may carry.
-    """
-    if not isinstance(query, str):
-        return False
-    if _FOLLOWUP.search(query):
-        return True
-    previous = _last_user_message(recent)
-    return bool(previous and asks_about_past(previous) and _is_ack(query)
-                and not asks_about_past(query))
-
-
 
 
 def front_matter(raw):
