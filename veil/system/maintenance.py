@@ -328,10 +328,20 @@ def _replace_section(path, ticket, block):
     except FileNotFoundError:
         text = ''
     start, end = f'<!-- maintenance:{ticket}:start -->', f'<!-- maintenance:{ticket}:end -->'
+    history = ''
+    if Path(path).name == 'HANDOFF.md':
+        text, marker, archived = text.partition('\n## 历史交接\n')
+        if marker:
+            if start in archived and end in archived:
+                before, _, rest = archived.partition(start)
+                archived = before.rstrip() + '\n\n' + rest.split(end, 1)[1].lstrip('\n')
+            history = marker + archived
     if start in text and end in text:
         text = text.split(start, 1)[0].rstrip() + '\n\n' + block + '\n' + text.split(end, 1)[1].lstrip('\n')
     else:
         text = text.rstrip() + '\n\n' + block + '\n'
+    if history:
+        text = text.rstrip() + '\n\n' + history.lstrip('\n')
     Path(path).write_text(text, encoding='utf-8', newline='\n')
 
 
