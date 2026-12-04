@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_experience_memory import DAY1, Fixture, long_talk
 from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
-from veil.brain.cognitive_consolidation import CognitiveConsolidator
+from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -124,7 +124,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             mid = next(iter(native.events.events().values()))['memory_id']
             profile = LearnedContext(store.root, cfg.id, {'file': 'learned-context.json'})
             lan_text = 'Keep the shared agreement.'
-            authored = 'I used to jump in with a solution. ' + 'x' * 1925
+            authored = 'I used to jump in with a solution. ' + 'x' * 2925
             profile.save_section('growth', lan_text)
             self.assertEqual(profile.invoke('profile_append', {'section': 'growth', 'text': authored})[1], '成功')
 
@@ -134,9 +134,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 common = {'section': 'growth', 'reason': 'A later conversation changed my understanding.',
                           'evidence_refs': ['memory:' + mid], 'claim_status': 'evidence_backed'}
                 updates = [
-                    {**common, 'kind': 'new', 'text': 'I can listen without fixing everything.'},
-                    {**common, 'kind': 'revision', 'replace_old_text': authored,
-                     'text': 'I used to offer help before hearing the whole story.'},
+                    {**common, 'kind': 'rewrite', 'text': lan_text + '\n\nI can listen without fixing everything.'},
                 ]
                 return json.dumps({'cognition_updates': updates, 'experience_candidates': []}), 100, 30, 0, 'stop'
 
@@ -149,6 +147,40 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertIn(lan_text, growth)
             self.assertIn('I can listen without fixing everything.', growth)
             self.assertNotIn(authored, growth)
+            self.assertEqual(out['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
+            version = profile.read_version_history()[0]
+            before = json.loads(version['before'])['growth']['text']
+            self.assertIn(authored, before)
+            profile.save_section('growth', before)
+            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], before)
+
+    def test_dream_parser_requires_the_correct_kind_for_each_section(self):
+        rows = [{'kind': kind, 'section': section, 'text': 'value', 'reason': 'reason',
+                 'evidence_refs': ['memory:x']} for section in ('facts', 'growth', 'relationship')
+                for kind in ('new', 'revision', 'rewrite')]
+        accepted = []
+        for row in rows:
+            parsed = parse_consolidation_output(json.dumps({'cognition_updates': [row]}))
+            accepted += [(x['section'], x['kind']) for x in parsed['cognition_updates']]
+        self.assertEqual(accepted, [('facts', 'rewrite'), ('growth', 'rewrite'),
+                                    ('relationship', 'new'), ('relationship', 'revision')])
+
+    def test_section_rewrite_protects_budget_and_lan_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = LearnedContext(Path(tmp), 'fake', {'file': 'learned-context.json'})
+            profile.save_section('growth', 'Lan protected.')
+            profile.invoke('profile_append', {'section': 'growth', 'text': 'Old Peter text.'})
+            old = profile.status(with_text=True)['sections']['growth']['text']
+            def rewrite(text, expected=old, key=None):
+                return profile.submit_candidate('growth', text, replace_old_text=expected,
+                                                rewrite_section=True, idempotency_key=key)
+            self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[1], '被拒绝')
+            self.assertEqual(rewrite('Erase Lan protected.')[1], '被拒绝')
+            self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
+            self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
+            profile.save_section('growth', 'Lan changed this.')
+            self.assertEqual(rewrite('Lan protected.\n\nUpdated again.')[1], '被拒绝')
+            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], 'Lan changed this.')
 
     def test_event_rewrite_merge_and_recall_loop(self):
         with tempfile.TemporaryDirectory() as tmp:

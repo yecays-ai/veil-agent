@@ -200,10 +200,9 @@ class Phase4M3DreamTests(unittest.TestCase):
                 return json.dumps({
                     'cognition_updates': [
                         {
-                            'kind': 'revision',
+                            'kind': 'rewrite',
                             'section': 'growth',
-                            'replace_old_text': peter_old,
-                            'text': 'Lan prefers a short summary first, then details if needed.',
+                            'text': lan_line + '\n\nLan prefers a short summary first, then details if needed.',
                             'reason': 'Dec 3 follow-up changed my understanding.',
                             'evidence_refs': [f'memory:{new_mid}'],
                             'claim_status': 'evidence_backed',
@@ -379,7 +378,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 return json.dumps({
                     'cognition_updates': [
                         {
-                            'kind': 'new',
+                            'kind': 'rewrite',
                             'section': 'facts',
                             'text': 'Lan likes trying new pour-over coffee beans.',
                             'reason': 'Observed on Dec 3.',

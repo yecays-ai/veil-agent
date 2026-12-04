@@ -2,7 +2,7 @@
 
 Four sections with independent UTF-8 byte budgets:
 - facts (1800B): what he knows about Lan
-- growth (2000B): what he learned from real experience, especially conflict repair
+- growth (3000B): what he learned from real experience, especially conflict repair
 - relationship (1500B): shared agreements, boundaries, and relationship consensus
 - ongoing (900B): things not finished yet, as items with a lifecycle
 
@@ -34,10 +34,10 @@ from veil.core.model_settings import ModelSettings
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 
-# P6-S3 / AB-A3: independent UTF-8 byte budgets per section (total 6200B).
+# P6-S3 / AB-A3: independent UTF-8 byte budgets per section (total 7200B).
 SECTION_BUDGETS = {
     'facts': 1800,
-    'growth': 2000,
+    'growth': 3000,
     'relationship': 1500,
     'ongoing': 900,
 }
@@ -56,7 +56,7 @@ SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
 # can read, reopen or delete them, but only active/uncertain reach the model and count toward budget.
 ONGOING_STATUSES = ('active', 'uncertain', 'completed')
 ONGOING_LEGACY = {'archived': 'completed'}
-DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())  # 6200
+DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())  # 7200
 VERSION = 1
 
 # S6 gate: the chat-evidence cache is bounded; old evidence is resolved by ID on demand. The
@@ -2184,6 +2184,7 @@ class LearnedContext:
             sec_budget = budgets['sections'][section]
             result['sections'][section] = {
                 'text': value['text'] if with_text else '',
+                'lan_text': list(value.get('lan_text') or []) if with_text else [],
                 'bytes': sec_budget['used_bytes'],
                 'max_bytes': sec_budget['max_bytes'],
                 'remaining_bytes': sec_budget['remaining_bytes'],
@@ -2201,7 +2202,7 @@ class LearnedContext:
     # ---------- unified candidate submission contract (for P6-S6 / background consolidation) ----------
 
     def submit_candidate(self, section, text, *, status='uncertain', sources=(),
-                         replace_old_text=None, origin='consolidation', idempotency_key=None):
+                         replace_old_text=None, origin='consolidation', idempotency_key=None, rewrite_section=False):
         """Unified governance entry point for S6 consolidation or automated candidate proposals.
 
         Always enforces 4-section independent budgets, strict evidence verification (no direct
@@ -2213,10 +2214,11 @@ class LearnedContext:
             return self.invoke('ongoing_update', {
                 'action': 'add', 'text': text, 'sources': list(sources or ()), **extra,
             })
-        if replace_old_text is not None:
+        if replace_old_text is not None or rewrite_section:
             return self.invoke('profile_replace', {
                 'section': section, 'old_text': replace_old_text, 'new_text': text,
-                'status': status, 'sources': list(sources or ()), **extra,
+                'status': status, 'sources': list(sources or ()),
+                **({'full_section': True} if rewrite_section else {}), **extra,
             })
         return self.invoke('profile_append', {
             'section': section, 'text': text, 'status': status, 'sources': list(sources or ()), **extra,
@@ -2262,15 +2264,17 @@ class LearnedContext:
                 after = (before + '\n\n' + text.strip()) if before else text.strip()
             else:
                 old, new = args.get('old_text'), args.get('new_text')
-                if not isinstance(old, str) or not old or not isinstance(new, str):
+                if not isinstance(old, str) or (not old and not args.get('full_section')) or not isinstance(new, str):
                     return 'old_text must be a non-empty string and new_text a string.', '被拒绝', name
-                count = before.count(old)
+                if args.get('full_section') and before != old:
+                    return 'Section changed since the request; nothing was changed.', '被拒绝', name
+                count = before.count(old) if old else 1
                 if count != 1:
                     return (
                         f'old_text appears {count} times in {section}; it must appear exactly once. '
                         f'Nothing was changed.'
                     ), '被拒绝', name
-                after = re.sub(r'\n{3,}', '\n\n', before.replace(old, new)).strip()
+                after = re.sub(r'\n{3,}', '\n\n', new if args.get('full_section') else before.replace(old, new)).strip()
                 old_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', before)}
                 new_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', after)}
                 if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
