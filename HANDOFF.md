@@ -1,20 +1,14 @@
 # HANDOFF
 
-> M5 停点：旧 P7 磁盘配置保留但不生效；纯历史读取、删除/撤销/永久清除与备份防复活逻辑保留。新 Dream 请求仅带经历、认知与历史锚点，仍兼容旧版待落盘结果。
+## 当前交接 · 第五阶段
 
-> M4：短闲聊、相关问句、点名搜索、少候选与自主醒来使用虚构离线样本。Windows 暂离线，云端验证源码、现有数据库夹具与聊天入口；不将假向量的效果或延迟当作真实模型体验。现有关系边和叙述保留，未验证有净收益的第二套情绪检索不接入。
+- 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
+- G1/G5 继续做减法：已退役脚本与召回规则已清理（#522、#523）；旧记忆页已停止预读（#524），后续先确认新版接住阶段拆分、移动等仍在用的操作，再撤旧入口。
+- 记忆专项已合入至 #521。不重跑 M1–M5 的旧工单。设计与验收口径看[记忆专项总案](docs/phase4-memory-plan.md)；旧 P7 历史读取、管理和恢复不随退役运行路径裁掉。
 
-> #518 复审停车点：沿用 M2 的事件事务合并，替代本单逐步 move_stage 写法；Brain Sidecar 回读复用现有时间列识别 Lan 编辑。自动 Dream 用现有日终开端 8 小时，手动与零费用断点恢复不受该窗口限制。未部署。
+## 历史交接
 
-> 第四阶段 M3 停点（2026-12-04）：独立工作树 `worktrees/phase4-m3-dream`，分支 `fix/phase4-m3-dream`，基线 `origin/main f7ad08c`（含 #517）。复用 `CognitiveConsolidator` 调度与预算，按 `experience.day_end` 划分自然夜每晚给一次 Dream 整理机会；[veil/prompts/defaults/memory.consolidation.prompt.md](veil/prompts/defaults/memory.consolidation.prompt.md) 交还决定权，主动不改记为正常 `completed` 不重跑，`MAX_INPUT_TOKENS` 字节上限由 `16_000` 调至 `24_000` 以适配真实提示词与满区认知快照；新增 `attach_memory`（经 `move_stage` 接入旧事件）与 `close_event`（`status='closed', closed_reason='finished'`，保留正文/阶段/时间线且不归档，`Memory.context` 自动召回与开场跳过 `cold`、`breath_search`/`memory_read`/`memory_timeline` 仍可点名查回）；`closed`/冷存/按需回查字段约定已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md) 供 M4 使用。定向回归 336/336、`compileall` 与 `git diff --check` 通过；隔离 VEIL Lab（`peter-20261127T170245/r15` 副本 `p4-m3-mock-20261204T025720`，离线 mock，正式 Peter 与数据未动）`run verify` 通过且三条场景与失败恢复实测通过。下一步等待 PR/CI 与 Lan 确认后由 Lan 决定合并，不提前做 M4–M6、不合并、不部署。
-
-> 第四阶段 M2 停点（2026-12-04）：独立工作树 `worktrees/phase4-m2-memory`，分支 `fix/phase4-m2-memory`，基线 `origin/main 58c3bf0`（含 #516）。完成经历整理去掉 `_quotes` 逐字硬拦截（保留 `SECRET` 与来源记录）、认知巩固 `section_capacity` 补齐 `relationship` 以配合 `profile_replace` 满额先压缩再新增、事件故事放通 `revise`（去掉 `missing_facts` 硬拦截）与 `hold(target_id, merge_ids=...)` 重复项合并（保留锁/版本冲突/closed 与原阶段/旧版本回查）、3 份后台记忆提示词去冲突禁令及 `P7_PAUSED = True` 暂停 P7 独立提醒注入与反馈处理（保留历史与原有设置，代码裁撤留到 M5）。定向回归 561/561（29 项活跃 P7 测试按 M2 暂停标记跳过）通过；隔离 VEIL Lab（`peter-20261127T170245/r15` 副本 `p4-m2-mock-20261204T012846`，离线 mock）`run verify` 通过且实测 `enabled=True` 旧配置不再注入 P7。下一步等待 PR/CI、Lan 决定是否需要付费 API 实测及确认后合并，不提前做 M3–M6、不合并、不部署。
-
-> #517 复审补修：提交前已在隔离 SQLite 验证归档失败全量回滚、成功后聊天使用新理解及事件时间线仍保留旧阶段；满额成长区的后台整理已走通原有定时入口。P7 的旧配置和历史保留，暂停时不补跑旧反馈结算；手动删除仍生效，也不触发其他反馈结算。
-
-> 第四阶段 M1 停点（2026-12-04）：独立工作树 `worktrees/phase4-m1-budget`，分支 `fix/phase4-m1-budget`，基线 `origin/main f1a2b16`。完成公共 `Budget.reserve` 按实际请求输入估算（含 `chat`/`autonomy`/`glance`、工具循环、`experience_memory`、`cognitive_consolidation`、`recall_judge`、`event_memory`、`delegate_agent`、`calendar_agreements`）、三态结算（`RequestNotSent` 清零 / 已发未知保守结算 / 实际用量结算）、认知巩固默认日预算调至 `¥1`（保留已有配置）及 `budget_exhausted` 退避+调高预算自动恢复，并核验 `#512` 已有错误落盘无需重复建设。离线受影响回归 628/628（1 项既有跳过）通过；隔离 VEIL Lab（`peter-20261127T170245/r15`，不动正式 Peter/数据）mock `run verify` 与授权 DeepSeek 实调（预算 ¥5 内实耗 ¥0.02464304，待结算 0）均通过。下一步等待 PR/CI 与 Lan 确认后由 Lan 决定合并，不提前做 M2–M6、不合并、不部署。
-
-> 第四阶段 · 记忆系统优化专项启动（2026-12-03，基线 `main 8af0c24`）：M0 开工前只读核查已通过并结案，总案、八条维护与减法原则、M1–M6 边界、P7 裁撤决策（M2 关停、M5 裁撤）及 **M1 最小施工范围**已写入 [docs/phase4-memory-plan.md](docs/phase4-memory-plan.md)。新窗口可直接基于最新 `main` 建独立 worktree 开工 **M1（公共预算预留与后台运行修复）**，严格按该文档范围执行，不提前改动 M2–M5、不触碰正式运行数据。
+以下保留当时的部署说明与施工证据，不作为今天的开工清单。[第四阶段 M0–M5 的原始交接](https://github.com/yecays-ai/veil-agent/blob/61fe79a40b44ccdb82c769d088e4e2d110605346/HANDOFF.md)可追溯。
 
 > 4.1–4.2 停点（2026-12-03）：独立工作树 `worktrees/4.1-4.2-context-cache-search`，分支 `ticket/4.1-4.2-context-cache-search`，基线 `origin/main 8af0c24`。仅把近期经历笔记从历史前移到每轮历史后，更新相关测试及 [B-36](docs/ACCEPTANCE.md)；100K 输入上限保持。`veil-lab` 快照 `peter-20261127T170245/r15` 的两路干净副本 `p41-ab-before-clean-20261203T225310` / `p41-ab-after-clean-20261203T225326` 均 verify 通过，三轮同模型/API 真实对照已记录；更新事件只写入两份实验副本。现有官方 `web_search` 隔离实调返回 2 个可核查来源并按 ¥0.005 结算，Lan 确认不重复接 Flash 工具。定向 383/383 通过；下一步推单一 PR、等 CI，再由 Lan 决定合并和部署。正式 Peter、正式记忆与运行配置未改，Lab 私有内容不要提交。
 
@@ -30,15 +24,14 @@
 
 > #506 同步最新 main：保留 #505 隔离收尾、语音未知时长及回归，并保留 C1-UI 头像、收藏、气泡和虚拟卡片改动；统一未知时长为 `--:--`，保留时长更新。合并冲突处理后待 CI 与 Lan 体验验收。
 
-## 当前停点（2026-12-03 · P2 聊天与记忆隔离收尾）
+### 历史停点（2026-12-03 · P2 聊天与记忆隔离收尾）
 
 - 从这里读当前结论：[P2 隔离收尾总表](docs/ACCEPTANCE.md)。#502、#503、#504 均已合并，旧条目里的“未合并／等 CI／等批准再模拟”已经不是现状。
 - 七天文字和逐日冷启动已完成，工具追问、两次唤醒、两次模拟瞄一眼分别验证。本单保留两处功能修复：旧失败挡住新请求的重复保护、语音加载时的假 0:00。撤下了每轮自动塞旧聊天短摘的实验方案，旧消息继续按需回查。验收证据和未通过项统一放在总表。
 - 接话已按 Lan 口径由小蛙抽看五段真实聊天，四段没有抢话题，达到通过线；最新隔离版本也复测了倒水、晚安、换话题、续梗和追问，旧事按需能查。真机列为独立观察，本轮不等，也不冒充通过。
-- 下面是历史施工记录，保留当时的失败与限制供溯源，不作为当前开工或验收清单。
 
 
-## 当前停点（P2-6｜插话、中断、失败与会话一致性）
+### 历史停点（P2-6｜插话、中断、失败与会话一致性）
 
 - **关系证据补修**：沿用已有引用长度及数量边界；插话后同步更新关系采集提示。定向假模型回归核对请求实际收到两个按序来源。
 
@@ -78,7 +71,7 @@
 
 > 更新：2026-12-02 · P2-4 在 PR #498 已合并至 `main 0a0ae83` 并部署实机运行。
 
-## 当前停点（P2-4｜聊天、自主醒来、瞄一眼与花园的近期经历投影）
+### 历史停点（P2-4｜聊天、自主醒来、瞄一眼与花园的近期经历投影）
 
 - **改动文件**：`veil/brain/recent_experiences.py`（统一只读近期经历投影、瞄一眼-弹幕因果关联 `said_because_of_glance`、非消费式自主/花园/未送出念头投影与 `travel_pack_context` 小旅行包）、`veil/core/veil_agent.py`（取消一次消费交接与自主三条消息上限、接入 `recent_experiences` 与 `travel_pack`、支持瞄一眼短暂图片 `transient_images`、取消 `HISTORY_PHOTO_TURNS = 3` 改为多批次历史图片+按模型 `image_tokens_for_provider` 预检+预算压力先降级最旧图片+非视觉模型历史图降级占位、工具事实与自主 p.s. 本地时间统一）、`veil/autonomy/autonomy.py`（移除 `autonomy.wake.protocol` 与强制四行解析、记录自然 `note`、打通真实视觉瞄一眼与 `visual_status`）、`veil/windows/windows_observer.py`（新增银行/支付/无痕窗口标题硬拦截、瞄一眼显式允许普通浏览器短暂截屏）、`veil/life/life_state.py`（`time_separator` 覆盖跨午夜短间隔、`local_time_label` 统一本地时间与今/昨表达）、`veil/life/life_records.py`（每日待办按本地日历日重置）、`veil/system/request_snapshots.py`（登记「小旅行包」与「近期经历」）、`veil/prompts/registry.py`、`veil/prompts/defaults/memory.recent_experiences.frame.md`、`veil/prompts/defaults/autonomy.previous.frame.md`、`veil/prompts/inline_feedback_allowlist.txt`、删除 `veil/prompts/defaults/autonomy.wake.protocol.md`、`desktop/chat.js`（兼容展示 `note`/`deferred_thought` 及历史 `current_focus`/`next_step`）、`tests/test_p24_recent_experience_and_continuity.py` 及受影响测试更新。
 - **验证**：Python 受影响与新增回归 **369/369**（含 `test_p24_recent_experience_and_continuity`、`test_life_state`、`test_glance_continuity`、`test_windows_observer`、`test_autonomy`、`test_chat`、`test_p23_tool_facts_and_capture`、`test_request_snapshots`、`test_free_reply`、`test_prompt_registry`、`test_tool_budget`）、`test_web` **73/73**、桌面 `node --test` **79/79**、`compileall` 0 错误。全程隔离测试，未动正式 Peter、正式 `data/peter` 或付费模型。
@@ -86,7 +79,7 @@
 
 > 更新：2026-12-02 · P2-3 在 `ticket/p2-3-tool-facts-and-capture` 完成（基于 `origin/main 113d1b0`，含 #496）；独立 PR，等待 CI、CodeRabbit 复审与 Lan 体验，不合并、不部署。
 
-## 当前停点（P2-3｜工具执行事实跨轮留痕、自然收尾与自主浏览捕获分享）
+### 历史停点（P2-3｜工具执行事实跨轮留痕、自然收尾与自主浏览捕获分享）
 
 - **改动文件**：`veil/prompts/store.py`（兼容剥离旧版 `chat.send_message` / `voice.frame` 本地覆盖中的过期逐泡协议句同时保留用户定制）、`veil/prompts/defaults/chat.send_message.md`、`veil/prompts/defaults/tool.facts.frame.md`、`veil/prompts/registry.py`、`veil/tools/tools_agent.py`、`veil/system/request_snapshots.py`（登记 `tool_facts` 来源与标题）、`veil/chat/attachment_utils.py`（`CapturePayload`/`CaptureToolResult`、无 JS/断网静态 HTML→PNG 卡片渲染与 base64 图片校验）、`veil/integrations/mcp_services.py`（`mcp__galatea_garden__get_thread` 的 `capture`/`capture_floor`）、`veil/integrations/browser_tools.py`（`browser` 的 `capture` 动作）、`veil/integrations/xiaohongshu_tools.py`（`detail` 的 `capture`/`capture_index`）、`veil/core/veil_agent.py`（`tool_activity_metadata`、`recent_tool_facts_context`、请求内 `_turn_captures` 注册/清理、`send_message(capture_ref=...)` 与 `capture_source` 持久化/历史还原/撤回清理、`_filter_delivered_restatement` 与纯 `send_message` 自然结束单轮推理）、`tests/test_p23_tool_facts_and_capture.py` 及受影响测试更新。
 - **12 月 2 日双次无工具模型调用取证与 P2-6 明确交接**：
@@ -100,7 +93,7 @@
 
 > 更新：2026-12-02 · P2-2 在 `ticket/p2-2-context` 完成，基于 `main f691399`；独立 PR，等待 CI 和 Lan 确认，不合并、不部署。
 
-## 当前停点（P2-2｜实时上下文、来源与可编辑指令）
+### 历史停点（P2-2｜实时上下文、来源与可编辑指令）
 
 - **核查**：#489 的总工单已合并；#490–#495 已在基线。KI-CO 只参考 README 的人格核、生活线、状态卡与 Prompt/Cache Awareness 分层，不复制页面、存储或双模型架构。
 - **真实根因与修复**：指令加载原先只挂旧侧栏点击，新导航与独立窗口没触发；失败后正文仍留“读取中”。现移至统一页面入口，读取结束有内容、空状态或错误；实时上下文页直接复用已有快照视图。独立上下文只增加快照读取权限。
@@ -110,7 +103,7 @@
 
 > 更新：2026-12-02 · P2-1 自然聊天气泡补修完成代码与定向回归，分支 `fix/p2-1-bubble-split-natural`，基于最新 `main 4b49019`（含 #493/#494）。普通回复不再由程序判断句读：Peter 按一次回车就是一次气泡，2/6/10 行分别显示 2/6/10 泡，不设上限、不合并短句、不看总字数；代码围栏整块保留、连续引用行整块保留，其余普通行照常分泡。`send_message` 工具为保护单轮发送条数，仍保留 4 泡上限并把余量并入最后一条。待 CI 与 Lan 体验验收，不自行合并。
 
-## 当前停点（P2-1 自然聊天气泡补修）
+### 历史停点（P2-1 自然聊天气泡补修）
 
 - **改动文件**：`veil/chat/bubble_split.py`（改为按行分泡，代码块/引用块整块保留）、`veil/core/veil_agent.py`（`MAX_BUBBLES` 更名为 `MAX_TOOL_BUBBLES`，仅 `send_message` 使用；普通回复 `split_bubbles(reply)` 不传上限）、`tests/test_bubble_split.py`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
 - **验证**：定向 `tests.test_bubble_split` 20/20、`tests.test_free_reply` 36/36、`tests.test_chat` 123/123、`tests.test_web` 73/73 通过；刷新一致性由“重新打开 Chat 后按存储行读取”覆盖。
@@ -119,14 +112,14 @@
 
 > 更新：2026-12-02 · PR #494（`fix/p2-1a-history-photos`，基于最新 `main 1ed1f36`）修复 PR #490 遗留的两个历史图片 Bug：不同 `request_id` 的同组多图按连续 `user` 表达关联；最近可见轮数设为 `HISTORY_PHOTO_TURNS = 3`（连续 3 轮内可见同组原图，第 4 轮起退回占位文字）。待 CI 与 Lan 确认合并，不自行合并。
 
-## 留给 P2-4 的历史图片长期描述约定
+### 历史约定：P2-4 图片长期描述（已完成）
 
 - **背景**：过期图片目前退回 `[Lan sent a photo]` 占位文字，仅靠前 3 轮对话上下文无法满足跨天或隔很久再问“之前那张图里是什么”。
 - **原则**：归入 `P2-4` 近期经历投影范围，**不提前增加后台额外视觉摘要任务**。优先复用原有聊天文字与 Peter 看图时实际形成的描述（必须有实际视觉依据、讨论来自真实聊天，不得让程序猜图）；只有验证发现现有记录无法保留必要画面细节时，再考虑一次性的简短视觉描述。
 
 > 更新：2026-12-01 · P2-1b（普通回复退出 `send_message`、程序自然拆泡与 `composing` 时暂缓自主发言）已完成并验证，分支 `ticket/p2-1b-bubble-and-autonomy`，基于最新 `main 1ed1f36`。待推送、CI 与 Lan 确认合并；不自行合并。
 
-## 当前停点（P2-1b｜普通回复自然拆泡与 composing 暂缓自主发言）
+### 历史停点（P2-1b｜普通回复自然拆泡与 composing 暂缓自主发言）
 
 - **改动文件**：`veil/chat/bubble_split.py`、`veil/core/veil_agent.py`、`veil/server/web_agent.py`、`veil/autonomy/autonomy.py`、`veil/prompts/defaults/chat.send_message.md`、`veil/prompts/defaults/voice.frame.md`、`prompts/inline_feedback_allowlist.txt`，及对应回归测试（`tests/test_bubble_split.py`、`tests/test_autonomy.py`、`tests/test_free_reply.py`）、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
 - **边界**：未触碰正式 Peter、正式 `data/peter`、正式进程、付费接口；未修改气泡视觉样式。
@@ -135,7 +128,7 @@
 
 > 更新：2026-12-01 · 记忆系统闭环修复（第二批）已完成并验证，分支 `fix/memory-closure-batch2`，基于 `fix/memory-closure-batch1`。待推送、CI 与 Lan 确认合并；不自行合并。
 
-## 当前停点（记忆系统闭环修复 · 第二批）
+### 历史停点（记忆系统闭环修复 · 第二批）
 
 - **复查补漏**：经历整理优先用消息身份和同批锚点恢复，旧记录缺锚时回到最近可辨认的位置；删除用户消息时复用现有关系证据核验。不主动清掉独立记忆或 Lan 自己锁定的约定。
 
@@ -146,11 +139,11 @@
 
 > 更新：2026-12-01 · 记忆系统闭环修复（第一批）已完成并验证，分支 `fix/memory-closure-batch1`，基于最新 `main f3b5b6d`。待推送、CI 与 Lan 确认合并；不自行合并。
 
-## 当前停点（记忆系统闭环修复 · 第一批）
+### 历史停点（记忆系统闭环修复 · 第一批）
 
 - **改动文件**：`veil/brain/experience_memory.py`、`veil/brain/cognitive_consolidation.py`、`veil/brain/experience_provider.py`、`veil/brain/experience_feedback.py`、`veil/autonomy/autonomy.py`、`veil/brain/p7_console.py`、`veil/brain/memory_native.py`，及对应回归测试（`tests/test_experience_memory.py`、`tests/test_p7_s2_cache_governance.py`、`tests/test_p7_s1_experience_provider.py`、`tests/test_p7_s4_console.py`、`tests/test_autonomy.py`、`tests/test_event_memory.py`）、`STATUS.md`、`HANDOFF.md`。
 
-## 当前停点（P2-1a｜完整用户表达、多图与历史图片）
+### 历史停点（P2-1a｜完整用户表达、多图与历史图片）
 
 - **范围**：只做 `veil.md` P2-1 的第 1–5 项与对应验收场景；第 6、8 项（普通回复退出 `send_message`、程序拆泡、composing 时暂缓自主发言）按工单拆单边界留给 P2-1b，P2-1a 验收通过后再开工。
 - **改动文件**：`veil/server/web_agent.py`（批次合并、composing 状态与 `/api/composing`、等待条件、批次气泡先于回复发布）、`veil/core/veil_agent.py`（`_user_content` 有序 parts、`_visible_history_photos` 只跟随最新一次带图表达、删除已无调用的全局折叠）、`desktop/chat.js`/`chat.html`/`chat.css`/`main.cjs`（多图选择与逐张发送、composing 上报与失败重试、选图窗口、取消/重试载荷锁定、表情包发完收面板、待发缩略图样式、接口白名单）、`tests/test_free_reply.py`、`tests/test_chat.py`、`tests/test_desktop_composer_contract.py`。
@@ -164,7 +157,7 @@
 
 > 更新：2026-12-01 · PR #488 已接入最新 `main 455562d`，文档冲突保留双方内容；记忆修复复查新增自主活动失败时的工具归属修复，定向 439/439 通过。待推送及 CI，不自行合并。
 
-## 当前停点（PR #488）
+### 历史停点（PR #488）
 
 - **分支**：`ticket/memory-leftover-bugs`；接入 #487 后保留其上下文及工具修改，记忆修复不碰正式 Peter。
 - **复查补漏**：失败的自主活动没有本轮快照时，不再用并发聊天共享工具列表冒充本轮结果。
@@ -172,7 +165,7 @@
 
 > 更新：2026-12-01 · 第二阶段第一张施工单定向收尾 · 分支 `ticket/phase2-context-tools` · 已合入 `main ebdeca0` · PR #487 更新中，不自行合并。
 
-## 当前停点（2026-12-01 · 第二阶段第一张施工单 · 第二轮）
+### 历史停点（2026-12-01 · 第二阶段第一张施工单 · 第二轮）
 
 - **分支/基线**：`ticket/phase2-context-tools`，已合入 `main ebdeca0`；同一个 PR #487 更新，不自行合并。
 - **本轮已做（用户已确认继续）**：① `ALWAYS_ON` 46→33，13 个低频工程工具按聊天/自主实际用量移入新组 `lab`(9)/`self`(3) 与 `desktop_control`(1)，`lab_file_digest`/`windows_observe` 保留常驻并写明理由；② 46 个工具描述改回自然英文（保住正式角色英文聊天习惯），常驻工具定义 33,974→27,489 字符；③ 23 个提示词模板去压制/去重（保留 safety.untrusted_*、预算、授权、来源真实性、用户主权），`Never report waking.` 保留；④ 最近瞄一眼前言 1,160→502 字符，时间/预算账本与生活状态改紧凑 brief，删除已无调用的 `life.time_gap.last`；聊天每轮约 −2,000~2,080 字符，自主 wake 每次约 −2,167。
@@ -181,7 +174,7 @@
 - **未动**：判官、P7 经验注入、经验整理管线、一般跨场景连续性、连发合并/插话、气泡切分与延迟、正常完成轮的长期工具历史、记忆/预算/权限/审批/幂等/备份边界、正式数据与正式进程。
 - **下一步**：更新 PR #487 与验收清单、等 CI/CodeRabbit，Lan 用真实聊天按 ACCEPTANCE B-22 验收；合并由 Lan 决定。
 
-## 上一停点（2026-12-01 · 记忆审计 TD 修复）
+### 历史停点（2026-12-01 · 记忆审计 TD 修复）
 
 - **分支/基线**：`ticket/485-memory-td-fixes`，基于 `main 0edb9dd`（#484 已合并）；PR 待开、不自行合并。
 - **本 PR**：TD-03/04 送达重试队列截断与静默失败；TD-07 聊天编辑/删除/撤回后不失效 learned-context 证据缓存；TD-10 关闭自动重要度重评默认与后台触发（保留手工重要度、送达记账、排序与桌面手工入口）；TD-09/TD-11 只做定向核查并登记/引用证据，不改代码。
@@ -189,7 +182,7 @@
 - **下一步**：推送开 PR、等 CI 与复审，Lan 明确同意后再合并；合并后 P8 记忆系统建设阶段按既定条件收尾。
 - **观察项**：TD-08 learned-context 证据缓存重启重建耗时；TD-09 送达账本长期增长（已有裁剪，继续观察）。
 
-## 上一停点（2026-12-01 · P8 真实 API 模拟后的定向修复）
+### 历史停点（2026-12-01 · P8 真实 API 模拟后的定向修复）
 
 - **分支/基线**：`ticket/484-p8-live-fixes`，基于 `main daaec3e`；PR 待开、不自行合并。
 - **已完成**：隔离 Lab 真实 API 七天压缩生活模拟（deepseek，记录费用 <¥1，外部工具被 Lab 拦截）跑通；闭环成立，报告/对话/逐日证据/run/r10 快照只留本地作下一阶段对比基线。
@@ -198,19 +191,19 @@
 - **下一步**：推送分支开 PR，等 CI 与复审；只有 Lan 明确同意才合并。合并并完成必要体验验收后，结束 P8 记忆系统建设阶段；后续问题按正常使用 Bug 单独处理。
 - **阶段收尾提醒**：本次 Lab 产物含真实记忆/人设/聊天/密钥，只允许本地保存，禁止提交、打包外发或写进 PR/工单正文。
 
-## 当前停点
+### 历史停点
 
 - 首轮 `Tests`：[46433872163](https://github.com/yecays-ai/veil-agent/actions/runs/46433872163)，PR 事件唯一触发；墙钟 16:39、runner 作业 20:23，四个必需矩阵状态全绿，浏览器、桌面与依赖安全扫描通过。
 - 第二轮 `Tests`：[46437787913](https://github.com/yecays-ai/veil-agent/actions/runs/46437787913)，墙钟 14:33、runner 作业 18:21；pip/Chromium 缓存命中，Windows 3.12 14:14，全仓 2514 用例（2483 通过、31 跳过）。
 - 第二轮是 STATUS/HANDOFF 的 Markdown-only 提交，但 PR 总差异仍含 workflow 文件，所以完整回归正确重跑；它不是纯文档 PR 的快速路径实测。未来纯文档 PR 的快速检查是 Windows 3.12 必需状态内的 `git diff --check`。
 - 分支保护原四个矩阵状态与 `audit`、`scanner-report-smoke` 状态名不变；保护设置已读，不需 Lan 修改。
 
-## 下一步
+### 当时的下一步
 
 1. 最新 CI 全绿后等待 Lan 确认合并；不再为耗时记录追加提交。
 2. 合并后恢复 P8 隔离真实 API 生活模拟（下方交接）。
 
-## 当前停点（工单 479）
+### 历史停点（工单 479）
 
 - 已完成：客观缺陷修复；经验资格、关系语义、召回联想、故事重写和短期便签的最小减法；桌面/配置/提示词/测试同步清理。
 - 保留硬边界：来源真实性、敏感过滤、Lan 否决/锁定/删除、预算、权限、送达确认、幂等和恢复。
@@ -218,12 +211,12 @@
 - 当前验证：Python 受影响组合 **883/883**，桌面 **79/79**，compileall 通过。Lab `peter-20261127T170245/r9` 的 run `p8-memory-closure-final-20261130T194006` `verify` 通过并完成 mock chat；报告为 `veil-lab/runs/p8-memory-closure-final-20261130T194006/reports/latest.md`。
 - 未执行：正式数据操作、ACL 调整、付费 API、正式进程启停/部署。
 
-## 下一步（工单 479）
+### 当时的下一步（工单 479）
 
 1. PR #482 已合并；本 CI 优化 PR #483 合并后，复用 VEIL Lab 准备 P8 多日真实 API 生活模拟，先确认方式与费用预算，由 lan 授权后运行。
 2. 正式数据恢复、ACL、正式进程重启/部署与付费 API 仍需单独授权。
 
-## 上一停点（工单 478）
+### 历史停点（工单 478）
 
 - **A-05 结案已撤销**：`docs/ACCEPTANCE.md` B-3 改为“原结案已撤销 · 待恢复授权”；原 `out_len=0` 只统计 `output`，漏掉 7 条 `draft`。
 - **代码修改**：
@@ -236,15 +229,15 @@
 - **验证**：工单原定 8 模块 **175/175**，受影响组合 116/116，备份/Brain/P7 42/42，compileall 通过。修复前 VEIL Lab run `a05-chain2-20261129-20261129T213526`（快照 r5、mock、正式数据 0 改动）保留为旧证据，不作为审查后链路通过声明。
 - **未执行**：正式数据恢复、正式进程重启、部署、结案；PR #479 已合并，正式操作仍需 Lan 授权。
 
-## 下一步（工单 478）
+### 当时的下一步（工单 478）
 
 - PR #479 已合并；正式数据恢复/重启前单独申请授权。判官 timeout 留待实际验收观察。
 
-## 独占文件（工单 478）
+### 当时的独占文件（工单 478）
 
 `veil/brain/experience_memory.py`、`veil/brain/event_memory.py`、`veil/brain/brain_health.py`、`scripts/p6_s2_recover_history.py`、`veil/prompts/registry.py`、`veil/prompts/defaults/memory.experience.format_repair.md`、`tests/test_a05_experience_recovery.py`、`tests/test_experience_memory.py`、`tests/test_p5_health_period_orphans.py`、`tests/test_p6_s2_write_and_recovery.py`、`docs/tickets/478-a05-experience-recovery.md`、`docs/reports/a05-experience-recovery-audit-20261129.md`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md`。
 
-## 上一停点（工单 475 · P7-S4）
+### 历史停点（工单 475 · P7-S4）
 
 - PR #478 已合并为 `9194ed2`，未部署、P7 默认关闭；正式运行目录仍为 `d7fe9ec`。详见 `STATUS.md` / `docs/ACCEPTANCE.md` B-19。
 
