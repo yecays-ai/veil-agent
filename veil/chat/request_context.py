@@ -5,6 +5,9 @@ import math
 import re
 from dataclasses import dataclass
 
+from veil import prompts
+from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
+
 MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
@@ -506,3 +509,106 @@ class ToolRequestContext:
             tool_message['content'] = 'Desktop image was not sent to the model; Peter has not seen its contents.'
             display_detail = '桌面图片未发送给模型；Peter 尚未看见画面。'
         return display_detail, result_state
+
+
+def schema_top(schemas, count=10):
+    """The heaviest tool definitions of a request, so the log shows where the tool text goes."""
+    sizes = {}
+    for schema in schemas or []:
+        function = schema.get('function') if isinstance(schema, dict) else None
+        if isinstance(function, dict) and isinstance(function.get('name'), str):
+            sizes[function['name']] = len(json.dumps(schema, ensure_ascii=False).encode('utf-8'))
+    return dict(sorted(sizes.items(), key=lambda item: -item[1])[:count])
+
+
+def empty_memory_notice(message):
+    """True only for a generated empty recall/opening block, never a real memory story."""
+    if not isinstance(message, dict) or message.get('role') != 'system':
+        return False
+    content = message.get('content')
+    return content in {
+        prompts.text('memory.recall.head') + '\n' + prompts.text('memory.recall.empty'),
+        prompts.text('memory.opening.head') + '\n' + prompts.text('memory.opening.empty'),
+    }
+
+
+def message_field(message, name):
+    """Read one message field, including provider extras kept outside the SDK's typed attributes."""
+    if not isinstance(name, str) or not name:
+        return None
+    value = getattr(message, name, None)
+    if value is None:
+        extra = getattr(message, 'model_extra', None)
+        if isinstance(extra, dict):
+            value = extra.get(name)
+    return value
+
+
+def reasoning_field_for(provider):
+    """The exact field this model uses for reasoning, never an implicit alias.
+
+    The legacy behavior is reasoning_content (DeepSeek and the Grok relay). A provider that uses
+    another field must say so in models.json; VEIL does not copy reasoning into a different field,
+    because that is a protocol claim the provider did not make.
+    """
+    field = (provider or {}).get('reasoning_field')
+    return field if field in ('reasoning_content', 'reasoning') else 'reasoning_content'
+
+
+def copy_reasoning(record, message, field='reasoning_content'):
+    """Copy reasoning under the provider's own field name. Returns the value, or None.
+
+    The other reasoning field is removed: sending an alias the provider did not ask for is exactly
+    the protocol guess this configuration exists to avoid."""
+    for other in ('reasoning_content', 'reasoning'):
+        if other != field:
+            record.pop(other, None)
+    value = message_field(message, field)
+    if isinstance(value, str) and value:
+        record[field] = value
+        return value
+    return None
+
+
+def assistant_retry_turn(message, content, reasoning_field='reasoning_content'):
+    """His reply put back before the program asks him to try again. DeepSeek's thinking mode refuses the next
+    request unless the reasoning of that reply comes back with it, so it is kept when the provider gave one.
+    The caller passes the field this model actually uses; no two fields are assumed equivalent."""
+    turn = {'role': 'assistant', 'content': content}
+    copy_reasoning(turn, message, reasoning_field)
+    return turn
+
+
+def wrap_untrusted_tool_data(label, header, result):
+    tag = f'untrusted_{label}'
+    suffix = 0
+    while f'<{tag}>' in result or f'</{tag}>' in result:
+        suffix += 1
+        tag = f'untrusted_{label}_{suffix}'
+    return header + f'\n<{tag}>\n' + result + f'\n</{tag}>'
+
+
+def model_tool_result(name, result, state):
+    """Preserve tool data and failures, wrapping untrusted external results."""
+    if not isinstance(result, str) or state != '成功':
+        return result
+    if name.startswith('mcp__'):
+        return wrap_untrusted_tool_data(
+            'mcp', prompts.text('safety.untrusted_mcp'), result)
+    if name == 'browser':
+        return wrap_untrusted_tool_data(
+            'browser', prompts.text('safety.untrusted_browser'), result)
+    if name == 'xiaohongshu':
+        return wrap_untrusted_tool_data(
+            'xiaohongshu', prompts.text('safety.untrusted_xiaohongshu'), result)
+    if name in DESKTOP_FILE_READ_TOOL_NAMES or name == 'rummage_desktop':
+        return wrap_untrusted_tool_data(
+            'desktop_file', prompts.text('safety.untrusted_desktop_file'), result)
+    from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
+    if name in WINDOWS_DESKTOP_TOOL_NAMES:
+        return wrap_untrusted_tool_data(
+            'windows_desktop', prompts.text('safety.untrusted_windows'), result)
+    if name in ('run_lab_python', 'tinker_in_lab'):
+        return wrap_untrusted_tool_data(
+            'lab_python', prompts.text('safety.untrusted_lab_python'), result)
+    return result

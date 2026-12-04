@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from veil.integrations import browser_tools
 from veil.integrations.browser_tools import (BrowserTools, BrowserWorkbenchGateway, PublicProxy, public_addresses, public_url,
                            MAX_BYTES, MAX_MCP_REQUEST_BYTES)
-from veil.core.veil_agent import model_tool_result
+from veil.chat.request_context import model_tool_result
 
 
 CFG = SimpleNamespace(web={'enabled': True, 'browser_interaction': True})

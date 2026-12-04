@@ -462,7 +462,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                          ['one', 'two', 'three'])
 
     def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
-        from veil.core.veil_agent import tool_arguments_hash
+        from veil.autonomy.investigation_checkpoint import tool_arguments_hash
         for state in ('进行中', '结果未知'):
             with self.subTest(state=state):
                 arguments = {'text': 'unconfirmed fact'}
