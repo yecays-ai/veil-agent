@@ -72,7 +72,7 @@ MAX_REFLECTION_OPERATIONS = 2000
 MAX_PROCESSED_BATCHES = 500
 MAX_EXPERIENCE_CANDIDATES = 200
 MAX_COGNITION_UPDATES = 4
-MAX_EVENT_OPS = 4   # Phase 4 M3: event moves / closures Peter may make in one night
+DREAM_WINDOW = timedelta(hours=8)
 MAX_EXPERIENCE_PER_RUN = 4
 MAX_COMMIT_ATTEMPTS = 3
 MAX_PENDING_COGNITION = 60
@@ -342,7 +342,7 @@ def parse_consolidation_output(raw_text):
         rows = parsed.get(key, [])
         if not isinstance(rows, list):
             raise ValueError('invalid_' + key)
-        for row in rows[:MAX_EVENT_OPS]:
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             values = {name: str(row.get(name) or '').strip() for name in fields}
@@ -1494,6 +1494,7 @@ class CognitiveConsolidator:
         feedback_slice = _fair_feedback_slice(feedback_pool, feedback_limit)
         return {
             'as_of': self._now(),
+            **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
             'existing_cognition': {
                 # A revision must quote an exact existing paragraph; clipping the section here
                 # would hide the tail of a full/degraded section and make precise revisions
@@ -2133,7 +2134,7 @@ class CognitiveConsolidator:
                     return False, 'failure_backoff'
         if trigger == 'scheduled' and not force and now_dt is not None:
             boundary = self._night_start(now_dt)
-            if now_dt >= boundary + timedelta(hours=8):
+            if now_dt >= boundary + DREAM_WINDOW:
                 return False, 'outside_dream_window'
             last_dt = _parse_dt(state.get('last_success_at'))
             if last_dt is not None:
@@ -2154,6 +2155,33 @@ class CognitiveConsolidator:
         if moment < boundary:
             boundary -= timedelta(days=1)
         return boundary
+
+    def _previous_night_note(self, state, batch):
+        # Only describe the just-missed night, and only if today's batch already
+        # has something from then to look at. The note never triggers a run.
+        now = _parse_dt(self._now())
+        if now is None:
+            return None
+        previous = self._night_start(now) - timedelta(days=1)
+        end = previous + DREAM_WINDOW
+        dates = [item.get('created') for item in batch['new_memories']]
+        dates += [item.get('started_at') for item in batch['autonomy_items']]
+        if not any(stamp is not None and stamp < end for stamp in map(_parse_dt, dates)):
+            return None
+        runs = [row for row in (state.get('recent_ui_runs') or [])
+                if isinstance(row, dict) and (start := _parse_dt(row.get('started_at'))) is not None
+                and previous <= start < end]
+        success = _parse_dt(state.get('last_success_at'))
+        if any(row.get('status') == 'completed' for row in runs) or (success and previous <= success < end):
+            return None
+        if runs:
+            if runs[-1].get('status') == 'budget_exhausted':
+                detail = 'A Dream run was skipped because the memory budget was unavailable.'
+            else:
+                detail = 'A Dream run did not finish successfully.'
+        else:
+            detail = 'No Dream run was recorded. The reason is not known.'
+        return {'date': previous.date().isoformat(), 'summary': detail}
 
     @staticmethod
     def _inputs_summary_for(batch):
@@ -2394,6 +2422,11 @@ class CognitiveConsolidator:
                     'ok': True, 'status': 'skipped', 'reason': 'duplicate_batch',
                     'batch_key': batch['batch_key'],
                 }
+
+            if trigger == 'scheduled' and not force:
+                note = self._previous_night_note(state, batch)
+                if note:
+                    batch = {**batch, 'previous_night': note}
 
             run_id = 'cons-' + uuid.uuid4().hex[:10]
             started_at = self._now()
