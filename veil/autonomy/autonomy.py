@@ -467,10 +467,6 @@ class AutonomyController:
         self.deadline = None
         self.claimed_wake_reason = None
         self.missed_shown = set()
-        self.announce_next_wake()
-        self.announce_more_room()
-        self.announce_cleanup()
-        self.announce_wake_control()
 
     def _validate_rows(self):
         required = ('started_at', 'finished_at', 'decision', 'reason', 'tools',
@@ -1007,42 +1003,6 @@ class AutonomyController:
             'scheduled_wakes': [{'id': alarm['alarm_id'], 'at': alarm['at'], 'note': alarm['reason']}
                                 for alarm in self._pending_alarms()],
         }
-
-    def announce_next_wake(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_next_wake', None)
-        if announce:
-            announce()
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
-
-    def announce_more_room(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_autonomy_more_room', None)
-        if announce:
-            announce()
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
-
-    def announce_cleanup(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_autonomy_cleanup', None)
-        if announce:
-            announce(self.daily_budget, self.quiet_text())
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
-
-    def announce_wake_control(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_wake_control', None)
-        if announce:
-            announce()
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
 
     def announce_autonomy(self):
         announce = getattr(self.chat.tools, 'announce_autonomy', None)

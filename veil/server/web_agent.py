@@ -1582,8 +1582,9 @@ class Hub(ScreenPopMixin):
             return None
         if reload:
             before = models.startup_choice('peter')
+            limits = models.effective_output_limits()
             models.reload()
-            self._sync_chat_model(before)
+            self._sync_chat_model(before if limits == models.effective_output_limits() else None)
         view = models.public()
         view['background_running'] = self.background_running
         background_choice = models.startup_choice('background')
@@ -1595,7 +1596,6 @@ class Hub(ScreenPopMixin):
 
     def save_models(self, payload):
         models = self.chat.cfg.models
-        before = None
         try:
             with models.env_lock, models.lock:
                 before = models.startup_choice('peter')
@@ -1611,25 +1611,16 @@ class Hub(ScreenPopMixin):
                 if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
                     raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
-                output_limits = models.effective_output_limits()
                 daily, monthly = models.limits()
                 if self.acceptance_limits:
                     daily = min(daily, self.acceptance_limits[0])
                     monthly = min(monthly, self.acceptance_limits[1])
                 with self.chat.budget.mutex:
                     self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
-                after = models.startup_choice('peter')
-                model_limit = after[2].get('max_output_tokens') if after else None
-                self.chat.cfg.max_output_tokens = model_limit or output_limits['chat']
-                if self.chat.cfg.tools:
-                    self.chat.cfg.tools['max_output_tokens'] = min(output_limits['tools'], model_limit) if model_limit else output_limits['tools']
-                if after is not None and (before is None or after[0] != before[0] or after[2] != before[2]):
-                    self.chat.switch_model(after[1], after[2])
+                self._sync_chat_model(None if output_change else before)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
-                models.reload()
-                self._sync_chat_model(before)
-                self.refresh_models()
+                self.refresh_models(reload=True)
             raise
         return self.refresh_models()
 
@@ -1638,14 +1629,12 @@ class Hub(ScreenPopMixin):
         before = models.startup_choice('peter')
         try:
             with models.env_lock, models.lock:
-                model_id, name, provider = models.use(role, model_id)
+                models.use(role, model_id)
                 if role == 'peter':
-                    self.chat.switch_model(name, provider)
+                    self._sync_chat_model(before)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
-                models.reload()
-                self._sync_chat_model(before)
-                self.refresh_models()
+                self.refresh_models(reload=True)
             raise
         return self.refresh_models()
 
@@ -4218,20 +4207,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
         from veil.life.lab_games import LabGames
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         files.attach_game_manager(hub.game_manager)
-    announce_free_reply = getattr(files, 'announce_free_reply', None)
-    if callable(announce_free_reply):
-        announce_free_reply()
-        announce_stay_silent = getattr(files, 'announce_stay_silent', None)
-        if callable(announce_stay_silent):
-            announce_stay_silent()
-        announce_typing_wait = getattr(files, 'announce_typing_wait', None)
-        if callable(announce_typing_wait):
-            announce_typing_wait()
-        announce_wake_freedom = getattr(files, 'announce_wake_freedom', None)
-        if callable(announce_wake_freedom):
-            announce_wake_freedom()
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
     if (getattr(files, 'workspace', None) is not None and getattr(files, 'client', None) is not None and
             callable(getattr(files, 'read_lab_attachment', None))):
         chat.attachment_reader = files.read_lab_attachment

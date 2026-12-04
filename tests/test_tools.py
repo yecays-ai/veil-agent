@@ -821,10 +821,7 @@ max_result_bytes = 200
         self.assertEqual(chat.send('create a fictional report'), 'I will ask before trying again.')
         tool_result = model.call_args_list[1].args[0][-1]['content']
         expected = 'Lan did not approve this write, so the file was not changed; request approval before retrying.'
-        # The tool's own sentence is never rewritten; the funnel only appends its
-        # backstop, and that backstop is English for the model.
-        self.assertTrue(tool_result.startswith(expected))
-        self.assertIn('[program] No further guidance was added', tool_result)
+        self.assertEqual(tool_result, expected)
         self.assertNotRegex(tool_result, r'[\u3400-\u9fff]')
         self.assertTrue(any(expected in line for line in output))
 

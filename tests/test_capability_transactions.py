@@ -100,32 +100,22 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertIn('long-task tools', row['pending_event'])
         self.assertTrue(other.enabled)
 
-    def test_next_wake_notice_is_saved_once_and_survives_reopen(self):
-        self.manager.announce_next_wake()
-        row = self.read()
-        self.assertTrue(row['next_wake_announced'])
-        self.assertIn('set_next_wake', row['pending_event'])
-        self.assertIn('7 days', row['pending_event'])
-        reopened = self.open_manager()
-        reopened._record_capabilities(['read_text_file'])
-        self.assertIn('set_next_wake', reopened.capability_event)
-        reopened.consume_capability_event()
-        reopened.announce_next_wake()
-        self.assertIsNone(reopened.capability_event)
-        self.assertTrue(self.read()['next_wake_announced'])
+    def test_reopen_drops_only_undelivered_retired_notices(self):
+        old = 'Capability update: in chat you now have stay_silent. Old release notes.'
+        current = 'Glance is now off.'
+        self.manager.consume_capability_event()
+        self.manager._announce_once('stay_silent_142_announced', old)
+        self.manager.record_capability_change(current, notify=True)
 
-    def test_more_autonomy_notice_is_saved_once_and_survives_reopen(self):
-        self.manager.announce_autonomy_more_room()
-        row = self.read()
-        self.assertTrue(row['autonomy_more_room_announced'])
-        self.assertIn('12 wakes per day', row['pending_event'])
-        self.assertIn('20 tool steps', row['pending_event'])
         reopened = self.open_manager()
         reopened._record_capabilities(['read_text_file'])
-        self.assertIn('20 tool steps', reopened.capability_event)
-        reopened.consume_capability_event()
-        reopened.announce_autonomy_more_room()
-        self.assertIsNone(reopened.capability_event)
+        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
+        self.assertEqual(self.read()['pending_event_model'], reopened.capability_event)
+        self.assertIn('Old release notes.', reopened.capability_record)
+
+        reopened = self.open_manager()
+        reopened._record_capabilities(['read_text_file'])
+        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
 
     def test_web_activity_toggle_and_chat_notice_do_not_deadlock(self):
         activity = ActivityState(self.store.root / 'fictional' / 'activity.json')

@@ -1558,6 +1558,35 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')][1:], texts)
         self.assertEqual(self.model.call_count, 1)
 
+    def test_first_chat_uses_live_tools_without_old_release_notes(self):
+        from veil.autonomy.autonomy import AutonomyController
+        cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 32000},
+                      tools={'enabled': True, 'max_steps': 3},
+                      autonomy={'interval_minutes': 90, 'daily_max_runs': 9,
+                                'daily_budget_cny': 2, 'run_budget_cny': 1})
+        self.model.return_value = (SimpleNamespace(content='A fictional reply', tool_calls=[]), 100, 20, 10)
+        files = FilesystemTools(self.store.root.parent, cfg, self.store)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files)
+        self.hub.autonomy = AutonomyController(chat, self.hub)
+        with patch('veil.server.web_agent.run_chat'):
+            serve_chat(chat, self.hub)
+        chat.record_capability_change('Fixture setting changed.', notify=True)
+        chat.send('hi')
+        args, kwargs = self.model.call_args
+        ordinary = str(args[0])
+        self.assertIn('Fixture setting changed.', ordinary)
+        for obsolete in ('fresh 10 messages', '20 tool steps', 'linked to Ombre',
+                         'new messages may join your turn'):
+            self.assertFalse(obsolete in ordinary, f'old announcement reached the model: {obsolete}')
+        self.assertIn('stay_silent', str(kwargs.get('tools', [])))
+        wake_hub = Hub('Test', self.hub.activity)
+        wake_hub.activity.set(True)
+        controller = AutonomyController(chat, wake_hub)
+        controller.run()
+        self.assertEqual(self.model.call_count, 2, controller.rows[-1]['result_reason'])
+        wake = str(self.model.call_args.args[0])
+        self.assertIn('0 of 9 used', wake)
+
     def test_startup_recovers_uncommitted_incoming_submissions(self):
         self.store.append('test/incoming-submissions.jsonl', {
             'role': 'user', 'content': 'saved before crash',

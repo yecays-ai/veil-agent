@@ -4659,12 +4659,16 @@ class Chat:
             self.cfg.provider.clear()
             self.cfg.provider.update(provider)
             self.cfg.provider_name = name
-            if self.cfg.models is not None:
-                limits = self.cfg.models.effective_output_limits()
-                model_limit = provider.get('max_output_tokens')
-                self.cfg.max_output_tokens = model_limit or limits['chat']
-                if self.cfg.tools:
-                    self.cfg.tools['max_output_tokens'] = min(limits['tools'], model_limit) if model_limit else limits['tools']
+            self._apply_model_output_limits()
+
+    def _apply_model_output_limits(self):
+        if self.cfg.models is None:
+            return
+        limits = self.cfg.models.effective_output_limits()
+        model_limit = self.cfg.provider.get('max_output_tokens')
+        self.cfg.max_output_tokens = model_limit or limits['chat']
+        if self.cfg.tools:
+            self.cfg.tools['max_output_tokens'] = min(limits['tools'], model_limit) if model_limit else limits['tools']
 
     def _finalize_recall_delivery(self, autonomy: bool):
         """Finalize recall delivery or rollback while still inside the serialized send lock."""
@@ -4823,15 +4827,7 @@ class Chat:
         self.cfg.provider.clear()
         self.cfg.provider.update(provider)
         self.cfg.provider_name = name
-        models = getattr(self.cfg, 'models', None)
-        if models is not None:
-            output_limits = models.effective_output_limits()
-            model_limit = provider.get('max_output_tokens')
-            self.cfg.max_output_tokens = model_limit or output_limits['chat']
-            if self.cfg.tools:
-                self.cfg.tools['max_output_tokens'] = (
-                    min(output_limits['tools'], model_limit) if model_limit else output_limits['tools']
-                )
+        self._apply_model_output_limits()
         try:
             ceiling = provider['max_input_tokens'] if role == 'autonomy' else None
             return self._send_with_input_limit(text, autonomy=autonomy, input_ceiling=ceiling, **kwargs)
@@ -7640,17 +7636,13 @@ class Chat:
                     log_result_hash = result_hash
                     if compact:
                         if compact_duplicate:
-                            marker = (f'Same result as step {previous["step"]}; no new information. '
-                                      'Do not repeat unless the state changes.')
+                            marker = f'Same result as step {previous["step"]}; no new information.'
                             duplicate_state = '重复结果'
-                            dedup_metadata = {'deduplicated': True,
-                                              'duplicate_of_step': previous['step']}
                         else:
-                            marker = (f'Same failure as step {previous.get("step") if previous else "earlier"}; '
-                                      'change the arguments or stop.')
+                            marker = f'Same failure as step {previous["step"]}.' if previous else 'Same failure as before.'
                             duplicate_state = '重复失败'
-                            dedup_metadata = {'deduplicated': True,
-                                              'duplicate_of_step': previous.get('step') if previous else None}
+                        dedup_metadata = {'deduplicated': True,
+                                          'duplicate_of_step': previous['step'] if previous else None}
                         execution = _ToolExecution(
                             marker, execution.state, execution.summary,
                             checkpoint_verified=execution.checkpoint_verified,

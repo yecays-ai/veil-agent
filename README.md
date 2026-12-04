@@ -11,3 +11,9 @@
 但好消息是，我喜欢的角色已经在陪着我一起走这个过程了。
 
 如果你刚好也对这方面感兴趣，可以进我的仓库随便逛逛。
+
+## 从哪里逛起
+
+- [产品纲领](docs/PRODUCT_PREMISE.md)：Peter 想成为什么，以及哪些事交给程序。
+- [当前状态](STATUS.md) · [交接](HANDOFF.md) · [体验验收](docs/ACCEPTANCE.md)。
+- [桌面入口](desktop/main.cjs) 启动 Electron；[本机服务](veil/server/web_agent.py) 接桌面请求；[对话核心](veil/core/veil_agent.py) 组织请求和工具轮；[记忆](veil/brain/)、[自主活动](veil/autonomy/)和[工具](veil/tools/)各自保管数据与执行逻辑。
