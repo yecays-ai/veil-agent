@@ -1093,7 +1093,7 @@ max_steps = 4
             chat._execute_tool_call(call, 'req', 'step:0', True, chat.tool_schemas())
         self.assertTrue(seen['autonomy'])
         self.assertEqual(Decimal(seen['limits']['run_budget_cny']),
-                         chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs'])
+                         min(Decimal('0.2'), chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs']))
 
     def run_with_budget(self, chat, budget, answer, autonomy=False):
         call = SimpleNamespace(id='c1', function=SimpleNamespace(
@@ -1139,7 +1139,7 @@ max_steps = 4
         execution, seen, asked = self.run_with_budget(chat, 5, 'y', autonomy=True)
         self.assertEqual(asked, [])
         self.assertEqual(Decimal(seen['limits']['run_budget_cny']),
-                         chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs'])
+                         min(Decimal('0.2'), chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs']))
 
     def test_absurd_run_budget_is_rejected_without_asking(self):
         chat = self.chat(self.executor)

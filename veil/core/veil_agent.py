@@ -1434,10 +1434,10 @@ class ActivityState:
             try:
                 value = Decimal(str(raw))
                 if category == 'daily_max_runs':
-                    return int(value) if value.is_finite() and value == value.to_integral_value() and 1 <= value <= 1000 else 0
+                    return int(value) if value.is_finite() and value == value.to_integral_value() and 1 <= value <= 1000 else fallback
                 return value if value.is_finite() and 0 <= value <= 1000 else Decimal(0)
             except (ArithmeticError, ValueError):
-                return Decimal(0)
+                return fallback if category == 'daily_max_runs' else Decimal(0)
 
     def set_budget_limits(self, amounts):
         if (not isinstance(amounts, dict) or not amounts
@@ -6226,7 +6226,7 @@ class Chat:
             workdir, note = target
         limits = {k: settings[k] for k in ('max_seconds', 'repeat_limit', 'run_budget_cny')}
         if autonomy:
-            limits['run_budget_cny'] = self._autonomy_tool_room()
+            limits['run_budget_cny'] = min(Decimal(limits['run_budget_cny']), self._autonomy_tool_room())
             if limits['run_budget_cny'] <= 0:
                 if workbench_lock is not None:
                     workbench_lock.release()
@@ -8279,6 +8279,7 @@ def main():
                 budget.glance_daily = cfg.glance['daily_budget_cny']
             budget.daily, budget.monthly = cfg.models.limits()
             if args.cost:
+                budget.activity_settings = ActivityState(store.root / cfg.id / 'resident-state.json')
                 print(budget.display(character=cfg.id))
                 print(budget.cache_display())
                 print(budget.model_display() or '今天按模型：还没有花费。')

@@ -75,8 +75,8 @@ body.rail-visible:not(.detached-window) .desktop-rail{display:flex!important}
 .surface h3,.section-heading h3{color:var(--veil-ink);font:650 14px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
 .surface p,.muted,.label,.section-heading>span{color:var(--veil-soft)}
 .state-pill{background:var(--veil-accent-soft);color:var(--veil-accent)}
-.activity-actions button,.memory-card button,.memory-advanced button,.tools-card button,.appearance-card button,#runtime button,.life-filter button,.life-section button,.memory-actions button,.tool-row button{min-height:36px;border:1px solid var(--veil-rule);border-radius:7px;background:var(--veil-paper);color:var(--veil-ink);box-shadow:none}
-.activity-actions button:hover,.memory-card button:hover,.memory-advanced button:hover,.tools-card button:hover,.appearance-card button:hover,#runtime button:hover{border-color:var(--veil-accent);background:var(--veil-accent-soft)}
+.activity-actions button,.tools-card button,.appearance-card button,#runtime button,.life-filter button,.life-section button,.tool-row button{min-height:36px;border:1px solid var(--veil-rule);border-radius:7px;background:var(--veil-paper);color:var(--veil-ink);box-shadow:none}
+.activity-actions button:hover,.tools-card button:hover,.appearance-card button:hover,#runtime button:hover{border-color:var(--veil-accent);background:var(--veil-accent-soft)}
 .msg{border-radius:10px;box-shadow:none;line-height:1.65}.msg.assistant{background:rgb(var(--bubble-rgb)/var(--bubble-alpha));color:var(--veil-ink);border-radius:10px 10px 10px 3px}.msg.user{background:rgb(var(--user-rgb)/var(--bubble-alpha));color:var(--veil-ink);border-radius:10px 10px 3px 10px}
 .timestamp{color:var(--veil-soft)}.think-block summary{color:var(--veil-accent)!important}
 input,textarea,select,.veil-select-trigger{accent-color:var(--veil-accent)}
@@ -107,21 +107,14 @@ body.sidebar-collapsed .navigation .nav-item>[data-lucide]{width:100%;height:100
 body.sidebar-collapsed .navigation .nav-item .nav-label{display:none}
 .navigation .nav-item>[data-lucide]{display:inline-flex;width:19px;height:19px;flex:none;align-items:center;justify-content:center}
 .navigation .nav-item>[data-lucide] svg{display:block;width:19px;height:19px}
-.memory-groups{align-items:center}
-.memory-groups button{height:34px;border-color:transparent;border-radius:999px;background:transparent;padding:0 13px;color:var(--veil-soft)}
-.memory-groups button:hover{background:color-mix(in srgb,var(--veil-accent) 7%,var(--veil-paper));color:var(--veil-ink)}
-.memory-groups button.active{border-color:transparent;background:var(--veil-accent-soft);color:var(--veil-accent)}
-#memory-reload{width:34px;height:34px;display:grid;place-items:center;margin-left:auto;padding:0;border:0;border-radius:50%;background:transparent;color:var(--veil-soft)}
-#memory-reload:hover{background:color-mix(in srgb,var(--veil-accent) 10%,var(--veil-paper));color:var(--veil-accent)}
-#memory-reload svg{width:17px;height:17px}
 .life-filter{gap:3px;padding:0;border:0;border-radius:0;background:transparent}
 body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transparent;box-shadow:none}
 .life-filter button,.life-section button{min-height:38px;border:0;border-radius:999px;background:transparent;padding:7px 13px;color:var(--veil-soft);font-size:13px;transition:background .15s,color .15s}
 .life-filter button{flex:none;white-space:nowrap}
 .life-filter button:hover,.life-section button:hover{background:color-mix(in srgb,var(--veil-accent) 8%,var(--veil-paper));color:var(--veil-ink)}
 .life-filter button[aria-pressed="true"],.life-section button.active{background:var(--veil-accent-soft);color:var(--veil-accent);font-weight:650;box-shadow:none}
-.activity-actions button,.memory-card button,.memory-advanced button,.tools-card button,.appearance-card button,#runtime button,.memory-actions button,.tool-row button,.detail-empty button,.detail-top button,.detail-actions button,.detached-header>button{min-height:36px;border:0;border-radius:11px;background:color-mix(in srgb,var(--veil-accent) 8%,var(--veil-paper));color:var(--veil-ink);box-shadow:none}
-.activity-actions button:hover,.memory-card button:hover,.memory-advanced button:hover,.tools-card button:hover,.appearance-card button:hover,#runtime button:hover,.memory-actions button:hover,.tool-row button:hover,.detail-empty button:hover,.detail-top button:hover,.detail-actions button:hover,.detached-header>button:hover{background:var(--veil-accent-soft);color:var(--veil-accent)}
+.activity-actions button,.tools-card button,.appearance-card button,#runtime button,.tool-row button,.detail-empty button,.detail-top button,.detail-actions button,.detached-header>button{min-height:36px;border:0;border-radius:11px;background:color-mix(in srgb,var(--veil-accent) 8%,var(--veil-paper));color:var(--veil-ink);box-shadow:none}
+.activity-actions button:hover,.tools-card button:hover,.appearance-card button:hover,#runtime button:hover,.tool-row button:hover,.detail-empty button:hover,.detail-top button:hover,.detail-actions button:hover,.detached-header>button:hover{background:var(--veil-accent-soft);color:var(--veil-accent)}
 
 .life-main{container-type:inline-size;width:100%;max-width:1320px;margin-inline:auto;box-sizing:border-box}
 .life-date[hidden]{display:none!important}

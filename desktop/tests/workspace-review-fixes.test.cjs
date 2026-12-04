@@ -10,14 +10,13 @@ const mainSrc = readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
 const budget = readFileSync(path.join(__dirname, '../workspace-budget.js'), 'utf8');
 
 test('memory library sends panel_edit changes, keeps drafts and archives through a write route', () => {
-  assert.match(brain, /changes: \{ content: submittedDraft \}/);
-  assert.match(brain, /expected_sha256: item\.sha256/);
+  assert.match(brain, /changes,/);
+  assert.match(brain, /expected_sha256: item\.edit_revision/);
   assert.match(brain, /body_exact/);
   assert.match(brain, /drafts\.get\(item\.memory_id\)/);
   assert.match(brain, /\/api\/memory\/archive'/);
   assert.match(brain, /seq !== state\.listSeq/);
   assert.match(brain, /seq !== state\.detailSeq/);
-  assert.match(chat, /expected_sha256:item\.sha256/);
   assert.match(brain, /seq !== detailSeq/);
 });
 

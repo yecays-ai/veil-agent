@@ -1,13 +1,3 @@
-/* ==========================================================================
-   VEIL Brain P4/P5 Management Center (desktop/workspace-brain.js)
-   - brain-home: Memory overview KPIs, 7d/30d dual-stack chart, 6 layers, timeline
-   - memory: Full P4 library add-on (pagination, filter, diff, sha256 409 lock)
-   - workspace-events: Event stories + linked memories + safe split/move actions
-   - brain-cognition: Relationship & learned preferences + version diff history
-   - brain-recall: Recall injection layers, costs & raw snapshot inspector
-   - brain-health: Strictly read-only P5 H-1..H-9 health center + scheduler
-   All DOM rendered safely with createElement + textContent (zero untrusted HTML).
-   ========================================================================== */
 (() => {
   'use strict';
 
@@ -1195,11 +1185,9 @@
     const view = document.getElementById('memory-view');
     if (!view || memoryAddonMounted) return;
     memoryAddonMounted = true;
-    view.classList.add('p4-unified');
 
     const addon = el('section', 'brain-library-shell');
     addon.id = 'brain-library-addon';
-    addon.style.marginTop = '10px';
 
     const head = el('div', 'veil-card-head');
     const titleWrap = el('div');
@@ -1284,12 +1272,35 @@
       // Keep the server text and the unsaved draft separate: after a 409 the user must be able
       // to compare them and decide, never have the draft silently replaced or auto-retried.
       const serverBody = item.body_exact ?? item.body ?? '';
+      if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
+        readerPane.append(el('p', 'muted', item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。'),
+                          el('div', 'reader-prose', serverBody));
+        return;
+      }
       const draft = drafts.get(item.memory_id);
       const bodyEditor = document.createElement('textarea');
       bodyEditor.rows = 8;
       bodyEditor.style.width = '100%';
-      bodyEditor.value = draft !== undefined ? draft : serverBody;
-      bodyEditor.addEventListener('input', () => drafts.set(item.memory_id, bodyEditor.value));
+      const titleEditor = el('input', 'veil-input');
+      const whyEditor = el('textarea', 'veil-input');
+      titleEditor.value = item.title ?? '';
+      whyEditor.value = item.why ?? '';
+      bodyEditor.value = serverBody;
+      titleEditor.setAttribute('aria-label', '记忆标题');
+      whyEditor.setAttribute('aria-label', '为什么记住');
+      bodyEditor.setAttribute('aria-label', '记忆正文');
+      const fields = { title: titleEditor, why_remembered: whyEditor, content: bodyEditor };
+      const original = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]));
+      for (const [key, field] of Object.entries(fields)) {
+        field.value = draft?.[key] ?? original[key];
+        field.addEventListener('input', () => {
+          const edited = { ...drafts.get(item.memory_id) };
+          if (field.value === original[key]) delete edited[key];
+          else edited[key] = field.value;
+          if (Object.keys(edited).length) drafts.set(item.memory_id, edited);
+          else drafts.delete(item.memory_id);
+        });
+      }
 
       const actionStatus = el('p', '', '');
       const draftArea = el('div', '');
@@ -1314,8 +1325,14 @@
       const extraArea = el('div', '');
 
       saveBtn.addEventListener('click', async () => {
+        const submittedDraft = drafts.get(item.memory_id);
+        const changes = Object.fromEntries(Object.entries(submittedDraft || {})
+          .filter(([key, value]) => value !== original[key]));
+        if (!Object.keys(changes).length) {
+          actionStatus.textContent = '没有需要保存的修改。';
+          return;
+        }
         saveBtn.disabled = true;
-        const submittedDraft = bodyEditor.value;
         actionStatus.textContent = '正在校验 SHA-256 并保存…';
         try {
           const res = await reqJson(lastReq, '/api/memory/edit', {
@@ -1323,9 +1340,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               id: item.memory_id,
-              // panel_edit only reads body['changes']; the top-level content used to be dropped.
-              changes: { content: submittedDraft },
-              expected_sha256: item.sha256 || '',
+              changes,
+              expected_sha256: item.edit_revision || item.sha256 || '',
             }),
           });
           if (res.status === 409) {
@@ -1367,9 +1383,22 @@
           }
           for (const v of versions) {
             const entry = el('div', 'flat-entry');
-            entry.append(el('strong', '', `${formatTime(v.time)} · ${v.operation_reason || '编辑'}`));
-            if (v.diff) entry.append(buildReadableDiffNode(v.diff, v.old_content, serverBody));
-            else if (v.old_content) entry.append(el('div', 'diff-box', v.old_content.slice(0, 400)));
+            entry.append(el('strong', '', `${formatTime(v.time)} · ${v.reason || '编辑'}`));
+            if (v.diff) entry.append(buildReadableDiffNode(v.diff, v.body, serverBody));
+            const restore = btn('恢复成这个版本', 'sm');
+            restore.addEventListener('click', async () => {
+              restore.disabled = true;
+              const result = await reqJson(lastReq, '/api/memory/restore-version', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: item.memory_id, index: v.index,
+                                       expected_sha256: item.edit_revision || item.sha256 || '' }),
+              });
+              restore.disabled = false;
+              if (result.ok) await loadLibrary(item.memory_id);
+              else actionStatus.textContent = result.data?.error || '恢复失败，请稍后重试。';
+            });
+            entry.append(restore);
+            entry.append(el('div', 'reader-prose', v.body || ''));
             extraArea.append(entry);
           }
         } catch (err) {
@@ -1382,7 +1411,6 @@
       archBtn.addEventListener('click', async () => {
         archBtn.disabled = true;
         try {
-          // /api/memory/archived only lists; the reversible state change is /api/memory/archive.
           const res = await reqJson(lastReq, item.archived ? '/api/memory/unarchive' : '/api/memory/archive', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1421,6 +1449,31 @@
       });
 
       actions.append(saveBtn, verBtn, archBtn, delBtn);
+      const lockBtn = btn(item.locked ? '解锁' : '锁定（他不能改）', 'sm');
+      lockBtn.addEventListener('click', async () => {
+        lockBtn.disabled = true;
+        const result = await reqJson(lastReq, '/api/memory/lock', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.memory_id, locked: !item.locked }),
+        });
+        lockBtn.disabled = false;
+        if (result.ok) await loadLibrary(item.memory_id);
+        else actionStatus.textContent = result.data?.error || '锁定状态未保存，请重试。';
+      });
+      actions.append(lockBtn);
+      if (item.peter_after_lan) {
+        const seenBtn = btn('他又改了你改过的内容 · 知道了', 'sm');
+        seenBtn.addEventListener('click', async () => {
+          const result = await reqJson(lastReq, '/api/memory/seen', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.memory_id }),
+          });
+          if (result.ok) await loadLibrary(item.memory_id);
+          else actionStatus.textContent = result.data?.error || '确认未保存，请重试。';
+        });
+        actions.append(seenBtn);
+      }
+
 
       if (item.event?.event_id) {
         const evJump = btn(`关联事件：${item.event.title}`, 'sm');
@@ -1507,7 +1560,29 @@
         box.classList.add('reeval-history');
         reevalArea.append(box);
       });
-      readerPane.append(bodyEditor, draftArea, actions, actionStatus, reevalArea, extraArea);
+      const raw = el('details', 'tech-evidence');
+      const rawText = el('pre', 'reader-prose');
+      rawText.style.whiteSpace = 'pre-wrap';
+      rawText.style.overflowWrap = 'anywhere';
+      raw.append(el('summary', '', '原始文件'), rawText);
+      raw.addEventListener('toggle', async () => {
+        if (!raw.open || rawText.dataset.loaded) return;
+        rawText.textContent = '正在读取…';
+        try {
+          rawText.textContent = await window.veilReadMemory(item.memory_id);
+          rawText.dataset.loaded = 'true';
+        } catch (error) {
+          rawText.textContent = error.message || '读取失败，请重试。';
+        }
+      });
+      const editFields = el('div', 'stack-sm');
+      for (const [label, input] of [['标题', titleEditor], ['为什么记住', whyEditor], ['正文', bodyEditor]]) {
+        const field = el('label', 'stack-sm');
+        input.style.width = '100%';
+        field.append(el('span', 'muted', label), input);
+        editFields.append(field);
+      }
+      readerPane.append(editFields, draftArea, actions, actionStatus, reevalArea, extraArea, raw);
     }
 
     async function loadLibrary(focusId) {
@@ -1648,11 +1723,14 @@
       const tags = el('div', 'index-tags');
       if (ev.status) tags.append(pill(evStatusMap[ev.status] || ev.status, ev.status === 'uncertain' ? 'warn' : 'rose'));
       if (ev.pending_review) tags.append(pill('待审核冲突', 'warn'));
+      if (ev.dirty) tags.append(pill('待恢复', 'warn'));
+      if (ev.pending_stages) tags.append(pill(`${ev.pending_stages} 段待恢复`, 'warn'));
       if (ev.story_pending) tags.append(pill('待重整故事', 'gold'));
 
       const stages = res.data.stages || ev.stages || [];
       const sameTime = ev.first_at && ev.last_at && ev.first_at === ev.last_at;
-      const timeLabel = sameTime
+      const timeLabel = ev.first_at_known === false || ev.last_at_known === false
+        ? '发生日期未知' : sameTime
         ? `记录时间: ${formatTime(ev.first_at)}（单阶段记录）`
         : `时间: ${formatTime(ev.first_at)} ~ ${formatTime(ev.last_at)}`;
 
@@ -1680,13 +1758,58 @@
 
       if (stages.length) {
         const stHead = el('h4', '', `阶段与片段 (${stages.length})`);
+        const picks = [];
+        const tools = el('div', 'workspace-links');
+        const target = el('select', 'veil-input');
+        target.setAttribute('aria-label', '目标经历');
+        const placeholder = el('option', '', '选择目标经历');
+        placeholder.value = '';
+        target.append(placeholder);
+        for (const other of events) {
+          const id = other.event_id || other.id;
+          if (id === evId) continue;
+          const option = el('option', '', other.title || id);
+          option.value = id;
+          target.append(option);
+        }
+        const splitBtn = btn('拆出所选阶段', 'sm');
+        const moveBtn = btn('移到所选经历', 'sm');
+        const status = el('small', 'muted');
+        status.setAttribute('role', 'status');
+        async function changeStages(move) {
+          const ids = picks.filter(p => p.checked).map(p => p.value);
+          if (move ? ids.length !== 1 || !target.value : !ids.length || ids.length >= stages.length) {
+            status.textContent = move ? '勾选一个阶段并选择目标经历。' : '勾选要拆出的阶段，不能全部拆出。';
+            return;
+          }
+          splitBtn.disabled = moveBtn.disabled = true;
+          const result = await reqJson(req, move ? '/api/memory/event/move' : '/api/memory/event/split', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(move ? { id: ids[0], to: target.value } : { id: evId, stage_ids: ids }),
+          });
+          splitBtn.disabled = moveBtn.disabled = false;
+          if (!result.ok) {
+            status.textContent = result.data?.error || '操作失败，请刷新核对后重试。';
+            return;
+          }
+          await renderEventsWorkspace(host, req, move ? target.value : result.data.event_id);
+        }
+        splitBtn.addEventListener('click', () => changeStages(false));
+        moveBtn.addEventListener('click', () => changeStages(true));
+        tools.append(target, splitBtn, moveBtn, status);
         const tl = el('ul', 'veil-timeline');
         for (const st of stages) {
           const li = el('li', 'tl-item');
           li.append(el('span', 'tl-dot gold'));
           const card = el('div', 'tl-card');
-          const stageBody = st.text || st.summary || st.note || st.content || '（该阶段未记录正文）';
-          const stageMeta = [st.stage_title || formatTime(st.at) || '阶段', st.state ? `状态: ${st.state}` : ''].filter(Boolean).join(' · ');
+          const pick = el('input');
+          pick.type = 'checkbox';
+          pick.value = st.stage_id;
+          pick.setAttribute('aria-label', '选择阶段 ' + (st.stage_title || st.stage_id));
+          picks.push(pick);
+          card.append(pick);
+          const stageBody = st.narrative || st.text || st.summary || st.note || st.content || '（该阶段未记录正文）';
+          const stageMeta = [st.at_known === false ? `日期未知（记于 ${formatTime(st.saved_at || st.at)}）` : (st.stage_title || formatTime(st.at) || '阶段'), st.state ? `状态: ${st.state}` : ''].filter(Boolean).join(' · ');
           card.append(
             el('div', 'tl-title', stageMeta),
             el('div', 'tl-detail', stageBody),
@@ -1702,9 +1825,28 @@
           li.append(card);
           tl.append(li);
         }
-        readerPane.append(stHead, tl);
+        readerPane.append(stHead, tools, tl);
       }
 
+      for (const [label, rows, text] of [
+        ['历史版本', ev.versions || [], row => row.old_story || row.old_content || ''],
+        ['理解变化', ev.belief_history || [], row => row.belief || ''],
+      ]) {
+        if (!rows.length) continue;
+        const history = el('details', 'tech-evidence');
+        history.append(el('summary', '', `${label}（${rows.length}）`));
+        for (const row of rows) history.append(el('small', 'muted', formatTime(row.at)), el('div', 'reader-prose', text(row)));
+        readerPane.append(history);
+      }
+      if ((ev.related || []).length) {
+        const related = el('div', 'workspace-links');
+        for (const row of ev.related) {
+          const jump = btn(row.title || row.event_id, 'sm');
+          jump.addEventListener('click', () => loadEventDetail(row.event_id));
+          related.append(jump);
+        }
+        readerPane.append(related);
+      }
       const topSources = res.data.sources || ev.sources || [];
       const stageEvidences = [];
       for (const st of stages) {

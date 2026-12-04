@@ -147,6 +147,7 @@
 
     const capForm = create('form', 'filter-bar budget-edit-box');
     const capInputs = {};
+    let loadedCaps = {};
     for (const [id, label] of [['autonomy', '自主每日总额度 ¥'], ['daily_max_runs', '每日最多唤醒次数'], ['glance', '瞄一眼每日费用上限 ¥']]) {
       const field = create('label', 'budget-field', label);
       const input = document.createElement('input');
@@ -268,6 +269,7 @@
             capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);
           }
         }
+        loadedCaps = Object.fromEntries(Object.entries(capInputs).map(([key, input]) => [key, String(input.value)]));
         const grid = create('div', 'layer-list');
         if (data.categories.length) {
           for (const item of data.categories) {
@@ -421,16 +423,23 @@
 
     capForm.addEventListener('submit', async event => {
       event.preventDefault();
+      const limits = Object.fromEntries(Object.entries(capInputs)
+        .filter(([key, input]) => input.value !== '' && String(input.value) !== (loadedCaps[key] ?? ''))
+        .map(([key, input]) => [key, input.value]));
+      if (!Object.keys(limits).length) {
+        capNote.textContent = '额度未改动。';
+        return;
+      }
       capSave.disabled = true;
       capNote.textContent = '正在保存…';
       try {
         const res = await request('/api/budget/category', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ limits: Object.fromEntries(Object.entries(capInputs).filter(([, input]) => input.value !== '').map(([key, input]) => [key, input.value])) }),
+          body: JSON.stringify({ limits }),
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw Error(payload?.error || '保存失败');
-        capNote.textContent = '分类上限已保存，下一次活动起生效并持久化。';
+        capNote.textContent = '分类上限已保存。本次活动的参考额度不重算。';
         await load();
       } catch (error) { capNote.textContent = error.message || '保存失败'; }
       finally { capSave.disabled = false; }

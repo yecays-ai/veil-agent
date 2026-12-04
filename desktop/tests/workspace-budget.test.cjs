@@ -82,6 +82,8 @@ test('category and experience budgets save through existing endpoints', async ()
   payload.experience_memory = { daily_budget_cny: '0.5' };
   const view = setup(payload);
   await view.render();
+  const stale = setup(payload);
+  await stale.render();
   const forms = view.descendants('form');
   const inputs = view.descendants('input');
   assert.equal(inputs.at(-1).value, '0.5');
@@ -94,8 +96,14 @@ test('category and experience budgets save through existing endpoints', async ()
   await forms[3].listeners.submit({ preventDefault() {} });
   assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url),
     ['/api/budget/category', '/api/experience-memory']);
-  assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', daily_max_runs: 12, glance: '0.75' } });
+  assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
+  const staleForm = stale.descendants('form')[2];
+  await staleForm.listeners.submit({ preventDefault() {} });
+  assert.equal(stale.bodies.length, 0);
+  stale.descendants('input').at(-3).value = '8';
+  await staleForm.listeners.submit({ preventDefault() {} });
+  assert.deepEqual(stale.bodies[0], { limits: { daily_max_runs: '8' } });
 });
 
 test('breakdown filters by date, module and model while distinguishing unknown cache', async () => {

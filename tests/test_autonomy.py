@@ -2,6 +2,7 @@ import json
 import tempfile
 import tomllib
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from dataclasses import replace
 from decimal import Decimal
@@ -371,7 +372,12 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.controller.run()
         self.assertEqual(self.controller._eligible_count(), 1)
-        self.assertFalse(self.controller.claim_due())
+        past = datetime.now().astimezone() - timedelta(minutes=1)
+        with patch.object(self.controller, '_periodic_next_wake', return_value=past):
+            self.assertFalse(self.controller.claim_due())
+            self.save_activity_limits(self.chat, {'daily_max_runs': 2})
+            self.assertTrue(self.controller.due())
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
                  'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
         self.controller._save_alarm(alarm)
@@ -381,6 +387,12 @@ daily_budget_cny = "2"
         alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
         self.controller._save_alarm(alarm)
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
+
+    def test_invalid_saved_wake_count_uses_character_default(self):
+        self.activity.set(True)
+        settings = self.activity.snapshot()
+        self.activity.path.write_text(json.dumps({**settings, 'daily_max_runs': '1.5'}), encoding='utf-8')
+        self.assertEqual(self.controller.daily_max_runs, self.cfg.autonomy['daily_max_runs'])
 
     def test_activity_log_identifies_global_day_and_month_limits(self):
         self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,

@@ -705,20 +705,12 @@
     refreshSubnav: () => updateSubnav(currentPage),
     applyVisualTheme: applyVisualThemeState,
     openMemory(memId) {
-      if (window.veilBrain?.openMemory) {
-        go('memory');
-        window.veilBrain.openMemory(memId);
-      } else {
-        go('memory');
-      }
+      go('memory');
+      window.veilBrain.openMemory(memId);
     },
     openEvent(eventId) {
-      if (window.veilBrain?.openEvent) {
-        go('workspace-events');
-        window.veilBrain.openEvent(eventId);
-      } else {
-        go('workspace-events');
-      }
+      go('workspace-events');
+      window.veilBrain.openEvent(eventId);
     },
     openRecallTurn(turnId) {
       if (window.veilBrain?.openRecallTurn) {
@@ -733,5 +725,13 @@
   if (typeof window.workspaceRequest === 'function' && typeof window.veilSetPage === 'function') {
     window.veilWorkspace.init({ request: window.workspaceRequest, setPage: window.veilSetPage });
     window.veilBrain?.mountMemoryLibraryAddon?.(window.workspaceRequest);
+    if (new URLSearchParams(window.location.search).get('detached') === '1' &&
+        new URLSearchParams(window.location.search).get('view') === 'workspace-events') {
+      document.body.classList.add('detached-window');
+      document.getElementById('detached-header').hidden = false;
+      document.getElementById('detached-title').textContent = '共同经历与时间线';
+      go('workspace-events');
+    }
+
   }
 })();

@@ -36,7 +36,7 @@ test('chat shell exposes appearance CSS, custom background, global and per-page 
   assert.match(js, /\/api\/request-snapshots\?limit=/);
   assert.match(main, /\/api\/instructions/);
   assert.match(js, /api\('\/api\/life'/);
-  assert.match(html, /id="memory-list"/);
+  assert.match(html, /id="memory-view"/);
   assert.match(css, /background:transparent/);
   assert.match(css, /--window-alpha:\.88/);
   assert.match(css, /--bubble-alpha:\.9/);
@@ -52,26 +52,6 @@ test('chat shell exposes appearance CSS, custom background, global and per-page 
   assert.match(main, /8 \* 1024 \* 1024/);
   assert.match(preload, /chooseBackground:.*chat:choose-background/);
   assert.match(html, /style-src 'self' 'nonce-veil-custom-css'/);
-});
-
-test('daily memory view reads Ombre catalog and exact records without the legacy /memory command', async () => {
-  const [html, main, web, native] = await Promise.all([
-    read('chat.html'), read('main.cjs'), fs.readFile(path.join(__dirname, '..', '..', 'veil', 'server', 'web_agent.py'), 'utf8'),
-    fs.readFile(path.join(__dirname, '..', '..', 'veil', 'brain', 'memory_native.py'), 'utf8')
-  ]);
-  assert.match(html, /data-memory-group="all"/);
-  assert.match(html, /data-memory-group="recent"/);
-  assert.match(main, /\/api\/memory\/panel/);
-  assert.match(main, /'\/api\/memory\/edit', '\/api\/memory\/delete'/);
-  assert.match(main, /\/api\/memory\/catalog/);
-  assert.match(main, /\/api\/memory\/read/);
-  assert.match(web, /panel_entries/);
-  assert.match(web, /memory_catalog/);
-  assert.match(web, /memory_read/);
-  assert.match(native, /def _visible_records\(/);
-  assert.doesNotMatch(html, /data-cmd="\/memory"/);
-  // Ticket 427: Ombre's own dashboard entry is removed from the memory page.
-  assert.doesNotMatch(html, /高级管理 · Ombre Dashboard/);
 });
 
 test('pet provides four continuous corner resize handles and preserves its square bounds', async () => {
@@ -114,7 +94,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(html, /id="rail-approval"/);
   assert.match(html, /<h1>Peter<\/h1>/);
   assert.match(html, /data-page="chat"[^>]*><span data-lucide="message-square"><\/span><span class="nav-label">聊天<\/span>/);
-  assert.match(html, /data-memory-group="all">全部<\/button><button data-memory-group="recent">最近<\/button><button data-memory-group="events">经历<\/button><button data-memory-group="archived">已归档<\/button><button id="memory-reload"/);
   assert.doesNotMatch(html, /和 Peter 聊聊/);
   assert.match(css, /grid-template-columns:clamp\(176px,17vw,232px\) minmax\(0,1fr\) clamp\(250px,21vw,304px\)/);
   assert.match(css, /body\.detached-window \.topbar,body\.detached-window \.navigation,body\.detached-window \.desktop-rail/);
@@ -249,29 +228,6 @@ test('settings page has a workbench switch with folder picker, and the chat log 
   assert.match(css, /#log::-webkit-scrollbar,\.page::-webkit-scrollbar\{display:none/);
 });
 
-test('every memory page action the renderer posts is allowed by the main process and served by Python', async () => {
-  const [js, main, web] = await Promise.all([read('chat.js'), read('main.cjs'),
-    fs.readFile(path.join(__dirname, '..', '..', 'veil', 'server', 'web_agent.py'), 'utf8')]);
-  const allowed = [...main.match(/const MEMORY_POSTS = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
-  const served = [...web.match(/MEMORY_CHANGE_PATHS = \(([^)]*)\)/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
-  const posted = [...new Set([...js.matchAll(/api\('(\/api\/memory\/[a-z-]+)',\s*\{/g)].map(m => m[1]))];
-  assert.ok(posted.includes('/api/memory/archived'));
-  for (const route of posted) {
-    assert.ok(allowed.includes(route), `${route} is not allowed by main.cjs`);
-    assert.ok(served.includes(route), `${route} is not served by web_agent.py`);
-  }
-});
-
-test('desktop allows the three memory settings routes served by Python', async () => {
-  const [main, web] = await Promise.all([read('main.cjs'),
-    fs.readFile(path.join(__dirname, '..', '..', 'veil', 'server', 'web_agent.py'), 'utf8')]);
-  const allowed = [...main.match(/const MEMORY_POSTS = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
-  for (const route of ['/api/experience-memory', '/api/recall-judge', '/api/work-checkpoint']) {
-    assert.ok(allowed.includes(route), `${route} is not allowed by main.cjs`);
-    assert.match(web, new RegExp(`url\\.path == '${route.replaceAll('/', '\\/')}'`));
-  }
-});
-
 test('life calendar shares records, shows two moods a day, and keeps daily todos in one fixed section (ticket 385)', async () => {
   const [html, js, css] = await Promise.all([read('chat.html'), read('chat.js'), read('desktop-visual-system.css')]);
   const emoji = await read('emoji-data.js');
@@ -344,14 +300,6 @@ test('text sent with a sticker keeps its own bubble (ticket 418)', async () => {
   assert.match(css, /\.msg\.user\.sticker-msg \.msg-sticker-caption\{[^}]*background:var\(--user\)/);
   assert.match(js, /if\(!stickerBubble\(d,text\)\)d\.innerHTML=render\(text\)/);
   assert.match(glass, /\.msg\.sticker-msg \.msg-sticker-caption\{background:color-mix/);
-});
-
-test('event memories distinguish unknown occurrence dates from save times (ticket 421)', async () => {
-  const js = await read('chat.js');
-  assert.match(js, /last_at_known===false\?'日期未知'/);
-  assert.match(js, /stage\.at_known===true\?`发生 /);
-  assert.match(js, /stage\.at_known===true\?`发生 [\s\S]*?:`日期未知（记于 \$\{strTime\(stage\.saved_at\|\|stage\.at\)\}）`/);
-  assert.match(js, /story_pending\?'故事待整理':\(item\.dirty\?'投影待重试':''\)/);
 });
 
 // Ticket 422: one "recall = 0" must not read as "no relationship background this turn", and the

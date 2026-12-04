@@ -816,13 +816,6 @@ body:not(.detached-window) .topbar .top-actions {
   padding: 7px 12px !important;
 }
 
-/* Memory View: One Unified P4 Library Surface */
-#memory-view.p4-unified .memory-toolbar,
-#memory-view.p4-unified .memory-layout,
-#memory-view.p4-unified > .memory-footer {
-  display: none !important;
-}
-
 /* Brain Home: Compact KPIs + Bento 2-Column Split (Chart Left | Health+Activity Right) */
 .brain-home-compact .kpi-grid {
   gap: 10px;

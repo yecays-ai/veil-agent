@@ -260,18 +260,14 @@ class UnhideMigrationTests(unittest.TestCase):
 
 
 class PageContractTests(unittest.TestCase):
-    def test_page_uses_lifecycle_groups_and_does_not_search_domains_or_tags(self):
+    def test_page_uses_brain_library_without_legacy_groups(self):
         root = Path(__file__).resolve().parents[1]
-        js = (root / 'desktop' / 'chat.js').read_text(encoding='utf-8')
         html = (root / 'desktop' / 'chat.html').read_text(encoding='utf-8')
-        self.assertIn("all:{label:'全部'}", js)
-        self.assertIn("recent:{label:'最近'}", js)
-        self.assertIn("events:{label:'经历'", js)
-        self.assertIn("archived:{label:'已归档'", js)
-        self.assertIn('const fields=[item.title,item.why,item.body];', js)
-        self.assertNotIn("data-memory-group=\"us\"", html)
-        self.assertNotIn("data-memory-group=\"peter\"", html)
-        self.assertNotIn("data-memory-group=\"system\"", html)
+        js = (root / 'desktop' / 'workspace-brain.js').read_text(encoding='utf-8')
+        self.assertNotIn('data-memory-group=', html)
+        self.assertIn('mountMemoryLibraryAddon', js)
+        self.assertIn('/api/memory/library?', js)
+        self.assertIn("['archived', '状态: 已归档']", js)
 
     def test_native_trace_schema_no_longer_offers_a_hide_argument(self):
         root = Path(__file__).resolve().parents[1]
