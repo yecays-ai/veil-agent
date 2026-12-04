@@ -3960,23 +3960,17 @@ def make_handler(hub, token):
             elif path == '/api/brain/health/settings':
                 self._post_brain_health_settings(body)
             elif path == '/api/brain/layer-toggle':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import toggle_layer
                 res = toggle_layer(hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/memory-weights':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import set_memory_weights
                 values = body.get('values') if isinstance(body.get('values'), dict) else body
                 res = set_memory_weights(hub, values)
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/memory-proposal':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import decide_memory_proposal
                 res = decide_memory_proposal(
                     hub, str(body.get('proposal_id') or ''),
@@ -3984,8 +3978,6 @@ def make_handler(hub, token):
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/memory-reevaluate':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import reevaluate_memory
                 memory_id = str(body.get('id') or body.get('memory_id') or '')
                 if not memory_id:
@@ -3995,8 +3987,6 @@ def make_handler(hub, token):
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/consolidation/settings':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import set_consolidation_settings
                 values = body.get('values') if isinstance(body.get('values'), dict) else body
                 exp_rev = body.get('expected_revision')
@@ -4009,8 +3999,6 @@ def make_handler(hub, token):
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/consolidation/run':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 raw_force = body.get('force', False)
                 if type(raw_force) is not bool:
                     self._send(400, {'ok': False, 'error': 'force 必须是布尔值。'})
@@ -4020,8 +4008,6 @@ def make_handler(hub, token):
                 code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
                 self._send(code, res)
             elif path == '/api/brain/experience-feedback':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain import p7_console
                 event_ids = body.get('event_ids')
                 if not isinstance(event_ids, list) or not all(isinstance(item, str) for item in event_ids):
@@ -4034,8 +4020,6 @@ def make_handler(hub, token):
                 code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif path == '/api/brain/consolidation/experience':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
                 from veil.brain.brain_p4_api import decide_consolidation_experience
                 res = decide_consolidation_experience(
                     hub, str(body.get('id') or body.get('candidate_id') or ''),
@@ -4083,9 +4067,6 @@ def make_handler(hub, token):
                     raise ValueError
             except ValueError:
                 self._send(400, {'error': 'bad request'})
-                return
-            if url.path == '/api/life':
-                self._save_life(body)
                 return
             if url.path == '/api/message/action':
                 self._post_message_action(body)

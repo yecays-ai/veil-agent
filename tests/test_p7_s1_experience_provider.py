@@ -308,9 +308,7 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         self.assertIn('evidence_reverified_at', row)
         self.assertEqual(result['p7_candidates_checked'], 1)
 
-    def test_autonomy_consolidation_validation_and_delivery_work_without_output_audit(self):
-        from veil.brain.experience_feedback import ExperienceFeedbackLedger
-
+    def test_autonomy_consolidation_and_validation_work_without_output_audit(self):
         self.store.append('peter/autonomy.jsonl', {
             'started_at': 'auto-no-audit', 'finished_at': '2026-12-01T20:00:00+08:00',
             'result': '完成', 'decision': 'Checked the garden thread.',
@@ -323,28 +321,6 @@ class P7S1ExperienceProviderTests(unittest.TestCase):
         validator = EvidenceValidator(self.cfg, self.store, memory=self.memory, profile=self.profile)
         cand = self._fingerprinted(_candidate('exp-auto', 'autonomy:auto-no-audit'), validator)
         self.assertEqual(validator.validate(cand), 'valid')
-        inspected = validator.inspect_ref_tier('autonomy:auto-no-audit')
-        self.assertEqual(inspected['tier'], 'L2_objective_action')
-
-        ledger = ExperienceFeedbackLedger(self.store, self.cfg.id)
-        _, _, delivered_auto = ledger._delivery_truth(set(), {'auto-no-audit'})
-        self.assertEqual(delivered_auto, {'auto-no-audit'})
-
-    def test_autonomy_delivery_survives_later_stop_or_failure(self):
-        from veil.brain.experience_feedback import ExperienceFeedbackLedger
-
-        ledger = ExperienceFeedbackLedger(self.store, self.cfg.id)
-        for result in ('部分完成', '被打断', '搁置', '失败'):
-            self.store.append('peter/autonomy.jsonl', {
-                'started_at': result, 'result': result, 'program_stop_reason': 'step limit',
-                'tools': [{'tool': 'send_message', 'state': '成功'}],
-            })
-            self.assertEqual(ledger._delivery_truth(set(), {result})[2], {result})
-        self.store.append('peter/autonomy.jsonl', {
-            'started_at': 'not-sent', 'result': '完成',
-            'tools': [{'tool': 'send_message', 'state': '失败'}],
-        })
-        self.assertEqual(ledger._delivery_truth(set(), {'not-sent'})[2], set())
 
     def test_existing_autonomy_fingerprint_survives_audit_gate_removal(self):
         from veil.brain.experience_provider import _digest

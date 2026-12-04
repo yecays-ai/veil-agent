@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch, patch
+from unittest.mock import Mock, patch
 
 from veil.brain import p7_console
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
@@ -64,6 +64,21 @@ class P7S4ConsoleTests(unittest.TestCase):
         state['experience_candidates'] = list(candidates)
         self.cons._save_state(state)
 
+    def _seed_historical_delivery(self, request_id, exp_id, tool, state, call_id):
+        feedback = {
+            'schema_version': 'p7.feedback.v1', 'role': self.cfg.id,
+            'at': '2026-11-28T11:00:00+08:00', 'request_id': request_id, 'exp_id': exp_id,
+        }
+        path = f'{self.cfg.id}/experience-feedback.jsonl'
+        self.store.append(path, {**feedback, 'event_id': f'delivery-{call_id}',
+                                 'event_type': 'delivery_sent', 'result_id': 'delivery'})
+        self.store.append(path, {
+            **feedback, 'event_id': f'outcome-{call_id}', 'event_type': 'tool_outcome',
+            'result_id': f'tool:{call_id}', 'evidence_ref': f'tool:{call_id}',
+            'evidence_tier': 'L2_objective_action', 'tool': tool, 'state': state,
+            'outcome': 'positive' if state == '成功' else 'negative', 'run_key': request_id,
+        })
+
     @staticmethod
     def _candidate(exp_id, *, status='confirmed', promoted_by='objective_corroboration',
                    supersedes='', superseded_by='', guidance='check the file first', created='2026-11-28T10:00:00+08:00'):
@@ -99,11 +114,7 @@ class P7S4ConsoleTests(unittest.TestCase):
     def test_paused_feedback_deletion_does_not_settle_other_history(self):
         self._seed([self._candidate('exp-paused')])
         for n in (1, 2, 3):
-            self.ledger.confirm_delivery(
-                request_id=f'paused-{n}', injected=[{'id': 'exp-paused'}],
-                tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
-                                 'call_id': f'paused-call-{n}', 'experience_ids': ['exp-paused']}],
-            )
+            self._seed_historical_delivery(f'paused-{n}', 'exp-paused', 'read_text_file', '成功', f'paused-call-{n}')
         first, second, untouched = [row['event_id'] for row in self.ledger.read_active_rows()
                                     if row['event_type'] == 'tool_outcome']
         before = self.cons._load_state()
@@ -123,11 +134,7 @@ class P7S4ConsoleTests(unittest.TestCase):
 
     def test_permanent_purge_removes_content_and_backup_cannot_resurrect(self):
         self._seed([self._candidate('exp-purge')])
-        self.ledger.confirm_delivery(
-            request_id='req-purge', injected=[{'id': 'exp-purge'}],
-            tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
-                             'call_id': 'purge-1', 'experience_ids': ['exp-purge']}],
-        )
+        self._seed_historical_delivery('req-purge', 'exp-purge', 'read_text_file', '成功', 'purge-1')
         view = p7_console.feedback_view(self.hub, exp_id='exp-purge')
         event_id = next(item['event_id'] for item in view['items'] if item['event_type'] == 'tool_outcome')
         bundle = self.root / 'bundle-before-purge'
@@ -164,16 +171,8 @@ class P7S4ConsoleTests(unittest.TestCase):
                 'trial': {'trial_id': 'trial-1', 'experience_id': 'exp-trial'},
             },
         })
-        self.ledger.confirm_delivery(
-            request_id='req-p7', injected=[{'id': 'exp-v2'}],
-            tool_summaries=[{'tool': 'read_text_file', 'state': '成功',
-                             'call_id': 'p7c', 'experience_ids': ['exp-v2']}],
-        )
-        self.ledger.confirm_delivery(
-            request_id='req-other', injected=[{'id': 'exp-v2'}],
-            tool_summaries=[{'tool': 'search_files', 'state': '出错',
-                             'call_id': 'other-bad', 'experience_ids': ['exp-v2']}],
-        )
+        self._seed_historical_delivery('req-p7', 'exp-v2', 'read_text_file', '成功', 'p7c')
+        self._seed_historical_delivery('req-other', 'exp-v2', 'search_files', '出错', 'other-bad')
         recall = p7_console.recall_diagnostics(self.hub, limit=5)
         self.assertTrue(recall['available'])
         item = recall['items'][0]

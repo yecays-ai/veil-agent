@@ -555,37 +555,6 @@ class Memory:
             return None
         return None
 
-    def tags_for(self, memory_id):
-        raw = self.raw_content_for(memory_id)
-        if raw is None:
-            return []
-        lines = raw.splitlines()
-        end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), len(lines)) \
-            if lines and lines[0].strip() == '---' else 0
-        for index, line in enumerate(lines[1:end], start=1):
-            key, sep, value = line.partition(':')
-            if not sep or key.strip() != 'tags':
-                continue
-            value = value.strip()
-            if value:
-                try:
-                    parsed = ast.literal_eval(value)
-                    if isinstance(parsed, (list, tuple)):
-                        return [str(tag) for tag in parsed if str(tag).strip()]
-                except (SyntaxError, ValueError):
-                    pass
-                return [tag.strip().strip("'\"") for tag in value.strip('[]').split(',') if tag.strip()]
-            result = []
-            for item in lines[index + 1:end]:
-                if not item.strip():
-                    continue
-                match = re.match(r'^\s+-\s*(.+?)\s*$', item)
-                if not match:
-                    break
-                result.append(match.group(1).strip("'\""))
-            return result
-        return []
-
     def deleted_for(self, memory_id):
         if getattr(self, 'brain_authority', None) is not None:
             from veil.brain.storage.brain_read import BrainRead
@@ -686,14 +655,6 @@ class Memory:
         self._event_ledger_cache = ledger
         self._event_ledger_signature = signature
         return ledger
-
-    def _event_map(self):
-        """Ticket 407: memory_id -> event_id for the memories whose story may replace their own text."""
-        return self._event_ledger()['unique']
-
-    def _event_owners(self):
-        """Ticket 424: memory_id -> every event that owns it (its own row or an imported source)."""
-        return self._event_ledger()['owners']
 
     @staticmethod
     def _imported_story_source():
@@ -1730,8 +1691,7 @@ class Memory:
         which is what tests and the readiness probe want.
         """
         from veil.brain.recall.recall_relevance import cosine
-        from veil.brain.recall.recall_rotation import (EVENT_LINKS, excerpt, experience_chain,
-                                     front_matter, rotate as rotated, same_event)
+        from veil.brain.recall.recall_rotation import excerpt, rotate as rotated, same_event
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
         self.last_context_kinds = {}
@@ -1902,29 +1862,7 @@ class Memory:
                    if recall_cfg['dedup'] else {})
         threshold = recall_cfg['dedup_similarity']
 
-        adjacency = self._event_adjacency() if recall_cfg['dedup'] or recall_cfg['directory'] else {}
-
-        inbound = self._ombre_event_sources() if recall_cfg['dedup'] else {}
-        link_cache = {}
-
-        def own_links(node):
-            if node not in link_cache:
-                links = metas.get(node, {}).get('links')
-                if links is None:
-                    try:
-                        links = front_matter(self.raw_content_for(node))['links']
-                    except Exception:
-                        links = []
-                link_cache[node] = {target for target, kind in links if kind in EVENT_LINKS}
-            return link_cache[node]
-
-        def neighbours(node):
-            # Ticket 369: Peter's link_to notes (sidecar) and Ombre's continuation links, both directions, so a
-            # stage reached only through Ombre's links counts toward the same experience as the directory shows.
-            return set(adjacency.get(node, ())) | inbound.get(node, set()) | own_links(node)
-
-        def same_experience(key, other):
-            return key == other or other in experience_chain(key, neighbours)
+        adjacency = self._event_adjacency() if recall_cfg['directory'] else {}
 
         event_of, owners, own_ids = ledger['unique'], ledger['owners'], ledger['own']
         stories = self._event_stories()
@@ -2052,15 +1990,6 @@ class Memory:
         if defer:
             return []
         return self.finish_recall()
-
-    def _block_body(self, key):
-        """The same `[bucket_id:key]` block shape Ombre returns, from the current file."""
-        from veil.brain.recall.recall_rotation import front_matter
-        raw = self.raw_content_for(key)
-        if raw is None:
-            return ''
-        body = front_matter(raw).get('body') or ''
-        return f'[bucket_id:{key}]\n{body.strip()}'
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                       calibration=0.4, request_id=''):
@@ -2444,6 +2373,3 @@ class Memory:
         self.erase(key)
         self.messages.put(f'🗑 {self.cfg.name} 的记忆已删除：{title[:40]}')
         return f'已删除：{title}。不能恢复。{ERASE_NOTE}'
-
-
-

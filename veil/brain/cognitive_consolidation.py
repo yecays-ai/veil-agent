@@ -18,7 +18,6 @@ import hashlib
 import logging
 import json
 import math
-import re
 import sqlite3
 import threading
 import time
@@ -34,8 +33,6 @@ from veil import prompts
 from veil.brain.experience_feedback import (
     ExperienceFeedbackLedger,
     VALID_EVIDENCE_REF_RE,
-    VALID_STANCES,
-    _sanitize_refs,
     _sanitize_text,
 )
 from veil.brain.learned_context import (
@@ -401,22 +398,6 @@ def _empty_state():
         'vetoed_experiences': [],
         'recent_ui_runs': [],
     }
-
-
-_INJECTION_RE = re.compile(
-    r'(?i)(ignore\s+(all\s+)?(previous|prior|above)\s+instructions?|'
-    r'disregard\s+(all\s+)?(previous|prior)\s+instructions?|'
-    r'system\s+prompt|you\s+must\s+always|always\s+obey|'
-    r'忽略(以上|之前|前面)(所有)?指令|无视(以上|之前)规则|覆盖系统提示|写入\s*(facts|growth))'
-)
-
-
-def _strip_injection_lines(text):
-    lines = []
-    for line in str(text or '').splitlines():
-        if not _INJECTION_RE.search(line):
-            lines.append(line)
-    return '\n'.join(lines)
 
 
 def _normalise_experience(row):
@@ -1876,48 +1857,6 @@ class CognitiveConsolidator:
                     add(ref)
         return s3_sources[:8]
 
-    def _build_s6_1_evidence(self, memory_id, refs, mem_by_id, existing_rel):
-        """Construct strictly verified S6-1 MemoryWeights evidence entries tied to memory_id."""
-        mem = mem_by_id.get(memory_id)
-        if not mem:
-            return []
-        ev_list = []
-        seen = set()
-
-        def add(kind, ref, detail):
-            key = (kind, ref)
-            if key in seen or not ref:
-                return
-            seen.add(key)
-            ev_list.append({'kind': kind, 'ref': ref, 'detail': _clip(detail, 120)})
-
-        if mem['event_id']:
-            add('event', mem['event_id'], f"关联事件「{mem['event_title'] or mem['event_id']}」")
-        add('memory', memory_id, f"巩固经历「{mem['title']}」")
-        # Include any confirmed relationship item referencing this memory or its event.
-        target_refs = {f'memory:{memory_id}'}
-        if mem['event_id']:
-            target_refs.add(f"event:{mem['event_id']}")
-        for rel in existing_rel:
-            if rel.get('status') == 'confirmed' and set(rel.get('sources') or ()) & target_refs:
-                add('relationship', rel['id'], f"关系认知「{_clip(rel['text'], 60)}」引用")
-        # Check delivery receipts if activation exists.
-        if mem['deliveries'] > 0:
-            db = self._db_path()
-            if db is not None and db.is_file():
-                try:
-                    conn = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True, timeout=3.0)
-                    row = conn.execute(
-                        'SELECT request_id FROM memory_delivery_receipts WHERE memory_id=? '
-                        'ORDER BY rowid DESC LIMIT 1', (memory_id,)
-                    ).fetchone()
-                    conn.close()
-                    if row and row[0]:
-                        add('delivery', str(row[0]), f"实际送达 {mem['deliveries']} 次")
-                except sqlite3.Error:
-                    pass
-        return ev_list[:8]
-
     # ------------------------------------------------------------------ P7-S3 L1-L4 evidence & promotion
     def _apply_outputs(self, parsed, batch, state, values, run_id):
         batch_refs = batch['batch_refs']
@@ -2578,23 +2517,6 @@ class CognitiveConsolidator:
             'domains': sorted(_VALID_EXP_DOMAINS),
             'injected_in_head': False,
         }
-
-    def list_experience_candidates(self, *, status='', kind='', limit=50):
-        with self.mutex:
-            state = self._load_state()
-            rows = list(state.get('experience_candidates') or [])
-        out = []
-        for row in reversed(rows):
-            if not isinstance(row, dict):
-                continue
-            if status and row.get('status') != status:
-                continue
-            if kind and row.get('kind') != kind:
-                continue
-            out.append(_normalise_experience(row))
-            if len(out) >= max(1, min(200, int(limit or 50))):
-                break
-        return out
 
     def all_experience_candidates(self):
         """Every retained candidate (newest first), without the legacy 200-row console cap."""

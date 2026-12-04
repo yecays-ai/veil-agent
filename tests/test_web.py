@@ -812,7 +812,7 @@ output_cny_per_million = "8"
         self.assertEqual(len(matching), 1)
         self.assertEqual(row['pending_event'], first)
 
-    def test_voice_capability_notice_is_persistent_and_announced_once(self):
+    def test_voice_output_notice_is_persistent_and_can_be_suppressed(self):
         manager = object.__new__(FilesystemTools)
         manager.cap_path = self.store.root / 'test' / 'capabilities.json'
         manager.capability_event = manager.capability_event_model = None
@@ -1027,7 +1027,7 @@ output_cny_per_million = "8"
         self.assertEqual([row['content'] for row in rows].count('[voice message] hello Peter'), 1)
         self.assertNotIn('delivery_error', self.hub.media_info(media['id']))
 
-    def test_voice_capability_notice_is_persistent_and_announced_once(self):
+    def test_voice_input_notice_is_persistent_and_announced_once(self):
         manager = object.__new__(FilesystemTools)
         manager.cap_path = self.store.root / 'test' / 'capabilities.json'
         manager.capability_event = manager.capability_event_model = None

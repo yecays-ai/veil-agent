@@ -1414,7 +1414,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 sidecar_rows = conn.execute(
                     'SELECT memory_id, locked, links_json, merged_into FROM sidecar_state'
                 ).fetchall()
-            sidecar_map = {r['memory_id']: r for r in sidecar_rows}
 
             # Counts are exact; only bounded detail rows are loaded for the per-check samples.
             _guard(deadline)
