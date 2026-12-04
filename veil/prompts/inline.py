@@ -14,6 +14,7 @@ from veil.paths import PROJECT_ROOT as ROOT
 
 PROMPT_MODULES = (
     'veil/core/veil_agent.py',
+    'veil/chat/request_context.py',
     'veil/autonomy/autonomy.py',
     'veil/persona/background.py',
     'veil/life/calendar_agreements.py',

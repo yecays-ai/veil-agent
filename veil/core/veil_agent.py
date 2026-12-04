@@ -6426,7 +6426,7 @@ class Chat:
         context = ToolRequestContext(
             messages, history_start, history_count, self.cfg.provider,
             self.budget.input_token_ratio(self.cfg), render_result=model_tool_result,
-            resolve_name=self._resolve_tool_name, degrade_photo=self._degrade_oldest_history_photo,
+            degrade_photo=self._degrade_oldest_history_photo,
             log_tool=log_tool,
             trim_note=self.trim_note if self.trim_noted else '')
         loop_messages = context.loop_messages

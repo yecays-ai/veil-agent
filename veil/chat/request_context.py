@@ -108,7 +108,7 @@ class ToolRequestContext:
     """Fit the payload of one tool turn. This module does not run tools or send requests."""
 
     def __init__(self, messages, history_start, history_count, provider, ratio, *,
-                 render_result, resolve_name, degrade_photo, log_tool, trim_note=''):
+                 render_result, degrade_photo, log_tool, trim_note=''):
         self.loop_messages = list(messages)
         self.history_start = (len(messages) - history_count - 1
                               if history_start is None else history_start)
@@ -116,7 +116,6 @@ class ToolRequestContext:
         self.limit = provider['max_input_tokens']
         self.image_tokens = image_tokens_for_provider(provider)
         self.render_result = render_result
-        self.resolve_name = resolve_name
         self.degrade_photo = degrade_photo
         self.log_tool = log_tool
         self.trim_note = trim_note
@@ -231,8 +230,7 @@ class ToolRequestContext:
         raw = execution.result if isinstance(execution.result, str) else None
         if raw is None:
             return None
-        canonical = self.resolve_name(name, offered)
-        if screenshot_omitted and canonical == 'desktop_read_image':
+        if screenshot_omitted and name == 'desktop_read_image':
             raw = 'Desktop image was not sent to the model; its contents were not seen.'
         if screenshot_omitted:
             raw = raw.replace(
@@ -245,7 +243,7 @@ class ToolRequestContext:
         best = None
         while low <= high:
             mid = (low + high) // 2
-            candidate = self.render_result(canonical or name,
+            candidate = self.render_result(name,
                                           raw[:mid] + marker, execution.state)
             message['content'] = candidate
             if self.request_size(offered) <= self.limit:
@@ -256,7 +254,7 @@ class ToolRequestContext:
         if best is None:
             return None
         prefix = raw[:best]
-        message['content'] = self.render_result(canonical or name,
+        message['content'] = self.render_result(name,
                                                prefix + marker, execution.state)
         return prefix + marker
 
@@ -312,7 +310,7 @@ class ToolRequestContext:
             self.fit_old_tool_results(next_offered, protected=tool_message)
             if self.request_size(next_offered) > self.limit:
                 truncated = self.truncate_tool_result(
-                    tool_message, execution, call.function.name, next_offered,
+                    tool_message, execution, name, next_offered,
                     screenshot_omitted=image_was_omitted)
                 if truncated is not None:
                     display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
@@ -331,7 +329,7 @@ class ToolRequestContext:
         if (self.request_size(next_offered) > self.limit
                 and result_state != '结果过长'):
             truncated = self.truncate_tool_result(
-                tool_message, execution, call.function.name, next_offered,
+                tool_message, execution, name, next_offered,
                 screenshot_omitted=image_was_omitted)
             if truncated is not None:
                 display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
