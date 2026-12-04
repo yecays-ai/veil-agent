@@ -506,3 +506,39 @@ def _block_keys(blocks):
 
 def digest(record):
     return hashlib.sha1(json.dumps(record, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:12]
+
+class TurnSnapshots:
+    """Write model requests and the relationship decision for one conversation turn."""
+
+    def __init__(self, chat, context, request_id, kind):
+        self.chat = chat
+        self.context = context
+        self.request_id = request_id
+        self.kind = kind
+        self.saved_relationship = False
+        self.system_labels = [context.labels[id(message)] for message in context.messages
+                              if message.get('role') == 'system' and context.labels.get(id(message))]
+
+    def labels_for(self, messages):
+        return turn_labels(messages, self.context.labels, self.system_labels)
+
+    def step(self, step, messages, tools, sent=True):
+        context = self.context
+        record_turn_step(
+            self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
+            step=step, kind=self.kind, message_ids=context.mids, calibration=context.calibration,
+            image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent)
+
+    def save_relationship(self, messages=()):
+        if self.saved_relationship:
+            return
+        self.saved_relationship = True
+        context = self.context
+        record_relationship_selection(
+            self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
+            context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
+
+    def tool_step(self, step, messages, tools, sent=True):
+        self.step(step, messages, tools, sent=sent)
+        if sent:
+            self.save_relationship(messages)

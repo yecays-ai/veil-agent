@@ -650,7 +650,7 @@ output_cny_per_million = "8"
                 self.assertNotIn('content', diagnostic)
 
     def test_plain_tool_name_mention_is_not_treated_as_raw_tool_call_text(self):
-        from veil.chat.tool_turn import raw_tool_call_text_format
+        from veil.chat.request_context import raw_tool_call_text_format
 
         self.assertIsNone(raw_tool_call_text_format(
             'Peter explained that send_message can send up to three separate messages.'))
@@ -1495,7 +1495,8 @@ output_cny_per_million = "8"
 
         with patch('veil.brain.recent_experiences.recent_experience_context', return_value='OPTIONAL_CONTEXT'), \
              patch('veil.windows.screen_pop.screen_pop_history_context', return_value='OPTIONAL_CONTEXT'), \
-             patch('veil.core.veil_agent.estimate_request_tokens', side_effect=estimate):
+             patch('veil.chat.request_context.estimate_request_tokens', side_effect=estimate), \
+             patch('veil.chat.tool_turn.estimate_request_tokens', side_effect=estimate):
             self.chat.send('继续')
 
         self.assertIn('Investigation checkpoint:',

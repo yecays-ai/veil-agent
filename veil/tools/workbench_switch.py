@@ -171,3 +171,28 @@ if __name__ == '__main__':
         log.write_text(traceback.format_exc(), encoding='utf-8')
         print('出错了，已存到 .local-tmp\\workbench-switch-error.txt', file=sys.stderr)
     input('按回车关闭窗口 ……')
+
+
+def update_from_desktop(root, body):
+    """Validate and persist an edit to the desktop workbench settings."""
+    state = load_state(root)
+    if 'enabled' in body:
+        if not isinstance(body['enabled'], bool):
+            return (400, {'error': 'enabled'})
+        state['enabled'] = body['enabled']
+    if 'add' in body:
+        ok, message = add_folder(state, body['add'], root) if isinstance(body['add'], str) else (False, 'add')
+        if not ok:
+            return (400, {'error': message})
+    if 'remove' in body:
+        if not isinstance(body['remove'], str) or not remove_folder(state, body['remove']):
+            return (400, {'error': 'remove'})
+    if 'add_host' in body:
+        ok, message = add_host(state, body['add_host']) if isinstance(body['add_host'], str) else (False, 'add_host')
+        if not ok:
+            return (400, {'error': message})
+    if 'remove_host' in body:
+        if not isinstance(body['remove_host'], str) or not remove_host(state, body['remove_host']):
+            return (400, {'error': 'remove_host'})
+    save_state(state, root)
+    return (200, status(root))

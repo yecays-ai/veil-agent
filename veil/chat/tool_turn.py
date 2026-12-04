@@ -1,23 +1,23 @@
 """Execute the model and tool steps of a single chat turn."""
 
 import json
-import re
-import secrets
 import time
 from dataclasses import replace
 
 from veil import prompts
 from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_hash
+from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
     LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
-    empty_memory_notice, message_field, model_tool_result, reasoning_field_for, schema_top,
+    empty_memory_notice, estimate_request_tokens, message_field, model_tool_result,
+    raw_tool_call_text_format, reasoning_field_for, request_byte_size, schema_top, usage_status_for,
 )
 from veil.core.agent_types import (
-    BudgetExceeded, ChatOutput, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError,
+    BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError,
     _ToolExecution, now,
 )
 from veil.persona.background import append_context_log
@@ -26,42 +26,6 @@ from veil.tools.tool_aliases import alias_system_messages
 
 
 LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
-
-
-RAW_DSML_TOOL_CALL = re.compile(
-    r'<\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:tool_calls?|function_calls?|invoke|calls)\b', re.IGNORECASE)
-
-
-RAW_SEND_MESSAGE_TEXT_CALL = re.compile(
-    r'(?<![A-Za-z0-9_])send_message\s*[（(]\s*(?:参数\s*[:：]\s*)?'
-    # Any parameter may come first: send_message_schema adds voice, file and channel flags.
-    r'[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.IGNORECASE)
-
-
-RAW_MESSAGE_BATCH_MARKERS = (
-    re.compile(r'\[\s*message\s+1\s*\]', re.IGNORECASE),
-    re.compile(r'\[\s*message\s+2\s*\]', re.IGNORECASE),
-    re.compile(r'\bdone\s*[:：=]\s*(?:true|false)\b', re.IGNORECASE))
-
-
-def raw_tool_call_text_format(content, tool_aliases=None):
-    """Identify common plain-text serializations of tool calls; never parse or execute them."""
-    if not isinstance(content, str):
-        return None
-    if RAW_DSML_TOOL_CALL.search(content):
-        return 'dsml'
-    if RAW_SEND_MESSAGE_TEXT_CALL.search(content):
-        return 'send_message_arguments'
-    send_alias = (tool_aliases or {}).get('send_message')
-    if isinstance(send_alias, str):
-        alias_call = re.compile(r'(?m)^\s*' + re.escape(send_alias) +
-                                r'\s*[（(]\s*(?:参数\s*[:：]\s*)?'
-                                r'[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.IGNORECASE)
-        if alias_call.search(content):
-            return 'send_message_arguments'
-    if all(marker.search(content) for marker in RAW_MESSAGE_BATCH_MARKERS):
-        return 'numbered_message_batch'
-    return None
 
 
 class ToolTurn:
@@ -219,32 +183,6 @@ class ToolTurn:
         # Text written after her new message answers her; it is not a restatement of earlier bubbles.
         chat.reply_displayed = False
         self.steer_sent_boundary = len(self.mixed_sent_messages)
-
-    def register_turn_captures(self, result):
-        chat = self.chat
-        payloads = getattr(result, 'capture_payload', None)
-        if not payloads:
-            return result
-        if not isinstance(getattr(chat, '_turn_captures', None), dict):
-            chat._turn_captures = {}
-        notes = []
-        for payload in payloads:
-            token = 'cap_' + secrets.token_urlsafe(9)
-            while len(chat._turn_captures) >= 8:
-                chat._turn_captures.pop(next(iter(chat._turn_captures)), None)
-            chat._turn_captures[token] = payload
-            notes.append(
-                f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
-                f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'
-            )
-        from veil.chat.attachment_utils import CaptureToolResult
-        return CaptureToolResult(
-            str(result) + '\n' + '\n'.join(notes),
-            capture_payload=payloads,
-            activity_detail=getattr(result, 'activity_detail', None),
-            image_data_uris=getattr(result, 'image_data_uris', ()),
-            image_prompt=getattr(result, 'image_prompt', ''),
-        )
 
     def prepare_model_step(self, offered):
         chat = self.chat
@@ -1004,7 +942,7 @@ class ToolTurn:
             if canonical_name == 'send_message' and state == '成功' and chat.sent_messages:
                 self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
             if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
-                execution = replace(execution, result=self.register_turn_captures(execution.result))
+                execution = replace(execution, result=register_tool_captures(chat, execution.result))
             display_detail, result_state = self.context.append_tool_result(
                 call, execution, canonical_name or call.function.name, next_offered)
             self.sync_trim_note()
@@ -1129,3 +1067,112 @@ class ToolTurn:
         if not self.autonomy and not self.checkpoint_interrupted:
             chat.investigation.complete(self.request_id, self.checkpoint_resuming)
         return self.final, self.summaries
+
+
+def request_text_reply(chat, context, snapshots, request_id, *, autonomy, processing_batch):
+    """Run a text-only turn and return the reply with unsettled provider usage."""
+    messages, history, user = context.messages, context.history, context.user
+    tool_schema = context.tool_schema
+    calibration, image_tokens, limit = context.calibration, context.image_tokens, context.limit
+    valid_transient = context.valid_transient
+    has_user_uploaded_photo = context.has_user_uploaded_photo
+    claim = getattr(chat, 'claim_prepared_input', None) if not autonomy else None
+    reservation = request_id
+    step = sent_bytes = 0
+
+    def append_input(item):
+        nonlocal has_user_uploaded_photo
+        incoming = chat.accept_steer(item, request_id)
+        has_user_uploaded_photo |= chat._message_has_image(incoming)
+        prior, extra = user['content'], incoming['content']
+        user['content'] = [
+            *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
+            *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
+        context.refresh_input(messages, item, processing_batch)
+
+    def ask():
+        nonlocal step, sent_bytes
+        step += 1
+        sent_bytes = request_byte_size(messages)
+        snapshots.tool_step(step, messages, tool_schema)
+        return chat._model_call(messages)
+
+    # Without the tool loop, allow one fresh draft before handing the
+    # still-unsent expression back to Request Reply.
+    for attempt in range(2):
+        try:
+            while callable(claim) and (prepared := claim()) is not None:
+                append_input(prepared)
+            if not autonomy and chat.user_stop.is_set():
+                raise RequestNotSent('已停止：本轮没有发送模型请求。')
+            if estimate_request_tokens(messages, calibration=calibration,
+                                       image_tokens=image_tokens) > limit:
+                raise TooLong('当前输入及必要上下文超过长度上限，未发送请求。')
+        except (RequestNotSent, TooLong):
+            chat.budget.release_not_sent(reservation)
+            raise
+        reservation = chat.budget.ensure_reserve(reservation, chat.cfg, messages=messages)
+        chat.budget.mark_dispatched(reservation)
+        try:
+            reply, prompt, completion, cached = ask()
+        except RequestNotSent:
+            chat.budget.release_not_sent(reservation)
+            raise
+        except UserError:
+            raise
+        except Exception as exc:
+            has_non_user_images = (
+                bool(valid_transient)
+                or (not has_user_uploaded_photo and any(chat._message_has_image(m) for m in history))
+            )
+            if not has_non_user_images or not chat._is_image_input_rejection(exc):
+                # The provider may have received the request even though its response was lost.
+                raise chat._request_failed(exc, request_id, autonomy=autonomy) from exc
+            for msg in history:
+                chat._degrade_message_images(msg)
+            if valid_transient and not has_user_uploaded_photo:
+                chat._degrade_message_images(
+                    user, placeholder='[Screen screenshot unavailable: current model rejected image input]')
+                chat.last_transient_image_rejected = True
+            messages.insert(len(messages) - 1, {
+                'role': 'system',
+                'content': ('Runtime fact: the selected model does not support image input. '
+                            'Earlier photos or transient screenshots are shown as placeholders; '
+                            'you have not visually seen them in this request.'),
+            })
+            try:
+                reply, prompt, completion, cached = ask()
+            except RequestNotSent:
+                chat.budget.release_not_sent(reservation)
+                raise
+            except UserError:
+                raise
+            except Exception as retry_exc:
+                raise chat._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
+        usage_status = usage_status_for(prompt, sent_bytes)
+        can_claim = callable(claim) and not chat.user_stop.is_set()
+        steered = claim() if can_claim else None
+        # A response that already won the model/exit race remains saveable.
+        stopped = can_claim and chat.user_stop.is_set()
+        if steered is None and not stopped:
+            if not isinstance(reply, str) or not reply.strip():
+                try:
+                    chat.budget.settle(
+                        reservation, chat.cfg, prompt, completion, cached,
+                        input_bytes=sent_bytes, tolerate_over_bound=True,
+                        usage_status=usage_status,
+                    )
+                except UserError:
+                    raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
+            break
+        chat.budget.settle(reservation, chat.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                           tolerate_over_bound=True, usage_status=usage_status)
+        if steered is not None:
+            append_input(steered)
+        if stopped:
+            raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
+        if attempt:
+            raise RequestFailed('已保留补充，没有发送旧回复。')
+        reservation = chat.budget.reserve(chat.cfg, messages=messages)[0]
+    return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status)

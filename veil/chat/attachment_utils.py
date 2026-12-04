@@ -3,6 +3,7 @@ import base64
 from dataclasses import dataclass
 import html
 import re
+import secrets
 import stat
 
 
@@ -254,3 +255,28 @@ def render_garden_thread_png(thread_data, *, capture_floor=None, renderer=None):
         '</div></body></html>'
     )
     return render_html_card_png(html_doc, renderer=renderer)
+
+
+def register_tool_captures(chat, result):
+    payloads = getattr(result, 'capture_payload', None)
+    if not payloads:
+        return result
+    if not isinstance(getattr(chat, '_turn_captures', None), dict):
+        chat._turn_captures = {}
+    notes = []
+    for payload in payloads:
+        token = 'cap_' + secrets.token_urlsafe(9)
+        while len(chat._turn_captures) >= 8:
+            chat._turn_captures.pop(next(iter(chat._turn_captures)), None)
+        chat._turn_captures[token] = payload
+        notes.append(
+            f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
+            f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'
+        )
+    return CaptureToolResult(
+        str(result) + '\n' + '\n'.join(notes),
+        capture_payload=payloads,
+        activity_detail=getattr(result, 'activity_detail', None),
+        image_data_uris=getattr(result, 'image_data_uris', ()),
+        image_prompt=getattr(result, 'image_prompt', ''),
+    )

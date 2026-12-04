@@ -2085,889 +2085,742 @@ def _get_desktop_icons_manager(hub):
     return mgr
 
 
-def make_handler(hub, token):
-    class Handler(ApiRoutes, BaseHTTPRequestHandler):
-        project_root = ROOT
+class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
+    """Local HTTP transport and adapters for media and device operations."""
 
-        def log_message(self, *_):
-            pass  # never log requests: URLs carry the token
+    def log_message(self, *_):
+        pass  # never log requests: URLs carry the token
 
-        def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
-            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
-            self.send_response(code)
-            self.send_header('Content-Type', ctype)
-            self.send_header('Content-Length', str(len(data)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'no-referrer')
-            for name, value in (extra_headers or {}).items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(data)
+    def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
 
-        def _drain_body(self):
-            """Read and discard a bounded body so a rejected client cannot wedge this worker."""
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if 0 < length <= 10 * 1024 * 1024:
-                    self.connection.settimeout(2.0)
-                    try:
-                        self.rfile.read(length)
-                    finally:
-                        self.connection.settimeout(None)
-            except (OSError, ValueError):
-                # A client that promises a body and then stalls must not hold the thread.
-                self.close_connection = True
-
-        def _guard(self, supplied):
-            port = self.server.server_address[1]
-            allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
-            allowed_origins = {f'http://{h}' for h in allowed_hosts}
-            if self.headers.get('Host') not in allowed_hosts:
-                self._drain_body()
-                self._send(403, {'error': 'host'})
-                return False
-            origin = self.headers.get('Origin')
-            if origin is not None and origin not in allowed_origins:
-                self._drain_body()
-                self._send(403, {'error': 'origin'})
-                return False
-            if not hmac.compare_digest((supplied or '').encode(), token.encode()):
-                self._drain_body()
-                self._send(403, {'error': 'token'})
-                return False
-            return True
-
-        def _game_origin_guard(self, *, post=False):
-            port = self.server.server_address[1]
-            host = self.headers.get('Host')
-            if host != f'127.0.0.1:{port}':
-                self._drain_body()
-                self._send(403, {'error': 'host'})
-                return False
-            origin = self.headers.get('Origin')
-            if post and origin != f'http://127.0.0.1:{port}':
-                self._drain_body()
-                self._send(403, {'error': 'origin'})
-                return False
-            if origin is not None and origin != f'http://127.0.0.1:{port}':
-                self._drain_body()
-                self._send(403, {'error': 'origin'})
-                return False
-            if post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
-                self._drain_body()
-                self._send(403, {'error': 'source'})
-                return False
-            return True
-
-        def _get_game(self, url):
-            parts = url.path.split('/', 3)
-            if len(parts) != 4:
-                self._send(404, {'error': 'game resource unavailable'})
-                return
-            if not self._game_origin_guard():
-                return
-            from urllib.parse import unquote
-            try:
-                parts[3] = unquote(parts[3], errors='strict')
-            except UnicodeError:
-                self._send(404, {'error': 'game resource unavailable'})
-                return
-            manager = getattr(hub, 'game_manager', None)
-            if manager is None:
-                self._drain_body()
-                self._send(404, {'error': 'game unavailable'})
-                return
-            try:
-                if parts[3] == 'veil-score.js':
-                    from veil.life.lab_games import score_helper
-                    _folder, _entry, game_id = manager._entry(parts[2])
-                    body = score_helper(parts[2], game_id).encode('utf-8')
-                    mime = 'text/javascript; charset=utf-8'
-                else:
-                    body, mime = manager.resource(parts[2], parts[3])
-            except (OSError, ValueError):
-                self._send(404, {'error': 'game resource unavailable'})
-                return
-            from veil.life.lab_preview import _csp
-            self._send(200, body, mime, {
-                'Content-Security-Policy': _csp(),
-                'Cross-Origin-Resource-Policy': 'same-origin'})
-            return
-
-        def _get_attachment(self, url, query):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            media_ids = query.get('id', [])
-            if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
-                self._send(400, {'error': 'invalid attachment'})
-                return
-            saved = hub.read_attachment(media_ids[0])
-            if not saved:
-                self._send(404, {'error': 'attachment not found'})
-                return
-            media, raw = saved
-            if url.path == '/api/attachment':
-                self._send(200, {'attachment': media})
-            elif media.get('view') != 'text':
-                self._send(415, {'error': 'attachment is not plain text'})
-            else:
+    def _drain_body(self):
+        """Read and discard a bounded body so a rejected client cannot wedge this worker."""
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if 0 < length <= 10 * 1024 * 1024:
+                self.connection.settimeout(2.0)
                 try:
-                    self._send(200, {'text': raw.decode('utf-8')})
-                except UnicodeDecodeError:
-                    self._send(415, {'error': 'attachment is not UTF-8 text'})
+                    self.rfile.read(length)
+                finally:
+                    self.connection.settimeout(None)
+        except (OSError, ValueError):
+            # A client that promises a body and then stalls must not hold the thread.
+            self.close_connection = True
 
-        def _get_stickers(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            library = hub.sticker_library
-            if library is None:
-                self._send(503, {'error': '表情包暂不可用。'})
-                return
+    def _guard(self, supplied):
+        port = self.server.server_address[1]
+        allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+        allowed_origins = {f'http://{h}' for h in allowed_hosts}
+        if self.headers.get('Host') not in allowed_hosts:
+            self._drain_body()
+            self._send(403, {'error': 'host'})
+            return False
+        origin = self.headers.get('Origin')
+        if origin is not None and origin not in allowed_origins:
+            self._drain_body()
+            self._send(403, {'error': 'origin'})
+            return False
+        if not hmac.compare_digest((supplied or '').encode(), self.token.encode()):
+            self._drain_body()
+            self._send(403, {'error': 'token'})
+            return False
+        return True
+
+    def _game_origin_guard(self, *, post=False):
+        port = self.server.server_address[1]
+        host = self.headers.get('Host')
+        if host != f'127.0.0.1:{port}':
+            self._drain_body()
+            self._send(403, {'error': 'host'})
+            return False
+        origin = self.headers.get('Origin')
+        if post and origin != f'http://127.0.0.1:{port}':
+            self._drain_body()
+            self._send(403, {'error': 'origin'})
+            return False
+        if origin is not None and origin != f'http://127.0.0.1:{port}':
+            self._drain_body()
+            self._send(403, {'error': 'origin'})
+            return False
+        if post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
+            self._drain_body()
+            self._send(403, {'error': 'source'})
+            return False
+        return True
+
+    def _get_game(self, url):
+        parts = url.path.split('/', 3)
+        if len(parts) != 4:
+            self._send(404, {'error': 'game resource unavailable'})
+            return
+        if not self._game_origin_guard():
+            return
+        from urllib.parse import unquote
+        try:
+            parts[3] = unquote(parts[3], errors='strict')
+        except UnicodeError:
+            self._send(404, {'error': 'game resource unavailable'})
+            return
+        manager = getattr(self.hub, 'game_manager', None)
+        if manager is None:
+            self._drain_body()
+            self._send(404, {'error': 'game unavailable'})
+            return
+        try:
+            if parts[3] == 'veil-score.js':
+                from veil.life.lab_games import score_helper
+                _folder, _entry, game_id = manager._entry(parts[2])
+                body = score_helper(parts[2], game_id).encode('utf-8')
+                mime = 'text/javascript; charset=utf-8'
+            else:
+                body, mime = manager.resource(parts[2], parts[3])
+        except (OSError, ValueError):
+            self._send(404, {'error': 'game resource unavailable'})
+            return
+        from veil.life.lab_preview import _csp
+        self._send(200, body, mime, {
+            'Content-Security-Policy': _csp(),
+            'Cross-Origin-Resource-Policy': 'same-origin'})
+        return
+
+    def _get_attachment(self, url, query):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        media_ids = query.get('id', [])
+        if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
+            self._send(400, {'error': 'invalid attachment'})
+            return
+        saved = self.hub.read_attachment(media_ids[0])
+        if not saved:
+            self._send(404, {'error': 'attachment not found'})
+            return
+        media, raw = saved
+        if url.path == '/api/attachment':
+            self._send(200, {'attachment': media})
+        elif media.get('view') != 'text':
+            self._send(415, {'error': 'attachment is not plain text'})
+        else:
             try:
-                self._send(200, library.snapshot())
-            except ValueError as exc:
-                self._send(500, {'error': str(exc)})
+                self._send(200, {'text': raw.decode('utf-8')})
+            except UnicodeDecodeError:
+                self._send(415, {'error': 'attachment is not UTF-8 text'})
 
-        def _get_sticker_file(self, url, query):
-            if not self._guard((query.get('t') or [''])[0]):
-                return
-            read = hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1]) if hub.sticker_library else None
-            if not read:
-                self._send(404, {'error': 'not found'})
-                return
-            data, mime = read
-            headers = {}
-            if mime == 'image/svg+xml':
-                headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-            self._send(200, data, mime, headers)
+    def _get_stickers(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        library = self.hub.sticker_library
+        if library is None:
+            self._send(503, {'error': '表情包暂不可用。'})
+            return
+        try:
+            self._send(200, library.snapshot())
+        except ValueError as exc:
+            self._send(500, {'error': str(exc)})
 
-        def _post_stickers(self, body):
-            library = hub.sticker_library
-            if library is None:
-                self._send(503, {'error': '表情包暂不可用。'})
-                return
-            from veil.chat.stickers import StickerError, parse_sticker_text
-            action = body.get('action')
-            try:
-                if action == 'add_pack':
-                    pack = library.add_pack(body.get('name'))
-                    result = {'pack': {'id': pack['id'], 'name': pack['name']}}
-                elif action == 'rename_pack':
-                    library.rename_pack(body.get('id'), body.get('name'))
-                    result = {}
-                elif action == 'delete_pack':
-                    library.delete_pack(body.get('id'))
-                    result = {}
-                elif action == 'parse':
-                    rows, skipped = parse_sticker_text(body.get('text') if isinstance(body.get('text'), str) else '')
-                    result = {'rows': rows, 'skipped': skipped}
-                elif action == 'add_links':
-                    rows = body.get('rows')
-                    if not isinstance(rows, list):
-                        raise StickerError('没有可添加的链接。')
-                    added, failed = library.add_links(body.get('pack'), rows)
-                    result = {'added': added, 'failed': failed}
-                elif action == 'rename':
-                    result = {'name': library.rename_sticker(body.get('id'), body.get('name'))}
-                elif action == 'delete':
-                    library.delete_sticker(body.get('id'))
-                    result = {}
-                else:
-                    self._send(400, {'error': 'bad request'})
-                    return
-            except StickerError as exc:
-                self._send(400, {'error': str(exc)})
-                return
-            except OSError:
-                self._send(500, {'error': '表情包没能保存到本机。'})
-                return
-            self._send(200, {'ok': True, **result, **library.snapshot()})
+    def _get_sticker_file(self, url, query):
+        if not self._guard((query.get('t') or [''])[0]):
+            return
+        read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1]) if self.hub.sticker_library else None
+        if not read:
+            self._send(404, {'error': 'not found'})
+            return
+        data, mime = read
+        headers = {}
+        if mime == 'image/svg+xml':
+            headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        self._send(200, data, mime, headers)
 
-        def _post_sticker_upload(self):
-            library = hub.sticker_library
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if library is None or not 0 < length <= 3_300_000:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                raw = base64.b64decode(body['data'], validate=True)
-                name, pack = body.get('name'), body.get('pack')
-                if not isinstance(name, str) or not isinstance(pack, str):
-                    raise ValueError
-            except (ValueError, KeyError, TypeError):
+    def _post_stickers(self, body):
+        library = self.hub.sticker_library
+        if library is None:
+            self._send(503, {'error': '表情包暂不可用。'})
+            return
+        from veil.chat.stickers import StickerError, parse_sticker_text
+        action = body.get('action')
+        try:
+            if action == 'add_pack':
+                pack = library.add_pack(body.get('name'))
+                result = {'pack': {'id': pack['id'], 'name': pack['name']}}
+            elif action == 'rename_pack':
+                library.rename_pack(body.get('id'), body.get('name'))
+                result = {}
+            elif action == 'delete_pack':
+                library.delete_pack(body.get('id'))
+                result = {}
+            elif action == 'parse':
+                rows, skipped = parse_sticker_text(body.get('text') if isinstance(body.get('text'), str) else '')
+                result = {'rows': rows, 'skipped': skipped}
+            elif action == 'add_links':
+                rows = body.get('rows')
+                if not isinstance(rows, list):
+                    raise StickerError('没有可添加的链接。')
+                added, failed = library.add_links(body.get('pack'), rows)
+                result = {'added': added, 'failed': failed}
+            elif action == 'rename':
+                result = {'name': library.rename_sticker(body.get('id'), body.get('name'))}
+            elif action == 'delete':
+                library.delete_sticker(body.get('id'))
+                result = {}
+            else:
                 self._send(400, {'error': 'bad request'})
                 return
-            from veil.chat.stickers import StickerError
-            try:
-                library.add_bytes(pack, name, raw, by='lan')
-            except StickerError as exc:
-                self._send(400, {'error': str(exc)})
-                return
-            except OSError:
-                self._send(500, {'error': '表情包没能保存到本机。'})
-                return
-            self._send(200, {'ok': True, **library.snapshot()})
+        except StickerError as exc:
+            self._send(400, {'error': str(exc)})
+            return
+        except OSError:
+            self._send(500, {'error': '表情包没能保存到本机。'})
+            return
+        self._send(200, {'ok': True, **result, **library.snapshot()})
 
-        def _get_life(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            if hub.chat is None:
-                self._send(503, {'error': '服务尚未就绪，请稍后重试。'})
-                return
-            try:
-                from veil.life.life_records import effective, fold_completed
-                value = {'records': [effective(r) for r in hub.chat.life_records.read() if isinstance(r, dict) and r.get('kind') != 'diary']} if hub.chat is not None else {'records': []}
-                if not isinstance(value, dict) or not isinstance(value.get('records'), list):
-                    raise ValueError
-                rows = list(value['records'])
-                missed = hub.chat.life_records.missed_reminders()
-                rows = [{**row, 'reminder_missed': missed[(row.get('id'),row.get('updated_at'))]}
-                        if (row.get('id'),row.get('updated_at')) in missed else row for row in rows]
-                chat = hub.chat
-                if chat is not None:
-                    task = chat.long_tasks.read()
-                    if task:
-                        rows.append({'id': 'long-task:' + task['task_id'], 'kind': 'plan',
-                            'title': task['title'], 'content': task['goal'], 'owner': 'Peter',
-                            'date': task['created_at'][:10], 'state': task['status'],
-                            'created_by': 'Peter', 'created_at': task['created_at'],
-                            'updated_by': task.get('updated_by','Peter'), 'updated_at': task['updated_at'],
-                            'source': 'long_task_update', 'progress': task['progress'],
-                            'read_only': True})
-                    for old in chat.store.read(f'{chat.cfg.id}/long-task-history.jsonl'):
-                        if not isinstance(old,dict) or not isinstance(old.get('task_id'),str):
-                            continue
-                        if task and old['task_id'] == task['task_id']:
-                            continue
-                        rows.append({'id':'long-task:'+old['task_id'],'kind':'plan',
-                            'title':old.get('title',''),'content':old.get('goal',''),
-                            'owner':'Peter','date':old.get('created_at','')[:10],
-                            'state':'completed','completed_at':old.get('updated_at',''),
-                            'created_by':'Peter','created_at':old.get('created_at',''),
-                            'updated_by':'Peter','updated_at':old.get('updated_at',''),
-                            'source':'long_task_update','progress':old.get('progress',[]),
-                            'read_only':True})
-                rows, folded = fold_completed(rows)
-                # Ticket 385: the two daily moods and the daily to-do log travel with the records.
-                life = chat.life_records if chat is not None else None
-                self._send(200, {'records': rows, 'folded': folded,
-                                 'auto_record_enabled': life.auto_record_enabled(),
-                                 'moods': life.moods() if life is not None else {},
-                                 'daily_checks': life.daily_checks() if life is not None else {'started': None, 'days': {}}})
-            except (OSError, ValueError, UnicodeError, UserError):
-                self._send(500, {'error': '生活记录无法安全读取。'})
+    def _post_sticker_upload(self):
+        library = self.hub.sticker_library
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if library is None or not 0 < length <= 3_300_000:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            raw = base64.b64decode(body['data'], validate=True)
+            name, pack = body.get('name'), body.get('pack')
+            if not isinstance(name, str) or not isinstance(pack, str):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            self._send(400, {'error': 'bad request'})
+            return
+        from veil.chat.stickers import StickerError
+        try:
+            library.add_bytes(pack, name, raw, by='lan')
+        except StickerError as exc:
+            self._send(400, {'error': str(exc)})
+            return
+        except OSError:
+            self._send(500, {'error': '表情包没能保存到本机。'})
+            return
+        self._send(200, {'ok': True, **library.snapshot()})
 
-        def _get_screen_pop_next(self, query):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            if query:
-                self._send(400, {'error': 'query'})
+    def _get_life(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        if self.hub.chat is None:
+            self._send(503, {'error': '服务尚未就绪，请稍后重试。'})
+            return
+        try:
+            from veil.life.life_records import desktop_records
+            self._send(200, desktop_records(self.hub.chat))
+        except (OSError, ValueError, UnicodeError, UserError):
+            self._send(500, {'error': '生活记录无法安全读取。'})
+
+    def _get_screen_pop_next(self, query):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        if query:
+            self._send(400, {'error': 'query'})
+        else:
+            self._send(200, {'commands': self.hub.next_screen_pop()})
+
+    def _get_desktop_icon_snapshots(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        mgr = _get_desktop_icons_manager(self.hub)
+        snapshots = mgr.list_snapshots(limit=10)
+        self._send(200, {'snapshots': snapshots})
+
+    def _get_media(self, url, query):
+        if not self._guard((query.get('t') or [''])[0]):
+            return
+        media_id = url.path.rsplit('/', 1)[-1].split('.', 1)[0]
+        media = self.hub.media_info(media_id)
+        if not media:
+            self._send(404, {'error': 'not found'})
+            return
+        try:
+            path = self.hub.media_root / media['filename']
+            if media.get('kind') == 'attachment':
+                saved = self.hub.read_attachment(media_id)
+                if not saved:
+                    raise OSError('attachment unavailable')
+                _, attachment_data = saved
+                size = len(attachment_data)
             else:
-                self._send(200, {'commands': hub.next_screen_pop()})
+                attachment_data = None
+            limit = (MAX_GENERATED_VOICE_BYTES if media.get('mime') == VOICE_MIME else
+                     (MAX_VOICE_UPLOAD_BYTES if media.get('kind') == 'voice' else
+                      (MAX_ATTACHMENT_BYTES if media.get('kind') == 'attachment' else MAX_MEDIA_BYTES)))
+            if attachment_data is None:
+                size = path.stat().st_size
+            if size > limit:
+                raise OSError('media too large')
+            status = 200
+            start, end = 0, size - 1
+            range_header = self.headers.get('Range', '')
+            range_match = (re.fullmatch(r'bytes=(\d*)-(\d*)', range_header.strip())
+                           if len(range_header) <= 128 else None)
+            if range_match:
+                first, last = range_match.groups()
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                elif last:
+                    suffix_length = int(last)
+                    start = max(0, size - suffix_length)
+                    end = size - 1
+                if start >= size or start > end or end < 0 or not first and not last:
+                    self._send(416, b'', media['mime'], {
+                        'Accept-Ranges': 'bytes', 'Content-Range': f'bytes */{size}'})
+                    return
+                end = min(end, size - 1)
+                status = 206
+            length = max(0, end - start + 1)
+            if attachment_data is not None:
+                data = attachment_data[start:start + length]
+            else:
+                with path.open('rb') as handle:
+                    handle.seek(start)
+                    data = handle.read(length)
+            if len(data) != length:
+                raise OSError('media too large')
+        except OSError:
+            self._send(404, {'error': 'not found'})
+        else:
+            headers = {'Accept-Ranges': 'bytes'}
+            content_type = media['mime']
+            if media.get('kind') == 'attachment':
+                if media.get('view') == 'html':
+                    content_type = 'application/octet-stream'
+                    headers['Content-Disposition'] = f'attachment; filename="{media["filename"]}"'
+                elif media.get('view') == 'text':
+                    content_type = 'text/plain; charset=utf-8'
+            if status == 206:
+                headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+            self._send(status, data, content_type, headers)
 
-        def _get_desktop_icon_snapshots(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            mgr = _get_desktop_icons_manager(hub)
-            snapshots = mgr.list_snapshots(limit=10)
-            self._send(200, {'snapshots': snapshots})
+    def _post_game_score(self, url):
+        parts = url.path.split('/')
+        if len(parts) != 4 or parts[3] != 'score':
+            self._drain_body()
+            self._send(404, {'error': 'game endpoint unavailable'})
+            return
+        if not self._game_origin_guard(post=True):
+            return
+        manager = getattr(self.hub, 'game_manager', None)
+        if manager is None:
+            self._send(404, {'error': 'game unavailable'})
+            return
+        try:
+            if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+                raise ValueError('JSON is required.')
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 2048:
+                raise ValueError('Score body exceeds the limit.')
+            result = manager.save(parts[2], self.rfile.read(length))
+        except ValueError as exc:
+            self._send(400, {'error': str(exc)})
+        except OSError:
+            self._send(500, {'error': 'Score could not be saved.'})
+        else:
+            self._send(200, result)
+        return
 
-        def _get_media(self, url, query):
-            if not self._guard((query.get('t') or [''])[0]):
+    def _post_screen_pop(self, url):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 2048:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, TypeError, UnicodeError):
+            self._send(400, {'error': 'invalid screen-pop request'})
+            return
+        if url.path == '/api/screen-pop/claim':
+            if set(body) != {'id'} or not isinstance(body.get('id'), str):
+                self._send(400, {'error': 'invalid screen-pop id'})
                 return
-            media_id = url.path.rsplit('/', 1)[-1].split('.', 1)[0]
-            media = hub.media_info(media_id)
+            command = self.hub.claim_screen_pop(body['id'])
+            if command is None:
+                self._send(409, {'error': 'screen-pop is no longer pending'})
+            else:
+                self._send(200, {'command': command})
+            return
+        event = body.get('event')
+        expected = ({'id', 'event', 'style', 'total'} if event == 'shown'
+                    else {'id', 'event', 'item'})
+        if set(body) != expected:
+            self._send(409, {'error': 'screen-pop event was rejected'})
+            return
+        try:
+            accepted = self.hub.record_screen_pop_event(body)
+        except Exception:
+            self._send(500, {'error': 'screen-pop event could not be saved'})
+            return
+        self._send(200 if accepted else 409,
+                   {'ok': True} if accepted else {'error': 'screen-pop event was rejected'})
+        return
+
+    def _post_media(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_MEDIA_BYTES * 2:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+            mime = body.get('mime')
+            encoded = body.get('data')
+            if not isinstance(mime, str) or not isinstance(encoded, str):
+                raise ValueError
+            raw = base64.b64decode(encoded, validate=True)
+            media = self.hub.save_media(mime, raw, body.get('name', 'image'))
             if not media:
-                self._send(404, {'error': 'not found'})
-                return
+                raise ValueError
+        except (ValueError, base64.binascii.Error):
+            self._send(400, {'error': 'invalid image'})
+        except OSError:
+            self._send(500, {'error': 'image storage failed'})
+        else:
+            self._send(201, {'ok': True, 'media': media})
+        return
+
+    def _post_transcribe(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+            mime, encoded = body.get('mime'), body.get('data')
+            if not isinstance(mime, str) or mime not in VOICE_TYPES or not isinstance(encoded, str):
+                raise ValueError
+            raw = base64.b64decode(encoded, validate=True)
+            if not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES:
+                raise ValueError
+        except (ValueError, TypeError, base64.binascii.Error):
+            self._send(400, {'error': 'invalid voice'})
+            return
+        transcript, error = self.hub.transcribe_voice_bytes(raw, mime, 'dictation' + VOICE_TYPES[mime])
+        self._send(200, {'ok': True, 'transcript': transcript or '',
+                         'transcription_error': error or ''})
+        return
+
+    def _post_voice(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            mime, encoded = body.get('mime'), body.get('data')
+            if not isinstance(mime, str) or not isinstance(encoded, str):
+                raise ValueError
+            raw = base64.b64decode(encoded, validate=True)
+            media = self.hub.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
+            if not media:
+                raise ValueError
+        except (ValueError, TypeError, base64.binascii.Error):
+            self._send(400, {'error': 'invalid voice'})
+            return
+        except OSError:
+            self._send(500, {'error': 'voice storage failed'})
+            return
+        if body.get('send_first') is True:
+            self.hub.start_voice_transcription(media['id'])
+            media = self.hub.media_info(media['id'])
+            self._send(202, {'ok': True, 'media': media})
+        else:
+            transcript, error = self.hub.transcribe_voice(media['id'])
+            media = self.hub.media_info(media['id'])
+            self._send(200, {'ok': True, 'media': media, 'transcript': transcript,
+                             'transcription_error': error})
+        return
+
+    def _post_desktop_icons_restore(self, body):
+        mgr = _get_desktop_icons_manager(self.hub)
+        snap_id = body.get('snapshot_id') if isinstance(body, dict) else None
+        try:
+            res = mgr.restore_snapshot(snapshot_id=snap_id)
+            self._send(200, {'ok': True, 'result': res})
+        except Exception as exc:
+            self._send(400, {'error': str(exc)})
+
+    def _post_activity(self, body):
+        enabled = body.get('enabled')
+        if not isinstance(enabled, bool):
+            self._send(400, {'error': 'enabled'})
+        else:
             try:
-                path = hub.media_root / media['filename']
-                if media.get('kind') == 'attachment':
-                    saved = hub.read_attachment(media_id)
-                    if not saved:
-                        raise OSError('attachment unavailable')
-                    _, attachment_data = saved
-                    size = len(attachment_data)
+                if not self.hub.set_activity(enabled):
+                    self._send(409, {'error': 'stopping'})
                 else:
-                    attachment_data = None
-                limit = (MAX_GENERATED_VOICE_BYTES if media.get('mime') == VOICE_MIME else
-                         (MAX_VOICE_UPLOAD_BYTES if media.get('kind') == 'voice' else
-                          (MAX_ATTACHMENT_BYTES if media.get('kind') == 'attachment' else MAX_MEDIA_BYTES)))
-                if attachment_data is None:
-                    size = path.stat().st_size
-                if size > limit:
-                    raise OSError('media too large')
-                status = 200
-                start, end = 0, size - 1
-                range_header = self.headers.get('Range', '')
-                range_match = (re.fullmatch(r'bytes=(\d*)-(\d*)', range_header.strip())
-                               if len(range_header) <= 128 else None)
-                if range_match:
-                    first, last = range_match.groups()
-                    if first:
-                        start = int(first)
-                        end = int(last) if last else size - 1
-                    elif last:
-                        suffix_length = int(last)
-                        start = max(0, size - suffix_length)
-                        end = size - 1
-                    if start >= size or start > end or end < 0 or not first and not last:
-                        self._send(416, b'', media['mime'], {
-                            'Accept-Ranges': 'bytes', 'Content-Range': f'bytes */{size}'})
-                        return
-                    end = min(end, size - 1)
-                    status = 206
-                length = max(0, end - start + 1)
-                if attachment_data is not None:
-                    data = attachment_data[start:start + length]
-                else:
-                    with path.open('rb') as handle:
-                        handle.seek(start)
-                        data = handle.read(length)
-                if len(data) != length:
-                    raise OSError('media too large')
-            except OSError:
-                self._send(404, {'error': 'not found'})
-            else:
-                headers = {'Accept-Ranges': 'bytes'}
-                content_type = media['mime']
-                if media.get('kind') == 'attachment':
-                    if media.get('view') == 'html':
-                        content_type = 'application/octet-stream'
-                        headers['Content-Disposition'] = f'attachment; filename="{media["filename"]}"'
-                    elif media.get('view') == 'text':
-                        content_type = 'text/plain; charset=utf-8'
-                if status == 206:
-                    headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-                self._send(status, data, content_type, headers)
-
-        def _post_game_score(self, url):
-            parts = url.path.split('/')
-            if len(parts) != 4 or parts[3] != 'score':
-                self._drain_body()
-                self._send(404, {'error': 'game endpoint unavailable'})
-                return
-            if not self._game_origin_guard(post=True):
-                return
-            manager = getattr(hub, 'game_manager', None)
-            if manager is None:
-                self._send(404, {'error': 'game unavailable'})
-                return
-            try:
-                if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
-                    raise ValueError('JSON is required.')
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= 2048:
-                    raise ValueError('Score body exceeds the limit.')
-                result = manager.save(parts[2], self.rfile.read(length))
-            except ValueError as exc:
-                self._send(400, {'error': str(exc)})
-            except OSError:
-                self._send(500, {'error': 'Score could not be saved.'})
-            else:
-                self._send(200, result)
-            return
-
-        def _post_screen_pop(self, url):
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= 2048:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
-            except (ValueError, TypeError, UnicodeError):
-                self._send(400, {'error': 'invalid screen-pop request'})
-                return
-            if url.path == '/api/screen-pop/claim':
-                if set(body) != {'id'} or not isinstance(body.get('id'), str):
-                    self._send(400, {'error': 'invalid screen-pop id'})
-                    return
-                command = hub.claim_screen_pop(body['id'])
-                if command is None:
-                    self._send(409, {'error': 'screen-pop is no longer pending'})
-                else:
-                    self._send(200, {'command': command})
-                return
-            event = body.get('event')
-            expected = ({'id', 'event', 'style', 'total'} if event == 'shown'
-                        else {'id', 'event', 'item'})
-            if set(body) != expected:
-                self._send(409, {'error': 'screen-pop event was rejected'})
-                return
-            try:
-                accepted = hub.record_screen_pop_event(body)
-            except Exception:
-                self._send(500, {'error': 'screen-pop event could not be saved'})
-                return
-            self._send(200 if accepted else 409,
-                       {'ok': True} if accepted else {'error': 'screen-pop event was rejected'})
-            return
-
-        def _post_media(self):
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= MAX_MEDIA_BYTES * 2:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
-                mime = body.get('mime')
-                encoded = body.get('data')
-                if not isinstance(mime, str) or not isinstance(encoded, str):
-                    raise ValueError
-                raw = base64.b64decode(encoded, validate=True)
-                media = hub.save_media(mime, raw, body.get('name', 'image'))
-                if not media:
-                    raise ValueError
-            except (ValueError, base64.binascii.Error):
-                self._send(400, {'error': 'invalid image'})
-            except OSError:
-                self._send(500, {'error': 'image storage failed'})
-            else:
-                self._send(201, {'ok': True, 'media': media})
-            return
-
-        def _post_transcribe(self):
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
-                mime, encoded = body.get('mime'), body.get('data')
-                if not isinstance(mime, str) or mime not in VOICE_TYPES or not isinstance(encoded, str):
-                    raise ValueError
-                raw = base64.b64decode(encoded, validate=True)
-                if not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES:
-                    raise ValueError
-            except (ValueError, TypeError, base64.binascii.Error):
-                self._send(400, {'error': 'invalid voice'})
-                return
-            transcript, error = hub.transcribe_voice_bytes(raw, mime, 'dictation' + VOICE_TYPES[mime])
-            self._send(200, {'ok': True, 'transcript': transcript or '',
-                             'transcription_error': error or ''})
-            return
-
-        def _post_voice(self):
-            try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                mime, encoded = body.get('mime'), body.get('data')
-                if not isinstance(mime, str) or not isinstance(encoded, str):
-                    raise ValueError
-                raw = base64.b64decode(encoded, validate=True)
-                media = hub.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
-                if not media:
-                    raise ValueError
-            except (ValueError, TypeError, base64.binascii.Error):
-                self._send(400, {'error': 'invalid voice'})
-                return
-            except OSError:
-                self._send(500, {'error': 'voice storage failed'})
-                return
-            if body.get('send_first') is True:
-                hub.start_voice_transcription(media['id'])
-                media = hub.media_info(media['id'])
-                self._send(202, {'ok': True, 'media': media})
-            else:
-                transcript, error = hub.transcribe_voice(media['id'])
-                media = hub.media_info(media['id'])
-                self._send(200, {'ok': True, 'media': media, 'transcript': transcript,
-                                 'transcription_error': error})
-            return
-
-        def _post_desktop_icons_restore(self, body):
-            mgr = _get_desktop_icons_manager(hub)
-            snap_id = body.get('snapshot_id') if isinstance(body, dict) else None
-            try:
-                res = mgr.restore_snapshot(snapshot_id=snap_id)
-                self._send(200, {'ok': True, 'result': res})
-            except Exception as exc:
-                self._send(400, {'error': str(exc)})
-
-        def _post_activity(self, body):
-            enabled = body.get('enabled')
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            else:
-                try:
-                    if not hub.set_activity(enabled):
-                        self._send(409, {'error': 'stopping'})
-                    else:
-                        self._send(200, {'ok': True, 'enabled': enabled})
-                except UserError as exc:
-                    self._send(500, {'error': str(exc)})
-
-        def _post_glance(self, body):
-            enabled = body.get('enabled')
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            else:
-                try:
-                    if not hub.set_glance(enabled):
-                        self._send(409, {'error': 'unavailable'})
-                    else:
-                        self._send(200, {'ok': True, 'enabled': hub.glance.enabled()})
-                except UserError as exc:
-                    self._send(500, {'error': str(exc)})
-
-        def _post_models(self, url, body):
-            from veil.core.model_settings import SettingsError
-            try:
-                with hub.cond:
-                    if hub.stopping or hub.stopped or hub.chat is None or hub.chat.cfg.models is None:
-                        self._send(409, {'error': 'unavailable'})
-                        return
-                if url.path == '/api/models/fetch':
-                    fetched = hub.chat.cfg.models.fetch_models(
-                        endpoint_id=body.get('endpoint_id'),
-                        base_url=body.get('base_url'),
-                        key=body.get('key'),
-                    )
-                    self._send(200, {'ok': True, 'models': fetched})
-                    return
-                if url.path == '/api/models':
-                    view = hub.save_models(body)
-                else:
-                    view = hub.use_model(body.get('role'), body.get('model'))
-            except SettingsError as exc:
-                self._send(400, {'ok': False, 'message': str(exc)})
-            except OSError:
-                self._send(500, {'ok': False, 'message': '模型设置保存结果未确认，请检查磁盘权限，重启后核对再重试。'})
-            else:
-                self._send(200, {'ok': True, 'models': view})
-
-        def _windows_apps_path(self):
-            chat = hub.chat
-            tools = getattr(chat, 'tools', None) if chat else None
-            files = getattr(tools, 'files', None) or tools
-            interaction = getattr(files, 'windows_interaction_tools', None)
-            return getattr(interaction, 'approved_apps_path', None), interaction
-
-        def _windows_apps_view(self, path, interaction):
-            from veil.windows.windows_interaction import list_approved_apps
-            approved = list_approved_apps(path) if path else []
-            ids = {row['app_id'] for row in approved}
-            builtin, candidates = [], []
-            if interaction is not None:
-                builtin = [{'app_id': a, 'label': app['label']} for a, app in interaction.applications.items() if a not in ids]
-                candidates = interaction.list_candidates()
-            return {'apps': approved, 'builtin': builtin, 'candidates': candidates}
-
-        def _get_windows_apps(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            path, interaction = self._windows_apps_path()
-            self._send(200, self._windows_apps_view(path, interaction))
-
-        def _get_instructions(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            try:
-                self._send(200, hub.instructions_page())
+                    self._send(200, {'ok': True, 'enabled': enabled})
             except UserError as exc:
-                self._send(400, {'error': str(exc)})
-            except OSError as exc:
-                self._send(500, {'error': f'读取指令清单失败：{exc}'})
-
-
-        def _post_instructions(self, body):
-            try:
-                self._send(200, hub.save_instruction(body))
-            except UserError as exc:
-                self._send(400, {'error': str(exc)})
-            except OSError as exc:
-                self._send(500, {'error': f'保存指令失败：{exc}'})
-
-        def _get_peter_page(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            try:
-                data = hub.peter_page()
-                if isinstance(data, dict) and isinstance(data.get('learned'), dict):
-                    from veil.brain.brain_p4_api import _compute_cognition_budget
-                    data['learned']['budget'] = _compute_cognition_budget(data['learned'])
-                self._send(200, data)
-            except UserError as exc:
-                self._send(400, {'error': str(exc)})
-            except OSError as exc:
-                self._send(500, {'error': f'读取 Peter 页失败：{exc}'})
-
-        def _post_peter_page(self, body):
-            try:
-                self._send(200, hub.save_peter_page(body))
-            except UserError as exc:
-                text = str(exc)
-                self._send(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})
-            except OSError as exc:
-                self._send(500, {'error': f'保存失败：{exc}'})
-
-        def _post_windows_apps(self, body):
-            """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            path, interaction = self._windows_apps_path()
-            body = body if isinstance(body, dict) else {}
-            from veil.windows.windows_interaction import remove_approved_app
-            if path is not None and isinstance(body.get('add'), str):
-                if interaction is None or not interaction.approve_open_app(body['add']):
-                    self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
-                    return
-            elif path is not None and isinstance(body.get('remove'), str) and remove_approved_app(path, body['remove']):
-                interaction.applications.pop(body['remove'], None)
-            else:
-                self._send(400, {'error': 'remove'})
-                return
-            self._send(200, self._windows_apps_view(path, interaction))
-
-        def _get_workbench(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            try:
-                self._send(200, workbench_switch.status(ROOT))
-            except (OSError, ValueError) as exc:
                 self._send(500, {'error': str(exc)})
 
-        def _post_workbench(self, body):
-            if not self._guard(self.headers.get('X-Token')):
-                return
+    def _post_glance(self, body):
+        enabled = body.get('enabled')
+        if not isinstance(enabled, bool):
+            self._send(400, {'error': 'enabled'})
+        else:
             try:
-                with workbench_lock:
-                    self._save_workbench(body)
-            except (OSError, ValueError) as exc:
+                if not self.hub.set_glance(enabled):
+                    self._send(409, {'error': 'unavailable'})
+                else:
+                    self._send(200, {'ok': True, 'enabled': self.hub.glance.enabled()})
+            except UserError as exc:
                 self._send(500, {'error': str(exc)})
 
-        def _save_workbench(self, body):
-            state = workbench_switch.load_state(ROOT)
-            if 'enabled' in body:
-                if not isinstance(body['enabled'], bool):
-                    self._send(400, {'error': 'enabled'})
+    def _post_models(self, url, body):
+        from veil.core.model_settings import SettingsError
+        try:
+            with self.hub.cond:
+                if self.hub.stopping or self.hub.stopped or self.hub.chat is None or self.hub.chat.cfg.models is None:
+                    self._send(409, {'error': 'unavailable'})
                     return
-                state['enabled'] = body['enabled']
-            if 'add' in body:
-                ok, message = workbench_switch.add_folder(state, body['add'], ROOT) if isinstance(body['add'], str) else (False, 'add')
-                if not ok:
-                    self._send(400, {'error': message})
-                    return
-            if 'remove' in body:
-                if not isinstance(body['remove'], str) or not workbench_switch.remove_folder(state, body['remove']):
-                    self._send(400, {'error': 'remove'})
-                    return
-            if 'add_host' in body:
-                ok, message = workbench_switch.add_host(state, body['add_host']) if isinstance(body['add_host'], str) else (False, 'add_host')
-                if not ok:
-                    self._send(400, {'error': message})
-                    return
-            if 'remove_host' in body:
-                if not isinstance(body['remove_host'], str) or not workbench_switch.remove_host(state, body['remove_host']):
-                    self._send(400, {'error': 'remove_host'})
-                    return
-            workbench_switch.save_state(state, ROOT)
+            if url.path == '/api/models/fetch':
+                fetched = self.hub.chat.cfg.models.fetch_models(
+                    endpoint_id=body.get('endpoint_id'),
+                    base_url=body.get('base_url'),
+                    key=body.get('key'),
+                )
+                self._send(200, {'ok': True, 'models': fetched})
+                return
+            if url.path == '/api/models':
+                view = self.hub.save_models(body)
+            else:
+                view = self.hub.use_model(body.get('role'), body.get('model'))
+        except SettingsError as exc:
+            self._send(400, {'ok': False, 'message': str(exc)})
+        except OSError:
+            self._send(500, {'ok': False, 'message': '模型设置保存结果未确认，请检查磁盘权限，重启后核对再重试。'})
+        else:
+            self._send(200, {'ok': True, 'models': view})
+
+    def _windows_apps_path(self):
+        chat = self.hub.chat
+        tools = getattr(chat, 'tools', None) if chat else None
+        files = getattr(tools, 'files', None) or tools
+        interaction = getattr(files, 'windows_interaction_tools', None)
+        return getattr(interaction, 'approved_apps_path', None), interaction
+
+    def _windows_apps_view(self, path, interaction):
+        from veil.windows.windows_interaction import list_approved_apps
+        approved = list_approved_apps(path) if path else []
+        ids = {row['app_id'] for row in approved}
+        builtin, candidates = [], []
+        if interaction is not None:
+            builtin = [{'app_id': a, 'label': app['label']} for a, app in interaction.applications.items() if a not in ids]
+            candidates = interaction.list_candidates()
+        return {'apps': approved, 'builtin': builtin, 'candidates': candidates}
+
+    def _get_windows_apps(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        path, interaction = self._windows_apps_path()
+        self._send(200, self._windows_apps_view(path, interaction))
+
+    def _get_instructions(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        try:
+            self._send(200, self.hub.instructions_page())
+        except UserError as exc:
+            self._send(400, {'error': str(exc)})
+        except OSError as exc:
+            self._send(500, {'error': f'读取指令清单失败：{exc}'})
+
+
+    def _post_instructions(self, body):
+        try:
+            self._send(200, self.hub.save_instruction(body))
+        except UserError as exc:
+            self._send(400, {'error': str(exc)})
+        except OSError as exc:
+            self._send(500, {'error': f'保存指令失败：{exc}'})
+
+    def _get_peter_page(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        try:
+            data = self.hub.peter_page()
+            if isinstance(data, dict) and isinstance(data.get('learned'), dict):
+                from veil.brain.brain_p4_api import _compute_cognition_budget
+                data['learned']['budget'] = _compute_cognition_budget(data['learned'])
+            self._send(200, data)
+        except UserError as exc:
+            self._send(400, {'error': str(exc)})
+        except OSError as exc:
+            self._send(500, {'error': f'读取 Peter 页失败：{exc}'})
+
+    def _post_peter_page(self, body):
+        try:
+            self._send(200, self.hub.save_peter_page(body))
+        except UserError as exc:
+            text = str(exc)
+            self._send(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})
+        except OSError as exc:
+            self._send(500, {'error': f'保存失败：{exc}'})
+
+    def _post_windows_apps(self, body):
+        """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        path, interaction = self._windows_apps_path()
+        body = body if isinstance(body, dict) else {}
+        from veil.windows.windows_interaction import remove_approved_app
+        if path is not None and isinstance(body.get('add'), str):
+            if interaction is None or not interaction.approve_open_app(body['add']):
+                self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
+                return
+        elif path is not None and isinstance(body.get('remove'), str) and remove_approved_app(path, body['remove']):
+            interaction.applications.pop(body['remove'], None)
+        else:
+            self._send(400, {'error': 'remove'})
+            return
+        self._send(200, self._windows_apps_view(path, interaction))
+
+    def _get_workbench(self):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        try:
             self._send(200, workbench_switch.status(ROOT))
+        except (OSError, ValueError) as exc:
+            self._send(500, {'error': str(exc)})
 
-        def _post_quiet_hours(self, body):
-            enabled = body.get('enabled')
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            else:
-                try:
-                    if not hub.set_quiet_hours(enabled):
-                        self._send(409, {'error': 'unavailable'})
-                    else:
-                        self._send(200, {'ok': True, 'enabled': hub.autonomy.quiet_enabled()})
-                except UserError as exc:
-                    self._send(500, {'error': str(exc)})
+    def _post_workbench(self, body):
+        if not self._guard(self.headers.get('X-Token')):
+            return
+        try:
+            with workbench_lock:
+                self._send(*workbench_switch.update_from_desktop(ROOT, body))
+        except (OSError, ValueError) as exc:
+            self._send(500, {'error': str(exc)})
 
-        def _post_experience_memory(self, body):
-            enabled = body.get('enabled')
-            experience = getattr(hub.chat, 'experience', None)
-            if experience is None:
-                self._send(409, {'error': 'unavailable'})
-            else:
-                try:
-                    if 'daily_budget_cny' in body:
-                        experience.set_daily_budget(body['daily_budget_cny'])
-                    elif isinstance(enabled, bool):
-                        experience.set_enabled(enabled)
-                    else:
-                        self._send(400, {'error': 'enabled or daily_budget_cny required'})
-                        return
-                    self._send(200, {'ok': True, 'experience': experience.status()})
-                except ValueError as exc:
-                    self._send(400, {'error': str(exc)})
-                except (OSError, UserError) as exc:
-                    self._send(500, {'error': str(exc)})
 
-        def _post_work_checkpoint(self, body):
-            checkpoint = getattr(hub.chat, 'work_checkpoint', None)
-            checkpoint_id = body.get('id')
-            if checkpoint is None:
-                self._send(409, {'error': 'unavailable'})
-            elif body.get('action') != 'close' or not isinstance(checkpoint_id, str) or not checkpoint_id:
-                self._send(400, {'error': 'action'})
-            else:
-                try:
-                    checkpoint.close(checkpoint_id)
-                    self._send(200, {'ok': True, 'work_checkpoint': checkpoint.view()})
-                except UserError as exc:
-                    self._send(409, {'error': str(exc)})
-                except OSError as exc:
-                    self._send(500, {'error': str(exc)})
-
-        def _post_voice_style(self, body):
-            # Ticket 355: Lan switches his "how I talk" reference on or off, or saves an edited text.
-            voice_style = getattr(hub.chat, 'voice_style', None)
-            enabled, text = body.get('enabled'), body.get('text')
-            if (enabled is None) == (text is None) or (enabled is not None and not isinstance(enabled, bool)) \
-                    or (text is not None and not isinstance(text, str)):
-                self._send(400, {'error': 'enabled or text'})
-            elif voice_style is None:
-                self._send(409, {'error': 'unavailable'})
-            else:
-                try:
-                    if text is not None:
-                        voice_style.save(text)
-                    else:
-                        voice_style.set_enabled(enabled)
-                    self._send(200, {'ok': True, 'voice_style': voice_style.status(with_text=True)})
-                except UserError as exc:
-                    self._send(400, {'error': str(exc)})
-                except OSError as exc:
-                    self._send(500, {'error': str(exc)})
-
-        def _post_codex_watch(self, body):
-            enabled = body.get('enabled')
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            else:
-                try:
-                    if not hub.set_codex_watch(enabled):
-                        self._send(409, {'error': 'unavailable'})
-                    else:
-                        self._send(200, {'ok': True, 'enabled': hub.codex_watch.enabled()})
-                except UserError as exc:
-                    self._send(500, {'error': str(exc)})
-
-        def _post_exit(self):
-            state = hub.request_stop()
-            if state == 'accepted':
-                self._send(202, {'ok': True, 'state': 'accepted'})
-            elif state == 'stopping':
-                self._send(202, {'ok': True, 'state': 'stopping'})
-            else:
-                self._send(200, {'ok': True, 'state': 'stopped'})
-
-        def _post_life(self):
+    def _post_quiet_hours(self, body):
+        enabled = body.get('enabled')
+        if not isinstance(enabled, bool):
+            self._send(400, {'error': 'enabled'})
+        else:
             try:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= 20000:
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
-                self._save_life(body)
-            except (ValueError, TypeError, UnicodeError):
-                self._send(400, {'error': 'invalid life record'})
+                if not self.hub.set_quiet_hours(enabled):
+                    self._send(409, {'error': 'unavailable'})
+                else:
+                    self._send(200, {'ok': True, 'enabled': self.hub.autonomy.quiet_enabled()})
+            except UserError as exc:
+                self._send(500, {'error': str(exc)})
 
-        def _save_life(self, body):
-            if hub.chat is None:
-                self._send(409, {'error':'Peter 尚未就绪。'})
-                return
-            if 'auto_record' in body:
-                try:
-                    if set(body)!={'auto_record'}: raise ValueError('invalid calendar setting')
-                    hub.chat.life_records.set_auto_record_enabled(body['auto_record'])
-                    self._send(200,{'auto_record_enabled':body['auto_record']})
-                except (OSError,ValueError,UnicodeError) as exc:
-                    self._send(400,{'error':str(exc)})
-                return
-            if 'undo_auto' in body:
-                try:
-                    if set(body)!={'undo_auto'}: raise ValueError('invalid undo request')
-                    restored=hub.chat.life_records.undo_auto(body['undo_auto'])
-                    self._send(200,{'ok':True,'record':restored})
-                except (ValueError,OSError,UnicodeError) as exc:
-                    self._send(409,{'error':str(exc)})
-                return
-            source_id=body.get('id')
-            if 'find' in body:
-                # Ticket 385: a notice names one record; it may be an old completed note folded out of the list.
-                key=body.get('find')
-                if set(body)!={'find'} or not isinstance(key,str) or not key:
-                    self._send(400, {'error':'invalid lookup'}); return
-                try:
-                    from veil.life.life_records import effective
-                    row=next((r for r in hub.chat.life_records.read() if isinstance(r,dict) and r.get('id')==key and r.get('kind')!='diary'),None)
-                except (OSError,ValueError,UnicodeError):
-                    self._send(500, {'error':'生活记录无法安全读取。'}); return
-                self._send(200, {'found':row is not None,'record':effective(row) if row else None})
-                return
-            if 'mood' in body:
-                # Ticket 385: Lan sets only her own slot; Peter sets his through his tool.
-                try:
-                    mood=body['mood']
-                    if set(body)!={'mood'} or not isinstance(mood,dict) or set(mood)-{'date','emoji'}:
-                        raise ValueError('invalid mood')
-                    emoji=mood.get('emoji') or ''
-                    if not isinstance(emoji,str): raise ValueError('invalid mood')
-                    slot=hub.chat.life_records.set_mood(mood.get('date'),'Lan',emoji.strip())
-                    self._send(200, {'ok':True,'date':mood.get('date'),'moods':slot})
-                except (OSError,UnicodeError):
-                    self._send(500, {'error':'心情没能安全保存。'})
-                except ValueError as exc:
-                    self._send(400, {'error':str(exc)})
-                return
-            if isinstance(source_id,str) and source_id.startswith('long-task:'):
-                task_id=source_id.split(':',1)[1]
-                try:
-                    if set(body)-{'id','title','content','state','progress_update'}:
-                        raise ValueError('invalid long task edit')
-                    if 'title' in body or 'content' in body:
-                        current=hub.chat.long_tasks.read()
-                        if not current or current['task_id']!=task_id:
-                            raise ValueError('long task is no longer editable')
-                        hub.chat.long_tasks.edit_from_desktop(task_id,body.get('title',current['title']),
-                                                              body.get('content',current['goal']))
-                    if 'state' in body:
-                        update={'action':'update','task_id':task_id,'status':body['state']}
-                        if 'progress_update' in body: update['progress_update']=body['progress_update']
-                        result,state,_=hub.chat.long_tasks._update(update,actor='Lan')
-                        if state!='成功': raise ValueError(result)
-                    current=hub.chat.long_tasks.read()
-                    self._send(200,{'ok':True,'record':{'id':source_id,'kind':'plan',
-                        'title':current['title'],'content':current['goal'],'owner':'Peter',
-                        'date':current['created_at'][:10],'state':current['status'],
-                        'created_by':'Peter','created_at':current['created_at'],
-                        'updated_by':current.get('updated_by','Peter'),'updated_at':current['updated_at'],
-                        'source':'long_task_update','progress':current['progress'],
-                        'read_only':current['status']=='completed'}})
-                except (ValueError,UserError) as exc:
-                    self._send(400,{'error':str(exc)})
-                return
-            if body.get('delete') is True:
-                try:
-                    if set(body)!={'id','delete'} or not isinstance(source_id,str): raise ValueError('invalid delete')
-                    hub.chat.life_records.delete(source_id)
-                    self._send(200, {'ok':True,'deleted':source_id})
-                except (OSError,UnicodeError):
-                    self._send(500, {'error':'生活记录未能安全删除。'})
-                except ValueError as exc:
-                    self._send(400, {'error':str(exc)})
-                return
+    def _post_experience_memory(self, body):
+        enabled = body.get('enabled')
+        experience = getattr(self.hub.chat, 'experience', None)
+        if experience is None:
+            self._send(409, {'error': 'unavailable'})
+        else:
             try:
-                row=hub.chat.life_records.write(body,'Lan')
-                self._send(200, {'ok':True,'record':row})
-            except (OSError,UnicodeError):
-                self._send(500, {'error':'生活记录未能安全保存。'})
+                if 'daily_budget_cny' in body:
+                    experience.set_daily_budget(body['daily_budget_cny'])
+                elif isinstance(enabled, bool):
+                    experience.set_enabled(enabled)
+                else:
+                    self._send(400, {'error': 'enabled or daily_budget_cny required'})
+                    return
+                self._send(200, {'ok': True, 'experience': experience.status()})
             except ValueError as exc:
-                self._send(400, {'error':str(exc)})
+                self._send(400, {'error': str(exc)})
+            except (OSError, UserError) as exc:
+                self._send(500, {'error': str(exc)})
+
+    def _post_work_checkpoint(self, body):
+        checkpoint = getattr(self.hub.chat, 'work_checkpoint', None)
+        checkpoint_id = body.get('id')
+        if checkpoint is None:
+            self._send(409, {'error': 'unavailable'})
+        elif body.get('action') != 'close' or not isinstance(checkpoint_id, str) or not checkpoint_id:
+            self._send(400, {'error': 'action'})
+        else:
+            try:
+                checkpoint.close(checkpoint_id)
+                self._send(200, {'ok': True, 'work_checkpoint': checkpoint.view()})
+            except UserError as exc:
+                self._send(409, {'error': str(exc)})
+            except OSError as exc:
+                self._send(500, {'error': str(exc)})
+
+    def _post_voice_style(self, body):
+        # Ticket 355: Lan switches his "how I talk" reference on or off, or saves an edited text.
+        voice_style = getattr(self.hub.chat, 'voice_style', None)
+        enabled, text = body.get('enabled'), body.get('text')
+        if (enabled is None) == (text is None) or (enabled is not None and not isinstance(enabled, bool)) \
+                or (text is not None and not isinstance(text, str)):
+            self._send(400, {'error': 'enabled or text'})
+        elif voice_style is None:
+            self._send(409, {'error': 'unavailable'})
+        else:
+            try:
+                if text is not None:
+                    voice_style.save(text)
+                else:
+                    voice_style.set_enabled(enabled)
+                self._send(200, {'ok': True, 'voice_style': voice_style.status(with_text=True)})
+            except UserError as exc:
+                self._send(400, {'error': str(exc)})
+            except OSError as exc:
+                self._send(500, {'error': str(exc)})
+
+    def _post_codex_watch(self, body):
+        enabled = body.get('enabled')
+        if not isinstance(enabled, bool):
+            self._send(400, {'error': 'enabled'})
+        else:
+            try:
+                if not self.hub.set_codex_watch(enabled):
+                    self._send(409, {'error': 'unavailable'})
+                else:
+                    self._send(200, {'ok': True, 'enabled': self.hub.codex_watch.enabled()})
+            except UserError as exc:
+                self._send(500, {'error': str(exc)})
+
+    def _post_exit(self):
+        state = self.hub.request_stop()
+        if state == 'accepted':
+            self._send(202, {'ok': True, 'state': 'accepted'})
+        elif state == 'stopping':
+            self._send(202, {'ok': True, 'state': 'stopping'})
+        else:
+            self._send(200, {'ok': True, 'state': 'stopped'})
+
+    def _post_life(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 20000:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+            from veil.life.life_records import edit_desktop_record
+            if self.hub.chat is None:
+                self._send(409, {'error': 'Peter 尚未就绪。'})
+                return
+            self._send(*edit_desktop_record(self.hub.chat, body))
+        except (ValueError, TypeError, UnicodeError):
+            self._send(400, {'error': 'invalid life record'})
+
+
+def make_handler(hub, token):
+    """Bind a request-handler class to a single loopback listener."""
+    class Handler(LocalRequestHandler):
+        project_root = ROOT
 
     Handler.hub = hub
+    Handler.token = token
     return Handler
 
 
