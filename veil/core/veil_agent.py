@@ -79,8 +79,6 @@ PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 DEEPSEEK_IMAGE_TOKENS = 1024
 DEFAULT_IMAGE_TOKENS = 4096
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
-P7_EXPERIENCE_HINTS_MAX_TOKENS = 600
-P7_EXPERIENCE_HINTS_MAX_ITEMS = 4
 PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')
 
 
@@ -2792,9 +2790,6 @@ class Chat:
         self.autonomy_budget_limited = False
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
-        self._p7_active_evidence_ids = set()
-        self._p7_pending_write_failed = False
-        self.p7_feedback_error = ''
         self.autonomy_interrupted = False
         self.turn_done = False
         self.message_turn_done = False
@@ -2818,15 +2813,8 @@ class Chat:
                                                load_settings(experience_config))
         # P6-S6-3: background cognitive consolidation (default disabled for gray-scale rollout).
         self.consolidation = None
-        self.experience_hint_provider = None
-        self.experience_feedback = None
-        self._turn_p7_injected = []
-        self._turn_p7_entry_mode = 'chat'
-        self._turn_p7_request_id = ''
-        self._turn_p7_session_key = ''
         if store is not None and budget is not None:
             from veil.brain.cognitive_consolidation import CognitiveConsolidator
-            from veil.brain.experience_provider import ExperienceHintProvider
             # Keep budget pricing/limits strictly aligned with the actually invoked model adapter.
             cons_cfg = background_cfg(cfg) if background_model is not None else cfg
             cons_src = background_model if background_model is not None else model
@@ -2835,27 +2823,18 @@ class Chat:
                 cons_cfg, store, budget, cons_request,
                 memory=self.memory, profile=self.profile,
             )
-            self.experience_hint_provider = ExperienceHintProvider(
-                cfg, store, consolidator=self.consolidation,
-                memory=self.memory, profile=self.profile, budget=budget,
-            )
-            self.experience_feedback = self.consolidation.feedback_ledger
 
     def start_memory_background_tasks(self):
         if self.experience:
             self.experience.start()
         if self.consolidation:
             self.consolidation.start()
-        if self.experience_hint_provider:
-            self.experience_hint_provider.start()
 
     def stop_memory_background_tasks(self):
         if self.experience:
             self.experience.stop()
         if self.consolidation:
             self.consolidation.stop()
-        if self.experience_hint_provider:
-            self.experience_hint_provider.stop()
 
     def refresh_tool_inventory(self):
         """Ticket 357: keep a finished copy of the tool list for the desktop page. Called on the chat's own
@@ -2910,23 +2889,12 @@ class Chat:
                 profile = [PROFILE_APPEND, PROFILE_REPLACE]
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
-        from veil.brain.experience_feedback import EXPERIENCE_REFLECT_TOOL
-        from veil.brain.experience_provider import P7_PAUSED
         thought = [THOUGHT_TOOL] if history else []
-        p7_enabled = False
-        if not P7_PAUSED and self.experience_hint_provider is not None:
-            try:
-                p7_enabled = bool(self.experience_hint_provider.settings().get('enabled'))
-            except Exception:
-                p7_enabled = False
-        reflect = [EXPERIENCE_REFLECT_TOOL] if (
-            not P7_PAUSED and self.consolidation is not None and history and (inventory or full or p7_enabled)
-        ) else []
         mcp_tools = self.mcp_services.schemas() if (self.cfg.tools or {}).get('enabled', True) else []
         if mcp_tools or (self.cfg.tools or {}).get('enabled', True) and self.mcp_services.has_stateful_services() is True:
             from veil.integrations.mcp_services import STATUS_TOOL_SCHEMA
             mcp_tools = [*mcp_tools, STATUS_TOOL_SCHEMA]
-        schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *profile, *thought, *reflect, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
+        schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         models = getattr(self.cfg, 'models', None)
         delegate_choice = None
@@ -2980,8 +2948,10 @@ class Chat:
             'send_message', 'recall_message', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
             'capability_history', 'autonomy_history', 'search_chat_history', 'profile_append', 'profile_replace',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-            'expand_capability', 'experience_reflect', 'stickers', 'maintenance', 'mcp_status',
+            'expand_capability', 'stickers', 'maintenance', 'mcp_status',
             'delegate',
+            # Retired P7 calls must not become aliases for live tools.
+            'experience_reflect',
         })
         schemas, self.active_tool_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)
@@ -3049,52 +3019,6 @@ class Chat:
                  if effective_group(self.canonical_tool_name(schema['function']['name']), self.tool_groups) in opened]
         return (f'Opened: {", ".join(opened)}. Available from your next step: {", ".join(names) or "none"}.',
                 '成功', 'expand_capability')
-
-    def experience_reflect(self, arguments, *, request_id='', tool_call_id=''):
-        if self.consolidation is None:
-            return 'Experience reflection is unavailable for this role.', '被拒绝', 'experience_reflect'
-        try:
-            args = self.tool_arguments(arguments)
-        except Exception:
-            return 'experience_reflect needs a JSON object with experience_id, stance, and basis.', '被拒绝', 'experience_reflect'
-        allowed_keys = {'experience_id', 'stance', 'basis', 'suggested_exception', 'suggested_guidance', 'evidence_refs'}
-        if not isinstance(args, dict) or not set(args) <= allowed_keys:
-            return 'experience_reflect received invalid arguments.', '被拒绝', 'experience_reflect'
-        try:
-            session_key = self._conversation_key()
-        except Exception:
-            session_key = ''
-        op_id = f'{request_id}:{tool_call_id}' if (request_id and tool_call_id) else ''
-        res = self.consolidation.record_experience_reflection(
-            experience_id=args.get('experience_id'),
-            stance=args.get('stance'),
-            basis=args.get('basis'),
-            suggested_exception=args.get('suggested_exception') or '',
-            suggested_guidance=args.get('suggested_guidance') or '',
-            evidence_refs=args.get('evidence_refs') or (),
-            request_id=str(request_id or ''),
-            session_key=session_key,
-            operation_id=op_id,
-            allowed_experience_ids={
-                str(item.get('id') or item.get('experience_id') or '')
-                for item in (getattr(self, '_turn_p7_injected', ()) or ())
-                if isinstance(item, dict)
-            },
-        )
-        if not res.get('ok'):
-            return str(res.get('error') or 'Reflection rejected.'), '被拒绝', 'experience_reflect'
-        if args.get('stance') in ('adopt', 'adjust'):
-            active = getattr(self, '_p7_active_evidence_ids', None)
-            if not isinstance(active, set):
-                active = set()
-                self._p7_active_evidence_ids = active
-            active.add(str(args.get('experience_id') or ''))
-        draft_note = f' Draft revision {res["revision_draft_id"]} saved as uncertain for review.' if res.get('revision_draft_id') else ''
-        return (
-            f'Recorded {res["stance"]} reflection for {res["experience_id"]}. '
-            f'Confirmed experience text and tool permissions are unchanged.{draft_note}',
-            '成功', 'experience_reflect',
-        )
 
     def _tick_expanded_groups(self, autonomy):
         """Called once at the start of each request: an autonomous wake starts closed, chat groups age out."""
@@ -3207,121 +3131,6 @@ class Chat:
         rows.append(f'- Glance: {"enabled" if glance else "paused or unavailable"}.')
         rows.append('- VEIL enforces permissions; this list grants none.')
         return 'CURRENT CAPABILITIES (live runtime):\n' + '\n'.join(rows)
-
-    def _next_p7_turn_index(self, session_key):
-        if getattr(self, '_p7_turn_session', None) != session_key:
-            self._p7_turn_session = session_key
-            self._p7_turn_count = 0
-        self._p7_turn_count += 1
-        return self._p7_turn_count
-
-    def p7_experience_hints_context(self, situation, *, debug=None):
-        """Render P7-owned confirmed hints into its reserved AUXILIARY slot.
-
-        S7 owns placement, limits and diagnostics only. P7 may install
-        ``experience_hint_provider`` later; without it the slot costs zero tokens.
-        Diagnostics go into the caller's per-request ``debug`` dict, never into shared
-        instance state, so overlapping requests cannot read each other's P7 counts.
-
-        Experience prose is untrusted data: it is bounded, framed between data markers and
-        never treated as instructions or as a source of tool permissions.
-        """
-        if debug is None:
-            debug = {}
-        from veil.brain.experience_provider import (
-            EXPERIENCE_DATA_END, EXPERIENCE_DATA_START, clean_experience_text,
-        )
-        provider = getattr(self, 'experience_hint_provider', None)
-        provider_settings = getattr(provider, 'settings', None)
-        try:
-            values = provider_settings() if callable(provider_settings) else {}
-        except Exception:
-            values = {}
-        budget_tokens = min(P7_EXPERIENCE_HINTS_MAX_TOKENS, int(values.get('max_tokens', P7_EXPERIENCE_HINTS_MAX_TOKENS)))
-        max_items = min(P7_EXPERIENCE_HINTS_MAX_ITEMS, int(values.get('max_items', P7_EXPERIENCE_HINTS_MAX_ITEMS)))
-        debug.update({'slot': 'p7.experience_hints', 'budget_tokens': budget_tokens,
-                      'selected': 0, 'dropped': 0, 'used_tokens': 0, 'status': 'empty'})
-        if not callable(provider):
-            return None
-        try:
-            rows = provider(situation)
-            diagnostics = getattr(provider, 'diagnostics', None)
-            if callable(diagnostics):
-                provider_debug = diagnostics()
-                if isinstance(provider_debug, dict):
-                    debug['filter_reasons'] = list(provider_debug.get('dropped') or ())
-                    debug['provider_selected'] = provider_debug.get('selected', 0)
-                    debug.update({key: value for key, value in provider_debug.items()
-                                  if key not in ('dropped', 'selected')})
-        except Exception:
-            debug['status'] = 'provider_failed'
-            return None
-        rows = [
-            row for row in rows
-            if isinstance(row, dict)
-            and row.get('status') in ('confirmed', 'uncertain')
-        ] if isinstance(rows, list) else []
-        confirm = getattr(provider, 'confirm', None)
-        if rows and callable(confirm):
-            ids = [str(row.get('id') or '') for row in rows]
-            if any(ids):
-                try:
-                    allowed = set(confirm([item for item in ids if item]))
-                except Exception:
-                    allowed = set()
-                rows = [row for row in rows if str(row.get('id') or '') in allowed]
-                debug['veto_confirmed'] = len(rows)
-        header = prompts.text('memory.experience.hints')
-        opening = header + '\n' + EXPERIENCE_DATA_START
-        kept = []
-        injected_items = []
-        for row in rows:
-            trigger = clean_experience_text(row.get('trigger_condition'))
-            guidance = clean_experience_text(row.get('guidance'))
-            if not trigger or not guidance or len(kept) >= max_items:
-                debug['dropped'] += 1
-                continue
-            exp_id = clean_experience_text(row.get('id') or '', limit=64)
-            exp_type = clean_experience_text(row.get('experience_type') or '', limit=32)
-            source = clean_experience_text(row.get('origin_evidence_tier') or 'unknown', limit=32)
-            status = clean_experience_text(row.get('status') or 'uncertain', limit=16)
-            labels = ' | '.join(item for item in (exp_id, exp_type, source, status) if item)
-            meta = f' [{labels}]' if labels else ''
-            parts = [f'- When:{meta} {trigger}', f'  Guidance: {guidance}']
-            reason = clean_experience_text(row.get('reason') or '', limit=160)
-            if reason:
-                parts.append(f'  Why: {reason}')
-            raw_exc = row.get('exceptions') if isinstance(row.get('exceptions'), list) else []
-            clean_exc = [clean_experience_text(item, limit=120) for item in raw_exc[:4] if item]
-            clean_exc = [item for item in clean_exc if item]
-            if clean_exc:
-                parts.append(f'  Except: {"; ".join(clean_exc)}')
-            candidate = '\n'.join(parts)
-            message = {'role': 'system',
-                       'content': opening + '\n' + '\n'.join([*kept, candidate]) + '\n' + EXPERIENCE_DATA_END}
-            used = estimate_message_tokens([message], 0.5)
-            if used > budget_tokens:
-                debug['dropped'] += 1
-                continue
-            kept.append(candidate)
-            injected_items.append({
-                'id': str(row.get('id') or ''),
-                'domain': str(row.get('domain') or ''),
-                'experience_type': str(row.get('experience_type') or ''),
-                'match_score': row.get('match_score'),
-                'trigger_condition': trigger,
-                'guidance': guidance,
-                'tier': str(row.get('origin_evidence_tier') or ''),
-                'status': str(row.get('status') or 'confirmed'),
-                'content_source': 'injected',
-            })
-            debug['used_tokens'] = used
-        debug['injected_items'] = injected_items
-        if not kept:
-            return None
-        debug.update(selected=len(kept), status='injected')
-        return {'role': 'system',
-                'content': opening + '\n' + '\n'.join(kept) + '\n' + EXPERIENCE_DATA_END}
 
     @property
     def capability_history_record(self):
@@ -4656,7 +4465,7 @@ class Chat:
 
     def _log_context(self, text, autonomy, request_id, head, profile_context, stable, history, recalled,
                      background_details, runtime_context, tool_schema, user, estimate,
-                     *, context_modules=(), p7_experience_hints=None):
+                     *, context_modules=()):
         # Ticket 121: one line per request with sizes, ids and keywords only, never the text itself.
         window = getattr(self, 'history_window', {}) or {}
         row = {
@@ -4680,7 +4489,6 @@ class Chat:
                 '[What you remember of the last few days]') else 0,
             'runtime_chars': context_chars(runtime_context),
             'context_modules': list(context_modules),
-            'p7_experience_hints': dict(p7_experience_hints or {}),
             'tool_schema_bytes': len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')),
             'tool_schema_top': schema_top(tool_schema),
             'user_chars': context_chars([user]), 'estimated_input_tokens': estimate,
@@ -4843,63 +4651,6 @@ class Chat:
             save_debug = getattr(self.memory, 'save_recall_debug', None)
             if callable(save_debug):
                 save_debug(req_id)
-        # Finalize pending experience delivery and attach objective tool outcomes.
-        from veil.brain.experience_provider import P7_PAUSED
-        fb = getattr(self, 'experience_feedback', None)
-        p7_req = getattr(self, '_turn_p7_request_id', '') or req_id
-        p7_injected = list(getattr(self, '_turn_p7_injected', ()) or ())
-        p7_entry = getattr(self, '_turn_p7_entry_mode', 'autonomy' if autonomy else 'chat')
-        p7_session = getattr(self, '_turn_p7_session_key', '') or ''
-        tool_summaries = getattr(self, 'last_tool_summaries', None) or ()
-        if not P7_PAUSED and fb is not None and p7_req and (p7_injected or (delivered and tool_summaries)):
-            if getattr(self, '_p7_pending_write_failed', False):
-                # The pre-send pending record never reached disk; rebuild it at finalize before
-                # writing delivery truth so reconcile/facts still line up.
-                try:
-                    fb.record_pending_delivery(
-                        request_id=p7_req,
-                        session_key=p7_session,
-                        entry_mode=p7_entry,
-                        injected=p7_injected,
-                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
-                    )
-                    self._p7_pending_write_failed = False
-                except Exception as exc:
-                    self._note_p7_feedback_failure('pending_delivery_retry', exc)
-            try:
-                if delivered:
-                    fb.confirm_delivery(
-                        request_id=p7_req,
-                        session_key=p7_session,
-                        entry_mode=p7_entry,
-                        injected=p7_injected,
-                        tool_summaries=tool_summaries,
-                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
-                    )
-                    if self.consolidation is not None:
-                        self.consolidation.sync_feedback_stats(reconcile=False)
-                else:
-                    fb.cancel_delivery(
-                        request_id=p7_req,
-                        injected=p7_injected,
-                    )
-                self.p7_feedback_error = ''
-            except Exception as exc:
-                # Delivery truth must not be lost just because the local audit ledger is unwritable.
-                self._note_p7_feedback_failure('finalize', exc)
-
-    def _note_p7_feedback_failure(self, action, exc):
-        """Surface (and retain for health diagnostics) a local feedback-ledger write failure."""
-        logger.warning('P7 feedback ledger %s failed: %s', action, type(exc).__name__)
-        self.p7_feedback_error = f'{action}:{type(exc).__name__}'
-        try:
-            self.store.append(f'{self.cfg.id}/experience-feedback-errors.jsonl', {
-                'at': now(), 'action': str(action or ''), 'error': type(exc).__name__,
-                'request_id': str(getattr(self, '_turn_p7_request_id', '') or ''),
-            })
-        except Exception:
-            pass
-
     def _rollback_undelivered_recall(self, req_id):
         """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""
         rollback = self.memory.rollback_recall
@@ -4935,10 +4686,6 @@ class Chat:
         snaps[run_id] = {
             'tools': [dict(item) for item in (getattr(self, 'last_tool_summaries', None) or ())
                       if isinstance(item, dict)],
-            'p7_injected_ids': [str(item.get('id')) for item in (getattr(self, '_turn_p7_injected', ()) or ())
-                                if isinstance(item, dict) and item.get('id')],
-            'p7_evidence_ids': sorted(getattr(self, '_p7_active_evidence_ids', set()) or ()),
-            'request_id': str(getattr(self, '_turn_p7_request_id', '') or ''),
         }
         while len(snaps) > 8:
             snaps.pop(next(iter(snaps)))
@@ -4960,10 +4707,6 @@ class Chat:
         if models is not None:
             with models.env_lock, models.lock:
                 self._turn_recall_request_id = ''
-                self._turn_p7_injected = []
-                self._turn_p7_entry_mode = 'autonomy' if autonomy else 'chat'
-                self._turn_p7_request_id = ''
-                self._turn_p7_session_key = ''
                 if self.memory is not None:
                     self.memory.last_recall_marks = None
                 try:
@@ -4977,10 +4720,6 @@ class Chat:
                     if autonomy:
                         self._capture_autonomy_snapshot()
         self._turn_recall_request_id = ''
-        self._turn_p7_injected = []
-        self._turn_p7_entry_mode = 'autonomy' if autonomy else 'chat'
-        self._turn_p7_request_id = ''
-        self._turn_p7_session_key = ''
         if self.memory is not None:
             self.memory.last_recall_marks = None
         try:
@@ -5093,8 +4832,6 @@ class Chat:
         self.autonomy_budget_limited = False
         self.tool_stop_reason = ''
         self.last_tool_summaries = []
-        self._p7_active_evidence_ids = set()
-        self._p7_pending_write_failed = False
         self.last_reply_message_id = None
         self.last_reply_request_id = None
         self.last_reply_bubbles = []
@@ -5259,39 +4996,6 @@ class Chat:
             background_current += '\n' + extra_context
         background_message, background_details = background_context(
             self.cfg.background, background_current, self.history)
-        from veil.brain.experience_provider import P7_PAUSED, SituationEnvelope
-        entry_mode = ('glance' if self.glance_mode else 'codex_watch' if self.codex_watch_mode
-                      else 'autonomy' if autonomy else 'chat')
-        p7_debug = {}
-        p7_experience_hints = None
-        if not P7_PAUSED:
-            query_vector = getattr(self.memory, '_turn_query_vector', None) if self.memory else None
-            head_claims = []
-            if isinstance(profile_projection, dict):
-                head_claims.extend(line.strip('- ').strip() for line in
-                                   str(profile_projection.get('notes') or '').splitlines() if line.strip())
-            elif isinstance(profile_context, str):
-                head_claims.extend(line.strip('- ').strip() for line in profile_context.splitlines()
-                                   if line.strip() and not line.lstrip().startswith('#'))
-            head_claims.extend(str(item.get('line') or item.get('text') or '')
-                               for item in (relationship.get('items') or ()) if isinstance(item, dict))
-            recalled_texts = []
-            for item in recalled:
-                if isinstance(item, str):
-                    recalled_texts.append(item)
-                elif isinstance(item, dict) and isinstance(item.get('content'), str):
-                    recalled_texts.append(item['content'])
-            p7_situation = SituationEnvelope(
-                text=background_current,
-                entry_mode=entry_mode,
-                query_vector=tuple(query_vector) if isinstance(query_vector, (list, tuple)) else (),
-                wake_context=dict(wake_context) if isinstance(wake_context, dict) else {},
-                head_covered=frozenset(item for item in head_claims if item),
-                recalled_texts=tuple(recalled_texts),
-                session_key=self._conversation_key(),
-                turn_index=self._next_p7_turn_index(self._conversation_key()),
-            )
-            p7_experience_hints = self.p7_experience_hints_context(p7_situation, debug=p7_debug)
         recalled_memories = list(recalled)
         recall_context_msg = {'role': 'system', 'content': self.recall_context()} if (self.current_request_tool_schemas() and self.recall_context()) else None
         card_context_msg = {'role': 'system', 'content': self.virtual_card_context()} if (self.current_request_tool_schemas() and self.virtual_card_context()) else None
@@ -5338,7 +5042,6 @@ class Chat:
             *([('work_checkpoint', work_context)] if work_context else []),
             *([('investigation_checkpoint', checkpoint_context)] if checkpoint_context else []),
             *([('background', background_message)] if background_message else []),
-            *([('p7.experience_hints', p7_experience_hints)] if p7_experience_hints else []),
             *([('recall_candidates', recall_context_msg)] if recall_context_msg else []),
             *([('virtual_cards', card_context_msg)] if card_context_msg else []),
             *runtime_auxiliary,
@@ -5673,33 +5376,12 @@ class Chat:
         if self.last_send_persisted and callable(on_input_committed):
             on_input_committed(True)
         self.refresh_tool_inventory()
-        if (p7_experience_hints is not None and p7_experience_hints not in auxiliary_context
-                and p7_debug.get('status') == 'injected'):
-            p7_debug['status'] = 'trimmed_by_request_budget'
-        p7_surviving = p7_experience_hints is not None and p7_experience_hints in auxiliary_context
-        self._turn_p7_request_id = str(request_id or '')
-        self._turn_p7_session_key = self._conversation_key()
-        self._turn_p7_entry_mode = entry_mode
-        self._turn_p7_injected = list(p7_debug.get('injected_items') or []) if p7_surviving else []
-        if self.experience_feedback is not None and self._turn_p7_injected:
-            try:
-                self.experience_feedback.record_pending_delivery(
-                    request_id=self._turn_p7_request_id,
-                    session_key=self._turn_p7_session_key,
-                    entry_mode=entry_mode,
-                    injected=self._turn_p7_injected,
-                    autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
-                )
-            except Exception as exc:
-                self._p7_pending_write_failed = True
-                self._note_p7_feedback_failure('pending_delivery', exc)
         context_modules = [{'label': labels.get(id(message), ''),
                             'chars': context_chars([message])}
                            for message in [*auxiliary_context, *runtime_required]]
         self._log_context(text, autonomy, request_id, head, profile_context, stable, history, recalled_memories,
                           background_details, [*auxiliary_context, *runtime_required], tool_schema, user,
-                          bound(history), context_modules=context_modules,
-                          p7_experience_hints=p7_debug)
+                          bound(history), context_modules=context_modules)
         # Ticket 403: one snapshot per real model request (a turn with tools has several). Writes never
         # feed back into the request and never break it.
         from veil.system import request_snapshots
@@ -5865,7 +5547,6 @@ class Chat:
                     reply, tool_summaries = self._tool_chat(messages, request_id, len(history), len(head),
                                                             snapshot=tool_snapshot,
                                                             autonomy=autonomy,
-                                                            p7_experience_hints=p7_debug,
                                                             capability_compact=capability_compact,
                                                             checkpoint_goal=self.investigation.goal_for(text),
                                                             checkpoint_resuming=bool(resume_context),
@@ -6147,9 +5828,6 @@ class Chat:
                 summary = 'recall_message'
             elif call.function.name == 'expand_capability':
                 result, state, summary = self.expand_capability(call.function.arguments)
-            elif call.function.name == 'experience_reflect':
-                result, state, summary = self.experience_reflect(
-                    call.function.arguments, request_id=request_id, tool_call_id=tool_call_id)
             elif call.function.name == 'mcp_status':
                 result, state, summary = self.mcp_services.status_tool(call.function.arguments)
             elif call.function.name == 'capability_history':
@@ -6176,28 +5854,6 @@ class Chat:
                     result, state, summary = self.profile.invoke(
                         call.function.name, args,
                         operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None)
-                    from veil.brain.experience_provider import P7_PAUSED
-                    if (not P7_PAUSED and call.function.name == 'ongoing_update' and state == '成功'
-                            and self.experience_feedback is not None
-                            and args.get('action') in ('complete', 'reopen')):
-                        try:
-                            comm_exps = [
-                                item['id'] for item in (getattr(self, '_turn_p7_injected', ()) or ())
-                                if isinstance(item, dict) and item.get('domain') == 'commitment_accountability'
-                                and item.get('id')
-                            ]
-                            self.experience_feedback.record_commitment_outcome(
-                                request_id=str(request_id or ''),
-                                exp_ids=comm_exps,
-                                item_id=str(args.get('id') or tool_call_id or 'ongoing'),
-                                status=str(args.get('action') or ''),
-                                text=str(args.get('text') or result or '')[:200],
-                                outcome='positive' if args.get('action') == 'complete' else 'negative',
-                                session_key=self._conversation_key(),
-                                result_suffix=str(tool_call_id or ''),
-                            )
-                        except Exception as exc:
-                            self._note_p7_feedback_failure('commitment_outcome', exc)
             elif call.function.name == 'autonomy_history':
                 from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
                 args = json.loads(call.function.arguments or '{}')
@@ -6688,20 +6344,17 @@ class Chat:
             reason = ' '.join(str(display_detail).split()) if result_state != '成功' else None
             self._trace(display_call(name, execution.summary, result_state, reason), 'tool')
         delivery = {'result_state': result_state} if result_state != execution.state else {}
-        evidence_ids = sorted(getattr(self, '_p7_active_evidence_ids', set()) or ())
         summaries.append({'tool': name, 'path': execution.summary,
                           'state': execution.state, **delivery,
-                          **({'experience_ids': evidence_ids} if evidence_ids else {}),
                           **({'failure_digest': hashlib.sha256(
                               str(execution.failure_detail or execution.result).encode('utf-8', 'replace')
                           ).hexdigest()[:12]} if result_state != '成功' else {})})
         verified = {'checkpoint_verified': True} if execution.checkpoint_verified else {}
-        log_tool(name, execution.summary, execution.state, **verified, **delivery,
-                 **({'experience_ids': evidence_ids} if evidence_ids else {}))
+        log_tool(name, execution.summary, execution.state, **verified, **delivery)
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,
-                   p7_experience_hints=None, capability_compact=False,
+                   capability_compact=False,
                    has_transient_glance=False, has_user_uploaded_photo=False, refresh_input=None,
                    retry_of_request_id=None):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS, display_call
@@ -6863,7 +6516,6 @@ class Chat:
                 'completion_tokens': completion_tokens, 'cached_tokens': cached_tokens,
                 'finish_reason': finish_reason or '', 'latency_seconds': latency_seconds,
                 'empty_memory_notices_omitted': empty_memory_notices_omitted,
-                'p7_experience_hints': dict(p7_experience_hints or {}),
                 'model': self.cfg.provider['model'],
                 'model_input_limit': self.cfg.provider['max_input_tokens'],
                 'estimated_input_tokens': estimated_tokens,
@@ -7814,7 +7466,6 @@ class Chat:
                 step_all_send_message = True
                 step_explicit_continue = False
                 batch_summary_start = len(summaries)
-                groups_before_batch = set(self.expanded_groups)
                 for call_index, call in enumerate(message.tool_calls):
                     sent_before = len(self.sent_messages)
                     if autonomy and autonomy_tool_steps >= autonomy_tool_limit:
@@ -7984,57 +7635,6 @@ class Chat:
                     # explicit done=false finishes naturally in this step instead of forcing a second inference.
                     self.turn_done = True
                     self.message_turn_done = True
-                expanded_now = sorted(set(self.expanded_groups) - groups_before_batch)
-                failures = [item for item in batch_rows if item.get('state') != '成功']
-                p7_state = p7_experience_hints if isinstance(p7_experience_hints, dict) else {}
-                remaining_items = max(0, P7_EXPERIENCE_HINTS_MAX_ITEMS - int(p7_state.get('selected') or 0))
-                remaining_tokens = max(0, P7_EXPERIENCE_HINTS_MAX_TOKENS - int(p7_state.get('used_tokens') or 0))
-                from veil.brain.experience_provider import P7_PAUSED, SituationEnvelope
-                if not P7_PAUSED and remaining_items and remaining_tokens and (failures or expanded_now or not batch_new_info):
-                    tool_lines = [checkpoint_goal]
-                    tool_lines.extend(
-                        f"{item.get('tool', '')} {item.get('state', '')} {item.get('path', '')}"
-                        for item in batch_rows)
-                    tool_signal = {
-                        'error': bool(failures), 'error_code': '|'.join(
-                            f"{item.get('state') or ''}:{item.get('failure_digest') or ''}"
-                            for item in failures),
-                        'expanded_groups': expanded_now, 'no_progress': not batch_new_info,
-                        'remaining_items': remaining_items,
-                    }
-                    query_vector = getattr(self.memory, '_turn_query_vector', None) if self.memory else None
-                    tool_debug = {}
-                    tool_hint = self.p7_experience_hints_context(SituationEnvelope(
-                        text='\n'.join(item for item in tool_lines if item),
-                        entry_mode='tool_step',
-                        query_vector=tuple(query_vector) if isinstance(query_vector, (list, tuple)) else (),
-                        tool_context=tool_signal,
-                        session_key=self._conversation_key(),
-                        turn_index=self._next_p7_turn_index(self._conversation_key()),
-                    ), debug=tool_debug)
-                    if tool_hint and int(tool_debug.get('used_tokens') or 0) <= remaining_tokens:
-                        loop_messages.append(tool_hint)
-                        p7_state['selected'] = int(p7_state.get('selected') or 0) + int(tool_debug.get('selected') or 0)
-                        p7_state['used_tokens'] = int(p7_state.get('used_tokens') or 0) + int(tool_debug.get('used_tokens') or 0)
-                        p7_state['status'] = 'injected'
-                        p7_state['tool_step_rechecks'] = int(p7_state.get('tool_step_rechecks') or 0) + 1
-                        new_items = list(tool_debug.get('injected_items') or [])
-                        if new_items:
-                            seen_ids = {item.get('id') for item in self._turn_p7_injected if isinstance(item, dict)}
-                            added = [item for item in new_items if item.get('id') not in seen_ids]
-                            self._turn_p7_injected.extend(added)
-                            if self.experience_feedback is not None and added:
-                                try:
-                                    self.experience_feedback.record_pending_delivery(
-                                        request_id=str(request_id or ''),
-                                        session_key=self._conversation_key(),
-                                        entry_mode='tool_step',
-                                        injected=added,
-                                        autonomy_run_id=str(getattr(self, 'autonomy_run_id', '') or ''),
-                                    )
-                                except Exception as exc:
-                                    self._p7_pending_write_failed = True
-                                    self._note_p7_feedback_failure('pending_delivery_tool_step', exc)
                 if batch_new_info:
                     no_progress_batches = 0
                 else:

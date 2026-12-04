@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,6 +46,54 @@ def _make_env(tmp_dir, *, now_ref=None):
 
 
 class Phase4M3DreamTests(unittest.TestCase):
+    def test_missed_night_is_context_for_the_next_dream_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = datetime.now(timezone(timedelta(hours=8))).date()
+            today = previous + timedelta(days=1)
+            now = [f'{previous}T21:00:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, status, _ = native.invoke('hold', {
+                'title': 'The fictional lake lamp',
+                'content': 'We noticed a small light at the lake and wrote down the date.',
+                'why_remembered': 'A quiet moment',
+            })
+            self.assertEqual(status, '成功')
+            calls = []
+            def dream(messages, **kwargs):
+                calls.append(json.loads(messages[-1]['content']))
+                return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
+            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
+                                         profile=profile, now_fn=lambda: now[0])
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            now[0] = f'{today}T08:30:00+08:00'
+            self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
+            self.assertEqual(calls, [])
+            now[0] = f'{today}T23:30:00+08:00'
+            batch = cons.select_batch(cons._load_state(), cons.settings())
+            self.assertIsNone(cons._previous_night_note({'last_success_at': f'{previous}T23:45:00+08:00'}, batch))
+            self.assertIsNone(cons._previous_night_note({}, {'new_memories': [], 'autonomy_items': []}))
+            failed = {'recent_ui_runs': [{'started_at': f'{previous}T23:45:00+08:00',
+                                           'status': 'budget_exhausted'}]}
+            self.assertIn('budget', cons._previous_night_note(failed, batch)['summary'])
+            result = cons.run_once(trigger='scheduled')
+            self.assertEqual(result['status'], 'completed', result)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]['previous_night']['date'], previous.isoformat())
+            self.assertIn('reason is not known', calls[0]['previous_night']['summary'])
+
+    def test_dream_does_not_silently_drop_later_event_actions(self):
+        from veil.brain.cognitive_consolidation import parse_consolidation_output
+        moves = [{'memory_ref': f'memory:{i}', 'to_event_ref': 'event:destination', 'reason': 'continues'}
+                 for i in range(6)]
+        closures = [{'event_ref': f'event:{i}', 'reason': 'settled'} for i in range(6)]
+        result = parse_consolidation_output(json.dumps({
+            'cognition_updates': [], 'event_moves': moves, 'event_closures': closures,
+        }))
+        self.assertEqual(result['event_moves'], moves)
+        self.assertEqual(result['event_closures'], closures)
+
     def test_nightly_noop_completes_without_retrying_same_night(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
@@ -78,10 +127,20 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
             self.assertEqual(calls, [])
             now[0] = '2026-12-03T23:40:00+08:00'
+            state = cons._load_state()
+            state['experience_candidates'] = [{'id': 'legacy-p7', 'status': 'confirmed',
+                                               'guidance': 'A historical note to keep out of Dream.'}]
+            cons._save_state(state)
             first = cons.run_once(trigger='scheduled')
             self.assertTrue(first['ok'], first)
             self.assertEqual(first['status'], 'completed')
             self.assertEqual(len(calls), 1)
+            self.assertNotIn('experience_candidates', calls[0][0]['content'])
+            payload = json.loads(calls[0][-1]['content'])
+            self.assertNotIn('existing_experience_candidates', payload)
+            self.assertNotIn('experience_feedback', payload)
+            self.assertNotIn('legacy-p7', json.dumps(payload))
+            self.assertEqual(cons.all_experience_candidates()[0]['id'], 'legacy-p7')
 
             # Same night (later before next day_end): does not retry.
             now[0] = '2026-12-04T02:00:00+08:00'

@@ -12,20 +12,13 @@ Rules:
 3. For cognition_updates:
    - section must be "relationship" (shared agreements, boundaries, relationship understanding), "growth" (personal reflection, lessons learned, recurring patterns from real experience, feedback outcomes, or autonomous life), or "facts" (stable personal facts about the user).
    - kind must be "new" or "revision". For "revision", set replace_old_text to the exact existing text snippet or relationship item text being revised, and explain what new experience changed the prior understanding.
-   - claim_status is a source label: use "evidence_backed" for an insight grounded in cited experience and "uncertain" for Peter's own tentative interpretation. Relationship consensus still requires a verified Lan quote; Peter's own reflection may freely become growth or an experience candidate.
+   - claim_status is a source label: use "evidence_backed" for an insight grounded in cited experience and "uncertain" for Peter's own tentative interpretation. Relationship consensus still requires a verified Lan quote; Peter's own reflection may freely become part of growth.
    - Respect locked or user-authored rules: do not propose overwriting them without clear new counter-experience; even then, mark them accurately so governance can hold them for user review.
    - Keep each text concise (1-2 sentences, natural, non-repetitive). Output at most 4 cognition_updates.
    - existing_cognition.section_capacity tells you the remaining room in each stable section. The program enforces those section budgets (and executes any `revision` updates before `new` updates); when a section has little or no room, organize it first by emitting a concise `revision` (`replace_old_text` matching an existing paragraph) before adding new content. Whether to do so is your choice.
-4. For experience_candidates (reserved for situational behavioral reuse):
-   - Extract concrete, reusable situational lessons: when a specific trigger_condition occurs, what guidance works, what pitfall to avoid, and any concrete exceptions where the guidance does NOT apply.
-   - kind must be one of: "behavioral_pattern", "tool_lesson", "communication_pattern", "autonomy_lesson".
-   - experience_type must be one of: "success", "failure", "unfulfilled_commitment", "unverified_improvement". It describes the source experience; it does not decide whether the candidate may be considered later.
-   - domain must be one of: "relationship_consensus", "commitment_accountability", "work_method", "autonomous_practice".
-   - Use experience_feedback (rebuttals, outcomes and commitment outcomes) to refine guidance, append exceptions, or propose revisions via supersedes_id.
-   - Output at most 4 experience_candidates.
-5. event_moves: memory_ref is a new_experiences memory with stage_count 1; to_event_ref is the event_ref of an older memory in the input. Only when it continues the same matter (same cause, people, object and what came next); a similar topic is not enough. The older event keeps all its stages and the original wording; only this memory's own stage is added to it.
-6. event_closures: event_ref of an event whose matter has really ended (settled, dropped, or simply over) with nothing still waiting on it. When unsure leave it open.
-7. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
+4. event_moves: memory_ref is a new_experiences memory with stage_count 1; to_event_ref is the event_ref of an older memory in the input. Only when it continues the same matter (same cause, people, object and what came next); a similar topic is not enough. The older event keeps all its stages and the original wording; only this memory's own stage is added to it.
+5. event_closures: event_ref of an event whose matter has really ended (settled, dropped, or simply over) with nothing still waiting on it. When unsure leave it open.
+6. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
 
 Return ONLY strict JSON with exact top-level keys:
 {
@@ -45,18 +38,5 @@ Return ONLY strict JSON with exact top-level keys:
   ],
   "event_closures": [
     {"event_ref": "event:...", "reason": "why this matter has ended"}
-  ],
-  "experience_candidates": [
-    {
-      "kind": "behavioral_pattern" | "tool_lesson" | "communication_pattern" | "autonomy_lesson",
-      "experience_type": "success" | "failure" | "unfulfilled_commitment" | "unverified_improvement",
-      "domain": "relationship_consensus" | "commitment_accountability" | "work_method" | "autonomous_practice",
-      "trigger_condition": "specific recurring situation",
-      "guidance": "reusable actionable lesson",
-      "exceptions": ["optional situation where this does not apply"],
-      "reason": "why this pattern matters across experiences",
-      "evidence_refs": ["memory:...", "autonomy:...", "tool:...", "ongoing:..."],
-      "supersedes_id": ""
-    }
   ]
 }

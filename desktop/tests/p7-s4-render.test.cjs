@@ -30,7 +30,7 @@ function texts(node) {
   return own.concat(...(node.children || []).map(texts));
 }
 
-test('Brain Home renders the live P7 card with effective state and revision save', async () => {
+test('Brain Home no longer requests or renders the old injection switch', async () => {
   const document = {
     createElement: tag => new Element(tag),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
@@ -39,16 +39,10 @@ test('Brain Home renders the live P7 card with effective state and revision save
   const window = { confirm: () => false };
   vm.runInNewContext(brainSource, { window, document, navigator: {} });
   const host = new Element('section');
+  const requested = [];
   const request = async (url) => {
     const target = String(url);
-    if (target.includes('/api/brain/experience-injection')) return {
-      ok: true, status: 200, json: async () => ({
-        available: true, settings_revision: 2,
-        settings: { enabled: true, allow_in_autonomy: true, allow_tool_step_recheck: true },
-        effective: { code: 'enabled_ready', status_text: '已开启 · 1 条可触发', reason: '下一轮对话按情境匹配注入' },
-        counts: { total: 1, confirmed: 1, uncertain: 0, outdated: 0, vetoed: 0 },
-      }),
-    };
+    requested.push(target);
     if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/overview')) return {
@@ -61,12 +55,10 @@ test('Brain Home renders the live P7 card with effective state and revision save
     return { ok: true, status: 200, json: async () => ({ summary: {}, days: [] }) };
   };
   await window.veilBrain.renderPage('brain-home', host, request);
+  assert.ok(requested.some(url => url.includes('/api/brain/overview')));
+  assert.ok(!requested.some(url => url.includes('/api/brain/experience-injection')));
   const out = texts(host).join('\n');
-  assert.match(out, /情境经验注入（P7）/);
-  assert.match(out, /已开启 · 1 条可触发/);
-  assert.match(out, /总开关（默认关闭）/);
-  assert.match(out, /已确认 1 · 自主形成 0/);
-  assert.match(out, /配置版本 2/);
+  assert.doesNotMatch(out, /情境经验注入（P7）/);
 });
 
 function harness(request) {

@@ -13,9 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_experience_memory import DAY1, Fixture, long_talk
 from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
-from veil.brain.p7_console import recover_feedback_state
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.experience_provider import SituationEnvelope
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -240,7 +238,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             _, st_locked, _ = native.invoke('hold', {'target_id': mem_id, 'content': 'Attempt when locked'})
             self.assertEqual(st_locked, '被拒绝')
 
-    def test_p7_paused_even_when_old_config_enabled_and_preserves_history(self):
+    def test_retired_p7_cannot_return_even_when_old_config_was_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'data')
             role_dir = store.root / 'fake'
@@ -272,11 +270,6 @@ class Phase4M2MemoryTests(unittest.TestCase):
             chat = Chat(cfg, store, Budget(store), model)
             self.addCleanup(chat.stop_memory_background_tasks)
 
-            self.assertFalse(chat.experience_hint_provider.settings()['enabled'])
-            self.assertEqual(
-                chat.experience_hint_provider(SituationEnvelope(text='checking memory', entry_mode='chat')),
-                [],
-            )
             tool_names = [t['function']['name'] for t in chat.tool_schemas()]
             self.assertNotIn('experience_reflect', tool_names)
 
@@ -288,17 +281,5 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertTrue(persisted['enabled'])
             self.assertEqual(persisted['_revision'], 3)
             fb_lines = (role_dir / 'experience-feedback.jsonl').read_text(encoding='utf-8').strip().splitlines()
-            self.assertEqual(len(fb_lines), 1)
-            saved = chat.experience_hint_provider.update_settings({'enabled': False, 'max_items': 3}, expected_revision=3)
-            self.assertTrue(saved['ok'])
-            self.assertFalse(saved['settings']['enabled'])
-            raw = json.loads((role_dir / 'experience-injection.json').read_text(encoding='utf-8'))
-            self.assertTrue(raw['enabled'])
-            self.assertEqual(raw['max_items'], 3)
-
-            pending = role_dir / 'experience-feedback-sync-pending.json'
-            pending.write_text('{}', encoding='utf-8')
-            with patch.object(chat.consolidation, 'sync_feedback_stats') as sync:
-                self.assertFalse(recover_feedback_state(SimpleNamespace(chat=chat))['recovered'])
-                sync.assert_not_called()
-            self.assertTrue(pending.is_file())
+            self.assertEqual([json.loads(line) for line in fb_lines], [old_feedback])
+            self.assertEqual(chat.consolidation.all_experience_candidates()[0]['id'], 'exp-1')

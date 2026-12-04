@@ -17,11 +17,11 @@ function chatRequestGate() {
   return vm.runInContext(mainSource.slice(start, end) + '; allowedChatRequest', context);
 }
 
-test('P7-S4 Brain console routes are whitelisted', () => {
+test('Historical experience routes remain while the retired switch is rejected', () => {
   const allowed = chatRequestGate();
-  assert.equal(allowed('/api/brain/experience-injection', 'GET'), true);
+  assert.equal(allowed('/api/brain/experience-injection', 'GET'), false);
   assert.equal(allowed('/api/brain/experience-injection?x=1', 'GET'), false);
-  assert.equal(allowed('/api/brain/experience-injection', 'POST'), true);
+  assert.equal(allowed('/api/brain/experience-injection', 'POST'), false);
   assert.equal(allowed('/api/brain/experience-detail?id=exp-1', 'GET'), true);
   assert.equal(allowed('/api/brain/experience-detail?id=../x', 'GET'), false);
   assert.equal(allowed('/api/brain/experience-detail?id=exp-1&x=1', 'GET'), false);
@@ -30,17 +30,6 @@ test('P7-S4 Brain console routes are whitelisted', () => {
   assert.equal(allowed('/api/brain/experience-feedback', 'POST'), true);
   assert.equal(allowed('/api/brain/p7-recall?limit=30', 'GET'), true);
   assert.equal(allowed('/api/brain/p7-recall?limit=9999', 'GET'), false);
-});
-
-test('Brain memory tab renders the P7 toggle group with revision 409 handling', () => {
-  for (const marker of [
-    '情境经验注入（P7）', '总开关（默认关闭）', '自主活动可注入',
-    '工具步骤可按需补检',
-    '配置已在其他窗口被更新，请刷新后再保存。',
-    'expected_revision: data.settings_revision',
-  ]) {
-    assert.ok(brainSource.includes(marker), marker);
-  }
 });
 
 test('Brain relationship tab renders provenance, diff and feedback management', () => {

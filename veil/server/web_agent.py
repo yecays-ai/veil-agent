@@ -2884,11 +2884,6 @@ def make_handler(hub, token):
                     hub, runs_limit=runs_limit,
                     experience_page=experience_page, experience_limit=experience_limit,
                 ))
-            elif url.path == '/api/brain/experience-injection':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain import p7_console
-                self._send(200, p7_console.experience_injection_status(hub))
             elif url.path == '/api/brain/experience-detail':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2974,7 +2969,6 @@ def make_handler(hub, token):
                     return
                 from veil.core.config_registry import (
                     consolidation_config_overview,
-                    experience_injection_config_overview,
                     model_config_overview,
                 )
                 models = getattr(cfg, 'models', None)
@@ -3004,18 +2998,6 @@ def make_handler(hub, token):
                             role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
                         )
                         view['entries'].extend(cons_view.get('entries') or [])
-                    except Exception:
-                        pass
-                provider = getattr(hub.chat, 'experience_hint_provider', None)
-                if provider is not None:
-                    try:
-                        from veil.brain.experience_provider import load_persisted as load_p7_persisted
-                        p7_view = experience_injection_config_overview(
-                            role_id=cfg.id,
-                            persisted=load_p7_persisted(getattr(hub.chat, 'store', None), cfg.id),
-                            runtime=provider.settings(),
-                        )
-                        view['entries'].extend(p7_view.get('entries') or [])
                     except Exception:
                         pass
                 self._send(200, view)
@@ -4206,22 +4188,6 @@ def make_handler(hub, token):
                 from veil.brain.brain_p4_api import run_consolidation
                 res = run_consolidation(hub, force=raw_force)
                 code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-                self._send(code, res)
-            elif url.path == '/api/brain/experience-injection':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain import p7_console
-                values = body.get('values') if isinstance(body.get('values'), dict) else body
-                exp_rev = body.get('expected_revision')
-                if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
-                    self._send(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
-                    return
-                if values is body and 'expected_revision' in body:
-                    values = {key: value for key, value in body.items() if key != 'expected_revision'}
-                res = p7_console.set_experience_injection_settings(
-                    hub, values, expected_revision=exp_rev,
-                )
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
                 self._send(code, res)
             elif url.path == '/api/brain/experience-feedback':
                 if not self._guard(self.headers.get('X-Token')):

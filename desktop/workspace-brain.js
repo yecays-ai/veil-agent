@@ -496,71 +496,6 @@
     });
   }
 
-  function buildP7InjectionPanel(req, host, data) {
-    const card = el('article', 'veil-card');
-    const eff = data.effective || {};
-    const head = el('div', 'veil-card-head');
-    head.append(
-      el('h3', '', '情境经验注入（P7）'),
-      pill(eff.status_text || '已关闭', eff.code === 'enabled_ready' ? 'good' : (eff.code === 'disabled' ? '' : 'warn')),
-    );
-    const counts = data.counts || {};
-    card.append(
-      head,
-      el('small', 'muted', `生效说明：${eff.reason || '无'}`),
-      el('small', 'muted',
-        `已确认 ${counts.confirmed || 0} · 自主形成 ${counts.uncertain || 0} · 已过时 ${counts.outdated || 0} · 已否决 ${counts.vetoed || 0}`),
-    );
-    const settings = data.settings || {};
-    const defs = [
-      ['enabled', '总开关（默认关闭）'],
-      ['allow_in_autonomy', '自主活动可注入'],
-      ['allow_tool_step_recheck', '工具步骤可按需补检'],
-    ];
-    const grid = el('div', 'veil-subpanel');
-    const inputs = {};
-    for (const [key, label] of defs) {
-      const row = el('label', 'inline-controls');
-      row.style.display = 'flex';
-      row.style.alignItems = 'center';
-      row.style.gap = '8px';
-      const inp = el('input');
-      inp.type = 'checkbox';
-      inp.checked = Boolean(settings[key]);
-      row.append(inp, el('span', '', label));
-      grid.append(row);
-      inputs[key] = inp;
-    }
-    const save = btn('保存并下一轮生效', 'sm primary');
-    const msg = el('small', 'muted', `配置版本 ${data.settings_revision ?? ''}；默认关闭，未开启时不查询候选、不注入、不产生额外费用。`);
-    save.addEventListener('click', async () => {
-      save.disabled = true;
-      const values = {};
-      for (const [key] of defs) values[key] = Boolean(inputs[key].checked);
-      const res = await reqJson(req, '/api/brain/experience-injection', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values, expected_revision: data.settings_revision }),
-      });
-      save.disabled = false;
-      if (res.ok && res.data?.ok) {
-        renderBrainHome(host, req);
-        return;
-      }
-      if (res.status === 409 || res.data?.status_code === 409) {
-        msg.textContent = '配置已在其他窗口被更新，请刷新后再保存。';
-      } else {
-        msg.textContent = res.data?.error || '保存失败。';
-      }
-    });
-    card.append(
-      grid,
-      save,
-      msg,
-    );
-    return card;
-  }
-
   async function renderMemoryReevalHistory(req, item, refresh) {
     const res = await reqJson(req, '/api/brain/memory-proposals?memory_id=' + encodeURIComponent(item.memory_id) + '&limit=30');
     const box = el('div', 'veil-subpanel');
@@ -747,19 +682,15 @@
     }
 
     // 2c. P6-S6-1 memory weights: activation, protective decay and versioned re-evaluation.
-    const [weightsRes, consRes, p7Res] = await Promise.all([
+    const [weightsRes, consRes] = await Promise.all([
       reqJson(req, '/api/brain/memory-weights'),
       reqJson(req, '/api/brain/consolidation'),
-      reqJson(req, '/api/brain/experience-injection'),
     ]);
     if (weightsRes.ok && weightsRes.data?.available) {
       layerCard.append(buildMemoryWeightsPanel(req, host, weightsRes.data));
     }
     if (consRes.ok && consRes.data?.available) {
       layerCard.append(buildConsolidationPanel(req, host, consRes.data));
-    }
-    if (p7Res.ok && p7Res.data?.available) {
-      layerCard.append(buildP7InjectionPanel(req, host, p7Res.data));
     }
 
     // 3. Memory Growth Analysis & One-Click Report
@@ -2111,10 +2042,10 @@
       const p7Items = Array.isArray(consData.experience_candidates) ? consData.experience_candidates : [];
       const p7Card = el('article', 'veil-card');
       const p7Head = el('div', 'veil-card-head');
-      p7Head.append(el('h3', '', '情境经验'), pill(`${p7Items.length} 条`, ''));
+      p7Head.append(el('h3', '', '历史情境经验'), pill(`${p7Items.length} 条`, ''));
       p7Card.append(p7Head);
       if (!p7Items.length) {
-        p7Card.append(el('p', 'muted', '暂无可供模型参考的经验。'));
+        p7Card.append(el('p', 'muted', '暂无历史经验。旧记录保留供查看，不再自动注入。'));
       } else {
         // Surface pending items first and render every returned candidate so none are unreachable.
         const sortedP7 = [...p7Items].sort((a, b) => {
