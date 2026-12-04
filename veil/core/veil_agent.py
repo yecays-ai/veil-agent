@@ -5630,7 +5630,7 @@ class Chat:
         replay_guard = self.investigation.tool_replay_guard(
             autonomy=autonomy, checkpoint_resuming=checkpoint_resuming,
             history_events=self.history_events,
-            regeneration_parent_message_id=self.regeneration_parent_message_id,
+            regeneration_parent_message_id=None if autonomy else self.regeneration_parent_message_id,
             retry_of_request_id=retry_of_request_id)
         self._trace_request_id, self._trace_started = request_id, time.monotonic()
         snapshot_step_no = 1
