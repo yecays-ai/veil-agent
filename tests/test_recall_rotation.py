@@ -377,7 +377,7 @@ class HelperTests(unittest.TestCase):
 
     def test_settings_defaults_and_bad_values(self):
         self.assertNotIn('cooldown_turns', settings({}))
-        self.assertNotIn('random_chance', settings({'recall': {'random_chance': 3}}))
+        self.assertNotIn('random_chance', settings({'recall': {'random_chance': 0.5}}))
         self.assertNotIn('stage_slots', settings({'recall': {'stage_slots': 2}}))
 
     def test_front_matter_reads_links_and_importance(self):

@@ -124,6 +124,7 @@ function setPage(name){
     $('instructions-pane-snapshots').hidden=false;
     loadSnapshots(true);
   }
+  if(name==='memory'&&memoryAvailable&&!memoryLoaded&&!memoryLoading)loadMemoryCatalog(true);
   if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 }
 function saveSpeechDraft(value){try{sessionStorage.setItem(speechDraftKey,value)}catch(e){}}
@@ -1927,8 +1928,10 @@ async function poll(){
     if($('current-capabilities-text').textContent!==currentCapabilities)$('current-capabilities-text').textContent=currentCapabilities;
     memoryAvailable=s.memory_available===true;
     $('memory-unavailable').hidden=memoryAvailable;
-    if(memoryAvailable&&!memoryLoaded&&!memoryLoading)loadMemoryCatalog(true);
-    else if(!memoryAvailable&&!memoryLoaded){$('memory-list').textContent='没有记忆数据';$('memory-count').textContent='不可用'}
+    if(document.body.dataset.currentPage==='memory'&&!memoryLoaded){
+      if(memoryAvailable&&!memoryLoading)loadMemoryCatalog(true);
+      else if(!memoryAvailable){$('memory-list').textContent='没有记忆数据';$('memory-count').textContent='不可用'}
+    }
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
     const initial=after===0;pendingApproval=s.pending;
     if(initial)syncComposing();
@@ -2833,10 +2836,6 @@ document.querySelectorAll('[data-page]').forEach(button=>button.onclick=async()=
     if(choice==='cancel')return;
   }
   setPage(button.dataset.page);
-  if(button.dataset.page==='memory'){
-    if(memoryAvailable&&!memoryLoaded&&!memoryLoading)loadMemoryCatalog(true);
-    window.veilBrain?.mountMemoryLibraryAddon?.(workspaceRequest);
-  }
   if(button.dataset.page==='mcp')loadMCP();
   if(button.dataset.page==='life')loadLife();
   if(button.dataset.page==='peter'&&window.peterLoadPage)window.peterLoadPage();
