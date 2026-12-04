@@ -583,6 +583,33 @@ model = "sonnet"
         hub.chat._apply_pending_model()
         self.assertEqual(hub.chat.cfg.provider['model'], 'other-model')
 
+    def test_model_settings_conflict_reloads_output_only_changes_for_the_next_request(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+
+        writer = load_character(self.root, 'test')
+        cfg = load_character(self.root, 'test')
+        store = Store(self.root / 'data')
+        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'))
+        hub.busy = False
+        seen = []
+
+        def model(messages, **kwargs):
+            seen.append(hub.chat.cfg.max_output_tokens)
+            return ('fixture', 10, 5, 0)
+
+        hub.chat = Chat(cfg, store, Budget(store), model)
+        writer.models.save({'output_limits': {'chat': 500, 'tools': 800}})
+        with self.assertRaisesRegex(SettingsError, '另一个进程'):
+            hub.save_models({'output_limits': {'chat': 300}})
+        hub.chat.send('fixture after stale save')
+        writer.models.save({'output_limits': {'chat': 650, 'tools': 800}})
+        with self.assertRaisesRegex(SettingsError, '另一个进程'):
+            hub.use_model('peter', 'builtin:other')
+        hub.chat.send('fixture after stale model switch')
+        self.assertEqual(seen, [500, 650])
+        self.assertEqual(hub.chat.cfg.provider['model'], 'fake-model')
+
     def test_stale_instance_cannot_overwrite_newer_models(self):
         first = load_character(self.root, 'test')
         second = load_character(self.root, 'test')
@@ -932,6 +959,11 @@ model = "sonnet"
         hub.chat.switch_model(name, provider)
         hub.chat._apply_pending_model()
         self.assertEqual(hub.chat.cfg.max_output_tokens, 4000)
+        hub.save_models({'output_limits': {'chat': 500, 'tools': 800}})
+        hub.chat._apply_pending_model()
+        restarted = load_character(self.root, 'test')
+        self.assertEqual(restarted.max_output_tokens, 500)
+        self.assertEqual(hub.chat.cfg.max_output_tokens, restarted.max_output_tokens)
 
     def test_background_builtin_uses_its_own_output_limit(self):
         cfg = load_character(self.root, 'test')

@@ -1,27 +1,7 @@
-"""One shape for every failed tool call (ticket 415).
-
-Lan's three corrections, which this module exists to enforce:
-
-1. The program never invents a corrective step.  A fix is included only when the
-   refusing code already knows it; otherwise the failure says so explicitly.
-2. Internal exception text never reaches the model or the activity ledger.  The
-   failure carries a short error id, and the traceback stays in a local-only file.
-3. Old ledger rows keep whatever they recorded; only new rows are covered.
-
-Tools opt in by returning ``refusal(...)`` (or a result object carrying ``fix`` /
-``received`` attributes).  ``finalize`` is the single renderer used by the tool
-funnel, so the model text and the ledger detail are always built from the same
-facts.
-"""
+"""Render a tool’s failure reason, redacted arguments and any known correction."""
 import json
 import re
 import secrets
-
-# Sentinel for "the program knows it has no corrective step".  Distinct from
-# ``None``, which means "the refusing code did not state a fix" (legacy messages
-# that already say what to do keep their own wording).
-UNKNOWN = object()
-
 
 class ArgumentError(ValueError):
     """The tool arguments could not be parsed at all (a ValueError, as before)."""
@@ -133,26 +113,13 @@ def finalize(result, state, detail=None):
     text = str(result)
     if received is not None:
         text += '\n[program] arguments received: ' + _short(received)
-    if fix is UNKNOWN:
-        text += ('\n[program] The program does not know a corrective step for this failure; '
-                 'do not repeat the same call unchanged.')
-    elif fix:
+    if fix:
         text += '\n[program] correction: ' + str(fix)
-    else:
-        # Ticket 415: even a legacy tool that states nothing gets the same
-        # backstop, so no failure is left as a bare sentence.  This adds no
-        # invented fix - it only says none was given.
-        text += ('\n[program] No further guidance was added; use the reason above and do '
-                 'not repeat the same call unchanged.')
     ledger = (detail or str(result)).rstrip()
     if received is not None:
         ledger += '；收到参数：' + _short(received)
-    if fix is UNKNOWN:
-        ledger += '；程序不知道该怎么改，别原样重试'
-    elif fix:
+    if fix:
         ledger += '；怎么改：' + str(fix)
-    else:
-        ledger += '；程序未给出改法；原因里没说怎么改就别原样重试' 
     return text, ledger
 
 
@@ -166,10 +133,7 @@ def internal_failure(tool, exc):
     """
     error_id = 'err-' + secrets.token_hex(4)
     kind = type(exc).__name__
-    text = (f'The tool failed inside the program (error id {error_id}, {kind}). '
-            'The program could not finish this call; it cannot tell whether the arguments '
-            'caused it and does not know a corrective step. Do not repeat the same call '
-            f'unchanged. If it happens again, tell lan the id {error_id}.')
+    text = f'The tool failed inside the program (error id {error_id}, {kind}).'
     ledger = (f'工具内部故障（{error_id}，{kind}）；程序无法判断是否与参数有关，'
               '原始错误只保存在本机 tool-errors.jsonl')
     return text, ledger, error_id

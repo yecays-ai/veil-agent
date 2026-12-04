@@ -1,6 +1,6 @@
 # VEIL 第二阶段总工单｜聊天与全场景交互连续性
 
-> 状态：需求定稿中，按本文件逐单施工。
+> 第二阶段历史工单。当前进度见 [STATUS.md](STATUS.md)，待验收见 [ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 >
 > 基线：每张子工单开工前重新核对最新 `main`、`STATUS.md`、`HANDOFF.md`、`docs/ACCEPTANCE.md` 与正式运行版本。本文依据《VEIL 第二阶段·完整只读审计报告 v3》及其审计证据收口；旧报告中的行号、版本号和已被撤回的统计不得直接当作施工事实。
 

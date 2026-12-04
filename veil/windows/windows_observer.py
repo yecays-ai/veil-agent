@@ -143,8 +143,6 @@ class WindowsToolResult(str):
         value = super().__new__(cls, text)
         value.image_data_uri = image_data_uri
         value.activity_detail = activity_detail
-        # Ticket 415: only a fact the refusing code already knows.  None means
-        # "no correction stated", UNKNOWN (tool_failures) means "none exists".
         value.fix = fix
         value.received = received
         return value
