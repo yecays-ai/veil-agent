@@ -235,6 +235,10 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(maintenance.read_github_token(self.root / 'missing.txt'), '')
 
     def test_begin_creates_an_isolated_worktree_and_documents_without_touching_main(self):
+        (self.repo / 'HANDOFF.md').write_text(
+            '# HANDOFF\n\n## 历史交接\n\n旧交接。\n', encoding='utf-8')
+        _git(self.repo, 'add', 'HANDOFF.md')
+        _git(self.repo, 'commit', '-m', 'seed handoff history')
         task = self.begin()
         worktree = Path(task['worktree'])
         self.assertTrue(worktree.is_dir())
@@ -242,7 +246,12 @@ class MaintenanceTests(unittest.TestCase):
                          'ticket/314-add-greeting')
         self.assertTrue((worktree / 'docs' / 'tickets' / '314-add-greeting.md').is_file())
         self.assertIn('<!-- maintenance:314:start -->', (worktree / 'STATUS.md').read_text(encoding='utf-8'))
-        self.assertIn('<!-- maintenance:314:start -->', (worktree / 'HANDOFF.md').read_text(encoding='utf-8'))
+        self.manager._write_documents(task, '已更新')
+        active, history = (worktree / 'HANDOFF.md').read_text(encoding='utf-8').split('## 历史交接')
+        self.assertEqual(active.count('<!-- maintenance:314:start -->'), 1)
+        self.assertIn('已更新', active)
+        self.assertNotIn('maintenance:314', history)
+        self.assertIn('旧交接。', history)
         self.assertEqual(_git(self.repo, 'symbolic-ref', '--short', 'HEAD').strip(), 'main')
         self.assertEqual(_git(self.repo, 'status', '--porcelain').strip(), '')
         self.assertEqual(len(self.approvals), 1)
