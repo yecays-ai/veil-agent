@@ -1272,6 +1272,11 @@
       // Keep the server text and the unsaved draft separate: after a 409 the user must be able
       // to compare them and decide, never have the draft silently replaced or auto-retried.
       const serverBody = item.body_exact ?? item.body ?? '';
+      if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
+        readerPane.append(el('p', 'muted', item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。'),
+                          el('div', 'reader-prose', serverBody));
+        return;
+      }
       const draft = drafts.get(item.memory_id);
       const bodyEditor = document.createElement('textarea');
       bodyEditor.rows = 8;
@@ -1336,7 +1341,7 @@
             body: JSON.stringify({
               id: item.memory_id,
               changes,
-              expected_sha256: item.sha256 || '',
+              expected_sha256: item.edit_revision || item.sha256 || '',
             }),
           });
           if (res.status === 409) {
@@ -1385,7 +1390,8 @@
               restore.disabled = true;
               const result = await reqJson(lastReq, '/api/memory/restore-version', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.memory_id, index: v.index }),
+                body: JSON.stringify({ id: item.memory_id, index: v.index,
+                                       expected_sha256: item.edit_revision || item.sha256 || '' }),
               });
               restore.disabled = false;
               if (result.ok) await loadLibrary(item.memory_id);

@@ -470,7 +470,7 @@ class NativeMemoryTools:
                         'title': meta.get('title') or meta.get('name') or '', 'body': body.strip()})
         return list(reversed(out))
 
-    def panel_restore_version(self, memory_id, index):
+    def panel_restore_version(self, memory_id, index, *, expected_sha256=''):
         versions = self.panel_versions(memory_id)
         chosen = next((row for row in versions or [] if row['index'] == index), None)
         if chosen is None or not chosen['body']:
@@ -484,6 +484,8 @@ class NativeMemoryTools:
         if len(chosen['body'].encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES:
             return False, '这个旧版本超过记忆库能保存的长度，没有恢复。'
         args = {'bucket_id': memory_id, **fields, 'edit_reason': 'Lan restored an earlier version on the memory page.'}
+        if expected_sha256:
+            args['expected_sha256'] = expected_sha256
         result, state, _ = self._trace(args, None, by_lan=True)
         if state != '成功':
             return False, result

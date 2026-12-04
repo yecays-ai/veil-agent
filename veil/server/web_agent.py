@@ -3113,7 +3113,7 @@ def make_handler(hub, token):
                         self._send(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
                         return
                     from veil.brain.brain_p4_api import memory_sha256
-                    current_sha = memory_sha256(hub, body['id'])
+                    current_sha = memory_sha256(hub, body['id'], full=expected_sha.startswith('v2:'))
                     if not current_sha:
                         self._send(409, {
                             'error': '这条记忆当前读不到（可能已被删除），这次没有保存。',
@@ -3145,7 +3145,9 @@ def make_handler(hub, token):
                     ok, message = versions is not None, '这条记忆不存在或已经删除。'
                 elif url.path == '/api/memory/restore-version':
                     index = body.get('index')
-                    ok, message = (tools.panel_restore_version(body['id'], index) if type(index) is int
+                    expected_sha = body.get('expected_sha256', '')
+                    ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)
+                                   if type(index) is int and isinstance(expected_sha, str)
                                    else (False, '无效请求。'))
                 elif url.path == '/api/memory/archive':
                     ok, message = tools.panel_archive(body['id'])

@@ -1,5 +1,6 @@
 """Fictional memories through the shipped pages, HTTP handlers and temporary Brain DB."""
 import json
+import sqlite3
 import threading
 import urllib.error
 import urllib.request
@@ -139,12 +140,37 @@ class MemoryUIFlowTests(unittest.TestCase):
                 saved = request('/api/memory/library?q=' + memory_id)['data']['items'][0]
                 self.assertEqual((saved['title'], saved['why'], saved['body_exact']),
                                  ('Updated title', 'Updated reason', 'My unsaved draft'))
+                title.fill('My stale title')
+                ok, message = fixture.native.panel_edit(memory_id, {'title': 'Newer title'},
+                                                        expected_sha256=memory_sha256(hub, memory_id))
+                self.assertTrue(ok, message)
+                page.get_by_role('button', name='保存修改', exact=True).click()
+                page.get_by_text('并发冲突 (409)', exact=False).wait_for()
+                self.assertEqual(request('/api/memory/library?q=' + memory_id)['data']['items'][0]['title'],
+                                 'Newer title')
+                page.get_by_role('button', name='刷新全库', exact=True).click()
+                page.get_by_role('button', name='丢弃我的草稿，改用服务器版本', exact=True).click()
+                expect(title).to_have_value('Newer title')
             editor.fill('Fictional user correction to the charcoal story.')
+            editor.evaluate("node => { node.dataset.beforeSave = 'true'; }")
             page.get_by_role('button', name='保存修改', exact=True).click()
+            page.locator('[data-before-save]').wait_for(state='detached')
             page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value === 'Fictional user correction to the charcoal story.'")
             page.get_by_role('button', name='查看历史版本', exact=True).click()
-            restore = page.get_by_role('button', name='恢复成这个版本', exact=True).first
+            restore = page.get_by_role('button', name='恢复成这个版本', exact=True).last
             restore.wait_for()
+            if not detached:
+                ok, message = fixture.native.panel_edit(memory_id, {'why_remembered': 'Newer reason'},
+                                                        expected_sha256=memory_sha256(hub, memory_id))
+                self.assertTrue(ok, message)
+                restore.click()
+                page.get_by_text('这段记忆在你编辑期间已被更新', exact=False).wait_for()
+                current = request('/api/memory/library?q=' + memory_id)['data']['items'][0]
+                self.assertEqual((current['why'], current['body_exact']),
+                                 ('Newer reason', 'Fictional user correction to the charcoal story.'))
+                page.get_by_role('button', name='刷新全库', exact=True).click()
+                restore.wait_for(state='hidden')
+                page.get_by_role('button', name='查看历史版本', exact=True).click()
             restore.click()
             page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value !== 'Fictional user correction to the charcoal story.'")
             page.get_by_role('button', name='锁定（他不能改）', exact=True).click()
@@ -158,6 +184,17 @@ class MemoryUIFlowTests(unittest.TestCase):
                 page.goto(url + '?view=workspace-events&detached=1')
                 page.locator('#workspace-events-view .reader-prose').first.wait_for()
                 self.assertEqual(page.locator('body').get_attribute('data-current-page'), 'workspace-events')
+                connection = sqlite3.connect(fixture.memory.brain_authority.db_path)
+                try:
+                    connection.execute(
+                        "INSERT INTO delete_requests(request_id,memory_id,reason,status) "
+                        "VALUES('test-pending',?,'fictional','pending')", (memory_id,))
+                    connection.commit()
+                finally:
+                    connection.close()
+                page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+                page.get_by_text('等待删除审批，暂不可编辑。', exact=True).wait_for()
+                self.assertEqual(page.get_by_role('button', name='保存修改', exact=True).count(), 0)
             self.assertFalse(errors, errors)
             page.close()
         for route, body in [('/api/memory/panel', None), ('/api/memory/catalog', None),
