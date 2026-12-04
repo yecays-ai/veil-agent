@@ -14,6 +14,7 @@ folded into a per-memory summary when read:
 Nothing here holds memory text. A memory that is erased keeps only its ID in this log.
 """
 import threading
+from datetime import datetime
 
 PATH = 'memory-sidecar.jsonl'
 SOURCES_KEPT = 20
@@ -82,7 +83,7 @@ class Sidecar:
         self._add(memory_id, 'lock' if locked else 'unlock')
 
     def lan_edited(self, memory_id):
-        self._add(memory_id, 'lan_edit')
+        self._add(memory_id, 'lan_edit', time=datetime.now().astimezone().isoformat())
 
     def peter_changed(self, memory_id):
         """Peter changed a memory Lan had corrected: the page shows it until Lan looks or edits again."""

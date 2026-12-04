@@ -495,6 +495,7 @@ class EventMemory:
     @_serialized
     def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
                interpretation='', event_id=None, source=None, source_key=''):
+        authority = self.memory.brain_authority
         saved_at = datetime.now().astimezone()
         # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
         # conversation happened around the latest message, not at whatever time the tidy job runs.
@@ -648,23 +649,11 @@ class EventMemory:
             return {'event_id': event['event_id'], 'title': event.get('title') or title,
                     'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
                     'locked': False, 'confidence': confidence, 'pending': True, 'version_conflict': True}
-        authority = getattr(self.memory, 'brain_authority', None)
-        changed, locked = False, False
         memory_id = event.get('memory_id')
-        if authority is None:
-            try:
-                memory_id, changed, locked = self._write_projection(
-                    event, projection, title or event.get('title') or 'Event',
-                    importance=importance, pinned=pinned)
-            except Exception:
-                changed, locked = False, False
-        elif memory_id:
+        if memory_id:
             try:
                 locked = bool(callable(self.locked) and self.locked(memory_id))
-                note = self.sidecar.all().get(memory_id) if self.sidecar is not None else {}
-                edited = (note or {}).get('lan_edited')
-                if edited and str(edited) > str(event.get('last_story_at') or ''):
-                    locked = True
+                locked = locked or self._lan_edited(event)
                 if callable(getattr(self.memory, 'refresh_visibility', None)):
                     locked = locked or not self.memory.refresh_visibility(memory_id)
             except Exception:
@@ -673,7 +662,7 @@ class EventMemory:
                         'locked': False, 'confidence': confidence, 'pending': True}
             changed = not locked
         else:
-            changed = True
+            changed, locked = True, False
 
         try:
             collected = self._capture_evidence(stage, persist=False)
@@ -720,7 +709,7 @@ class EventMemory:
             event = self._locked_story_view(event, reviewed, old_story)
             story_pending = True
             ledger_rows.append(locked_review_row)
-        elif memory_id and authority is not None:
+        elif memory_id:
             # Ticket 453: the panel can take the lock between the check above and the bundle's write
             # transaction. Keep a reviewed-story view ready so the bundle re-check inside its
             # transaction commits it instead of the candidate story, never touching the locked body.
@@ -734,78 +723,53 @@ class EventMemory:
             stage, event['event_id'], collected, explicit_quotes, saved_at)
         ledger_rows.extend(evidence_rows)
 
-        if authority is not None:
+        try:
+            result = authority.commit_event_bundle(
+                event=event, stage={**stage, 'state': 'committed'},
+                projection=None if locked else projection,
+                title=title or event.get('title') or 'Event',
+                importance=importance, pinned=pinned,
+                embedder=self.memory.embedder(), old_story=old_story or '',
+                operation_reason='事件故事更新', ledger_rows=ledger_rows,
+                quotes=quote_rows,
+                seen_projection=old_projection,
+                locked_event=locked_event, locked_ledger_rows=locked_ledger_rows)
+            memory_id = result['memory_id']
+            event['memory_id'] = memory_id
+            if result.get('locked'):
+                # Ticket 453: the lock was taken after the check above; the bundle committed the
+                # reviewed-story view instead of the candidate projection.
+                locked = True
+                story_pending = True
+                if locked_event is not None:
+                    event = dict(locked_event, memory_id=memory_id)
+            changed = result['changed'] or locked
+            self._last_projection_pending = result['index_pending']
+            self.memory.bucket_details_cache.pop(memory_id, None)
             try:
-                result = authority.commit_event_bundle(
-                    event=event, stage={**stage, 'state': 'committed'},
-                    projection=None if locked else projection,
-                    title=title or event.get('title') or 'Event',
-                    importance=importance, pinned=pinned,
-                    embedder=self.memory.embedder(), old_story=old_story or '',
-                    operation_reason='事件故事更新', ledger_rows=ledger_rows,
-                    quotes=quote_rows,
-                    seen_projection=old_projection,
-                    locked_event=locked_event, locked_ledger_rows=locked_ledger_rows)
-                memory_id = result['memory_id']
-                event['memory_id'] = memory_id
-                if result.get('locked'):
-                    # Ticket 453: the lock was taken after the check above; the bundle committed the
-                    # reviewed-story view instead of the candidate projection.
-                    locked = True
-                    story_pending = True
-                    if locked_event is not None:
-                        event = dict(locked_event, memory_id=memory_id)
-                changed = result['changed'] or locked
-                self._last_projection_pending = result['index_pending']
-                self.memory.bucket_details_cache.pop(memory_id, None)
-                try:
-                    if old_projection is None and callable(getattr(self.memory, 'record_native', None)):
-                        self.memory.record_native(
-                            {'content': projection, 'title': title or event.get('title') or 'Event'},
-                            f'新建→{memory_id}')
-                    elif callable(getattr(self.memory, 'record_native_update', None)):
-                        # P6-S2 review: a locked event keeps its committed body. The candidate story
-                        # must never become the readable cached body before Lan confirms it.
-                        confirmed = old_projection if locked else projection
-                        if confirmed:
-                            self.memory.record_native_update(memory_id, confirmed)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('event projection cache update failed (%s)', type(exc).__name__)
-            except ProjectionConflict:
-                # The committed body changed between the read above and the transaction; nothing new
-                # was overwritten and the stage stays journaled for recovery.
-                return {'event_id': event['event_id'], 'title': event.get('title') or title,
-                        'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
-                        'locked': locked, 'confidence': confidence, 'pending': True,
-                        'version_conflict': True}
-            except Exception:
-                return {'event_id': event['event_id'], 'title': event.get('title') or title,
-                        'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
-                        'locked': locked, 'confidence': confidence, 'pending': True}
-        else:
-            if memory_id:
-                try:
-                    self.store.append(self.projections_path,
-                                      {'stage_id': stage_id, 'event_id': event['event_id'], 'memory_id': memory_id})
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('event projection receipt failed (%s)', type(exc).__name__)
-            if old_story and old_story != story:
-                self.store.append(self.versions_path, {
-                    'event_id': event['event_id'], 'memory_id': memory_id,
-                    'old_story': old_story, 'old_content': None,
-                    'at': datetime.now().astimezone().isoformat()})
-            try:
-                self.store.append(self.events_path, event)
-                self.store.append(self.stages_path, {**stage, 'state': 'committed'})
-                ledger_paths = {kind: f'{self.cfg.id}/{name}'
-                                for name, kind in brain_events.EVENT_LEDGER_FILES.items()}
-                for kind, row in ledger_rows:
-                    if kind in ledger_paths:
-                        self.store.append(ledger_paths[kind], row)
-            except Exception:
-                return {'event_id': event['event_id'], 'title': event.get('title') or title,
-                        'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
-                        'locked': locked, 'confidence': confidence, 'pending': True}
+                if old_projection is None and callable(getattr(self.memory, 'record_native', None)):
+                    self.memory.record_native(
+                        {'content': projection, 'title': title or event.get('title') or 'Event'},
+                        f'新建→{memory_id}')
+                elif callable(getattr(self.memory, 'record_native_update', None)):
+                    # P6-S2 review: a locked event keeps its committed body. The candidate story
+                    # must never become the readable cached body before Lan confirms it.
+                    confirmed = old_projection if locked else projection
+                    if confirmed:
+                        self.memory.record_native_update(memory_id, confirmed)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('event projection cache update failed (%s)', type(exc).__name__)
+        except ProjectionConflict:
+            # The committed body changed between the read above and the transaction; nothing new
+            # was overwritten and the stage stays journaled for recovery.
+            return {'event_id': event['event_id'], 'title': event.get('title') or title,
+                    'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
+                    'locked': locked, 'confidence': confidence, 'pending': True,
+                    'version_conflict': True}
+        except Exception:
+            return {'event_id': event['event_id'], 'title': event.get('title') or title,
+                    'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
+                    'locked': locked, 'confidence': confidence, 'pending': True}
         return {'event_id': event['event_id'], 'title': event.get('title') or title,
                 'memory_id': event.get('memory_id'), 'updated': updated, 'changed': changed,
                 'locked': locked, 'confidence': confidence, 'story_pending': story_pending,
@@ -849,99 +813,63 @@ class EventMemory:
         projection = self._projection(text)
         explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''
         authority = getattr(self.memory, 'brain_authority', None)
-        if merge_sources and authority is None:
+        if authority is None:
             self.last_revise_status = 'write_failed'
             return False
-        if authority is not None:
-            updated_event = _reopened(event) if is_finished(event) else dict(event)
-            updated_event.update({
-                'story': text, 'dirty': False, 'last_story_at': stamp,
-                'story_source': 'tidy', 'revision_id': revision_id,
-                'title': (explicit_title or event.get('title') or '')[:100],
-            })
+        updated_event = _reopened(event) if is_finished(event) else dict(event)
+        updated_event.update({
+            'story': text, 'dirty': False, 'last_story_at': stamp,
+            'story_source': 'tidy', 'revision_id': revision_id,
+            'title': (explicit_title or event.get('title') or '')[:100],
+        })
+        try:
+            embedder = self.memory.embedder()
+        except Exception:
             embedder = None
-            try:
-                embedder = self.memory.embedder()
-            except Exception:
-                embedder = None
-            try:
-                authority.commit_event_bundle(
-                    event=updated_event,
-                    projection=projection if memory_id else None,
-                    title=explicit_title,
-                    embedder=embedder,
-                    old_story=old_story, merge_sources=merge_sources,
-                    operation_reason='事件故事修订',
-                    # P6-S2 review: the body checked above may have changed since; re-check inside the
-                    # transaction so a draft based on the old text can never overwrite a newer save.
-                    seen_projection=old_projection if memory_id else None,
-                    ledger_rows=(
-                        ('event-revision', {'state': 'done', 'event_id': event_id,
-                                            'revision_id': revision_id, 'story': text, 'at': stamp}),
-                        ('event-op', {'at': stamp, 'op': 'revise', 'event_id': event_id,
-                                      'why': why, 'before': old_story[:500], 'after': text[:500]}),
-                    ),
-                )
-            except ProjectionLocked:
-                # Ticket 453: the panel took the lock after the check above; refuse the whole revision.
-                self.last_revise_status = 'locked'
-                return False
-            except ProjectionConflict:
-                self.last_revise_status = 'conflict'
-                return False
-            except Exception:
-                self.last_revise_status = 'write_failed'
-                return False
-            if memory_id:
-                try:
-                    self.memory.bucket_details_cache.pop(memory_id, None)
-                except Exception:
-                    pass
-                if callable(getattr(self.memory, 'record_native_update', None)):
-                    try:
-                        self.memory.record_native_update(memory_id, projection)
-                    except Exception as exc:
-                        logging.getLogger(__name__).warning('event revision cache update failed (%s)', type(exc).__name__)
-            self.last_revise_status = 'ok'
-            return True
-        if old_story and old_story != text:
-            self.store.append(self.versions_path, {'event_id': event_id, 'memory_id': memory_id,
-                                                   'old_story': old_story, 'at': stamp, 'reason': why})
-        if memory_id and old_projection:
-            self.store.append(f'{self.cfg.id}/memory-versions.jsonl', {
-                'memory_id': memory_id, 'fields': ['content'], 'operation_reason': '事件故事修订',
-                'why_remembered': '', 'old_content': old_projection})
-        self.store.append(self.revisions_path, {'state': 'begin', 'event_id': event_id,
-                                                'revision_id': revision_id, 'story': text, 'at': stamp})
+        try:
+            authority.commit_event_bundle(
+                event=updated_event,
+                projection=projection if memory_id else None,
+                title=explicit_title,
+                embedder=embedder,
+                old_story=old_story, merge_sources=merge_sources,
+                operation_reason='事件故事修订',
+                # P6-S2 review: the body checked above may have changed since; re-check inside the
+                # transaction so a draft based on the old text can never overwrite a newer save.
+                seen_projection=old_projection if memory_id else None,
+                ledger_rows=(
+                    ('event-revision', {'state': 'done', 'event_id': event_id,
+                                        'revision_id': revision_id, 'story': text, 'at': stamp}),
+                    ('event-op', {'at': stamp, 'op': 'revise', 'event_id': event_id,
+                                  'why': why, 'before': old_story[:500], 'after': text[:500]}),
+                ),
+            )
+        except ProjectionLocked:
+            # Ticket 453: the panel took the lock after the check above; refuse the whole revision.
+            self.last_revise_status = 'locked'
+            return False
+        except ProjectionConflict:
+            self.last_revise_status = 'conflict'
+            return False
+        except Exception:
+            self.last_revise_status = 'write_failed'
+            return False
         if memory_id:
-            try:
-                self.memory.call('trace', {'bucket_id': memory_id, 'content': projection})
-            except Exception:
-                self.last_revise_status = 'write_failed'
-                return False
             try:
                 self.memory.bucket_details_cache.pop(memory_id, None)
             except Exception:
                 pass
-            written = self.memory.content_for(memory_id, refresh=True)
-            if written is not None and written.strip() != projection.strip():
-                self.last_revise_status = 'write_failed'
-                return False
-        if is_finished(event):
-            event = _reopened(event)
-        event.update({'story': text, 'dirty': False, 'last_story_at': stamp,
-                      'story_source': 'tidy', 'revision_id': revision_id,
-                      'title': (title or event.get('title'))[:100]})
-        self.store.append(self.events_path, event)
-        self.store.append(self.revisions_path, {'state': 'done', 'event_id': event_id,
-                                                'revision_id': revision_id, 'at': stamp})
-        self.store.append(self.ops_path, {'at': stamp, 'op': 'revise', 'event_id': event_id,
-                                          'why': why, 'before': old_story[:500], 'after': text[:500]})
+            if callable(getattr(self.memory, 'record_native_update', None)):
+                try:
+                    self.memory.record_native_update(memory_id, projection)
+                except Exception as exc:
+                    logging.getLogger(__name__).warning('event revision cache update failed (%s)', type(exc).__name__)
         self.last_revise_status = 'ok'
         return True
 
     @_serialized
     def retry_pending(self, limit=10):
+        authority = self.memory.brain_authority
         fixed = 0
         attempted = 0
         made = {}
@@ -1013,36 +941,22 @@ class EventMemory:
             stamp = _when(clean.get('saved_at')) or _when(clean.get('at')) or datetime.now().astimezone()
             ledger_rows, quote_rows = self._stage_evidence_ledger(
                 clean, event_id, collected, explicit_quotes, stamp)
-            authority = getattr(self.memory, 'brain_authority', None)
-            if authority is not None:
-                need_projection = not event.get('memory_id')
-                embedder = None
-                if need_projection:
-                    try:
-                        embedder = self.memory.embedder()
-                    except Exception:
-                        embedder = None
+            need_projection = not event.get('memory_id')
+            embedder = None
+            if need_projection:
                 try:
-                    bundle_event = {**event, 'dirty': False} if need_projection else event
-                    authority.commit_event_bundle(
-                        event=bundle_event, stage={**clean, 'state': 'committed'},
-                        projection=(self._projection(event['story']) if need_projection else None),
-                        title=(event.get('title') or 'Event') if need_projection else '',
-                        importance=event.get('importance'), pinned=event.get('pinned'),
-                        embedder=embedder, old_story='', operation_reason='待提交阶段恢复',
-                        ledger_rows=ledger_rows, quotes=quote_rows, abort_on_locked=True)
-                    fixed += 1
+                    embedder = self.memory.embedder()
                 except Exception:
-                    continue
-                continue
+                    embedder = None
             try:
-                self.store.append(self.events_path, event)
-                self.store.append(self.stages_path, {**clean, 'state': 'committed'})
-                ledger_paths = {kind: f'{self.cfg.id}/{name}'
-                                for name, kind in brain_events.EVENT_LEDGER_FILES.items()}
-                for kind, row in ledger_rows:
-                    if kind in ledger_paths:
-                        self.store.append(ledger_paths[kind], row)
+                bundle_event = {**event, 'dirty': False} if need_projection else event
+                authority.commit_event_bundle(
+                    event=bundle_event, stage={**clean, 'state': 'committed'},
+                    projection=(self._projection(event['story']) if need_projection else None),
+                    title=(event.get('title') or 'Event') if need_projection else '',
+                    importance=event.get('importance'), pinned=event.get('pinned'),
+                    embedder=embedder, old_story='', operation_reason='待提交阶段恢复',
+                    ledger_rows=ledger_rows, quotes=quote_rows, abort_on_locked=True)
                 fixed += 1
             except Exception:
                 continue
@@ -1631,79 +1545,6 @@ class EventMemory:
             text = text[:head].rstrip() + ' … ' + text[-(limit - head - 3):].lstrip()
         return text[:limit]
 
-    def _write_projection(self, event, text, title, *, importance=None, pinned=None):
-        memory_id = event.get('memory_id')
-        if memory_id and callable(self.locked):
-            try:
-                if self.locked(memory_id):
-                    return memory_id, True, True
-            except Exception:
-                return memory_id, False, False
-        if memory_id and self.sidecar is not None:
-            note = self.sidecar.all().get(memory_id) or {}
-            edited = note.get('lan_edited')
-            if edited and str(edited) > str(event.get('last_story_at') or ''):
-                self._review(event['event_id'], 'Lan edited this memory; the automatic story was not written')
-                return memory_id, True, True
-        if memory_id and callable(getattr(self.memory, 'refresh_visibility', None)):
-            try:
-                if not self.memory.refresh_visibility(memory_id):
-                    return memory_id, True, True   # hidden or deleted: never resurrect it
-            except Exception:
-                return memory_id, False, False
-        if not memory_id:
-            args = {'content': text, 'title': title[:100]}
-            if type(importance) is int and 1 <= importance <= 10:
-                args['importance'] = importance
-            if pinned is True:
-                args['pinned'] = True
-            operation = duplicate = None
-            if callable(getattr(self.memory, 'begin_write', None)):
-                operation, duplicate = self.memory.begin_write(args)
-                if duplicate is not None:
-                    # The earlier hold may already exist; never send a second one with unknown result.
-                    return None, False, False
-            result = self.memory.call('hold', args, write_operation=operation) if operation else \
-                self.memory.call('hold', args)
-            self._last_projection_pending = '检索索引待重试' in str(result)
-            new_id = self.memory.created_id(result)
-            try:
-                self.memory.record_native(args, result)
-            except Exception:
-                pass
-            return new_id, bool(new_id), False
-        old = self.memory.content_for(memory_id, refresh=True)
-        if old is None and callable(getattr(self.memory, 'raw_content_for', None)):
-            old = self.memory.raw_content_for(memory_id)
-        if old:
-            stamp = datetime.now().astimezone().isoformat()
-            self.store.append(self.versions_path, {'event_id': event['event_id'], 'memory_id': memory_id,
-                                                   'old_content': old, 'at': stamp})
-            if getattr(self.memory, 'brain_authority', None) is None:
-                # Legacy fake-backend path only; BrainAuthority.trace writes a single versions row.
-                self.store.append(f'{self.cfg.id}/memory-versions.jsonl', {
-                    'memory_id': memory_id, 'fields': ['content'],
-                    'operation_reason': '事件故事重写', 'why_remembered': '', 'old_content': old})
-        try:
-            result = self.memory.call('trace', {'bucket_id': memory_id, 'content': text})
-            self._last_projection_pending = '检索索引待重试' in str(result)
-        except Exception:
-            return memory_id, False, False
-        try:
-            self.memory.bucket_details_cache.pop(memory_id, None)
-        except Exception:
-            pass
-        now = self.memory.content_for(memory_id, refresh=True)
-        if now is not None and callable(getattr(self.memory, 'record_native_update', None)):
-            try:
-                self.memory.record_native_update(memory_id, now)
-            except Exception:
-                pass
-        if now is None:
-            return memory_id, True, False
-        return memory_id, now.strip() == text.strip(), False
-
-    # --- background repair -----------------------------------------------------------------
     def _recover_revisions(self):
         """A revise whose trace succeeded but whose event row failed: finish it once, never re-apply blindly."""
         try:
@@ -1742,6 +1583,7 @@ class EventMemory:
 
     @_serialized
     def retry_dirty(self, limit=10):
+        authority = self.memory.brain_authority
         fixed = 0
         self._recover_revisions()
         self.retry_pending(limit)
@@ -1759,7 +1601,11 @@ class EventMemory:
                 except Exception:
                     continue
             try:
-                story = event.get('story') or self._story(event['event_id'])
+                if memory_id and (self._lan_edited(event) or not self.memory.refresh_visibility(memory_id)):
+                    continue
+                before = self.memory.content_for(memory_id, refresh=True) if memory_id else None
+                old_story = event.get('story') or ''
+                story = old_story or self._story(event['event_id'])
                 if event.get('story_pending'):
                     # Ticket 421: finish the narrative before projecting it; a pending rebuild keeps the
                     # previous good story and waits for the next pass instead of writing a partial one.
@@ -1777,19 +1623,28 @@ class EventMemory:
                                   'story_coverage': [row.get('stage_id') for row in self.stages(event['event_id'])
                                                      if row.get('stage_id')],
                                   'belief_history': self._belief_history(event['event_id'])})
-                memory_id, changed, locked = self._write_projection(
-                    event, self._projection(story), event.get('title') or 'Event')
-                if locked and memory_id and callable(self.locked) and self.locked(memory_id):
-                    # Ticket 453: a lock taken between the check above and the write must keep the
-                    # reviewed story and pending flags; retry this event after the unlock.
-                    continue
-                if changed or locked:
-                    event['memory_id'] = memory_id or event.get('memory_id')
-                    event['dirty'] = bool(event.get('story_pending'))
-                    if not locked:
-                        event.pop('pending_review', None)
-                    self.store.append(self.events_path, event)
-                    fixed += 1
+                event['dirty'] = bool(event.get('story_pending'))
+                event.pop('pending_review', None)
+                projection = self._projection(story)
+                try:
+                    embedder = self.memory.embedder()
+                except Exception:
+                    embedder = None
+                versions = ()
+                if before and before.strip() != projection.strip() and old_story == event.get('story'):
+                    versions = (('event-version', {'event_id': event['event_id'],
+                                                   'memory_id': memory_id, 'old_content': before,
+                                                   'at': datetime.now().astimezone().isoformat()}),)
+                result = authority.commit_event_bundle(
+                    event=event, projection=projection, embedder=embedder,
+                    old_story=old_story, operation_reason='事件故事重写',
+                    ledger_rows=versions, seen_projection=before, abort_on_locked=True)
+                fixed += 1
+                self._last_projection_pending = result['index_pending']
+                memory_id = result['memory_id']
+                if memory_id:
+                    self.memory.bucket_details_cache.pop(memory_id, None)
+                    self.memory.record_native_update(memory_id, projection)
             except Exception:
                 continue
         return fixed
@@ -1799,8 +1654,8 @@ class EventMemory:
         if not memory_id or self.sidecar is None:
             return False
         note = self.sidecar.all().get(memory_id) or {}
-        edited = note.get('lan_edited')
-        return bool(edited and str(edited) > str(event.get('last_story_at') or ''))
+        edited, saved = _when(note.get('lan_edited')), _when(event.get('last_story_at'))
+        return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
 
     def _refresh_event(self, event_id, *, close_empty=False):
         event = self.events().get(event_id)
