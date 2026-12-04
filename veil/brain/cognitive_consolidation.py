@@ -56,7 +56,7 @@ EXPERIENCE_SCHEMA_VERSION = 'p7.experience.v1'
 PROMPT_ID = 'memory.consolidation.prompt'
 
 TICK_SECONDS = 300
-MAX_INPUT_TOKENS = 16_000
+MAX_INPUT_TOKENS = 24_000  # UTF-8 byte ceiling for _fit_messages; 16KB was too tight once Dream prompt + full cognition coexisted
 # Background consolidation has its own output ceiling; character.toml's max_output_tokens caps
 # ordinary chat replies. min() with the chat cap used to truncate the consolidation JSON at
 # exactly the chat cap (1024 completion tokens in the 2026-11-30 isolated live run), which was
@@ -72,6 +72,7 @@ MAX_REFLECTION_OPERATIONS = 2000
 MAX_PROCESSED_BATCHES = 500
 MAX_EXPERIENCE_CANDIDATES = 200
 MAX_COGNITION_UPDATES = 4
+MAX_EVENT_OPS = 4   # Phase 4 M3: event moves / closures Peter may make in one night
 MAX_EXPERIENCE_PER_RUN = 4
 MAX_COMMIT_ATTEMPTS = 3
 MAX_PENDING_COGNITION = 60
@@ -266,7 +267,7 @@ def parse_consolidation_output(raw_text):
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
     allowed = {'cognition_updates', 'experience_candidates'}
-    if set(parsed.keys()) - {'importance_proposals'} != allowed:
+    if set(parsed.keys()) - {'importance_proposals', 'event_moves', 'event_closures'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
     updates = []
@@ -334,9 +335,27 @@ def parse_consolidation_output(raw_text):
             'origin_evidence_tier': tier if tier in _VALID_EVIDENCE_TIERS else 'L4_self_eval',
         })
 
+    # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
+    moves, closures = [], []
+    for key, out, fields in (('event_moves', moves, ('memory_ref', 'to_event_ref')),
+                             ('event_closures', closures, ('event_ref',))):
+        rows = parsed.get(key, [])
+        if not isinstance(rows, list):
+            raise ValueError('invalid_' + key)
+        for row in rows[:MAX_EVENT_OPS]:
+            if not isinstance(row, dict):
+                continue
+            values = {name: str(row.get(name) or '').strip() for name in fields}
+            reason = str(row.get('reason') or '').strip()
+            if not reason or any(not value for value in values.values()):
+                continue
+            out.append({**values, 'reason': reason[:300]})
+
     return {
         'cognition_updates': updates,
         'experience_candidates': experiences,
+        'event_moves': moves,
+        'event_closures': closures,
     }
 
 
@@ -667,6 +686,8 @@ def _redact_run_for_log(record):
                 }
                 for e in (res.get('experience_candidates') or []) if isinstance(e, dict)
             ],
+            'event_moves': [dict(item) for item in (res.get('event_moves') or []) if isinstance(item, dict)],
+            'event_closures': [dict(item) for item in (res.get('event_closures') or []) if isinstance(item, dict)],
         }
     return {
         'run_id': record.get('run_id', ''),
@@ -1114,7 +1135,7 @@ class CognitiveConsolidator:
                 ev_cols = {r[1] for r in conn.execute('PRAGMA table_info(events)')}
                 for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'):
                     rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
-                    for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at'):
+                    for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
                         rec[opt] = er[opt] if opt in ev_cols else ''
                     events_by_mem[er['memory_id']] = rec
             if 'event_stages' in tables:
@@ -1173,6 +1194,8 @@ class CognitiveConsolidator:
                 if str(row['bucket'] or '') == 'archive' or str(row['type'] or '') == 'archived':
                     continue
                 ev = events_by_mem.get(mid)
+                if ev and ev.get('status') == 'closed':
+                    continue   # a matter at rest (M3): neither new material nor a related anchor
                 ev_id = ev['event_id'] if ev else ''
                 sc = stage_counts.get(ev_id, 0) if ev_id else 0
                 act = activation_by_mem.get(mid) or {}
@@ -2243,6 +2266,8 @@ class CognitiveConsolidator:
         summary = {
             'cognition_updates': [],
             'experience_candidates': [],
+            'event_moves': [],
+            'event_closures': [],
             'reverify': {'checked': False, 'changed': False},
             'rejected_ungrounded': 0,
             'skipped_duplicates': 0,
@@ -2256,6 +2281,10 @@ class CognitiveConsolidator:
                 summary['reverify'] = {'checked': True, 'changed': bool(rev_res.get('changed'))}
             except Exception:
                 summary['reverify'] = {'checked': False, 'changed': False}
+
+        # 0.5 Dream: events, through the same entries Peter's own saves use. An unexpected write error
+        # raises like any other apply failure, so the pending commit resumes without a second model call.
+        self._apply_event_ops(parsed, batch, summary)
 
         # 1. Cognition updates -> S3 LearnedContext.submit_candidate() (zero parallel store).
         # Apply space-freeing revisions before new additions so tight sections can compact first.
@@ -2526,6 +2555,44 @@ class CognitiveConsolidator:
         summary['newly_confirmed_ids'] = newly_confirmed_ids
         return summary, retryable_refs
 
+    def _dream_events(self):
+        """The role's event layer (no model: Dream moves and closes, it never pays for a second story)."""
+        settings = (getattr(self.cfg, 'memory', None) or {}).get('events')
+        if self.memory is None or not isinstance(settings, dict) or not settings.get('enabled'):
+            return None
+        from veil.brain.event_memory import EventMemory
+        from veil.brain.memory_sidecar import Sidecar
+        sidecar = Sidecar(self.memory.store, self.cfg.id, self._now)
+        events = EventMemory(self.memory, settings, model=None, sidecar=sidecar, budget=self.budget)
+        events.locked = sidecar.locked
+        return events
+
+    def _apply_event_ops(self, parsed, batch, summary):
+        moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
+        if not moves and not closures:
+            return
+        events = self._dream_events()
+        batch_refs = batch['batch_refs']
+        new_refs = {'memory:' + mem['id'] for mem in batch['new_memories']}
+        for op in moves:
+            entry = {'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref']}
+            if (op['memory_ref'] not in new_refs or not op['to_event_ref'].startswith('event:')
+                    or op['to_event_ref'] not in batch_refs):
+                summary['rejected_ungrounded'] += 1
+                continue
+            entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
+                op['memory_ref'][len('memory:'):], op['to_event_ref'][len('event:'):],
+                why='梦境整理：' + op['reason']))
+            summary['event_moves'].append(entry)
+        for op in closures:
+            entry = {'event_ref': op['event_ref']}
+            if not op['event_ref'].startswith('event:') or op['event_ref'] not in batch_refs:
+                summary['rejected_ungrounded'] += 1
+                continue
+            entry['outcome'] = ('events_unavailable' if events is None else events.close_event(
+                op['event_ref'][len('event:'):], '梦境整理：' + op['reason']))
+            summary['event_closures'].append(entry)
+
     def _find_relationship_state(self, text):
         if self.profile is None:
             return {}
@@ -2589,13 +2656,29 @@ class CognitiveConsolidator:
                 cd_dt = _parse_dt(state['cooldown_until'])
                 if cd_dt is not None and now_dt is not None and now_dt < cd_dt:
                     return False, 'failure_backoff'
-        if trigger == 'scheduled' and not force and state.get('last_success_at'):
-            last_dt = _parse_dt(state['last_success_at'])
-            if last_dt is not None and now_dt is not None:
-                elapsed_hours = (now_dt - last_dt).total_seconds() / 3600.0
-                if elapsed_hours < float(values['interval_hours']):
+        if trigger == 'scheduled' and not force and now_dt is not None:
+            boundary = self._night_start(now_dt)
+            if now_dt >= boundary + timedelta(hours=8):
+                return False, 'outside_dream_window'
+            last_dt = _parse_dt(state.get('last_success_at'))
+            if last_dt is not None:
+                nights = (boundary.date() - self._night_start(last_dt.astimezone(now_dt.tzinfo)).date()).days
+                if nights * 24 < float(values['interval_hours']):
                     return False, 'interval_not_elapsed'
         return True, ''
+
+    def _night_start(self, moment):
+        """Anchor Dream to the existing local end-of-day setting, not the last run's clock time."""
+        try:
+            from veil.brain.experience_memory import load_settings
+            raw = (getattr(self.cfg, 'memory', None) or {}).get('experience')
+            hour, minute = [int(part) for part in load_settings(raw)['day_end'].split(':')]
+        except Exception:
+            hour, minute = 23, 30
+        boundary = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if moment < boundary:
+            boundary -= timedelta(days=1)
+        return boundary
 
     @staticmethod
     def _inputs_summary_for(batch):
@@ -3437,7 +3520,8 @@ class CognitiveConsolidator:
             eff_text = '后台巩固运行中'
         else:
             eff_code = 'active'
-            eff_text = f"已启用 · 每 {values['interval_hours']} 小时检查增量"
+            nights = max(1, -(-int(values['interval_hours']) // 24))
+            eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
 
         exps = list(state.get('experience_candidates') or [])
         exp_counts = {

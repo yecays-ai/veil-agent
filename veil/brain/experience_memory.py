@@ -825,9 +825,12 @@ class ExperienceMemory:
         events = getattr(self, 'events', None)
         if events is None:
             return ''
+        from veil.brain.event_memory import is_finished
         try:
             event_id = events.event_for_memory(memory_id)
             event = (events.events() or {}).get(event_id) if event_id else None
+            if is_finished(event):
+                return ''   # a matter at rest is still a place to continue; writing to it reopens it
             return str((event or {}).get('status') or '')
         except Exception:
             return ''

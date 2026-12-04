@@ -63,7 +63,24 @@
 
 ---
 
-## 四、M1 最小施工范围（当前执行单）
+## 四、M3 → M4 接口约定：`closed`、冷存与按需回查
+
+M3 沿用经历整理的本地日终时间（默认 23:30），接下来 8 小时内有新增材料才自动整理。同夜成功后不再发请求；已发请求的落盘恢复沿用现有断点，不受夜间窗口限制。
+
+M3 在不重排召回的前提下，明确以下字段与行为约定，供 **M4（自然召回与联想优化）** 直接读取（不重新推导）：
+
+1. **`status == 'closed'` 的两类语义（`veil/brain/event_memory.py`）**：
+   - `closed_reason == 'finished'`（`CLOSED_FINISHED`）：**事件正常完结（冷存）**。由 Dream 的 `close_event` 写入，同时记录 `closed_at` 与 `closed_why`。故事正文、全部 `event_stages` 阶段及关联 `memory_id` 正文均保留且**不归档**（`is_archived` 为 `False`）。
+   - `closed_reason == 'emptied'`（`CLOSED_EMPTIED`）或缺失 `closed_reason`：**阶段全搬空遗留空壳**。由 `move_stage(..., close_empty=True)` 产生，对应旧 `memory_id` 已归档，视为已退役（`is_retired(event) == True`），不可再写入、合并或查看时间线。
+2. **冷存（自动召回 vs 按需回查）**：
+   - `Memory._event_ledger()['cold']` 收集所有 `status == 'closed' and closed_reason == 'finished'` 事件的 `memory_id`。
+   - **普通自动召回与开场记忆**（`Memory.context()` 的 `opening` 候选与 `search_candidates` 自动命中）默认跳过 `cold`，减少已完结事项对日常对话的打断。
+   - **点名/按需回查**（`breath_search`、`memory_read`、`memory_timeline`、`memory_history` 及记忆面板）保持可见可查。
+   - **重开条件**：新阶段写入或经由 `hold(target_id)` / `move_stage` 接到该事件时，`_reopened(event)` 将 `status` 恢复为 `'open'` 并清除 `closed_at` / `closed_reason` / `closed_why`。
+
+---
+
+## 五、M1 最小施工范围（已合入）
 
 **分支规范**：从最新 `main` 在独立 `worktree` 建立分支，只施工 M1，不提前修改 M2–M5，不触碰正式运行数据，不自行合并。
 

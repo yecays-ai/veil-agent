@@ -142,7 +142,8 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 ]
                 return json.dumps({'cognition_updates': updates, 'experience_candidates': []}), 100, 30, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile)
+            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
+                                         now_fn=lambda: '2026-12-03T23:40:00+08:00')
             cons.update_settings({'enabled': True, 'min_new_items': 1})
             out = cons.run_once(trigger='scheduled')
             self.assertTrue(out['ok'], out)
