@@ -2,6 +2,7 @@ import json
 import base64
 import hashlib
 import socket
+import sqlite3
 import ssl
 import sys
 import tempfile
@@ -462,6 +463,70 @@ output_cny_per_million = "8"
         self.assertEqual(status, 200)
         self.assertEqual(detail['story'], 'Fictional story.')
         self.assertEqual(self.call('/api/memory/event?id=V99')[0], 404)
+        self.assertEqual(self.call('/api/memory/event'), (404, {'error': '没有这段经历。'}))
+        self.hub.memory_tools.events = None
+        self.assertEqual(self.call('/api/memory/events'), (200, {'items': [], 'count': 0}))
+        self.assertEqual(self.call('/api/memory/event?id=V01'), (404, {'error': '没有这段经历。'}))
+
+    def test_memory_get_routes_keep_authentication_and_unavailable_responses(self):
+        paths = ('library', 'read', 'events', 'event')
+        for name in paths:
+            path = '/api/memory/' + name
+            for headers, error in (({'token': 'wrong'}, 'token'),
+                                   ({'host': 'example.invalid'}, 'host'),
+                                   ({'origin': 'https://example.invalid'}, 'origin')):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(self.call(path, **headers), (403, {'error': error}))
+            if name != 'library':
+                self.assertEqual(self.call(path), (404, {'error': 'Ombre memory is not available.'}))
+            else:
+                self.assertEqual(self.call(path),
+                                 (200, {'items': [], 'total': 0, 'filtered': 0, 'source': 'unavailable'}))
+        self.assertEqual(self.call('/api/memory/not-a-route', token='wrong')[0], 404)
+
+    def test_memory_tool_http_errors_and_query_defaults(self):
+        tools = Mock()
+        self.hub.memory_tools = tools
+        path = '/api/memory/read'
+        for state, status in (('被拒绝', 404), ('失败', 503)):
+            tools.invoke.return_value = ('fixture error', state, '')
+            self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
+        for rendered in ('not json', None):
+            tools.invoke.return_value = (rendered, '成功', '')
+            self.assertEqual(self.call(path),
+                             (503, {'error': 'Ombre memory could not be read right now.'}))
+        tools.invoke.reset_mock()
+        self.assertEqual(self.call('/api/memory/read?offset=bad'),
+                         (400, {'error': 'Invalid memory offset.'}))
+        tools.invoke.assert_not_called()
+        tools.invoke.return_value = ('{}', '成功', '')
+        for query, args in (
+                ('', {'memory_id': '', 'offset': 0}),
+                ('?id=first&id=second&offset=-2&version=v1&version=v2',
+                 {'memory_id': 'first', 'offset': -2, 'version': 'v1'}),
+                ('?id=&offset=&version=', {'memory_id': '', 'offset': 0})):
+            self.assertEqual(self.call('/api/memory/read' + query), (200, {}))
+            tools.invoke.assert_called_with('memory_read', args)
+
+    def test_memory_library_http_reads_fixture_db_without_memory_tools(self):
+        from tests.test_p4_p5_brain_routes import _build_fixture_db
+        db = self.store.root / 'test' / 'brain.db'
+        _build_fixture_db(db)
+        self.hub.chat = SimpleNamespace(memory=SimpleNamespace(brain_authority=SimpleNamespace(db_path=db)))
+        before = db.read_bytes()
+        status, data = self.call('/api/memory/library?q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
+        self.assertEqual(status, 200)
+        self.assertEqual(data['filtered'], 1)
+        self.assertEqual(data['items'][0]['memory_id'], 'm1')
+        status, data = self.call('/api/memory/library?limit=bad&offset=bad')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data['items']), 1)
+        status, data = self.call('/api/memory/library?q=no-such-record')
+        self.assertEqual((status, data['items'], data['filtered']), (200, [], 0))
+        self.assertEqual(db.read_bytes(), before)
+        with patch('veil.brain.brain_p4_api.library', side_effect=sqlite3.OperationalError):
+            self.assertEqual(self.call('/api/memory/library'),
+                             (503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'}))
 
     def test_memory_page_list_edit_and_delete_endpoints(self):
         calls = []

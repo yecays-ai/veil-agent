@@ -118,15 +118,27 @@ class MemoryUIFlowTests(unittest.TestCase):
             editor.wait_for()
             if not detached:
                 editor.fill('My unsaved draft')
-                ok, message = fixture.native.panel_edit(memory_id, {'content': 'Background correction'},
-                                                        expected_sha256=memory_sha256(hub, memory_id))
+                ok, message = fixture.native.panel_edit(
+                    memory_id,
+                    {'content': 'Background correction', 'title': 'Updated title',
+                     'why_remembered': 'Updated reason'},
+                    expected_sha256=memory_sha256(hub, memory_id))
                 self.assertTrue(ok, message)
                 page.get_by_role('button', name='保存修改', exact=True).click()
                 page.get_by_text('并发冲突 (409)', exact=False).wait_for()
                 self.assertEqual(editor.input_value(), 'My unsaved draft')
                 page.get_by_role('button', name='刷新全库', exact=True).click()
-                page.get_by_role('button', name='丢弃我的草稿，改用服务器版本', exact=True).click()
-                self.assertEqual(editor.input_value(), 'Background correction')
+                from playwright.sync_api import expect
+                title = page.get_by_role('textbox', name='记忆标题', exact=True)
+                reason = page.get_by_role('textbox', name='为什么记住', exact=True)
+                expect(title).to_have_value('Updated title')
+                expect(reason).to_have_value('Updated reason')
+                expect(editor).to_have_value('My unsaved draft')
+                page.get_by_role('button', name='保存修改', exact=True).click()
+                page.get_by_text('你有未保存的草稿', exact=False).wait_for(state='hidden')
+                saved = request('/api/memory/library?q=' + memory_id)['data']['items'][0]
+                self.assertEqual((saved['title'], saved['why'], saved['body_exact']),
+                                 ('Updated title', 'Updated reason', 'My unsaved draft'))
             editor.fill('Fictional user correction to the charcoal story.')
             page.get_by_role('button', name='保存修改', exact=True).click()
             page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value === 'Fictional user correction to the charcoal story.'")

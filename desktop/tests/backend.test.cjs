@@ -163,6 +163,7 @@ test('memory IPC keeps main/chat/detached flows and rejects retired routes', asy
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
   const start = source.indexOf('const MEMORY_POSTS');
   const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
+  assert.ok(start >= 0 && end > start);
   let handler;
   const forwarded = [];
   const context = {
@@ -196,6 +197,10 @@ test('memory IPC keeps main/chat/detached flows and rejects retired routes', asy
       ['/api/memory/panel', null], ['/api/memory/catalog', null],
       ['/api/memory/archived', { id: '' }], ['/api/recall-judge', { enabled: true }],
     ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 403);
+  }
+  for (const route of ['/api/memory/not-a-route', '/api/memory/read?id=fixture&offset=bad',
+    '/api/memory/library?limit=bad', '/api/memory/events?id=V01']) {
+    assert.equal((await handler({ view: 'memory', trusted: true }, route)).status, 403);
   }
   assert.equal((await handler({ view: 'context', trusted: true }, '/api/memory/event/move', { id: 's', to: 'e' })).status, 403);
   assert.equal((await handler({ trusted: false }, '/api/memory/read?id=m')).status, 403);

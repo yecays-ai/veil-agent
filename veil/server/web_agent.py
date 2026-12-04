@@ -2217,6 +2217,13 @@ def make_handler(hub, token):
         def _get_memory(self, url, query):
             if not self._guard(self.headers.get('X-Token')):
                 return
+            if url.path == '/api/memory/library':
+                from veil.brain.brain_p4_api import library as brain_library
+                try:
+                    self._send(200, brain_library(hub, query))
+                except sqlite3.Error:
+                    self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+                return
             if hub.memory_tools is None:
                 self._send(404, {'error': 'Ombre memory is not available.'})
                 return
@@ -2820,14 +2827,6 @@ def make_handler(hub, token):
                     return
                 from veil.brain.brain_p4_api import recall_turn_report
                 self._send(200, recall_turn_report(hub, (query.get('request_id') or [''])[0]))
-            elif url.path == '/api/memory/library':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import library as brain_library
-                try:
-                    self._send(200, brain_library(hub, query))
-                except sqlite3.Error:
-                    self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
             elif url.path == '/api/brain/memory-weights':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2904,10 +2903,8 @@ def make_handler(hub, token):
                     return
                 from veil.brain.brain_p4_api import learned_versions
                 self._send(200, {'items': learned_versions(hub)})
-            elif url.path in ('/api/memory/read',
+            elif url.path in ('/api/memory/library', '/api/memory/read',
                               '/api/memory/events', '/api/memory/event'):
-                # Ticket 425: the event timeline and one event's detail were handled by _get_memory
-                # but never routed here, so the memory page's 经历 tab always got a 404.
                 self._get_memory(url, query)
             elif url.path in ('/api/attachment', '/api/attachment-text'):
                 self._get_attachment(url, query)

@@ -1278,16 +1278,24 @@
       bodyEditor.style.width = '100%';
       const titleEditor = el('input', 'veil-input');
       const whyEditor = el('textarea', 'veil-input');
-      titleEditor.value = draft?.title ?? item.title ?? '';
-      whyEditor.value = draft?.why_remembered ?? item.why ?? '';
-      bodyEditor.value = draft?.content ?? serverBody;
+      titleEditor.value = item.title ?? '';
+      whyEditor.value = item.why ?? '';
+      bodyEditor.value = serverBody;
       titleEditor.setAttribute('aria-label', '记忆标题');
       whyEditor.setAttribute('aria-label', '为什么记住');
       bodyEditor.setAttribute('aria-label', '记忆正文');
       const fields = { title: titleEditor, why_remembered: whyEditor, content: bodyEditor };
-      for (const input of Object.values(fields)) input.addEventListener('input', () => {
-        drafts.set(item.memory_id, Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value])));
-      });
+      const original = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]));
+      for (const [key, field] of Object.entries(fields)) {
+        field.value = draft?.[key] ?? original[key];
+        field.addEventListener('input', () => {
+          const edited = { ...drafts.get(item.memory_id) };
+          if (field.value === original[key]) delete edited[key];
+          else edited[key] = field.value;
+          if (Object.keys(edited).length) drafts.set(item.memory_id, edited);
+          else drafts.delete(item.memory_id);
+        });
+      }
 
       const actionStatus = el('p', '', '');
       const draftArea = el('div', '');
@@ -1312,12 +1320,14 @@
       const extraArea = el('div', '');
 
       saveBtn.addEventListener('click', async () => {
-        saveBtn.disabled = true;
         const submittedDraft = drafts.get(item.memory_id);
-        const original = { title: item.title, why_remembered: item.why, content: serverBody };
-        const changes = Object.fromEntries(Object.entries(fields)
-          .filter(([key, field]) => field.value !== original[key])
-          .map(([key, field]) => [key, field.value]));
+        const changes = Object.fromEntries(Object.entries(submittedDraft || {})
+          .filter(([key, value]) => value !== original[key]));
+        if (!Object.keys(changes).length) {
+          actionStatus.textContent = '没有需要保存的修改。';
+          return;
+        }
+        saveBtn.disabled = true;
         actionStatus.textContent = '正在校验 SHA-256 并保存…';
         try {
           const res = await reqJson(lastReq, '/api/memory/edit', {
