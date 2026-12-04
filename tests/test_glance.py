@@ -6,15 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.autonomy.autonomy import GlanceController
+from veil.core.veil_agent import ActivityState, Budget, Store
 from veil.tools.desktop_files import desktop_item_names
 
 
 def controller(results, root):
     windows = SimpleNamespace(invoke=Mock(side_effect=results))
     chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
-                           store=SimpleNamespace(root=Path(root)),
+                           store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
                            tools=SimpleNamespace(files=SimpleNamespace(windows_tools=windows)))
-    hub = SimpleNamespace(activity=SimpleNamespace(enabled=lambda: True))
+    hub = SimpleNamespace(activity=ActivityState(Path(root) / 'resident-state.json'))
     return GlanceController(chat, hub, clock=object())
 
 

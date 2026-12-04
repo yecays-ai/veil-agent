@@ -43,7 +43,7 @@ from veil.core.veil_agent import (ROOT, AUTONOMY_WAKE, CODEX_WATCH_WAKE, GLANCE_
 from veil.tools import workbench_switch
 from veil.persona import persona_versions
 from veil.system import diagnostics
-from veil.autonomy.autonomy import AutonomyController, GlanceController
+from veil.autonomy.autonomy import AutonomyController, GlanceController, MAX_RUNTIME_SECONDS
 from veil.server.hub_screen_pop import ScreenPopMixin
 from veil.autonomy.codex_watch import CodexWatchController
 
@@ -2615,6 +2615,8 @@ def make_handler(hub, token):
                 consolidation_budget = None
             experience = getattr(hub.chat, 'experience', None)
             experience_budget = experience.status() if experience is not None else None
+            autonomy_limits = hub.activity.autonomy_settings(cfg)
+            wake_active = getattr(getattr(hub, 'autonomy', None), 'active', False)
             self._send(200, {
                 'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
                 # limit_cny is the effective cap (base + today's approved raise); the form must
@@ -2627,6 +2629,15 @@ def make_handler(hub, token):
                             'remaining_cny': format_cny(monthly_cap - month - pending)},
                 'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
                 'categories': categories, 'model_summary': models,
+                'autonomy_limits': {
+                    'daily_max_runs': autonomy_limits['daily_max_runs'],
+                    'wake_active': wake_active,
+                    **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
+                       for k, v in hub.activity.wake_budget(cfg, budget).items()},
+                    'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
+                    'max_runtime_minutes': MAX_RUNTIME_SECONDS // 60,
+                    'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
+                },
                 'breakdown': breakdown,
                 'cognitive_consolidation': consolidation_budget,
                 'experience_memory': experience_budget,
@@ -3415,17 +3426,9 @@ def make_handler(hub, token):
                     return
             try:
                 values = hub.activity.set_budget_limits(body.get('limits'))
-                with hub.chat.budget.mutex:
-                    hub.chat.budget.autonomy_daily = values['autonomy']
-                    hub.chat.cfg.autonomy['daily_budget_cny'] = values['autonomy']
-                    if hub.autonomy is not None:
-                        hub.autonomy.daily_budget = values['autonomy']
-                    hub.chat.budget.glance_daily = values['glance']
-                    if hub.chat.cfg.glance:
-                        hub.chat.cfg.glance['daily_budget_cny'] = values['glance']
-                    if hub.glance is not None:
-                        hub.glance.daily_budget = values['glance']
-                        hub.glance._budget_checked_at = 0.0
+                hub.activity.bind(hub.chat)
+                if hub.glance is not None:
+                    hub.glance._budget_checked_at = 0.0
             except (UserError, OSError) as exc:
                 self._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
                 return
@@ -4183,6 +4186,7 @@ def start_server(hub, token, port):
 def serve_chat(chat, hub, channels=(), acceptance=False):
     from veil.core.veil_agent import ChatOutput
     hub.chat = chat
+    hub.activity.bind(chat)
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()  # before any poll; later refreshed by each request
     chat.sticker_library = hub.sticker_library
@@ -4464,11 +4468,6 @@ def main(argv=None):
                 channel for channel in (EmailChannel.from_env(config_root, cfg, store.root),
                                         QQChannel.from_env(config_root, cfg, store.root)) if channel]
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
-            budget.autonomy_daily = activity.budget_limit('autonomy', budget.autonomy_daily)
-            cfg.autonomy['daily_budget_cny'] = budget.autonomy_daily
-            if cfg.glance:
-                budget.glance_daily = activity.budget_limit('glance', budget.glance_daily)
-                cfg.glance['daily_budget_cny'] = budget.glance_daily
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity)
             use_memory = memory_available(cfg)

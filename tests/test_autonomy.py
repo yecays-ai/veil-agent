@@ -7,7 +7,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import MAX_RUNTIME_SECONDS, AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError, load_character
@@ -254,7 +254,7 @@ daily_budget_cny = "2"
         self.assertNotIn('12', controller.rows[-1]['result_reason'])
         self.assertEqual(MAX_RUNTIME_SECONDS, 15 * 60)
 
-    def wake_with_endless_reads(self, autonomy_cfg, completion):
+    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50},
                       autonomy={**self.cfg.autonomy, **autonomy_cfg})
@@ -278,20 +278,171 @@ daily_budget_cny = "2"
             invoke=Mock(return_value=('ok', '成功', 'lab/note.md')))
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
         controller = AutonomyController(chat, self.hub)
+        if limits:
+            self.save_activity_limits(chat, limits)
         controller.run()
         return controller, tools, model
+
+    def save_activity_limits(self, chat, limits):
+        from veil.server.web_agent import make_handler
+        self.hub.chat = chat
+        handler = make_handler(self.hub, 'test-token')
+        request = handler.__new__(handler)
+        request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'test-token'}
+        request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
+        request._send = Mock()
+        request._post_category_budget({'limits': limits})
+        self.assertEqual(request._send.call_args.args[0], 200)
+
+    def test_settings_entry_changes_each_limit_independently_and_survives_restart(self):
+        baseline = dict(self.cfg.autonomy)
+        for change in ({'autonomy': '4'}, {'daily_max_runs': 12}):
+            self.save_activity_limits(self.chat, change)
+        expected = {**baseline, 'daily_budget_cny': Decimal('4'), 'daily_max_runs': 12}
+        self.assertEqual(self.activity.autonomy_settings(self.cfg), expected)
+        self.assertEqual(self.cfg.autonomy, baseline)
+        self.assertEqual(self.budget.autonomy_daily, Decimal('4'))
+        self.assertEqual(self.controller.daily_max_runs, 12)
+        self.assertEqual(self.controller.daily_budget, Decimal('4'))
+        restarted = ActivityState(self.activity.path)
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+        restarted.set(True)
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+        fresh_budget = Budget(self.store)
+        fresh_chat = Chat(self.cfg, self.store, fresh_budget, self.model)
+        fresh_controller = AutonomyController(fresh_chat, Hub('Test', restarted))
+        self.assertEqual(fresh_controller.daily_max_runs, 12)
+        self.assertEqual(fresh_budget.autonomy_daily, Decimal('4'))
+        # Invalid combined input cannot partly save one valid amount.
+        self.assertRaises(UserError, restarted.set_budget_limits,
+                          {'autonomy': '9', 'daily_max_runs': '1.5'})
+        self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
+
+    def test_remaining_daily_amount_and_editable_count_determine_tool_steps(self):
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
+                                               'output_cny_per_million': Decimal('800')})
+        steps = []
+        for limits in ({'autonomy': '3', 'daily_max_runs': 12},
+                       {'autonomy': '6'}, {'daily_max_runs': 6}):
+            controller, tools, model = self.wake_with_endless_reads(
+                {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, 50, limits)
+            steps.append(tools.invoke.call_count)
+            self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
+            self.assertIn('动态分配', controller.rows[-1]['result_reason'])
+        self.assertGreater(steps[1], steps[0])
+        self.assertGreater(steps[2], steps[1])
+
+    def test_unspent_money_pending_costs_and_restart_share_the_remaining_wakes(self):
+        self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})
+        first = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(first['next_run_budget_cny'], Decimal(5) / 12)
+        self.activity.set(True)
+        self.controller.run()  # The model chooses to rest, leaving most of its allocation unspent.
+        spent, pending = self.budget.category_totals(self.cfg.id)
+        second = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(second['remaining_runs'], 11)
+        self.assertEqual(second['next_run_budget_cny'], (Decimal(5) - spent - pending) / 11)
+        self.assertGreater(second['next_run_budget_cny'], first['next_run_budget_cny'])
+        with self.budget.autonomous(self.cfg.id):
+            reservation, amount = self.budget.reserve_amount(self.cfg.id, 'fixture', '0.5', 'fixture')
+        held = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(held['next_run_budget_cny'], (Decimal(5) - spent - amount) / 11)
+        self.budget.release_not_sent(reservation)
+        restarted = ActivityState(self.activity.path)
+        self.assertEqual(restarted.wake_budget(self.cfg, Budget(self.store)), second)
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
+        self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['next_run_budget_cny'], 0)
+        self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
+    def test_requests_started_by_wake_are_charged_to_its_single_pool(self):
+        self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})
+        with self.budget.autonomous(self.cfg.id):
+            reservation, amount = self.budget.reserve(
+                self.cfg, category='delegate', accounting='delegated-agent', estimated_input_tokens=10)
+            row = self.store.read('costs.jsonl')[-1]
+            self.assertEqual(row['category'], 'autonomy')
+            self.assertEqual(row['accounting'], 'delegated-agent')
+            self.assertEqual(self.budget.category_totals(self.cfg.id)[1], amount)
+            self.budget.release_not_sent(reservation)
+        self.assertEqual(self.budget.category_totals(self.cfg.id), (Decimal(0), Decimal(0)))
+
+    def test_saved_daily_count_is_shared_by_natural_and_alarm_wakes(self):
+        self.activity.set(True)
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
+        self.controller.run()
+        self.assertEqual(self.controller._eligible_count(), 1)
+        past = datetime.now().astimezone() - timedelta(minutes=1)
+        with patch.object(self.controller, '_periodic_next_wake', return_value=past):
+            self.assertFalse(self.controller.claim_due())
+            self.save_activity_limits(self.chat, {'daily_max_runs': 2})
+            self.assertTrue(self.controller.due())
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
+        alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
+                 'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
+        self.controller._save_alarm(alarm)
+        self.assertFalse(self.controller.claim_due(allow_periodic=False))
+        self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
+        self.save_activity_limits(self.chat, {'daily_max_runs': 2})
+        alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
+        self.controller._save_alarm(alarm)
+        self.assertTrue(self.controller.claim_due(allow_periodic=False))
+
+    def test_event_story_requests_keep_their_module_limit_during_a_wake(self):
+        from veil.brain.event_memory import EventMemory
+
+        category = 'experience_memory'
+        accounting = 'event-story'
+        events = SimpleNamespace(budget=self.budget, cost_category=category, daily_cap=Decimal(0))
+        messages = [{'role': 'user', 'content': 'Fixture event story'}]
+        with self.budget.autonomous(self.cfg.id):
+            before = len(self.store.read('costs.jsonl'))
+            with self.assertRaisesRegex(BudgetExceeded, category):
+                EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
+            self.assertEqual(len(self.store.read('costs.jsonl')), before)
+            events.daily_cap = self.budget.estimate_reserve_amount(self.cfg, messages=messages)
+            reservation, amount = EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
+            self.assertEqual(self.budget.totals()[2], amount)
+            self.assertEqual(self.budget.category_totals(self.cfg.id)[1], amount)
+            self.assertEqual(self.budget.category_totals(self.cfg.id, category=category)[1], amount)
+            with self.assertRaisesRegex(BudgetExceeded, category):
+                EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
+            self.budget.settle_estimate((reservation, amount), accounting, settled_amount=amount)
+        restarted = Budget(self.store)
+        self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))
+        self.assertEqual(restarted.category_totals(self.cfg.id), (amount, Decimal(0)))
+        self.assertEqual(restarted.category_totals(self.cfg.id, category=category), (amount, Decimal(0)))
+        self.assertEqual(restarted._category_totals_full(self.cfg.id, restarted.clock(), category),
+                         (amount, Decimal(0)))
+
+    def test_invalid_saved_wake_count_uses_character_default(self):
+        self.activity.set(True)
+        settings = self.activity.snapshot()
+        self.activity.path.write_text(json.dumps({**settings, 'daily_max_runs': '1.5'}), encoding='utf-8')
+        self.assertEqual(self.controller.daily_max_runs, self.cfg.autonomy['daily_max_runs'])
+
+    def test_activity_log_identifies_global_day_and_month_limits(self):
+        self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
+                                               'output_cny_per_million': Decimal('800')})
+        for kind, reason in (('daily', '全程序日额度'), ('monthly', '全程序月额度')):
+            self.budget.daily, self.budget.monthly = Decimal('10'), Decimal('300')
+            setattr(self.budget, kind, Decimal('0.12'))
+            controller, tools, model = self.wake_with_endless_reads(
+                {'run_budget_cny': Decimal('5'), 'max_tool_steps': 60}, 50,
+                {'autonomy': '20'})
+            self.assertIn(reason, controller.rows[-1]['result_reason'])
 
     def test_wake_stops_when_it_has_spent_the_run_budget_not_after_twenty_steps(self):
         # Ticket 217: ¥0.25 per wake; each fixture step costs about ¥0.04, so it runs past 20 steps and then stops.
         controller, tools, model = self.wake_with_endless_reads(
-            {'run_budget_cny': Decimal('0.25'), 'max_tool_steps': 60}, completion=5000)
+            {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, completion=5000,
+            limits={'autonomy': '3', 'daily_max_runs': 12})
         self.assertGreater(tools.invoke.call_count, 5)
         self.assertLess(tools.invoke.call_count, 10)
         self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
         row = controller.rows[-1]
         self.assertEqual(row['result'], '搁置')
-        self.assertIn('0.25', row['result_reason'])
-        self.assertIn('花费', row['result_reason'])
+        self.assertIn('0.250000', row['result_reason'])
+        self.assertIn('停止开工具阈值', row['result_reason'])
 
     def test_cheap_wake_runs_past_twenty_steps_until_the_safety_ceiling(self):
         controller, tools, model = self.wake_with_endless_reads(

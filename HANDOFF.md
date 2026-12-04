@@ -3,7 +3,7 @@
 ## 当前交接 · 第五阶段
 
 - 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
-- 下一棒：复审 [#528](https://github.com/yecays-ai/veil-agent/pull/528)，再接自主预算配置归位。
+- 下一棒：自主预算复核见 [#529](https://github.com/yecays-ai/veil-agent/pull/529)。接着收掉聊天和醒来里的过期公告与重复提示。
 - 记忆专项已合入至 #521。不重跑 M1–M5 的旧工单。设计与验收口径看[记忆专项总案](docs/phase4-memory-plan.md)；旧 P7 历史读取、管理和恢复不随退役运行路径裁掉。
 
 ## 历史交接
