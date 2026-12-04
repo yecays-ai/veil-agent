@@ -5,6 +5,7 @@ Search covers the saved log, not just the rounds currently sent to the model.
 import json
 import re
 from datetime import datetime
+from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
 from veil.brain.content_safety import safe_tool_activity_detail
@@ -386,6 +387,21 @@ _MCP_RESULT_KEYS = (
 _TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'breath_search', 'stay_silent', 'reply_later', 'search_chat_history'})
 
 
+_HTTP_LINK = re.compile(r"""https?://[^\s<>"']+""", re.IGNORECASE)
+
+
+def _without_link_credentials(text):
+    """Keep the useful location, not URL credentials, in tool metadata."""
+    def clean(match):
+        try:
+            link = urlsplit(match[0])
+        except ValueError:
+            return '[link omitted]'
+        return urlunsplit((link.scheme, link.netloc.rsplit('@', 1)[-1], link.path, '', ''))
+
+    return _HTTP_LINK.sub(clean, text)
+
+
 def _format_scalar_fields(mapping, keys, *, max_value_len=48, limit=140):
     if not isinstance(mapping, dict):
         return ''
@@ -394,7 +410,9 @@ def _format_scalar_fields(mapping, keys, *, max_value_len=48, limit=140):
         value = mapping.get(key)
         if value is None or isinstance(value, (dict, list)):
             continue
-        rendered = str(value).strip().replace('\n', ' ')
+        rendered = _without_link_credentials(str(value).strip().replace('\n', ' '))
+        if key == 'url':
+            rendered = re.split(r'[?#]', rendered, maxsplit=1)[0]
         if not rendered:
             continue
         if len(rendered) > max_value_len:
@@ -450,20 +468,21 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
             continue
         from veil.life.life_state import local_time_label
         stamp = local_time_label(row.get('time'), include_seconds=True)
-        target = str(row.get('tool_target') or row.get('path') or action).strip()
+        clean = _without_link_credentials if action.startswith('mcp__') else str
+        target = clean(str(row.get('tool_target') or row.get('path') or action)).strip()
         if len(target) > 90:
             target = target[:90] + '…'
         bits = [f'- {confirmed_tag} {stamp} | {action}']
         if target and target != action:
             bits.append(f'target: {target}')
-        result_id = str(row.get('result_id') or '').strip()
-        tool_input = str(row.get('tool_input') or '').strip()
+        result_id = clean(str(row.get('result_id') or '')).strip()
+        tool_input = clean(str(row.get('tool_input') or '')).strip()
         if result_id:
             bits.append(f'result: {result_id}')
         elif tool_input:
             bits.append(f'input: {tool_input[:80]}')
         elif status in ('failed', 'unconfirmed', 'partial') and row.get('detail'):
-            note = ' '.join(str(row.get('detail')).split())[:90]
+            note = ' '.join(clean(str(row['detail'])).split())[:90]
             if note and note != action:
                 bits.append(f'note: {note}')
         bits.append(f'status: {status}')
@@ -497,6 +516,10 @@ def record_tool_activity(store, character, request_id, name, path, state, *, can
         limit = 8192 if canonical_name == 'web_search' and state == '成功' else 2000
         row['detail'] = safe_tool_activity_detail(detail, limit=limit)
     row.update(metadata)
+    if canonical_name.startswith('mcp__'):
+        for field in ('path', 'detail', 'tool_target', 'result_id', 'tool_input'):
+            if isinstance(row.get(field), str):
+                row[field] = _without_link_credentials(row[field])
     if autonomous:
         row['autonomy_run_id'] = autonomy_run_id
     store.append(f'{character}/tools.jsonl', row)
@@ -520,13 +543,15 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         if (first or last) and (not when or (first and when.date() < first) or (last and when.date() > last)):
             continue
         _tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
-        target = str(row.get('tool_target') or row.get('path') or '')
+        clean = _without_link_credentials if any(name.startswith('mcp__') for name in names) else str
+        target = clean(str(row.get('tool_target') or row.get('path') or ''))
         if target in names:
             target = ''
-        result_id = str(row.get('result_id') or '')
-        detail = ('' if status == 'not executed (confirmation requested)' else sanitize(row['detail']) if row.get('detail') else '')
+        result_id = clean(str(row.get('result_id') or ''))
+        detail = (sanitize(clean(str(row['detail'])))
+                  if status != 'not executed (confirmation requested)' and row.get('detail') else '')
         if words and not any(word in ' '.join([*names, target, result_id, detail,
-                                               str(row.get('tool_input') or '')]).casefold() for word in words):
+                                               clean(str(row.get('tool_input') or ''))]).casefold() for word in words):
             continue
         action = names[0] + (f' (alias: {names[-1]})' if names[0] != names[-1] else '')
         stamp = when.strftime('%Y-%m-%d %H:%M:%S') if when else 'unknown time'

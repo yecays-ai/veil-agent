@@ -6,6 +6,8 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from veil.brain.content_safety import safe_tool_activity_detail
+from veil.chat.chat_search import search_tool_history
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
@@ -79,6 +81,26 @@ max_result_bytes = 500
         lib = StickerLibrary(root / 'stickers')
         lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
         return lib
+
+    def test_mcp_history_keeps_link_location_without_link_credentials(self):
+        tool = 'mcp__test__fetch'
+        url = 'https://example.invalid/report?fixture=private#fragment'
+        meta = tool_activity_metadata(tool, tool, {'url': url, 'query': f'open {url}'}, None, '成功')
+        self.assertEqual(meta['tool_target'],
+                         'query=open https://example.invalid/report, url=https://example.invalid/report')
+
+        # Existing records remain intact, but both history views redact links when reading.
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'r1', 'call_id': 'r1:0:1', 'tool': tool,
+            'state': '成功', 'tool_target': f'url={url}',
+        })
+        outputs = (recent_tool_facts_context(self.store, 'test'),
+                   search_tool_history(self.store.read('test/tools.jsonl'), tool, [],
+                                       sanitize=safe_tool_activity_detail, wrap_result=lambda text: text))
+        for output in outputs:
+            self.assertIn('https://example.invalid/report', output)
+            self.assertNotIn('?fixture=', output)
+            self.assertNotIn('#fragment', output)
 
     def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):
         # Sanitized MCP metadata never preserves secrets/bodies.
