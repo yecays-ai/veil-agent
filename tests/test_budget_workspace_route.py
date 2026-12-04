@@ -96,6 +96,14 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual(1, emb_row['estimated_calls'])
         self.assertEqual(2400, emb_row['estimated_tokens'])
 
+    def test_summary_marks_active_wake_until_its_allocation_has_settled(self):
+        self.hub.autonomy = SimpleNamespace(active=True)
+        self.request.do_GET()
+        self.assertTrue(self.request._send.call_args.args[1]['autonomy_limits']['wake_active'])
+        self.hub.autonomy.active = False
+        self.request.do_GET()
+        self.assertFalse(self.request._send.call_args.args[1]['autonomy_limits']['wake_active'])
+
     def test_denies_unauthenticated_and_query_override(self):
         self.request.path += '?role=another'
         self.request.do_GET()

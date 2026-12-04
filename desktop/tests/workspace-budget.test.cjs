@@ -82,8 +82,11 @@ test('category and experience budgets save through existing endpoints', async ()
   payload.experience_memory = { daily_budget_cny: '0.5' };
   const view = setup(payload);
   await view.render();
-  const stale = setup(payload);
+  const stale = setup({...payload, autonomy_limits: {...payload.autonomy_limits, wake_active: true}});
   await stale.render();
+  const activeNote = stale.descendants('p').map(node => node.textContent).join(' ');
+  assert.match(activeNote, /本次结束后更新/);
+  assert.doesNotMatch(activeNote, /今日还可醒来 12 次/);
   const forms = view.descendants('form');
   const inputs = view.descendants('input');
   assert.equal(inputs.at(-1).value, '0.5');

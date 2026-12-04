@@ -1545,6 +1545,7 @@ class _LedgerTotals:
             raise ValueError('invalid amount')
         amount *= sign
         category, character = reserve.get('category'), reserve.get('character')
+        categories = {category, reserve.get('module_category')} - {None}
         valid_character = isinstance(character, str) and bool(character)
         if category in ('autonomy', 'glance') and not valid_character:
             if sign > 0:
@@ -1554,12 +1555,14 @@ class _LedgerTotals:
         if settled is None:
             self.pending += amount
             if valid_character:
-                self._bump(self.cat_pending, (category, character), amount)
+                for bucket in categories:
+                    self._bump(self.cat_pending, (bucket, character), amount)
         else:
             self._bump(self.day, reserve['period'][:10], amount)
             self._bump(self.month, reserve['period'][:7], amount)
             if valid_character:
-                self._bump(self.cat_day, (category, character, reserve['period'][:10]), amount)
+                for bucket in categories:
+                    self._bump(self.cat_day, (bucket, character, reserve['period'][:10]), amount)
 
     def update(self, state, extra):
         if state is None:
@@ -1717,7 +1720,7 @@ class Budget:
                     settlements[event['id']] = event
             day = pending = Decimal(0)
             for key, event in reservations.items():
-                if event.get('category') != category:
+                if category not in (event.get('category'), event.get('module_category')):
                     continue
                 active_character = event.get('character')
                 if not isinstance(active_character, str) or not active_character:
@@ -1883,17 +1886,16 @@ class Budget:
         self._require_verified()
         day, month, pending = self.totals()
         active_category, character = self._reserve_category(amount)
-        category = active_category if active_category in ('autonomy', 'glance') else category or active_category
+        module = category or active_category
+        category = active_category if active_category in ('autonomy', 'glance') else module
         self._enforce_category_budget(category, character, amount)
-        if active_category in ('autonomy', 'glance'):
-            category_daily = None
         if callable(category_daily):
             category_daily = category_daily()
         if category_daily is not None:
             cap = Decimal(str(category_daily))
-            used, category_pending = self.category_totals(cfg.id, category=category)
+            used, category_pending = self.category_totals(cfg.id, category=module)
             if used + category_pending + amount > cap:
-                raise BudgetExceeded(f'{category} 已达到 ¥{cap}/日上限，未发送。')
+                raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
         if day + pending + amount > self.daily_limit():
             raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{self.daily_limit()}，未发送。输入 /cost 查看。')
         if month + pending + amount > self.monthly_limit():
@@ -1904,6 +1906,8 @@ class Budget:
                           'character': cfg.id, 'model': p['model'],
                           'provider_key': token_calibration_key(getattr(cfg, 'provider_name', ''), p),
                           'category': category}
+        if category_daily is not None and module != category:
+            event['module_category'] = module  # Same request counts against both limits, once in the total.
         if accounting:
             event['accounting'] = accounting
         self.store.append('costs.jsonl', event)

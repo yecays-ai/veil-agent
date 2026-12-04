@@ -2616,6 +2616,7 @@ def make_handler(hub, token):
             experience = getattr(hub.chat, 'experience', None)
             experience_budget = experience.status() if experience is not None else None
             autonomy_limits = hub.activity.autonomy_settings(cfg)
+            wake_active = getattr(getattr(hub, 'autonomy', None), 'active', False)
             self._send(200, {
                 'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
                 # limit_cny is the effective cap (base + today's approved raise); the form must
@@ -2630,6 +2631,7 @@ def make_handler(hub, token):
                 'categories': categories, 'model_summary': models,
                 'autonomy_limits': {
                     'daily_max_runs': autonomy_limits['daily_max_runs'],
+                    'wake_active': wake_active,
                     **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
                        for k, v in hub.activity.wake_budget(cfg, budget).items()},
                     'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
