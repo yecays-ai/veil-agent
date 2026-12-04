@@ -5451,38 +5451,13 @@ class Chat:
                          if message.get('role') == 'system' and label_list[index]]
 
         def snapshot_labels(sent_messages):
-            result = []
-            seen_systems = 0
-            for message in sent_messages:
-                role = message.get('role')
-                label = labels.get(id(message))
-                if not label and role == 'system':
-                    label = system_labels[seen_systems] if seen_systems < len(system_labels) else 'runtime'
-                if not label:
-                    label = {'assistant': 'assistant', 'tool': 'tool_result',
-                             'user': 'user'}.get(role, '')
-                if role == 'system':
-                    seen_systems += 1
-                result.append(label or '')
-            return result
+            return request_snapshots.turn_labels(sent_messages, labels, system_labels)
 
         def snapshot_step(step, sent_messages, sent_tools, sent=True):
             try:
-                sources = {
-                    'identity.persona': {'source': 'persona/' + Path(self.cfg.persona_path).name
-                                        if self.cfg.persona_path else '角色配置 · persona'},
-                    'history': {'source': self.cfg.id + '/chat.jsonl · 当前有效历史'},
-                    'user': {'source': '本次用户输入'},
-                    'tool_result': {'source': '本轮实际工具返回'},
-                }
-                if getattr(self, 'user_persona', None):
-                    sources['identity.user'] = {
-                        **request_snapshots._source('identity.user_frame'),
-                        'source': 'persona/' + self.user_persona.path.name + '；' +
-                                  request_snapshots._source('identity.user_frame')['source']}
-                if getattr(self.cfg, 'voice_style', None):
-                    sources['voice.frame'] = {'source': request_snapshots._source('voice.frame')['source'] +
-                                             '；persona/' + Path(self.cfg.voice_style).name}
+                sources = request_snapshots.turn_sources(
+                    self.cfg.id, self.cfg.persona_path, getattr(self, 'user_persona', None),
+                    getattr(self.cfg, 'voice_style', None))
                 request_snapshots.save(self.store.root, self.cfg.id, request_snapshots.build(
                     sent_messages, snapshot_labels(sent_messages), request_id=request_id, step=step,
                     kind=snapshot_kind, model=self.cfg.provider.get('model'), message_ids=mids, sent=sent,
