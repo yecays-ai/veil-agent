@@ -17,6 +17,9 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens
+from veil.core.agent_types import UserError, now
+
 KEEP_REQUESTS = 40
 TOTAL_CHARS = 300000
 BLOCK_CHARS = TOTAL_CHARS
@@ -286,6 +289,65 @@ def save(root, role, record):
     except Exception:
         return ''
 
+
+def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kind, message_ids,
+                     calibration, image_tokens, cache_prefix, sent):
+    """Save diagnostics for this request without changing its outcome."""
+    try:
+        sources = turn_sources(
+            chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
+            getattr(chat.cfg, 'voice_style', None))
+        save(chat.store.root, chat.cfg.id, build(
+            messages, labels_for(messages), request_id=request_id, step=step,
+            kind=kind, model=chat.cfg.provider.get('model'), message_ids=message_ids, sent=sent,
+            autonomy_run_id=getattr(chat, 'autonomy_run_id', None),
+            estimated_tokens=estimate_request_tokens(messages, tools, calibration,
+                                                     image_tokens=image_tokens),
+            cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
+            memory_ids=getattr(chat, 'turn_memory_refs', []), tools=tools,
+            created_at=now(), sources=sources))
+    except Exception:
+        pass
+
+
+def record_relationship_selection(chat, request_id, sent_messages, labels, relationship,
+                                  relationship_preselected_ids, memory_space, calibration, skip_recall):
+    selected = relationship.get('items', [])
+    actual_message = next((msg for msg, label in zip(sent_messages, labels)
+                           if label == 'relationship_base'), None)
+    injected = selected if actual_message is not None else []
+    injected_ids = [item['id'] for item in injected]
+    debug = (getattr(chat.memory, 'last_recall_debug', None)
+             if not skip_recall else None)
+    base_debug = {
+        'chars': relationship.get('chars', 0) if injected else 0,
+        'tokens': estimate_message_tokens([actual_message], calibration) if injected else 0,
+        'stored_count': relationship.get('stored_count', 0),
+        'active_count': relationship.get('active_count', 0),
+        'active_items': list(relationship.get('active_items') or []),
+        'preselected_items': relationship_preselected_ids,
+        'selected_items': [item['id'] for item in selected],
+        'injected_items': injected_ids,
+        'items': injected_ids,
+        'statuses': {item['id']: item['status'] for item in injected},
+        'locked_items': [item['id'] for item in injected if item.get('locked')],
+        'compressed_items': [],
+        'cross_section_conflicts': list(relationship.get('cross_section_conflicts') or []),
+        'dropped': list(relationship.get('dropped') or []),
+        'dropped_total': relationship.get('dropped_total', 0),
+        'dropped_more': relationship.get('dropped_more', 0),
+        'degraded': bool(relationship.get('degraded')),
+        'reason': relationship.get('reason') or '',
+        'space_tokens': memory_space,
+    }
+    try:
+        if isinstance(debug, dict):
+            debug['relationship_base'] = base_debug
+        elif relationship:
+            chat.store.append(f'{chat.cfg.id}/recall-diagnostics.jsonl', {
+                'time': now(), 'request_id': request_id, 'relationship_base': base_debug})
+    except (OSError, UserError):
+        pass
 
 def _request_of(path):
     return path.name.rsplit('.', 2)[0]

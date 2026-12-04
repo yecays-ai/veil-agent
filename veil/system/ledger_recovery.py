@@ -1,6 +1,6 @@
-"""Reading, checking and reconciling JSONL ledgers without losing a single byte.
+"""Persist local JSONL records, total cost entries and reconcile damaged ledgers.
 
-Nothing here deletes data. A line that cannot be trusted is moved to an evidence file, never
+During recovery, a line that cannot be trusted is moved to an evidence file, never
 counted as zero cost and never dropped; while cost evidence is unverified the budget refuses to
 start new paid requests (see ``Budget``)."""
 
@@ -8,9 +8,15 @@ import base64
 import json
 import os
 import re
+import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from functools import wraps
+from pathlib import Path
+
+from veil.core.agent_types import UserError, now
 
 UNVERIFIED_MARKER = 'costs-unverified.json'
 UNVERIFIED_EVIDENCE = 'costs-unverified.jsonl'
@@ -27,6 +33,352 @@ PROBLEM_TEXT = {
     'invalid-period': '费用记录缺少有效的日期（period）',
     'no-newline': '最后一行是完整记录，只是少了换行结尾（安全，补上换行即可）',
 }
+
+
+def synchronized(fn):
+    @wraps(fn)
+    def locked(self, *args, **kwargs):
+        with self.mutex:
+            return fn(self, *args, **kwargs)
+    return locked
+
+
+def _ps_literal(value):
+    """A PowerShell single-quoted literal: `$name` and `$(...)` are not expanded."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+class Store:
+    def __init__(self, root):
+        self.mutex = threading.RLock()
+        self.root = Path(root)
+        marker = self.root.parent / '.veil-restore-incomplete.json'
+        if marker.exists():
+            raise UserError(self._incomplete_restore_message(marker))
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _repair_hint(self, path):
+        return ('请保留 data 文件夹；先完全关闭 VEIL，再运行 '
+                f'.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file {_ps_literal(path)} 查看，'
+                '确认后运行同一命令的 repair 修复（会先保存原文件，不删除任何东西）。')
+
+    def _damaged_message(self, path):
+        return '本机账本损坏，已停止；不要手动删除记录。' + self._repair_hint(path)
+
+    @staticmethod
+    def _incomplete_restore_message(marker):
+        """Say exactly what state the folder is in and what to run next."""
+        try:
+            info = json.loads(marker.read_text(encoding='utf-8'))
+            info = info if isinstance(info, dict) else {}
+        except (OSError, ValueError, UnicodeError):
+            info = {}
+        original = info.get('original_safety_copy') or info.get('safety_copy')
+        backup = info.get('backup')
+        lines = ['检测到未完成的备份恢复，已停止使用此数据目录（里面可能是半恢复的数据）。']
+        if original:
+            lines.append(f'你原来的数据保存在：{original}。请不要删除它。')
+        if backup:
+            lines.append('重新完成恢复：先完全关闭 VEIL，再在项目目录运行 '
+                         f'.venv\\Scripts\\python.exe backup_restore.py restore --backup {_ps_literal(backup)} '
+                         f'--target {_ps_literal(marker.parent)} --replace')
+        lines.append('详见 docs/backup-and-restore.md。')
+        return '\n'.join(lines)
+
+    @synchronized
+    def read(self, name):
+        path = self.root / name
+        if not path.exists():
+            return []
+        try:
+            with path.open(encoding='utf-8') as handle:
+                return [json.loads(line) for line in handle if line.strip()]
+        except (ValueError, UnicodeError) as exc:
+            raise UserError(self._damaged_message(path)) from exc
+
+    @synchronized
+    def read_incremental(self, name):
+        state, extra = self.incremental_state(name)
+        return state['rows'] + extra if state else []
+
+    @synchronized
+    def incremental_state(self, name):
+        """(state, unterminated_extra_rows). `state['rows']` grows by append only while `state['gen']`
+        stays the same; a new `gen` means the file was replaced or rewritten and was parsed again.
+        Same records as `read`, but only bytes appended since the last call are parsed.
+
+        For append-only ledgers that are read on every request. The cache is dropped and the file is
+        parsed from the start whenever it was replaced, truncated or rewritten (checked by file identity
+        and by fingerprints of its first and last bytes), so external repair/restore tools stay safe."""
+        path = self.root / name
+        cache = self.__dict__.setdefault('_incremental', {})
+        if not path.exists():
+            cache.pop(name, None)
+            return None, []
+        try:
+            with path.open('rb') as handle:
+                stat = os.fstat(handle.fileno())
+                state = cache.get(name)
+                if state is not None:
+                    size = stat.st_size
+                    ok = (state['id'] == (stat.st_dev, stat.st_ino) and size >= state['offset']
+                          # same length but touched since we last looked: edited in place
+                          and not (size == state['offset'] and stat.st_mtime_ns != state['mtime']))
+                    if ok and state['offset']:
+                        handle.seek(0)
+                        ok = handle.read(min(64, state['offset'])) == state['head']
+                        if ok:
+                            handle.seek(max(0, state['offset'] - 64))
+                            ok = handle.read(min(64, state['offset'])) == state['tail']
+                    if not ok:
+                        state = None
+                if state is None:
+                    state = {'id': (stat.st_dev, stat.st_ino), 'offset': 0, 'rows': [], 'head': b'', 'tail': b'',
+                             'gen': object()}
+                handle.seek(state['offset'])
+                chunk = handle.read()
+            complete, _, partial = chunk.rpartition(b'\n')
+            new_rows = [json.loads(line.decode('utf-8')) for line in complete.split(b'\n') if line.strip()]
+            extra = []
+            if partial.strip():
+                extra = [json.loads(partial.decode('utf-8'))]  # unterminated last row: valid JSON is read, torn is damage
+            consumed = len(complete) + 1 if b'\n' in chunk else 0
+            if consumed:
+                state['rows'].extend(new_rows)
+                state['offset'] += consumed
+                with path.open('rb') as handle:
+                    handle.seek(0)
+                    state['head'] = handle.read(min(64, state['offset']))
+                    handle.seek(max(0, state['offset'] - 64))
+                    state['tail'] = handle.read(min(64, state['offset']))
+            state['mtime'] = os.stat(path).st_mtime_ns
+            cache[name] = state
+            return state, extra
+        except (ValueError, UnicodeError) as exc:
+            cache.pop(name, None)
+            raise UserError(self._damaged_message(path)) from exc
+
+    @synchronized
+    def read_tail(self, name, limit):
+        """Read and parse only the last `limit` JSONL records from an append-only ledger."""
+        if type(limit) is not int or limit <= 0:
+            raise ValueError('positive record limit required')
+        path = self.root / name
+        if not path.exists():
+            return []
+        records, carry = [], b''
+        try:
+            with path.open('rb') as handle:
+                remaining = handle.seek(0, os.SEEK_END)
+                while remaining:
+                    start = max(0, remaining - 64 * 1024)
+                    handle.seek(start)
+                    pieces = (handle.read(remaining - start) + carry).split(b'\n')
+                    carry = pieces[0]
+                    records = [line for line in pieces[1:] if line.strip()] + records
+                    remaining = start
+                    if len(records) >= limit:
+                        break
+            if remaining == 0 and carry.strip():
+                records.insert(0, carry)
+            records = records[-limit:]
+            return [json.loads(line.decode('utf-8')) for line in records]
+        except (ValueError, UnicodeError) as exc:
+            raise UserError(self._damaged_message(path)) from exc
+
+    @synchronized
+    def append(self, name, event):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Refuse to append to a torn final record rather than hiding corruption.
+        if path.exists() and path.stat().st_size:
+            with path.open('rb') as handle:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b'\n':
+                    raise UserError('账本末行不完整，已停止；' + self._repair_hint(path))
+        data = (json.dumps({'time': now(), **event}, ensure_ascii=False) + '\n').encode('utf-8')
+        with path.open('ab', buffering=0) as handle:
+            if handle.write(data) != len(data):
+                raise UserError('记录未完整保存，已停止。')
+            os.fsync(handle.fileno())
+
+    @synchronized
+    def remove_records(self, name, indexes):
+        """Atomically remove selected JSONL rows while preserving every other row byte for byte."""
+        path = self.root / name
+        if not path.exists():
+            raise UserError('聊天记录已变化，请重新打开菜单后再试。')
+        lines = path.read_bytes().splitlines(keepends=True)
+        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
+        selected = set(indexes)
+        if not selected or any(index < 0 or index >= len(record_lines) for index in selected):
+            raise UserError('找不到这条消息，请重新打开菜单后再试。')
+        removed = []
+        for index in selected:
+            try:
+                removed.append(json.loads(lines[record_lines[index]]))
+            except (ValueError, UnicodeError) as exc:
+                raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
+        selected_lines = {record_lines[index] for index in selected}
+        replacement = path.with_suffix('.tmp')
+        try:
+            with replacement.open('wb', buffering=0) as handle:
+                kept = b''.join(line for index, line in enumerate(lines) if index not in selected_lines)
+                if handle.write(kept) != len(kept):
+                    raise OSError('short chat rewrite')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(replacement, path)
+        finally:
+            replacement.unlink(missing_ok=True)
+        return removed
+
+    @synchronized
+    def update_record(self, name, index, event):
+        """Atomically replace one JSONL row and retain all unrelated rows byte for byte."""
+        path = self.root / name
+        if not path.exists():
+            raise UserError('聊天记录已变化，请重新打开菜单后再试。')
+        lines = path.read_bytes().splitlines(keepends=True)
+        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
+        if index < 0 or index >= len(record_lines):
+            raise UserError('找不到这条消息，请重新打开菜单后再试。')
+        target_line = record_lines[index]
+        try:
+            previous = json.loads(lines[target_line])
+        except (ValueError, UnicodeError) as exc:
+            raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
+        replacement = path.with_suffix('.tmp')
+        updated = (json.dumps({**previous, **event}, ensure_ascii=False) + '\n').encode('utf-8')
+        try:
+            with replacement.open('wb', buffering=0) as handle:
+                for row_index, line in enumerate(lines):
+                    data = updated if row_index == target_line else line
+                    if handle.write(data) != len(data):
+                        raise OSError('short chat rewrite')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(replacement, path)
+        finally:
+            replacement.unlink(missing_ok=True)
+        return previous
+
+    @synchronized
+    def replace(self, name, event):
+        """Atomically keep only this one record (for state snapshots, not ledgers)."""
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = (json.dumps({'time': now(), **event}, ensure_ascii=False) + '\n').encode('utf-8')
+        temporary = path.with_suffix(path.suffix + '.tmp')
+        with temporary.open('wb', buffering=0) as handle:
+            if handle.write(data) != len(data):
+                raise UserError('记录未完整保存，已停止。')
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+
+    @contextmanager
+    def lock(self):
+        # OS advisory lock is released even after a crash; shared by all roles.
+        with (self.root / 'session.lock').open('a+b') as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b'0')
+                handle.flush()
+            handle.seek(0)
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise UserError('已有聊天窗口在运行，请先关闭那个窗口。') from exc
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                if os.name == 'nt':
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+class LedgerTotals:
+    """Running cost totals over the append-only ledger, updated from newly appended rows only.
+
+    Gives exactly what a full pass over all rows gives (a later row with the same id replaces an
+    earlier one, an unsettled reservation counts as pending, a settled one counts by its period)."""
+
+    def __init__(self):
+        self.gen, self.seen = None, 0
+        self.reserves, self.settles = {}, {}
+        self.day, self.month = {}, {}          # settled spend by 'YYYY-MM-DD' / 'YYYY-MM'
+        self.pending = Decimal(0)
+        self.cat_day, self.cat_pending = {}, {}  # (category, character[, date]) -> Decimal
+        self.bad_ids = {}                        # reservation id -> autonomy/glance category with no valid character
+
+    @staticmethod
+    def _bump(table, key, amount):
+        table[key] = table.get(key, Decimal(0)) + amount
+
+    def _apply(self, key, sign):
+        reserve = self.reserves.get(key)
+        if reserve is None:
+            return
+        settled = self.settles.get(key)
+        amount = Decimal((settled or reserve)['amount'])
+        if not amount.is_finite() or amount < 0:
+            raise ValueError('invalid amount')
+        amount *= sign
+        category, character = reserve.get('category'), reserve.get('character')
+        categories = {category, reserve.get('module_category')} - {None}
+        valid_character = isinstance(character, str) and bool(character)
+        if category in ('autonomy', 'glance') and not valid_character:
+            if sign > 0:
+                self.bad_ids[key] = category
+            else:
+                self.bad_ids.pop(key, None)
+        if settled is None:
+            self.pending += amount
+            if valid_character:
+                for bucket in categories:
+                    self._bump(self.cat_pending, (bucket, character), amount)
+        else:
+            self._bump(self.day, reserve['period'][:10], amount)
+            self._bump(self.month, reserve['period'][:7], amount)
+            if valid_character:
+                for bucket in categories:
+                    self._bump(self.cat_day, (bucket, character, reserve['period'][:10]), amount)
+
+    def update(self, state, extra):
+        if state is None:
+            self.__init__()
+            return
+        try:
+            if state['gen'] is not self.gen:
+                self.__init__()
+                self.gen = state['gen']
+            rows = state['rows']
+            for row in rows[self.seen:]:
+                kind = row['type']
+                if kind == 'reserve' or kind == 'settle':
+                    key = row['id']
+                    self._apply(key, -1)
+                    (self.reserves if kind == 'reserve' else self.settles)[key] = row
+                    self._apply(key, 1)
+                elif kind != 'dispatch':
+                    raise ValueError('unknown cost event')
+                self.seen += 1
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            self.__init__()  # recompute from scratch next time; the caller reports the damage
+            raise
+        if extra:
+            raise UnaggregatedLedger()
+
+
+class UnaggregatedLedger(Exception):
+    """The ledger ends in a valid but unterminated row; callers fall back to a full pass."""
 
 
 class Line:
