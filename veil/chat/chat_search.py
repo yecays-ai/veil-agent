@@ -1,10 +1,23 @@
-"""Ticket 221: Peter looks back through the saved chat log himself when he cannot remember something.
+"""Record tool facts and let Peter search saved chat and tool history.
 
-Read-only. The whole chat log is searched (not only the recent rounds sent to the model). Messages that contain
-the clue words come back with their time and a few messages around them, in the original words.
+Search covers the saved log, not just the rounds currently sent to the model.
 """
+import json
 import re
 from datetime import datetime
+
+from veil import prompts
+from veil.brain.content_safety import safe_tool_activity_detail
+
+# Only deterministic read-only tools are compacted when a repeat returns the exact same result.
+# Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
+LOOP_DEDUP_TOOLS = frozenset({
+    'read_text_file', 'read_multiple_files', 'list_directory', 'list_directory_with_sizes',
+    'directory_tree', 'search_files', 'get_file_info', 'lab_file_digest', 'stickers',
+    'memory_read', 'memory_catalog', 'memory_history', 'autonomy_history', 'capability_history',
+    'long_task_status', 'check_the_quest', 'read_the_notes', 'search_chat_history',
+    'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'github_read',
+})
 
 CONTEXT_EACH_SIDE = 2
 MAX_EXCERPTS = 5
@@ -295,6 +308,198 @@ def tool_fact_rows(rows):
             entry['terminal'] = row
     for entry in calls.values():
         yield {**(entry['start'] or {}), **(entry['terminal'] or {})}, entry['terminal'] is None
+
+
+def interrupted_tool_action_context(store, character, limit=8):
+    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
+    replies = {}
+    latest_reply_time = ''
+    latest_reply_request = ''
+    for row in store.read_tail(f'{character}/chat.jsonl', 500):
+        if not isinstance(row, dict) or row.get('role') != 'assistant' or not row.get('request_id'):
+            continue
+        stamp = str(row.get('time') or '')
+        replies[row['request_id']] = max(stamp, replies.get(row['request_id'], ''))
+        if stamp > latest_reply_time:
+            latest_reply_time, latest_reply_request = stamp, row['request_id']
+    candidates = {}
+    for row in store.read_tail(f'{character}/tools.jsonl', 500):
+        if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
+                or row.get('path') in LOOP_DEDUP_TOOLS | {'send_message', 'breath_search'}
+                or row.get('tool') in LOOP_DEDUP_TOOLS | {'expand_capability', 'breath_search'}):
+            continue
+        stamp = str(row.get('time') or '')
+        if stamp and stamp > replies.get(row['request_id'], ''):
+            candidates.setdefault(row['request_id'], []).append(row)
+    candidates = {request_id: rows for request_id, rows in candidates.items()
+                  if request_id == latest_reply_request
+                  or str(rows[-1].get('time') or '') > latest_reply_time}
+    if not candidates:
+        return ''
+    rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
+    rows = list({(row.get('tool'), row.get('path')): row for row in rows}.values())[-limit:]
+    actions = '\n'.join('- ' + str(row.get('tool')) + ': ' + str(row.get('path') or row.get('tool'))
+                        + ' — success' for row in rows)
+    return prompts.text('chat.interrupted_actions').replace('{actions}', actions)
+
+
+def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
+    """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
+
+    Aliased MCP tools keep their canonical name for display. The upstream ``say``
+    result only acknowledges the save; it does not echo the submitted text, so
+    preserve that input only after Nowhere confirms it was saved.
+    """
+    normalized = str(canonical_name or '').casefold().replace('__', '_')
+    if not normalized.startswith('mcp_nowhere_'):
+        return {}
+    metadata = {}
+    if logged_name and logged_name != canonical_name:
+        metadata['canonical_tool'] = canonical_name
+    if normalized != 'mcp_nowhere_say' or state != '成功':
+        return metadata
+    if not isinstance(args, dict) or not isinstance(args.get('text'), str):
+        return metadata
+    try:
+        payload = json.loads(result) if isinstance(result, str) else result
+    except (TypeError, ValueError):
+        return metadata
+    data = payload.get('data') if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or data.get('saved') is not True:
+        return metadata
+    text = args['text'][:500]  # Nowhere itself caps a saved quote at 500 characters.
+    metadata['tool_input'] = safe_tool_activity_detail(text, limit=1000)
+    if data.get('truncated') is True or len(args['text']) > 500:
+        metadata['tool_input_truncated'] = True
+    return metadata
+
+
+_MCP_TARGET_KEYS = (
+    'thread_id', 'reply_id', 'bottle_id', 'post_id', 'note_id', 'id',
+    'floor', 'capture_floor', 'view', 'action', 'query', 'keyword',
+    'url', 'repo', 'owner', 'issue_number', 'pull_number',
+)
+_MCP_RESULT_KEYS = (
+    'id', 'thread_id', 'reply_id', 'bottle_id', 'post_id', 'floor',
+    'reply_to', 'title', 'status', 'ok', 'liked',
+)
+_TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'breath_search', 'stay_silent', 'reply_later', 'search_chat_history'})
+
+
+def _format_scalar_fields(mapping, keys, *, max_value_len=48, limit=140):
+    if not isinstance(mapping, dict):
+        return ''
+    parts = []
+    for key in keys:
+        value = mapping.get(key)
+        if value is None or isinstance(value, (dict, list)):
+            continue
+        rendered = str(value).strip().replace('\n', ' ')
+        if not rendered:
+            continue
+        if len(rendered) > max_value_len:
+            rendered = rendered[:max_value_len] + '…'
+        parts.append(f'{key}={rendered}')
+    if not parts:
+        return ''
+    return safe_tool_activity_detail(', '.join(parts), limit=limit)
+
+
+def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
+    """Extract sanitized target and result identifiers for MCP tool calls."""
+    name = str(canonical_name or '')
+    if not name.startswith('mcp__'):
+        return {}
+    metadata = {}
+    if logged_name and logged_name != canonical_name:
+        metadata['canonical_tool'] = canonical_name
+    target = _format_scalar_fields(args, _MCP_TARGET_KEYS, limit=140)
+    if target:
+        metadata['tool_target'] = target
+    if state == '成功':
+        parsed = None
+        if isinstance(result, str):
+            try:
+                parsed = json.loads(result)
+            except (TypeError, ValueError):
+                parsed = None
+        elif isinstance(result, dict):
+            parsed = result
+        payload = parsed.get('data') if isinstance(parsed, dict) and isinstance(parsed.get('data'), dict) else parsed
+        result_id = _format_scalar_fields(payload, _MCP_RESULT_KEYS, limit=140)
+        if result_id:
+            metadata['result_id'] = result_id
+    return metadata
+
+
+def tool_activity_metadata(canonical_name, logged_name, args, result, state):
+    metadata = nowhere_activity_metadata(canonical_name, logged_name, args, result, state)
+    metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state))
+    return metadata
+
+
+def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
+    """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
+    facts = []
+    for row, orphaned in tool_fact_rows(store.read_tail(f'{character}/tools.jsonl', 400)):
+        action = str(row.get('canonical_name') or row.get('canonical_tool') or row.get('tool') or '')
+        if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
+            continue
+        confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
+        if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
+            continue
+        from veil.life.life_state import local_time_label
+        stamp = local_time_label(row.get('time'), include_seconds=True)
+        target = str(row.get('tool_target') or row.get('path') or action).strip()
+        if len(target) > 90:
+            target = target[:90] + '…'
+        bits = [f'- {confirmed_tag} {stamp} | {action}']
+        if target and target != action:
+            bits.append(f'target: {target}')
+        result_id = str(row.get('result_id') or '').strip()
+        tool_input = str(row.get('tool_input') or '').strip()
+        if result_id:
+            bits.append(f'result: {result_id}')
+        elif tool_input:
+            bits.append(f'input: {tool_input[:80]}')
+        elif status in ('failed', 'unconfirmed', 'partial') and row.get('detail'):
+            note = ' '.join(str(row.get('detail')).split())[:90]
+            if note and note != action:
+                bits.append(f'note: {note}')
+        bits.append(f'status: {status}')
+        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220))
+    if not facts:
+        return ''
+    recent_lines = []
+    total = 0
+    for line in reversed(facts[-limit:]):
+        if recent_lines and total + len(line) + 1 > max_chars - 260:
+            break
+        recent_lines.append(line)
+        total += len(line) + 1
+    if not recent_lines:
+        return ''
+    return prompts.text('tool.facts.frame').replace('{facts}', '\n'.join(recent_lines))
+
+
+def record_tool_activity(store, character, request_id, name, path, state, *, canonical_name,
+                         retry_of_request_id, regeneration_parent, autonomy_run_id, autonomous,
+                         call_id, detail, stamp, metadata):
+    row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
+           'time': stamp, 'canonical_name': canonical_name}
+    if retry_of_request_id:
+        row['retry_of_request_id'] = retry_of_request_id
+    if regeneration_parent:
+        row['regeneration_parent_message_id'] = regeneration_parent
+    if call_id:
+        row['call_id'] = call_id
+    if detail:
+        limit = 8192 if canonical_name == 'web_search' and state == '成功' else 2000
+        row['detail'] = safe_tool_activity_detail(detail, limit=limit)
+    row.update(metadata)
+    if autonomous:
+        row['autonomy_run_id'] = autonomy_run_id
+    store.append(f'{character}/tools.jsonl', row)
 
 
 def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitize, wrap_result):

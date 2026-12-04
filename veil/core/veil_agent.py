@@ -16,19 +16,19 @@ import tomllib
 from dataclasses import replace
 import uuid
 import threading
-from functools import wraps
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from veil.chat.request_context import (
     DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
-    MIN_TOKEN_CALIBRATION_BYTES, OMITTED_RESULT, ToolRequestContext,
+    MIN_TOKEN_CALIBRATION_BYTES, OMITTED_RESULT, CacheUsage, ToolRequestContext,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     fit_initial_context, image_tokens_for_provider, message_request_bytes,
-    project_search_history, request_byte_size, usage_status_for,
+    parse_cache_usage, project_search_history, request_byte_size, usage_status_for,
 )
 from veil.system import ledger_recovery
+from veil.system.ledger_recovery import Store, synchronized
 from veil.persona import persona_versions
 from veil import prompts
 from veil.tools import tool_failures
@@ -39,6 +39,11 @@ from contextlib import contextmanager, nullcontext
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, CODEX_WATCH_WAKE, EmptyReplyError,
                          GLANCE_WAKE, RequestFailed, TooLong, UserError, format_cny, now)
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
+from veil.chat.chat_search import (
+    LOOP_DEDUP_TOOLS, interrupted_tool_action_context, mcp_tool_fact_metadata,
+    nowhere_activity_metadata, recent_tool_facts_context, record_tool_activity,
+    safe_tool_activity_detail, tool_activity_metadata,
+)
 from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
 from veil.tools.tool_aliases import alias_system_messages, alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
@@ -63,18 +68,8 @@ from veil.paths import PROJECT_ROOT as ROOT
 MILLION = Decimal(1_000_000)
 
 logger = logging.getLogger(__name__)
-# One JSON message already carries its own separators; this is only the tokenizer's
-# per-item framing allowance (about four tokens), not another 256-byte payload.
-# Only deterministic read-only tools are compacted when a repeat returns the exact same result.
-# Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
-LOOP_DEDUP_TOOLS = frozenset({
-    'read_text_file', 'read_multiple_files', 'list_directory', 'list_directory_with_sizes',
-    'directory_tree', 'search_files', 'get_file_info', 'lab_file_digest', 'stickers',
-    'memory_read', 'memory_catalog', 'memory_history', 'autonomy_history', 'capability_history',
-    'long_task_status', 'check_the_quest', 'read_the_notes', 'search_chat_history',
-    'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'github_read',
-})
 LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
+_STICKER_MARKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')
 PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # Official DeepSeek vision docs cap each image at 1,024 tokens; other models keep a
@@ -111,17 +106,6 @@ RAW_MESSAGE_BATCH_MARKERS = (
     re.compile(r'\[\s*message\s+2\s*\]', re.IGNORECASE),
     re.compile(r'\bdone\s*[:：=]\s*(?:true|false)\b', re.IGNORECASE))
 _UNSET_TOOL_SCHEMAS = object()
-SENSITIVE_ACTIVITY_VALUE = re.compile(
-    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer)'
-    r'(\s*[=:]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
-    r'[^\s,;]{4,}')
-NATURAL_API_KEY_VALUE = re.compile(
-    r'(?i)(api[_ -]?key)(\s+is\s+)(?:bearer\s+)?[^\s,;]{4,}'
-    r'(?:\s+(?!password\b|passwd\b|secret\b|access[_ -]?token\b|authorization\b|'
-    r'bearer\b|api[_ -]?key\b)[^\s,;]{4,})*')
-OPAQUE_ACTIVITY_TOKEN = re.compile(r'\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b')
-
-
 def raw_tool_call_text_format(content, tool_aliases=None):
     """Identify common plain-text serializations of tool calls; never parse or execute them."""
     if not isinstance(content, str):
@@ -140,215 +124,6 @@ def raw_tool_call_text_format(content, tool_aliases=None):
     if all(marker.search(content) for marker in RAW_MESSAGE_BATCH_MARKERS):
         return 'numbered_message_batch'
     return None
-
-
-def _sensitive_activity_key(key):
-    normalized = re.sub(r'[^a-z0-9]', '', str(key).casefold())
-    return (normalized in {'apikey', 'password', 'passwd', 'secret', 'accesstoken',
-                           'refreshtoken', 'authorization', 'bearer'} or
-            normalized.endswith(('secret', 'password', 'passwd', 'token')))
-
-
-def _redact_activity_value(value):
-    if isinstance(value, dict):
-        return {key: ('[已隐藏]' if _sensitive_activity_key(key)
-                      else _redact_activity_value(item)) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_redact_activity_value(item) for item in value]
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except (ValueError, TypeError):
-            return value
-        if isinstance(parsed, (dict, list)):
-            return json.dumps(_redact_activity_value(parsed), ensure_ascii=False)
-    return value
-
-
-def safe_tool_activity_detail(value, limit=2000):
-    """Keep useful local tool results without persisting common credential forms."""
-    value = _redact_activity_value(value)
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-    text = NATURAL_API_KEY_VALUE.sub(lambda match: match.group(1) + match.group(2) + '[已隐藏]', text)
-    text = SENSITIVE_ACTIVITY_VALUE.sub(lambda match: match.group(1) + match.group(2) + '[已隐藏]', text)
-    text = OPAQUE_ACTIVITY_TOKEN.sub('[已隐藏的凭据]', text)
-    return text if len(text) <= limit else text[:limit] + '\n…（详情已截断）'
-
-
-def interrupted_tool_action_context(store, character, limit=8):
-    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
-    replies = {}
-    latest_reply_time = ''
-    latest_reply_request = ''
-    for row in store.read_tail(f'{character}/chat.jsonl', 500):
-        if not isinstance(row, dict) or row.get('role') != 'assistant' or not row.get('request_id'):
-            continue
-        stamp = str(row.get('time') or '')
-        replies[row['request_id']] = max(stamp, replies.get(row['request_id'], ''))
-        if stamp > latest_reply_time:
-            latest_reply_time, latest_reply_request = stamp, row['request_id']
-    candidates = {}
-    for row in store.read_tail(f'{character}/tools.jsonl', 500):
-        if (not isinstance(row, dict) or row.get('state') != '成功' or not row.get('request_id')
-                or row.get('path') in LOOP_DEDUP_TOOLS | {'send_message', 'breath_search'}
-                or row.get('tool') in LOOP_DEDUP_TOOLS | {'expand_capability', 'breath_search'}):
-            continue
-        stamp = str(row.get('time') or '')
-        if stamp and stamp > replies.get(row['request_id'], ''):
-            candidates.setdefault(row['request_id'], []).append(row)
-    candidates = {request_id: rows for request_id, rows in candidates.items()
-                  if request_id == latest_reply_request
-                  or str(rows[-1].get('time') or '') > latest_reply_time}
-    if not candidates:
-        return ''
-    rows = max(candidates.values(), key=lambda items: str(items[-1].get('time') or ''))
-    rows = list({(row.get('tool'), row.get('path')): row for row in rows}.values())[-limit:]
-    actions = '\n'.join('- ' + str(row.get('tool')) + ': ' + str(row.get('path') or row.get('tool'))
-                        + ' — success' for row in rows)
-    return fill(prompts.text('chat.interrupted_actions'), {'actions': actions})
-
-
-def nowhere_activity_metadata(canonical_name, logged_name, args, result, state):
-    """Add optional Nowhere display metadata to the existing role-scoped tool ledger.
-
-    Aliased MCP tools keep their canonical name for display. The upstream ``say``
-    result only acknowledges the save; it does not echo the submitted text, so
-    preserve that input only after Nowhere confirms it was saved.
-    """
-    normalized = str(canonical_name or '').casefold().replace('__', '_')
-    if not normalized.startswith('mcp_nowhere_'):
-        return {}
-    metadata = {}
-    if logged_name and logged_name != canonical_name:
-        metadata['canonical_tool'] = canonical_name
-    if normalized != 'mcp_nowhere_say' or state != '成功':
-        return metadata
-    if not isinstance(args, dict) or not isinstance(args.get('text'), str):
-        return metadata
-    try:
-        payload = json.loads(result) if isinstance(result, str) else result
-    except (TypeError, ValueError):
-        return metadata
-    data = payload.get('data') if isinstance(payload, dict) else None
-    if not isinstance(data, dict) or data.get('saved') is not True:
-        return metadata
-    text = args['text'][:500]  # Nowhere itself caps a saved quote at 500 characters.
-    metadata['tool_input'] = safe_tool_activity_detail(text, limit=1000)
-    if data.get('truncated') is True or len(args['text']) > 500:
-        metadata['tool_input_truncated'] = True
-    return metadata
-
-
-_MCP_TARGET_KEYS = (
-    'thread_id', 'reply_id', 'bottle_id', 'post_id', 'note_id', 'id',
-    'floor', 'capture_floor', 'view', 'action', 'query', 'keyword',
-    'url', 'repo', 'owner', 'issue_number', 'pull_number',
-)
-_MCP_RESULT_KEYS = (
-    'id', 'thread_id', 'reply_id', 'bottle_id', 'post_id', 'floor',
-    'reply_to', 'title', 'status', 'ok', 'liked',
-)
-_TOOL_FACTS_SKIP_SUCCESS = frozenset({'send_message', 'stay_silent', 'reply_later', 'expand_capability', 'breath_search'})
-_TOOL_FACTS_ALWAYS_SKIP = frozenset({'expand_capability', 'breath_search', 'stay_silent', 'reply_later', 'search_chat_history'})
-_STICKER_MARKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')
-
-
-def _format_scalar_fields(mapping, keys, *, max_value_len=48, limit=140):
-    if not isinstance(mapping, dict):
-        return ''
-    parts = []
-    for key in keys:
-        value = mapping.get(key)
-        if value is None or isinstance(value, (dict, list)):
-            continue
-        rendered = str(value).strip().replace('\n', ' ')
-        if not rendered:
-            continue
-        if len(rendered) > max_value_len:
-            rendered = rendered[:max_value_len] + '…'
-        parts.append(f'{key}={rendered}')
-    if not parts:
-        return ''
-    return safe_tool_activity_detail(', '.join(parts), limit=limit)
-
-
-def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
-    """Extract sanitized target and result identifiers for MCP tool calls."""
-    name = str(canonical_name or '')
-    if not name.startswith('mcp__'):
-        return {}
-    metadata = {}
-    if logged_name and logged_name != canonical_name:
-        metadata['canonical_tool'] = canonical_name
-    target = _format_scalar_fields(args, _MCP_TARGET_KEYS, limit=140)
-    if target:
-        metadata['tool_target'] = target
-    if state == '成功':
-        parsed = None
-        if isinstance(result, str):
-            try:
-                parsed = json.loads(result)
-            except (TypeError, ValueError):
-                parsed = None
-        elif isinstance(result, dict):
-            parsed = result
-        payload = parsed.get('data') if isinstance(parsed, dict) and isinstance(parsed.get('data'), dict) else parsed
-        result_id = _format_scalar_fields(payload, _MCP_RESULT_KEYS, limit=140)
-        if result_id:
-            metadata['result_id'] = result_id
-    return metadata
-
-
-def tool_activity_metadata(canonical_name, logged_name, args, result, state):
-    metadata = nowhere_activity_metadata(canonical_name, logged_name, args, result, state)
-    metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state))
-    return metadata
-
-
-def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
-    """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
-    from veil.chat.chat_search import _classify_tool_fact_row, tool_fact_rows
-
-    facts = []
-    for row, orphaned in tool_fact_rows(store.read_tail(f'{character}/tools.jsonl', 400)):
-        action = str(row.get('canonical_name') or row.get('canonical_tool') or row.get('tool') or '')
-        if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
-            continue
-        confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
-        if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
-            continue
-        from veil.life.life_state import local_time_label
-        stamp = local_time_label(row.get('time'), include_seconds=True)
-        target = str(row.get('tool_target') or row.get('path') or action).strip()
-        if len(target) > 90:
-            target = target[:90] + '…'
-        bits = [f'- {confirmed_tag} {stamp} | {action}']
-        if target and target != action:
-            bits.append(f'target: {target}')
-        result_id = str(row.get('result_id') or '').strip()
-        tool_input = str(row.get('tool_input') or '').strip()
-        if result_id:
-            bits.append(f'result: {result_id}')
-        elif tool_input:
-            bits.append(f'input: {tool_input[:80]}')
-        elif status in ('failed', 'unconfirmed', 'partial') and row.get('detail'):
-            note = ' '.join(str(row.get('detail')).split())[:90]
-            if note and note != action:
-                bits.append(f'note: {note}')
-        bits.append(f'status: {status}')
-        facts.append(safe_tool_activity_detail(' | '.join(bits), limit=220))
-    if not facts:
-        return ''
-    recent_lines = []
-    total = 0
-    for line in reversed(facts[-limit:]):
-        if recent_lines and total + len(line) + 1 > max_chars - 260:
-            break
-        recent_lines.append(line)
-        total += len(line) + 1
-    if not recent_lines:
-        return ''
-    return fill(prompts.text('tool.facts.frame'), {'facts': '\n'.join(recent_lines)})
 
 
 def _filter_delivered_restatement(content, sent_messages):
@@ -574,14 +349,6 @@ AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
 }}
 
 
-def synchronized(fn):
-    @wraps(fn)
-    def locked(self, *args, **kwargs):
-        with self.mutex:
-            return fn(self, *args, **kwargs)
-    return locked
-
-
 @contextmanager
 def saving():
     # Once a reply is available, finish saving before honoring Ctrl+C.
@@ -595,11 +362,6 @@ def saving():
         raise KeyboardInterrupt
 
 
-def _ps_literal(value):
-    """A PowerShell single-quoted literal: `$name` and `$(...)` are not expanded."""
-    return "'" + str(value).replace("'", "''") + "'"
-
-
 def memory_ref_fields(chat):
     """Ticket 353: the memories a reply was given and how each was chosen, for the recall panel."""
     refs = list(getattr(chat, 'turn_memory_refs', []) or [])
@@ -609,262 +371,6 @@ def memory_ref_fields(chat):
     if labelled:
         fields['memory_ref_kinds'] = labelled
     return fields
-
-
-class Store:
-    def __init__(self, root):
-        self.mutex = threading.RLock()
-        self.root = Path(root)
-        marker = self.root.parent / '.veil-restore-incomplete.json'
-        if marker.exists():
-            raise UserError(self._incomplete_restore_message(marker))
-        self.root.mkdir(parents=True, exist_ok=True)
-
-    def _repair_hint(self, path):
-        return ('请保留 data 文件夹；先完全关闭 VEIL，再运行 '
-                f'.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file {_ps_literal(path)} 查看，'
-                '确认后运行同一命令的 repair 修复（会先保存原文件，不删除任何东西）。')
-
-    def _damaged_message(self, path):
-        return '本机账本损坏，已停止；不要手动删除记录。' + self._repair_hint(path)
-
-    @staticmethod
-    def _incomplete_restore_message(marker):
-        """Say exactly what state the folder is in and what to run next."""
-        try:
-            info = json.loads(marker.read_text(encoding='utf-8'))
-            info = info if isinstance(info, dict) else {}
-        except (OSError, ValueError, UnicodeError):
-            info = {}
-        original = info.get('original_safety_copy') or info.get('safety_copy')
-        backup = info.get('backup')
-        lines = ['检测到未完成的备份恢复，已停止使用此数据目录（里面可能是半恢复的数据）。']
-        if original:
-            lines.append(f'你原来的数据保存在：{original}。请不要删除它。')
-        if backup:
-            lines.append('重新完成恢复：先完全关闭 VEIL，再在项目目录运行 '
-                         f'.venv\\Scripts\\python.exe backup_restore.py restore --backup {_ps_literal(backup)} '
-                         f'--target {_ps_literal(marker.parent)} --replace')
-        lines.append('详见 docs/backup-and-restore.md。')
-        return '\n'.join(lines)
-
-    @synchronized
-    def read(self, name):
-        path = self.root / name
-        if not path.exists():
-            return []
-        try:
-            with path.open(encoding='utf-8') as handle:
-                return [json.loads(line) for line in handle if line.strip()]
-        except (ValueError, UnicodeError) as exc:
-            raise UserError(self._damaged_message(path)) from exc
-
-    @synchronized
-    def read_incremental(self, name):
-        state, extra = self.incremental_state(name)
-        return state['rows'] + extra if state else []
-
-    @synchronized
-    def incremental_state(self, name):
-        """(state, unterminated_extra_rows). `state['rows']` grows by append only while `state['gen']`
-        stays the same; a new `gen` means the file was replaced or rewritten and was parsed again.
-        Same records as `read`, but only bytes appended since the last call are parsed.
-
-        For append-only ledgers that are read on every request. The cache is dropped and the file is
-        parsed from the start whenever it was replaced, truncated or rewritten (checked by file identity
-        and by fingerprints of its first and last bytes), so external repair/restore tools stay safe."""
-        path = self.root / name
-        cache = self.__dict__.setdefault('_incremental', {})
-        if not path.exists():
-            cache.pop(name, None)
-            return None, []
-        try:
-            with path.open('rb') as handle:
-                stat = os.fstat(handle.fileno())
-                state = cache.get(name)
-                if state is not None:
-                    size = stat.st_size
-                    ok = (state['id'] == (stat.st_dev, stat.st_ino) and size >= state['offset']
-                          # same length but touched since we last looked: edited in place
-                          and not (size == state['offset'] and stat.st_mtime_ns != state['mtime']))
-                    if ok and state['offset']:
-                        handle.seek(0)
-                        ok = handle.read(min(64, state['offset'])) == state['head']
-                        if ok:
-                            handle.seek(max(0, state['offset'] - 64))
-                            ok = handle.read(min(64, state['offset'])) == state['tail']
-                    if not ok:
-                        state = None
-                if state is None:
-                    state = {'id': (stat.st_dev, stat.st_ino), 'offset': 0, 'rows': [], 'head': b'', 'tail': b'',
-                             'gen': object()}
-                handle.seek(state['offset'])
-                chunk = handle.read()
-            complete, _, partial = chunk.rpartition(b'\n')
-            new_rows = [json.loads(line.decode('utf-8')) for line in complete.split(b'\n') if line.strip()]
-            extra = []
-            if partial.strip():
-                extra = [json.loads(partial.decode('utf-8'))]  # unterminated last row: valid JSON is read, torn is damage
-            consumed = len(complete) + 1 if b'\n' in chunk else 0
-            if consumed:
-                state['rows'].extend(new_rows)
-                state['offset'] += consumed
-                with path.open('rb') as handle:
-                    handle.seek(0)
-                    state['head'] = handle.read(min(64, state['offset']))
-                    handle.seek(max(0, state['offset'] - 64))
-                    state['tail'] = handle.read(min(64, state['offset']))
-            state['mtime'] = os.stat(path).st_mtime_ns
-            cache[name] = state
-            return state, extra
-        except (ValueError, UnicodeError) as exc:
-            cache.pop(name, None)
-            raise UserError(self._damaged_message(path)) from exc
-
-    @synchronized
-    def read_tail(self, name, limit):
-        """Read and parse only the last `limit` JSONL records from an append-only ledger."""
-        if type(limit) is not int or limit <= 0:
-            raise ValueError('positive record limit required')
-        path = self.root / name
-        if not path.exists():
-            return []
-        records, carry = [], b''
-        try:
-            with path.open('rb') as handle:
-                remaining = handle.seek(0, os.SEEK_END)
-                while remaining:
-                    start = max(0, remaining - 64 * 1024)
-                    handle.seek(start)
-                    pieces = (handle.read(remaining - start) + carry).split(b'\n')
-                    carry = pieces[0]
-                    records = [line for line in pieces[1:] if line.strip()] + records
-                    remaining = start
-                    if len(records) >= limit:
-                        break
-            if remaining == 0 and carry.strip():
-                records.insert(0, carry)
-            records = records[-limit:]
-            return [json.loads(line.decode('utf-8')) for line in records]
-        except (ValueError, UnicodeError) as exc:
-            raise UserError(self._damaged_message(path)) from exc
-
-    @synchronized
-    def append(self, name, event):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Refuse to append to a torn final record rather than hiding corruption.
-        if path.exists() and path.stat().st_size:
-            with path.open('rb') as handle:
-                handle.seek(-1, os.SEEK_END)
-                if handle.read(1) != b'\n':
-                    raise UserError('账本末行不完整，已停止；' + self._repair_hint(path))
-        data = (json.dumps({'time': now(), **event}, ensure_ascii=False) + '\n').encode('utf-8')
-        with path.open('ab', buffering=0) as handle:
-            if handle.write(data) != len(data):
-                raise UserError('记录未完整保存，已停止。')
-            os.fsync(handle.fileno())
-
-    @synchronized
-    def remove_records(self, name, indexes):
-        """Atomically remove selected JSONL rows while preserving every other row byte for byte."""
-        path = self.root / name
-        if not path.exists():
-            raise UserError('聊天记录已变化，请重新打开菜单后再试。')
-        lines = path.read_bytes().splitlines(keepends=True)
-        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
-        selected = set(indexes)
-        if not selected or any(index < 0 or index >= len(record_lines) for index in selected):
-            raise UserError('找不到这条消息，请重新打开菜单后再试。')
-        removed = []
-        for index in selected:
-            try:
-                removed.append(json.loads(lines[record_lines[index]]))
-            except (ValueError, UnicodeError) as exc:
-                raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
-        selected_lines = {record_lines[index] for index in selected}
-        replacement = path.with_suffix('.tmp')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                kept = b''.join(line for index, line in enumerate(lines) if index not in selected_lines)
-                if handle.write(kept) != len(kept):
-                    raise OSError('short chat rewrite')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(replacement, path)
-        finally:
-            replacement.unlink(missing_ok=True)
-        return removed
-
-    @synchronized
-    def update_record(self, name, index, event):
-        """Atomically replace one JSONL row and retain all unrelated rows byte for byte."""
-        path = self.root / name
-        if not path.exists():
-            raise UserError('聊天记录已变化，请重新打开菜单后再试。')
-        lines = path.read_bytes().splitlines(keepends=True)
-        record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
-        if index < 0 or index >= len(record_lines):
-            raise UserError('找不到这条消息，请重新打开菜单后再试。')
-        target_line = record_lines[index]
-        try:
-            previous = json.loads(lines[target_line])
-        except (ValueError, UnicodeError) as exc:
-            raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
-        replacement = path.with_suffix('.tmp')
-        updated = (json.dumps({**previous, **event}, ensure_ascii=False) + '\n').encode('utf-8')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                for row_index, line in enumerate(lines):
-                    data = updated if row_index == target_line else line
-                    if handle.write(data) != len(data):
-                        raise OSError('short chat rewrite')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(replacement, path)
-        finally:
-            replacement.unlink(missing_ok=True)
-        return previous
-
-    @synchronized
-    def replace(self, name, event):
-        """Atomically keep only this one record (for state snapshots, not ledgers)."""
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = (json.dumps({'time': now(), **event}, ensure_ascii=False) + '\n').encode('utf-8')
-        temporary = path.with_suffix(path.suffix + '.tmp')
-        with temporary.open('wb', buffering=0) as handle:
-            if handle.write(data) != len(data):
-                raise UserError('记录未完整保存，已停止。')
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-
-    @contextmanager
-    def lock(self):
-        # OS advisory lock is released even after a crash; shared by all roles.
-        with (self.root / 'session.lock').open('a+b') as handle:
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b'0')
-                handle.flush()
-            handle.seek(0)
-            try:
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                raise UserError('已有聊天窗口在运行，请先关闭那个窗口。') from exc
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                if os.name == 'nt':
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 @dataclass
@@ -1518,90 +1024,6 @@ class RequestNotSent(UserError):
     """The provider request failed locally before anything was sent, so nothing was charged."""
 
 
-class _LedgerTotals:
-    """Running cost totals over the append-only ledger, updated from newly appended rows only.
-
-    Gives exactly what a full pass over all rows gives (a later row with the same id replaces an
-    earlier one, an unsettled reservation counts as pending, a settled one counts by its period)."""
-
-    def __init__(self):
-        self.gen, self.seen = None, 0
-        self.reserves, self.settles = {}, {}
-        self.day, self.month = {}, {}          # settled spend by 'YYYY-MM-DD' / 'YYYY-MM'
-        self.pending = Decimal(0)
-        self.cat_day, self.cat_pending = {}, {}  # (category, character[, date]) -> Decimal
-        self.bad_ids = {}                        # reservation id -> autonomy/glance category with no valid character
-
-    @staticmethod
-    def _bump(table, key, amount):
-        table[key] = table.get(key, Decimal(0)) + amount
-
-    def _apply(self, key, sign):
-        reserve = self.reserves.get(key)
-        if reserve is None:
-            return
-        settled = self.settles.get(key)
-        amount = Decimal((settled or reserve)['amount'])
-        if not amount.is_finite() or amount < 0:
-            raise ValueError('invalid amount')
-        amount *= sign
-        category, character = reserve.get('category'), reserve.get('character')
-        categories = {category, reserve.get('module_category')} - {None}
-        valid_character = isinstance(character, str) and bool(character)
-        if category in ('autonomy', 'glance') and not valid_character:
-            if sign > 0:
-                self.bad_ids[key] = category
-            else:
-                self.bad_ids.pop(key, None)
-        if settled is None:
-            self.pending += amount
-            if valid_character:
-                for bucket in categories:
-                    self._bump(self.cat_pending, (bucket, character), amount)
-        else:
-            self._bump(self.day, reserve['period'][:10], amount)
-            self._bump(self.month, reserve['period'][:7], amount)
-            if valid_character:
-                for bucket in categories:
-                    self._bump(self.cat_day, (bucket, character, reserve['period'][:10]), amount)
-
-    def update(self, state, extra):
-        if state is None:
-            self.__init__()
-            return
-        try:
-            if state['gen'] is not self.gen:
-                self.__init__()
-                self.gen = state['gen']
-            rows = state['rows']
-            for row in rows[self.seen:]:
-                kind = row['type']
-                if kind == 'reserve' or kind == 'settle':
-                    key = row['id']
-                    self._apply(key, -1)
-                    (self.reserves if kind == 'reserve' else self.settles)[key] = row
-                    self._apply(key, 1)
-                elif kind != 'dispatch':
-                    raise ValueError('unknown cost event')
-                self.seen += 1
-        except (KeyError, ValueError, TypeError, ArithmeticError):
-            self.__init__()  # recompute from scratch next time; the caller reports the damage
-            raise
-        if extra:
-            raise _Unaggregated()
-
-
-class _Unaggregated(Exception):
-    """The ledger ends in a valid but unterminated row; callers fall back to a full pass."""
-
-
-@dataclass(frozen=True)
-class CacheUsage:
-    tokens: int | None
-    status: str
-    field: str | None = None
-
-
 MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
 
 
@@ -1614,7 +1036,7 @@ class Budget:
         self.glance_daily = Decimal(str(glance_daily))
         self.local = threading.local()
         self._raise = ('', Decimal(0))
-        self._running = _LedgerTotals()
+        self._running = ledger_recovery.LedgerTotals()
         # Budget is created under the data-folder lock, so any reservation without a settlement
         # belongs to an earlier process that stopped mid-request.
         self.recover_interrupted()
@@ -1706,7 +1128,7 @@ class Budget:
             pending = sum((v for (c, who), v in run.cat_pending.items()
                            if c == category and (character is None or who == character)), Decimal(0))
             return day, pending
-        except _Unaggregated:
+        except ledger_recovery.UnaggregatedLedger:
             return self._category_totals_full(character, stamp, category)
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError(self._LEDGER_UNREADABLE) from exc
@@ -1796,7 +1218,7 @@ class Budget:
             self._running.update(state, extra)
             run = self._running
             return (run.day.get(stamp[:10], Decimal(0)), run.month.get(stamp[:7], Decimal(0)), run.pending)
-        except _Unaggregated:
+        except ledger_recovery.UnaggregatedLedger:
             return self._totals_full(stamp)
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError(self._LEDGER_UNREADABLE) from exc
@@ -5305,21 +4727,10 @@ class Chat:
             return request_snapshots.turn_labels(sent_messages, labels, system_labels)
 
         def snapshot_step(step, sent_messages, sent_tools, sent=True):
-            try:
-                sources = request_snapshots.turn_sources(
-                    self.cfg.id, self.cfg.persona_path, getattr(self, 'user_persona', None),
-                    getattr(self.cfg, 'voice_style', None))
-                request_snapshots.save(self.store.root, self.cfg.id, request_snapshots.build(
-                    sent_messages, snapshot_labels(sent_messages), request_id=request_id, step=step,
-                    kind=snapshot_kind, model=self.cfg.provider.get('model'), message_ids=mids, sent=sent,
-                    autonomy_run_id=getattr(self, 'autonomy_run_id', None),
-                    estimated_tokens=estimate_request_tokens(sent_messages, sent_tools, calibration,
-                                                             image_tokens=image_tokens),
-                    cache_prefix=len(head), trim_note=self.trim_note or '',
-                    memory_ids=getattr(self, 'turn_memory_refs', []), tools=sent_tools,
-                    created_at=now(), sources=sources))
-            except Exception:
-                pass
+            request_snapshots.record_turn_step(
+                self, sent_messages, sent_tools, labels_for=snapshot_labels, request_id=request_id,
+                step=step, kind=snapshot_kind, message_ids=mids, calibration=calibration,
+                image_tokens=image_tokens, cache_prefix=len(head), sent=sent)
 
         self._turn_recall_request_id = str(request_id or '')
         diagnostics_saved = False
@@ -5329,42 +4740,9 @@ class Chat:
             if diagnostics_saved:
                 return
             diagnostics_saved = True
-            selected = relationship.get('items', [])
-            actual_message = next((msg for msg, label in zip(sent_messages, snapshot_labels(sent_messages))
-                                   if label == 'relationship_base'), None)
-            injected = selected if actual_message is not None else []
-            injected_ids = [item['id'] for item in injected]
-            debug = (getattr(self.memory, 'last_recall_debug', None)
-                     if not skip_recall else None)
-            base_debug = {
-                'chars': relationship.get('chars', 0) if injected else 0,
-                'tokens': estimate_message_tokens([actual_message], calibration) if injected else 0,
-                'stored_count': relationship.get('stored_count', 0),
-                'active_count': relationship.get('active_count', 0),
-                'active_items': list(relationship.get('active_items') or []),
-                'preselected_items': relationship_preselected_ids,
-                'selected_items': [item['id'] for item in selected],
-                'injected_items': injected_ids,
-                'items': injected_ids,
-                'statuses': {item['id']: item['status'] for item in injected},
-                'locked_items': [item['id'] for item in injected if item.get('locked')],
-                'compressed_items': [],
-                'cross_section_conflicts': list(relationship.get('cross_section_conflicts') or []),
-                'dropped': list(relationship.get('dropped') or []),
-                'dropped_total': relationship.get('dropped_total', 0),
-                'dropped_more': relationship.get('dropped_more', 0),
-                'degraded': bool(relationship.get('degraded')),
-                'reason': relationship.get('reason') or '',
-                'space_tokens': memory_space,
-            }
-            try:
-                if isinstance(debug, dict):
-                    debug['relationship_base'] = base_debug
-                elif relationship:
-                    self.store.append(f'{self.cfg.id}/recall-diagnostics.jsonl', {
-                        'time': now(), 'request_id': request_id, 'relationship_base': base_debug})
-            except (OSError, UserError):
-                pass
+            request_snapshots.record_relationship_selection(
+                self, request_id, sent_messages, snapshot_labels(sent_messages), relationship,
+                relationship_preselected_ids, memory_space, calibration, skip_recall)
 
         def tool_snapshot(step, sent_messages, sent_tools, sent=True):
             snapshot_step(step, sent_messages, sent_tools, sent=sent)
@@ -6336,23 +5714,13 @@ class Chat:
         def log_tool(name, path, state, call_id=None, detail=None, **metadata):
             observe_runtime = metadata.pop('_observe_runtime', True)
             path = path if isinstance(path, str) else name
-            row = {'request_id': request_id, 'tool': name, 'path': path, 'state': state,
-                   'time': now()}
-            row['canonical_name'] = self._resolve_tool_name(name, offered) or name
-            if not autonomy and retry_of_request_id:
-                row['retry_of_request_id'] = retry_of_request_id
-            if not autonomy and self.regeneration_parent_message_id:
-                row['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-            if call_id:
-                row['call_id'] = call_id
-            if detail:
-                # Retain the bounded public search list; all other audit details keep their usual cap.
-                detail_limit = 8192 if row['canonical_name'] == 'web_search' and state == '成功' else 2000
-                row['detail'] = safe_tool_activity_detail(detail, limit=detail_limit)
-            row.update(metadata)
-            if autonomy:
-                row['autonomy_run_id'] = self.autonomy_run_id
-            self.store.append(f'{self.cfg.id}/tools.jsonl', row)
+            record_tool_activity(
+                self.store, self.cfg.id, request_id, name, path, state,
+                canonical_name=self._resolve_tool_name(name, offered) or name,
+                retry_of_request_id=retry_of_request_id if not autonomy else None,
+                regeneration_parent=self.regeneration_parent_message_id if not autonomy else None,
+                autonomy_run_id=self.autonomy_run_id if autonomy else None, autonomous=autonomy,
+                call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
             if observe_runtime and self.runtime_monitor and state != '进行中':
                 monitor_name = self._resolve_tool_name(name, offered) or name
                 self.runtime_monitor.observe_tool(monitor_name, state, autonomy=autonomy, **metadata)
@@ -6625,54 +5993,13 @@ class Chat:
                     break
                 raise
             except Exception as exc:
-                has_transient_images = any(
-                    any(message is binding[0] for message in loop_messages)
-                    for binding in ephemeral_image_bindings)
-                history_slice = context.history()
-                has_history_images = (not has_user_uploaded_photo
-                                      and any(self._message_has_image(m) for m in history_slice))
-                has_glance_image = (has_transient_glance
-                                    and bool(loop_messages)
-                                    and self._message_has_image(loop_messages[-1]))
-                if (has_transient_images or has_history_images or has_glance_image) and self._is_image_input_rejection(exc):
-                    # A definite image-format/vision rejection is recoverable without
-                    # repeating the visual input. Let Peter explain the limitation,
-                    # then finish from diagnostics only. Other provider failures remain
-                    # non-retrying and continue through the ordinary error path.
-                    for image_message, tool_message, execution, image_tool_name in ephemeral_image_bindings:
-                        image_message['content'] = [{
-                            'type': 'text',
-                            'text': 'The selected image was rejected by the model. '
-                                    'Peter has not seen its contents.',
-                        }]
-                        text_result = str(execution.result).replace(
-                            'Screenshot captured: yes.',
-                            'The current model rejected image input; Peter has not seen the page.',
-                        )
-                        if image_tool_name == 'desktop_read_image':
-                            text_result = 'The current model rejected image input; Peter has not seen the Desktop image.'
-                        if image_tool_name == 'xiaohongshu':
-                            text_result = (str(execution.result) +
-                                           '\nThe current model rejected image input; Peter has not seen the note pictures.')
-                        tool_message['content'] = model_tool_result(
-                            self._resolve_tool_name(image_tool_name, offered) or image_tool_name,
-                            text_result, execution.state if image_tool_name == 'xiaohongshu' else '出错')
-                    ephemeral_image_bindings.clear()
-                    if has_history_images:
-                        for msg in history_slice:
-                            self._degrade_message_images(msg)
-                    if has_glance_image:
-                        self._degrade_message_images(
-                            loop_messages[-1],
-                            placeholder='[Screen screenshot unavailable: current model rejected image input]')
+                recovered_images, rejected_glance = context.recover_rejected_images(
+                    offered, can_replace_history=not has_user_uploaded_photo, glance=has_transient_glance,
+                    has_image=self._message_has_image, degrade_image=self._degrade_message_images,
+                    resolve_name=self._resolve_tool_name, is_rejected=lambda: self._is_image_input_rejection(exc))
+                if recovered_images:
+                    if rejected_glance:
                         self.last_transient_image_rejected = True
-                    loop_messages.append({
-                        'role': 'system',
-                        'content': ('VEIL runtime fact: the selected model rejected visual image input. '
-                                    'Peter has not seen or visually verified the screenshot. Tell him this '
-                                    'clearly before discussing appearance. Use text diagnostics only and '
-                                    'never claim visual verification.'),
-                    })
                     sent_bytes = context.request_bytes(offered)
                     model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
                     take_snapshot(model_messages, offered)
@@ -7480,44 +6807,6 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
 
     call.raw = _call  # lock-free; callers that already hold the model-settings locks use it
     return ModelClients(clients, lock), call
-
-
-def _usage_path(value, path):
-    for part in path.split('.'):
-        value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
-        if value is None:
-            return None
-    return value
-
-
-def parse_cache_usage(usage, prompt_tokens, response=None):
-    fields = (
-        ('prompt_cache_hit_tokens', usage, 'prompt_cache_hit_tokens'),
-        ('prompt_tokens_details.cached_tokens', usage, 'prompt_tokens_details.cached_tokens'),
-        ('input_tokens_details.cached_tokens', usage, 'input_tokens_details.cached_tokens'),
-        ('cache_read_input_tokens', usage, 'cache_read_input_tokens'),
-        ('total_cached_tokens', usage, 'total_cached_tokens'),
-        ('cached_content_token_count', usage, 'cached_content_token_count'),
-        ('usageMetadata.cachedContentTokenCount', response, 'usageMetadata.cachedContentTokenCount'),
-        ('usage_metadata.cached_content_token_count', response, 'usage_metadata.cached_content_token_count'),
-    )
-    found, invalid = [], []
-    for field, source, path in fields:
-        raw = _usage_path(source, path)
-        if raw is None:
-            continue
-        if type(raw) is not int or raw < 0 or type(prompt_tokens) is not int or raw > prompt_tokens:
-            invalid.append(field)
-        else:
-            found.append((field, raw))
-    if invalid:
-        return CacheUsage(None, 'invalid', invalid[0])
-    if not found:
-        return CacheUsage(None, 'unreported')
-    if len({tokens for _, tokens in found}) > 1:
-        return CacheUsage(None, 'conflicting')
-    field, tokens = found[0]
-    return CacheUsage(tokens, 'reported', field)
 
 
 class ModelClients:

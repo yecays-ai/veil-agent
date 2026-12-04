@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from dataclasses import dataclass
 
 MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
@@ -167,6 +168,51 @@ def fit_initial_context(history, recalled, auxiliary, search_evidence,
         recalled.pop()
 
 
+@dataclass(frozen=True)
+class CacheUsage:
+    tokens: int | None
+    status: str
+    field: str | None = None
+
+
+def _usage_path(value, path):
+    for part in path.split('.'):
+        value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
+        if value is None:
+            return None
+    return value
+
+
+def parse_cache_usage(usage, prompt_tokens, response=None):
+    fields = (
+        ('prompt_cache_hit_tokens', usage, 'prompt_cache_hit_tokens'),
+        ('prompt_tokens_details.cached_tokens', usage, 'prompt_tokens_details.cached_tokens'),
+        ('input_tokens_details.cached_tokens', usage, 'input_tokens_details.cached_tokens'),
+        ('cache_read_input_tokens', usage, 'cache_read_input_tokens'),
+        ('total_cached_tokens', usage, 'total_cached_tokens'),
+        ('cached_content_token_count', usage, 'cached_content_token_count'),
+        ('usageMetadata.cachedContentTokenCount', response, 'usageMetadata.cachedContentTokenCount'),
+        ('usage_metadata.cached_content_token_count', response, 'usage_metadata.cached_content_token_count'),
+    )
+    found, invalid = [], []
+    for field, source, path in fields:
+        raw = _usage_path(source, path)
+        if raw is None:
+            continue
+        if type(raw) is not int or raw < 0 or type(prompt_tokens) is not int or raw > prompt_tokens:
+            invalid.append(field)
+        else:
+            found.append((field, raw))
+    if invalid:
+        return CacheUsage(None, 'invalid', invalid[0])
+    if not found:
+        return CacheUsage(None, 'unreported')
+    if len({tokens for _, tokens in found}) > 1:
+        return CacheUsage(None, 'conflicting')
+    field, tokens = found[0]
+    return CacheUsage(tokens, 'reported', field)
+
+
 class ToolRequestContext:
     """Fit the payload of one tool turn. This module does not run tools or send requests."""
 
@@ -252,6 +298,58 @@ class ToolRequestContext:
             self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / '
                               f'{self.limit} tokens，已裁到最近 {kept} 轮；'
                               '完整聊天仍保存在本机。）')
+
+    def recover_rejected_images(self, offered, *, can_replace_history, glance, has_image,
+                                degrade_image, resolve_name, is_rejected):
+        has_transient_images = any(
+            any(message is binding[0] for message in self.loop_messages)
+            for binding in self.ephemeral_image_bindings)
+        history_slice = self.history()
+        has_history_images = (can_replace_history
+                              and any(has_image(m) for m in history_slice))
+        has_glance_image = (glance
+                            and bool(self.loop_messages)
+                            and has_image(self.loop_messages[-1]))
+        if not (has_transient_images or has_history_images or has_glance_image) or not is_rejected():
+            return False, False
+        # A definite image-format/vision rejection is recoverable without
+        # repeating the visual input. Let Peter explain the limitation,
+        # then finish from diagnostics only. Other provider failures remain
+        # non-retrying and continue through the ordinary error path.
+        for image_message, tool_message, execution, image_tool_name in self.ephemeral_image_bindings:
+            image_message['content'] = [{
+                'type': 'text',
+                'text': 'The selected image was rejected by the model. '
+                        'Peter has not seen its contents.',
+            }]
+            text_result = str(execution.result).replace(
+                'Screenshot captured: yes.',
+                'The current model rejected image input; Peter has not seen the page.',
+            )
+            if image_tool_name == 'desktop_read_image':
+                text_result = 'The current model rejected image input; Peter has not seen the Desktop image.'
+            if image_tool_name == 'xiaohongshu':
+                text_result = (str(execution.result) +
+                               '\nThe current model rejected image input; Peter has not seen the note pictures.')
+            tool_message['content'] = self.render_result(
+                resolve_name(image_tool_name, offered) or image_tool_name,
+                text_result, execution.state if image_tool_name == 'xiaohongshu' else '出错')
+        self.ephemeral_image_bindings.clear()
+        if has_history_images:
+            for msg in history_slice:
+                degrade_image(msg)
+        if has_glance_image:
+            degrade_image(
+                self.loop_messages[-1],
+                placeholder='[Screen screenshot unavailable: current model rejected image input]')
+        self.loop_messages.append({
+            'role': 'system',
+            'content': ('VEIL runtime fact: the selected model rejected visual image input. '
+                        'Peter has not seen or visually verified the screenshot. Tell him this '
+                        'clearly before discussing appearance. Use text diagnostics only and '
+                        'never claim visual verification.'),
+        })
+        return True, has_glance_image
 
     def fit_old_tool_results(self, offered, protected=None):
         """Mask the oldest observations from this turn before trimming chat history."""
