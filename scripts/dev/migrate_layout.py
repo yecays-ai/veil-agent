@@ -38,7 +38,6 @@ def load_mapping(batches: list[str] | None = None) -> tuple[dict[str, str], dict
             pkg = target_dir.replace('/', '.')
             for mod in mods:
                 mod_to_dir[mod] = target_dir
-                # scripts/simplify_memory.py is a standalone CLI script, not a veil package module
                 if target_dir.startswith('veil'):
                     mod_to_fqn[mod] = f'{pkg}.{mod}'
     packages = {

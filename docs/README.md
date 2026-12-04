@@ -20,7 +20,7 @@
 | [PRODUCT_PREMISE.md](PRODUCT_PREMISE.md) | 产品纲领：核心理念、五条线、两条验收场景、阶段顺序 |
 | [../AGENTS.md](../AGENTS.md) | 开发 Agent 施工规则 |
 | [RELIABILITY.md](RELIABILITY.md) | 长期可靠性计划的阶段、契约与退出条件 |
-| [p3-4-maintenance-runbook.md](p3-4-maintenance-runbook.md) | 维护窗口操作手册 |
+| [p3-4-maintenance-runbook.md](p3-4-maintenance-runbook.md) | 历史：已结案的 P3-4 一次性维护 |
 
 ## 状态、交接与验收
 
