@@ -1,5 +1,7 @@
 # P3-4 维护窗口清理手册
 
+> 历史手册：P3-4 的一次性清理已完成，当前分支不再提供下列脚本。原脚本见 [清理前的 Git 版本](https://github.com/yecays-ai/veil-agent/blob/211d269847059adc95dcdd9ed238b8a2f1caa160/scripts/p3_4_cleanup.py)。日常备份与恢复见 [现行手册](backup-and-restore.md)。
+
 本工具只在维护窗口手动运行，程序启动不会自动执行。不可逆步骤必须由 Lan 在维护窗口确认名单后执行。
 
 ## 前置

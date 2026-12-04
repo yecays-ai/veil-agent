@@ -98,7 +98,6 @@ P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码�
 | `veil/integrations/`（12） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `github_token_setup`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch`, `qq_channel`, `email_channel`, `away_bridge` |
 | `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
 | `veil/system/`（7） | `maintenance`, `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |
-| `scripts/`（1） | `simplify_memory`（已退役 Ombre 的一次性清理脚本） |
 
 其他整理项：
 - `github-token.cmd`、`workbench-switch.cmd`、`xiaohongshu-login.cmd`、`restore-persona.*`、`undo-voice-rules.*`、`打开-VEIL隔离预览.cmd` → `scripts/windows/`

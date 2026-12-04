@@ -123,9 +123,6 @@
         "ledger_recovery",
         "request_snapshots",
         "runtime_monitor"
-      ],
-      "scripts": [
-        "simplify_memory"
       ]
     },
     "B6": {
