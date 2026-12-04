@@ -2214,34 +2214,34 @@ def make_handler(hub, token):
                 'Cross-Origin-Resource-Policy': 'same-origin'})
             return
 
-        def _get_memory_panel(self):
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            if hub.memory_tools is None:
-                self._send(404, {'error': 'Ombre memory is not available.'})
-                return
-            try:
-                panel = hub.memory_tools.panel_entries()
-                # Ticket 354: mark what the program wrote for Peter, and show the switch and its last result.
-                experience = getattr(hub.chat, 'experience', None)
-                if experience is not None:
-                    written = experience.entry_ids()
-                    for item in panel['items']:
-                        item['auto'] = item['memory_id'] in written
-                    panel['experience'] = experience.status()
-                # Ticket 382: the relevance judge's switch and its last result.
-                judge = getattr(getattr(hub.chat, 'memory', None), 'judge', None)
-                if judge is not None:
-                    panel['recall_judge'] = judge.status()
-                self._send(200, panel)
-            except Exception:
-                self._send(503, {'error': 'Ombre 记忆暂时无法读取。'})
-
         def _get_memory(self, url, query):
             if not self._guard(self.headers.get('X-Token')):
                 return
+            if url.path == '/api/memory/library':
+                from veil.brain.brain_p4_api import library as brain_library
+                try:
+                    self._send(200, brain_library(hub, query))
+                except sqlite3.Error:
+                    self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+                return
             if hub.memory_tools is None:
                 self._send(404, {'error': 'Ombre memory is not available.'})
+                return
+            if url.path == '/api/memory/panel':
+                try:
+                    panel = hub.memory_tools.panel_entries()
+                    experience = getattr(hub.chat, 'experience', None)
+                    if experience is not None:
+                        written = experience.entry_ids()
+                        for item in panel['items']:
+                            item['auto'] = item['memory_id'] in written
+                        panel['experience'] = experience.status()
+                    judge = getattr(getattr(hub.chat, 'memory', None), 'judge', None)
+                    if judge is not None:
+                        panel['recall_judge'] = judge.status()
+                    self._send(200, panel)
+                except Exception:
+                    self._send(503, {'error': 'Ombre 记忆暂时无法读取。'})
                 return
             if url.path == '/api/memory/events':
                 events = getattr(hub.memory_tools, 'events', None)
@@ -2266,34 +2266,33 @@ def make_handler(hub, token):
                 self._send(200, detail) if detail else self._send(404, {'error': '没有这段经历。'})
                 return
             if url.path == '/api/memory/catalog':
-                cursor = query.get('after', [''])[0]
-                rendered, state, _ = hub.memory_tools.invoke('memory_catalog', {'after': cursor})
-                if state != '成功':
-                    self._send(400 if state == '被拒绝' else 503, {'error': rendered})
-                else:
-                    try:
-                        self._send(200, json.loads(rendered))
-                    except (TypeError, ValueError):
-                        self._send(503, {'error': 'Ombre memory catalog is temporarily unavailable.'})
+                tool = 'memory_catalog'
+                args = {'after': query.get('after', [''])[0]}
+                refused_status = 400
+                unavailable = 'Ombre memory catalog is temporarily unavailable.'
             else:
-                memory_id = query.get('id', [''])[0]
+                tool = 'memory_read'
                 try:
                     offset = int(query.get('offset', ['0'])[0])
                 except (TypeError, ValueError):
                     self._send(400, {'error': 'Invalid memory offset.'})
                     return
-                args = {'memory_id': memory_id, 'offset': offset}
+                args = {'memory_id': query.get('id', [''])[0], 'offset': offset}
                 version = query.get('version', [None])[0]
                 if version is not None:
                     args['version'] = version
-                rendered, state, _ = hub.memory_tools.invoke('memory_read', args)
-                if state != '成功':
-                    self._send(404 if state == '被拒绝' else 503, {'error': rendered})
-                else:
-                    try:
-                        self._send(200, json.loads(rendered))
-                    except (TypeError, ValueError):
-                        self._send(503, {'error': 'Ombre memory could not be read right now.'})
+                refused_status = 404
+                unavailable = 'Ombre memory could not be read right now.'
+            rendered, state, _ = hub.memory_tools.invoke(tool, args)
+            if state != '成功':
+                self._send(refused_status if state == '被拒绝' else 503, {'error': rendered})
+                return
+            try:
+                data = json.loads(rendered)
+            except (TypeError, ValueError):
+                self._send(503, {'error': unavailable})
+                return
+            self._send(200, data)
 
         def _get_attachment(self, url, query):
             if not self._guard(self.headers.get('X-Token')):
@@ -2777,8 +2776,10 @@ def make_handler(hub, token):
                     self._send(200, {'name': hub.name, 'ready': hub.ready, 'stopped': hub.stopped})
             elif url.path.startswith('/game/'):
                 self._get_game(url)
-            elif url.path == '/api/memory/panel':
-                self._get_memory_panel()
+            elif url.path in ('/api/memory/panel', '/api/memory/library',
+                              '/api/memory/catalog', '/api/memory/read',
+                              '/api/memory/events', '/api/memory/event'):
+                self._get_memory(url, query)
             elif url.path == '/api/brain/overview':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2856,14 +2857,6 @@ def make_handler(hub, token):
                     return
                 from veil.brain.brain_p4_api import recall_turn_report
                 self._send(200, recall_turn_report(hub, (query.get('request_id') or [''])[0]))
-            elif url.path == '/api/memory/library':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import library as brain_library
-                try:
-                    self._send(200, brain_library(hub, query))
-                except sqlite3.Error:
-                    self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
             elif url.path == '/api/brain/memory-weights':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2940,11 +2933,6 @@ def make_handler(hub, token):
                     return
                 from veil.brain.brain_p4_api import learned_versions
                 self._send(200, {'items': learned_versions(hub)})
-            elif url.path in ('/api/memory/catalog', '/api/memory/read',
-                              '/api/memory/events', '/api/memory/event'):
-                # Ticket 425: the event timeline and one event's detail were handled by _get_memory
-                # but never routed here, so the memory page's 经历 tab always got a 404.
-                self._get_memory(url, query)
             elif url.path in ('/api/attachment', '/api/attachment-text'):
                 self._get_attachment(url, query)
             elif url.path == '/api/events':

@@ -159,3 +159,47 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
   assert.equal(allowed('/api/not-peter', 'GET'), false);
 });
+
+test('memory reads keep main and detached window request boundaries', async () => {
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const start = source.indexOf('const MEMORY_POSTS');
+  const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
+  assert.ok(start >= 0 && end > start);
+  let request;
+  const forwarded = [];
+  const context = {
+    URL, AbortSignal,
+    ipcMain: { handle: (_name, handler) => { request = handler; } },
+    fromChatPage: event => event.main || !!event.view,
+    detachedViewFromEvent: event => event.view || null,
+    agentEndpoint: { url: 'http://127.0.0.1:12345/?t=fixture-token', origin: 'http://127.0.0.1:12345' },
+    fetch: async (url, options) => {
+      forwarded.push({ url, options });
+      return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  const reads = ['/api/memory/panel', '/api/memory/library?q=fixture&limit=20&offset=0',
+    '/api/memory/catalog?after=fixture', '/api/memory/read?id=fixture&offset=0&version=' + 'a'.repeat(64),
+    '/api/memory/events', '/api/memory/event?id=V01'];
+  for (const event of [{ main: true }, ...['chat', 'memory', 'brain-home', 'brain-health',
+    'brain-recall', 'brain-cognition', 'workspace-events'].map(view => ({ view }))]) {
+    for (const route of reads) {
+      assert.equal((await request(event, route)).status, 200, `${event.view || 'main'}: ${route}`);
+      assert.equal(forwarded.at(-1).url, context.agentEndpoint.origin + route);
+      assert.equal(forwarded.at(-1).options.method, 'GET');
+      assert.equal(forwarded.at(-1).options.headers['X-Token'], 'fixture-token');
+    }
+  }
+  const count = forwarded.length;
+  for (const event of [{}, { view: 'context' }, { view: 'life' }, { view: 'workspace-budget' }]) {
+    for (const route of reads) assert.equal((await request(event, route)).status, 403);
+  }
+  for (const route of ['/api/memory/not-a-route', '/api/memory/read?id=fixture&offset=bad',
+    '/api/memory/library?limit=bad', '/api/memory/events?id=V01']) {
+    assert.equal((await request({ main: true }, route)).status, 403);
+    assert.equal((await request({ view: 'memory' }, route)).status, 403);
+  }
+  assert.equal(forwarded.length, count);
+});
