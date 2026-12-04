@@ -2655,12 +2655,10 @@ def make_handler(hub, token):
                 'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
                 'categories': categories, 'model_summary': models,
                 'autonomy_limits': {
-                    **{k: (format_cny(v) if isinstance(v, Decimal) else v)
-                       for k, v in autonomy_limits.items()
-                       if k in ('run_budget_cny', 'daily_max_runs')},
-                    'max_tool_steps': (cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1))
-                                       if autonomy_limits.get('run_budget_cny') is not None
-                                       else (cfg.tools or {}).get('max_steps', 1)),
+                    'daily_max_runs': autonomy_limits['daily_max_runs'],
+                    **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
+                       for k, v in hub.activity.wake_budget(cfg, budget).items()},
+                    'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
                     'max_runtime_minutes': MAX_RUNTIME_SECONDS // 60,
                     'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
                 },

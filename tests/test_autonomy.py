@@ -296,10 +296,9 @@ daily_budget_cny = "2"
 
     def test_settings_entry_changes_each_limit_independently_and_survives_restart(self):
         baseline = dict(self.cfg.autonomy)
-        for change in ({'run_budget_cny': '0.5'}, {'autonomy': '4'}, {'daily_max_runs': 12}):
+        for change in ({'autonomy': '4'}, {'daily_max_runs': 12}):
             self.save_activity_limits(self.chat, change)
-        expected = {**baseline, 'run_budget_cny': Decimal('0.5'),
-                    'daily_budget_cny': Decimal('4'), 'daily_max_runs': 12}
+        expected = {**baseline, 'daily_budget_cny': Decimal('4'), 'daily_max_runs': 12}
         self.assertEqual(self.activity.autonomy_settings(self.cfg), expected)
         self.assertEqual(self.cfg.autonomy, baseline)
         self.assertEqual(self.budget.autonomy_daily, Decimal('4'))
@@ -319,19 +318,53 @@ daily_budget_cny = "2"
                           {'autonomy': '9', 'daily_max_runs': '1.5'})
         self.assertEqual(restarted.autonomy_settings(self.cfg), expected)
 
-    def test_expensive_model_more_tools_need_a_higher_run_threshold_not_daily_cap(self):
+    def test_remaining_daily_amount_and_editable_count_determine_tool_steps(self):
         self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
                                                'output_cny_per_million': Decimal('800')})
         steps = []
-        for limits in ({'autonomy': '2', 'run_budget_cny': '0.25', 'daily_max_runs': 12},
-                       {'autonomy': '20'}, {'run_budget_cny': '0.5'}):
+        for limits in ({'autonomy': '3', 'daily_max_runs': 12},
+                       {'autonomy': '6'}, {'daily_max_runs': 6}):
             controller, tools, model = self.wake_with_endless_reads(
-                {'run_budget_cny': Decimal('0.25'), 'max_tool_steps': 60}, 50, limits)
+                {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, 50, limits)
             steps.append(tools.invoke.call_count)
             self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
-            self.assertIn('停止开工具阈值', controller.rows[-1]['result_reason'])
-        self.assertEqual(steps[0], steps[1])
+            self.assertIn('动态分配', controller.rows[-1]['result_reason'])
+        self.assertGreater(steps[1], steps[0])
         self.assertGreater(steps[2], steps[1])
+
+    def test_unspent_money_pending_costs_and_restart_share_the_remaining_wakes(self):
+        self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})
+        first = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(first['next_run_budget_cny'], Decimal(5) / 12)
+        self.activity.set(True)
+        self.controller.run()  # The model chooses to rest, leaving most of its allocation unspent.
+        spent, pending = self.budget.category_totals(self.cfg.id)
+        second = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(second['remaining_runs'], 11)
+        self.assertEqual(second['next_run_budget_cny'], (Decimal(5) - spent - pending) / 11)
+        self.assertGreater(second['next_run_budget_cny'], first['next_run_budget_cny'])
+        with self.budget.autonomous(self.cfg.id):
+            reservation, amount = self.budget.reserve_amount(self.cfg.id, 'fixture', '0.5', 'fixture')
+        held = self.activity.wake_budget(self.cfg, self.budget)
+        self.assertEqual(held['next_run_budget_cny'], (Decimal(5) - spent - amount) / 11)
+        self.budget.release_not_sent(reservation)
+        restarted = ActivityState(self.activity.path)
+        self.assertEqual(restarted.wake_budget(self.cfg, Budget(self.store)), second)
+        self.save_activity_limits(self.chat, {'daily_max_runs': 1})
+        self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['next_run_budget_cny'], 0)
+        self.assertEqual(restarted.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
+    def test_requests_started_by_wake_are_charged_to_its_single_pool(self):
+        self.save_activity_limits(self.chat, {'autonomy': '5', 'daily_max_runs': 12})
+        with self.budget.autonomous(self.cfg.id):
+            reservation, amount = self.budget.reserve(
+                self.cfg, category='delegate', accounting='delegated-agent', estimated_input_tokens=10)
+            row = self.store.read('costs.jsonl')[-1]
+            self.assertEqual(row['category'], 'autonomy')
+            self.assertEqual(row['accounting'], 'delegated-agent')
+            self.assertEqual(self.budget.category_totals(self.cfg.id)[1], amount)
+            self.budget.release_not_sent(reservation)
+        self.assertEqual(self.budget.category_totals(self.cfg.id), (Decimal(0), Decimal(0)))
 
     def test_saved_daily_count_is_shared_by_natural_and_alarm_wakes(self):
         self.activity.set(True)
@@ -357,19 +390,20 @@ daily_budget_cny = "2"
             setattr(self.budget, kind, Decimal('0.12'))
             controller, tools, model = self.wake_with_endless_reads(
                 {'run_budget_cny': Decimal('5'), 'max_tool_steps': 60}, 50,
-                {'autonomy': '20', 'run_budget_cny': '5'})
+                {'autonomy': '20'})
             self.assertIn(reason, controller.rows[-1]['result_reason'])
 
     def test_wake_stops_when_it_has_spent_the_run_budget_not_after_twenty_steps(self):
         # Ticket 217: ¥0.25 per wake; each fixture step costs about ¥0.04, so it runs past 20 steps and then stops.
         controller, tools, model = self.wake_with_endless_reads(
-            {'run_budget_cny': Decimal('0.25'), 'max_tool_steps': 60}, completion=5000)
+            {'run_budget_cny': Decimal('0.01'), 'max_tool_steps': 60}, completion=5000,
+            limits={'autonomy': '3', 'daily_max_runs': 12})
         self.assertGreater(tools.invoke.call_count, 5)
         self.assertLess(tools.invoke.call_count, 10)
         self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
         row = controller.rows[-1]
         self.assertEqual(row['result'], '搁置')
-        self.assertIn('0.25', row['result_reason'])
+        self.assertIn('0.250000', row['result_reason'])
         self.assertIn('停止开工具阈值', row['result_reason'])
 
     def test_cheap_wake_runs_past_twenty_steps_until_the_safety_ceiling(self):

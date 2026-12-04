@@ -147,7 +147,7 @@
 
     const capForm = create('form', 'filter-bar budget-edit-box');
     const capInputs = {};
-    for (const [id, label] of [['autonomy', '自主每日总额度 ¥'], ['run_budget_cny', '单次醒来停止开工具 ¥'], ['daily_max_runs', '每日最多唤醒次数'], ['glance', '瞄一眼每日费用上限 ¥']]) {
+    for (const [id, label] of [['autonomy', '自主每日总额度 ¥'], ['daily_max_runs', '每日最多唤醒次数'], ['glance', '瞄一眼每日费用上限 ¥']]) {
       const field = create('label', 'budget-field', label);
       const input = document.createElement('input');
       Object.assign(input, { type: 'number', min: '0', max: '1000', step: 'any', required: true });
@@ -261,9 +261,8 @@
 
         catBody.replaceChildren();
         const activity = data.autonomy_limits || {};
-        capInputs.run_budget_cny.value = activity.run_budget_cny ?? '';
         capInputs.daily_max_runs.value = activity.daily_max_runs ?? '';
-        autonomyNote.textContent = `自然醒和自主闹钟共用每日次数。单次金额是停止开工具的阈值，可能另有收尾调用，并非精确扣费硬上限。当前自主最多 ${activity.max_tool_steps ?? '—'} 个工具步骤、${activity.max_runtime_minutes ?? '—'} 分钟；瞄一眼独立最多 ${activity.glance_max_steps ?? '—'} 步。所有请求还共同受全程序日／月额度与预留保护限制。`;
+        autonomyNote.textContent = `自然醒和自主闹钟共用每日次数。每天剩余额度 ÷ 剩余次数动态分配给下一次醒来；上次少花的钱留给后面。今日还可醒来 ${activity.remaining_runs ?? '—'} 次，下一次停止开工具参考金额约 ${currency(activity.next_run_budget_cny)}；可能另有收尾调用，并非精确扣费硬上限。当前自主最多 ${activity.max_tool_steps ?? '—'} 个工具步骤、${activity.max_runtime_minutes ?? '—'} 分钟；瞄一眼独立最多 ${activity.glance_max_steps ?? '—'} 步。所有请求还共同受全程序日／月额度与预留保护限制。`;
         for (const item of data.categories) {
           if (capInputs[item.id] && item.limit_cny != null) {
             capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);

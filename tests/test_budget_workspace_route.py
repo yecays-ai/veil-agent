@@ -28,7 +28,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.hub = SimpleNamespace(
             activity=ActivityState(store.root / 'fixture' / 'resident-state.json'),
             chat=SimpleNamespace(budget=self.budget, cfg=SimpleNamespace(
-                id='fixture', models=None, autonomy={'daily_max_runs': 12, 'run_budget_cny': Decimal('0.25'),
+                id='fixture', models=None, autonomy={'daily_budget_cny': Decimal('2'), 'daily_max_runs': 12, 'run_budget_cny': Decimal('0.25'),
                                                    'max_tool_steps': 60}, tools={}, glance=None)))
         handler = make_handler(self.hub, 'fictional-token')
         self.request = handler.__new__(handler)
@@ -128,7 +128,7 @@ class BudgetWorkspaceRouteTest(TestCase):
     def test_live_settings_preserve_total_caps_and_pending_reservations(self):
         from veil.core.veil_agent import BudgetExceeded
         self.hub.activity.bind(self.hub.chat)
-        self.hub.activity.set_budget_limits({'autonomy': '100', 'run_budget_cny': '10'})
+        self.hub.activity.set_budget_limits({'autonomy': '100'})
         for daily, monthly, reason in (('2', '25', '全程序日额度'), ('10', '2', '全程序月额度')):
             self.budget.daily, self.budget.monthly = Decimal(daily), Decimal(monthly)
             before = self.budget.store.read('costs.jsonl')

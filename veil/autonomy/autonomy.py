@@ -1398,6 +1398,8 @@ class AutonomyController:
         old_message_lock = self.chat.autonomy_message_lock
         old_composing_active = getattr(self.chat, 'autonomy_composing_active', None)
         old_run_id = self.chat.autonomy_run_id
+        old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
+        old_run_start = getattr(self.chat, 'autonomy_run_spend_start', None)
         self.chat.output = lambda *_: None
         self.chat.approval = self._capture_approval
         self.chat.autonomy_should_yield = self.should_yield
@@ -1407,7 +1409,11 @@ class AutonomyController:
         self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
         self.chat.autonomy_deferred_thoughts = []
         try:
-            before = sum(self.chat.budget.category_totals(self.chat.cfg.id))
+            spent, pending = self.chat.budget.category_totals(self.chat.cfg.id)
+            before = spent + pending
+            self.chat.autonomy_run_budget = self.activity.wake_budget(
+                self.chat.cfg, self.chat.budget)['next_run_budget_cny']
+            self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
             wake_situation = self._wake_situation(wake_reason)
             with self.chat.budget.autonomous(self.chat.cfg.id):
                 self.chat.long_tasks.begin_tool_run()
@@ -1430,6 +1436,7 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
+            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny')
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300]
@@ -1448,13 +1455,12 @@ class AutonomyController:
                 record['result_reason'] = self.chat.autonomy_budget_reason or '后台预算池或程序总预算已到上限。'
             elif self.chat.autonomy_cost_limited and not self.chat.autonomy_step_limited:
                 record['result'] = '搁置'
-                cap = self.activity.autonomy_settings(self.chat.cfg).get('run_budget_cny')
-                record['result_reason'] = f'达到单次 ¥{cap} 停止开工具阈值；可能另有收尾调用。'
+                cap = (run_snap or {}).get('run_budget_cny', '0')
+                record['result_reason'] = f'达到本次动态分配约 ¥{Decimal(cap):.6f} 的停止开工具阈值；可能另有收尾调用。'
             elif self.chat.autonomy_step_limited:
                 record['result'] = '搁置'
                 autonomy_cfg = self.activity.autonomy_settings(self.chat.cfg)
-                limit = (autonomy_cfg.get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1)) if autonomy_cfg.get('run_budget_cny') is not None
-                         else (self.chat.cfg.tools or {}).get('max_steps', 1))
+                limit = autonomy_cfg.get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1))
                 record['result_reason'] = f'达到每次 {limit} 个工具步骤的硬上限。'
             elif self.should_yield() and not self.activity.enabled():
                 record['result'] = '被打断'
@@ -1519,6 +1525,8 @@ class AutonomyController:
                 self.chat.autonomy_message_lock = old_message_lock
                 self.chat.autonomy_composing_active = old_composing_active
                 self.chat.autonomy_run_id = old_run_id
+                self.chat.autonomy_run_budget = old_run_budget
+                self.chat.autonomy_run_spend_start = old_run_start
                 self.chat.autonomy_mode = False
                 self.deadline = None
                 self.active = False

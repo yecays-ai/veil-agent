@@ -1080,7 +1080,7 @@ max_steps = 4
         self.assertEqual(result.reason, 'user_stopped')
         self.assertEqual(manager.record_workbench.call_args.kwargs['reason'], 'user_stopped')
 
-    def test_wake_run_is_marked_autonomous_and_capped_lower(self):
+    def test_wake_workbench_uses_dynamic_allocation_instead_of_fixed_cap(self):
         chat = self.chat(self.executor + 'wake_budget_cny = "0.05"\n')
         call = SimpleNamespace(id='c1', function=SimpleNamespace(name='workbench', arguments=json.dumps({'task': 'x'})))
         seen = {}
@@ -1092,7 +1092,8 @@ max_steps = 4
         with patch('veil.core.veil_agent.ROOT', self.root), patch('veil.tools.executor_opencode.run', side_effect=fake_run):
             chat._execute_tool_call(call, 'req', 'step:0', True, chat.tool_schemas())
         self.assertTrue(seen['autonomy'])
-        self.assertEqual(Decimal(seen['limits']['run_budget_cny']), Decimal('0.05'))
+        self.assertEqual(Decimal(seen['limits']['run_budget_cny']),
+                         chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs'])
 
     def run_with_budget(self, chat, budget, answer, autonomy=False):
         call = SimpleNamespace(id='c1', function=SimpleNamespace(
@@ -1137,7 +1138,8 @@ max_steps = 4
         chat = self.chat(self.executor)
         execution, seen, asked = self.run_with_budget(chat, 5, 'y', autonomy=True)
         self.assertEqual(asked, [])
-        self.assertLessEqual(Decimal(seen['limits']['run_budget_cny']), Decimal('0.3'))
+        self.assertEqual(Decimal(seen['limits']['run_budget_cny']),
+                         chat.cfg.autonomy['daily_budget_cny'] / chat.cfg.autonomy['daily_max_runs'])
 
     def test_absurd_run_budget_is_rejected_without_asking(self):
         chat = self.chat(self.executor)
