@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timezone
 import hashlib
 import re
+from sqlite3 import Error as SQLiteError
 import uuid
 
 from veil.core.agent_types import UserError
@@ -1516,23 +1517,47 @@ class NativeMemoryTools:
         found = self.memory.context_visible(ordinary_hits(text, limit=3 + SEARCH_SPARE_HITS))[:3]
         # Keep earlier results so a memory found a moment ago can still be extended (ticket 183).
         self.memory.mark_surfaced([key for key, _ in found])
+        try:
+            event_ids = self.events.event_map() if self.events and found else {}
+        except (OSError, SQLiteError, UserError) as exc:
+            logging.getLogger(__name__).warning('memory search timeline links unavailable (%s)', type(exc).__name__)
+            event_ids = {}
         rendered = []
         for key, body in found:
             title = self.memory.title_for(key) or '标题未登记'
+            timeline = f' | memory_timeline event_id: {event_ids[key]}' if key in event_ids else ''
             exact_content = self.memory.content_for(key)
             if exact_content is not None:
                 self.search_results.pop(key, None)
                 self.search_results[key] = exact_content
                 while len(self.search_results) > self.SEARCH_RESULTS_LIMIT:
                     self.search_results.pop(next(iter(self.search_results)))
-                rendered.append(f'[Memory ID: {key} | Title: {title}]\n{exact_content}')
+                display = exact_content
+                suffix = ''
             else:
                 display = body.removeprefix(f'[bucket_id:{key}]').strip()
-                rendered.append(f'[Memory ID: {key} | Title: {title} | exact local text unavailable; cannot update]\n{display}')
-        result = '\n---\n'.join(rendered) or 'No relevant memories were found.'
-        raw = result.encode('utf-8')
-        if len(raw) > self.max_result_bytes:
-            result = raw[:self.max_result_bytes].decode('utf-8', errors='ignore') + '\n[已截断]'
+                suffix = ' | exact local text unavailable; cannot update'
+            rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}{suffix}]', display))
+        separator = '\n---\n'
+        result = separator.join(f'{header}\n{display}' for header, display in rendered)
+        if not rendered:
+            result = 'No relevant memories were found.'
+        elif len(result.encode('utf-8')) > self.max_result_bytes:
+            # Keep complete lookup IDs visible even when several long stories match.
+            marker = '\n[已截断]'
+            remaining = self.max_result_bytes - len(marker.encode('utf-8'))
+            picked = []
+            for header, display in rendered:
+                cost = len(header.encode('utf-8')) + 1 + (len(separator) if picked else 0)
+                if cost <= remaining:
+                    remaining -= cost
+                    picked.append((header, display.encode('utf-8')))
+            chunks = []
+            for i, (header, body_bytes) in enumerate(picked):
+                excerpt = body_bytes[:remaining // (len(picked) - i)].decode('utf-8', errors='ignore')
+                remaining -= len(excerpt.encode('utf-8'))
+                chunks.append(f'{header}\n{excerpt}')
+            result = separator.join(chunks) + marker
         return result, '成功', query.strip()[:40]
 
 

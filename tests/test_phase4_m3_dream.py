@@ -255,7 +255,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             # Ordinary chat automatic recall does NOT surface the finished event.
             memory.opening = f'[bucket_id:{mid}]\nOn Nov 20 we fixed the old router DNS issue completely.'
             recalled = memory.context('router DNS')
-            self.assertFalse(any(mid in blk for blk in recalled), recalled)
+            self.assertFalse(any(mid in blk['content'] for blk in recalled), recalled)
 
             self.assertIn(eid, [event['event_id'] for event in native.events.visible_events()])
             # Direct search / memory_read / memory_timeline still find it with story & stages intact.
@@ -264,7 +264,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn(mid, search_res)
             self.assertIn('fixed the old router DNS issue', search_res)
 
-            tl_res, tl_st, _ = native.invoke('memory_timeline', {'event_id': eid})
+            found_event = search_res.split('memory_timeline event_id: ', 1)[1].split(']', 1)[0]
+            self.assertEqual(eid, found_event)
+            tl_res, tl_st, _ = native.invoke('memory_timeline', {'event_id': found_event})
             self.assertEqual(tl_st, '成功')
             self.assertIn('fixed the old router DNS issue', tl_res)
 

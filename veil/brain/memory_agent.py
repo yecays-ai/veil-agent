@@ -1166,6 +1166,7 @@ class Memory:
             usage_tokens = None
             accounting = 'embedding-estimate'
             shared_error = ''
+            embedding_wait_ms = None
             try:
                 if prefetched is not None:
                     wait = prefetched_timeout if prefetched_timeout and prefetched_timeout > 0 else 30.0
@@ -1175,7 +1176,8 @@ class Memory:
                     except Exception as exc:
                         shared_error = type(exc).__name__
                         raise RuntimeError('prefetched_embedding_failed') from exc
-                    embedding_wait_ms = round((time.monotonic() - wait_started) * 1000, 1)
+                    finally:
+                        embedding_wait_ms = round((time.monotonic() - wait_started) * 1000, 1)
                     if shared_vector is not None:
                         # P6-S1 G-A05: this is the judge's embedding for the same query; the budget
                         # was already reserved and settled by the judge, so no second booking here.
@@ -1220,6 +1222,7 @@ class Memory:
                 self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                        'fallback': type(exc).__name__}
                 if shared_error:
+                    self.last_recall_debug['retrieval']['embedding_wait_ms'] = embedding_wait_ms
                     self.last_recall_debug['retrieval']['embedding_failure'] = shared_error
                     self.last_recall_debug['retrieval']['shared_embedding'] = 'failed'
                 try:
@@ -1814,8 +1817,7 @@ class Memory:
             # the plain candidate limit dropped them whenever search filled the pool first. Raise
             # the cap by their count; the model still decides whether any of them are shown.
             association_added = len(association)
-            pool.extend(association)
-            normal = list(pool)
+            pool = pool + association
         # Ticket 427: Ombre's feel channel is gone. Every memory Peter writes is already first person and
         # carries its feeling, so a second emotional index no longer adds anything (and it bypassed the judge).
         if prefetched is not None:
@@ -1835,6 +1837,11 @@ class Memory:
                 except (TypeError, ValueError):
                     params, var_kw = {}, False
                 choose_kwargs = {'wake': wake}
+                if 'excluded' in params:
+                    choose_kwargs['excluded'] = cold
+                if 'embedding_wait_expired' in params:
+                    choose_kwargs['embedding_wait_expired'] = (
+                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError')
                 modern = var_kw or 'recent' in params
                 if var_kw or 'candidate_limit' in params:
                     choose_kwargs['candidate_limit'] = ((judge_limit + association_added)
@@ -1975,7 +1982,9 @@ class Memory:
         if opening_visible:
             pinned = [item for item in opening_visible if '核心准则' in item[1].split('\n', 1)[0]
                       or str(metas.get(item[0], {}).get('pinned', '')).lower() == 'true']
-            rest = [item for item in opening_visible if item not in pinned]
+            # Ordinary opening memories already had their chance in the relevance pool.
+            judged_chat = not wake and self.last_recall_debug['judge'].get('status') in ('chosen', 'empty')
+            rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
             recalled_keys = {other for other, _ in kept}
             opening_shown = []
             for key, body in pinned + rotated(rest, metas, self.rotation.last):
