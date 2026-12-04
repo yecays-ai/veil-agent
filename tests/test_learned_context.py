@@ -26,6 +26,33 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(data['ongoing']['items'], [])
         self.assertTrue((self.root / 'test' / 'learned-context.json').exists())
 
+    def test_old_migration_protects_legacy_facts_without_freezing_peters_notes(self):
+        # Emulate a profile and history written before migrated facts carried authorship.
+        self.ctx.read()
+        before = self.legacy + '\nPeter: Tea is her favorite.'
+        stored = self.ctx.read()
+        stored['facts']['text'] = before
+        stored['facts'].pop('lan_text', None)
+        self.ctx.path.write_text(json.dumps(stored), encoding='utf-8')
+        migration = json.loads(self.ctx.versions.read_text(encoding='utf-8').splitlines()[0])
+        migrated = json.loads(migration['after'])
+        migrated['facts'].pop('lan_text', None)
+        migration['after'] = json.dumps(migrated)
+        self.ctx.versions.write_text(json.dumps(migration) + '\n', encoding='utf-8')
+        self.ctx.legacy_path.unlink()
+
+        rejected, status, _ = self.ctx.submit_candidate(
+            'facts', 'Peter: She likes coffee.', replace_old_text=before, rewrite_section=True)
+        self.assertEqual(status, '被拒绝', rejected)
+        self.assertEqual(self.ctx.read()['facts']['text'], before)
+        section = self.ctx.status()['sections']['facts']
+        self.assertEqual(section['lan_text'], ['Lan likes blue.', 'She ships orders herself.'])
+        after = self.legacy.strip() + '\n\nPeter: She likes coffee.'
+        result, status, _ = self.ctx.submit_candidate(
+            'facts', after, replace_old_text=before, rewrite_section=True)
+        self.assertEqual(status, '成功', result)
+        self.assertEqual(self.ctx.read()['facts']['text'], after)
+
     def test_append_and_replace_report_a_three_value_success(self):
         # Ticket 409: the save path returned a 1-tuple, so the caller's three-value unpack
         # raised and every successful save was reported as invalid JSON.

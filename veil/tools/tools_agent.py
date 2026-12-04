@@ -874,7 +874,7 @@ class FilesystemTools:
             if isinstance(max_bytes, dict):
                 limit_note = (
                     f"independent section limits: facts {max_bytes.get('facts', 1800)}B, "
-                    f"growth {max_bytes.get('growth', 2000)}B, "
+                    f"growth {max_bytes.get('growth', 3000)}B, "
                     f"relationship {max_bytes.get('relationship', 1500)}B, "
                     f"ongoing {max_bytes.get('ongoing', 900)}B"
                 )

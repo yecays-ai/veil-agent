@@ -333,7 +333,7 @@
   function renderCounts() {
     var facts = $p('peter-facts'), growth = $p('peter-growth');
     var budgets = (state && state.learned && state.learned.section_budgets) || {
-      facts: 1800, growth: 2000, relationship: 1500, ongoing: 900,
+      facts: 1800, growth: 3000, relationship: 1500, ongoing: 900,
     };
     var factsBytes = new TextEncoder().encode(facts.value || '').length;
     var growthBytes = new TextEncoder().encode(growth.value || '').length;
@@ -350,7 +350,8 @@
       });
     }
     var used = factsBytes + growthBytes + ongoingBytes + relBytes;
-    var max = state && state.learned ? state.learned.max_bytes : 6200;
+    var max = (state && state.learned && state.learned.max_bytes)
+      || budgets.facts + budgets.growth + budgets.relationship + budgets.ongoing;
     $p('peter-learned-total').textContent =
       'facts ' + factsBytes + '/' + budgets.facts + 'B · '
       + 'growth ' + growthBytes + '/' + budgets.growth + 'B · '

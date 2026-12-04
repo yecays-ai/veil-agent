@@ -11,11 +11,11 @@ Rules:
 2. Every item MUST cite at least one exact evidence_ref from the provided input universe (memory:<id>, event:<id>, chat:<id>, autonomy:<id>, tool:<id>, or ongoing:<id>) and explain the concrete reason in 1-2 sentences. Never invent IDs or facts.
 3. For cognition_updates:
    - section must be "relationship" (shared agreements, boundaries, relationship understanding), "growth" (personal reflection, lessons learned, recurring patterns from real experience, feedback outcomes, or autonomous life), or "facts" (stable personal facts about the user).
-   - kind must be "new" or "revision". For "revision", set replace_old_text to the exact existing text snippet or relationship item text being revised, and explain what new experience changed the prior understanding.
+   - For facts or growth, use only "rewrite": text must contain the entire updated section, including the new understanding. If no change is needed, output no item for that section. For relationship, use only "new" or "revision"; for revision, set replace_old_text to the exact relationship item being revised.
    - claim_status is a source label: use "evidence_backed" for an insight grounded in cited experience and "uncertain" for Peter's own tentative interpretation. Relationship consensus still requires a verified Lan quote; Peter's own reflection may freely become part of growth.
    - Respect locked or user-authored rules: do not propose overwriting them without clear new counter-experience; even then, mark them accurately so governance can hold them for user review.
-   - Keep each text concise (1-2 sentences, natural, non-repetitive). Output at most 4 cognition_updates.
-   - existing_cognition.section_capacity tells you the remaining room in each stable section. The program enforces those section budgets (and executes any `revision` updates before `new` updates); when a section has little or no room, organize it first by emitting a concise `revision` (`replace_old_text` matching an existing paragraph) before adding new content. Whether to do so is your choice.
+   - Keep individual new/revision text concise (1-2 sentences, natural, non-repetitive); rewrite text contains the complete revised section. Output at most 4 cognition_updates.
+   - For each facts or growth rewrite, merge and condense your own earlier understanding with the new insight, keeping the complete section within its byte limit. Preserve every paragraph in existing_cognition.lan_text exactly as its own paragraph. No replace_old_text is needed for rewrite.
 4. event_moves: memory_ref is a new_experiences memory with stage_count 1; to_event_ref is the event_ref of an older memory in the input. Only when it continues the same matter (same cause, people, object and what came next); a similar topic is not enough. The older event keeps all its stages and the original wording; only this memory's own stage is added to it.
 5. event_closures: event_ref of an event whose matter has really ended (settled, dropped, or simply over) with nothing still waiting on it. When unsure leave it open.
 6. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
@@ -24,9 +24,9 @@ Return ONLY strict JSON with exact top-level keys:
 {
   "cognition_updates": [
     {
-      "kind": "new" | "revision",
+      "kind": "rewrite" | "new" | "revision",
       "section": "relationship" | "growth" | "facts",
-      "text": "concise cognition text",
+      "text": "concise cognition text, or the complete section for rewrite",
       "replace_old_text": "" | "exact existing text being revised",
       "reason": "how experiences connect or why understanding changed",
       "evidence_refs": ["memory:...", "event:...", "chat:...", "autonomy:..."],

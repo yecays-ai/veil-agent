@@ -49,10 +49,10 @@ class BudgetAndMigrationTests(unittest.TestCase):
 
     def test_four_independent_budgets_and_utf8_bytes(self):
         self.assertEqual(self.lc.section_budgets, SECTION_BUDGETS)
-        self.assertEqual(self.lc.max_bytes, 6200)
-        # Fill facts to 1790B (close to 1800B) and growth to 1990B (close to 2000B)
+        self.assertEqual(self.lc.max_bytes, 7200)
+        # Fill facts to 1790B (close to 1800B) and growth to 2990B (close to 3000B)
         self.lc.save_section('facts', '你' * 596)   # 1788 UTF-8 bytes
-        self.lc.save_section('growth', '我' * 663)  # 1989 UTF-8 bytes
+        self.lc.save_section('growth', '我' * 996)  # 2988 UTF-8 bytes
         # relationship and ongoing must still accept new items freely!
         _, s1, _ = self.lc.invoke('profile_append', {
             'text': '说话直接一点，不要绕弯子。', 'section': 'relationship', 'status': 'uncertain',
@@ -62,7 +62,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.assertEqual(s2, '成功')
         st = self.lc.status()
         self.assertEqual(st['budgets']['sections']['facts']['used_bytes'], 1788)
-        self.assertEqual(st['budgets']['sections']['growth']['used_bytes'], 1989)
+        self.assertEqual(st['budgets']['sections']['growth']['used_bytes'], 2988)
         self.assertFalse(st['capacity_degraded'])
 
     def test_over_budget_section_still_readable_and_allows_shrinking(self):
@@ -123,7 +123,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         )
         cfg = load_character(self.root, 'peter')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
-        self.assertEqual(cfg.profile['max_bytes'], 6200)
+        self.assertEqual(cfg.profile['max_bytes'], 7200)
         self.assertEqual(cfg.profile['legacy_max_bytes'], 3000)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 

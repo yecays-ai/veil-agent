@@ -282,7 +282,9 @@ def parse_consolidation_output(raw_text):
         body = str(row.get('text') or '').strip()
         reason = str(row.get('reason') or '').strip()
         refs = row.get('evidence_refs')
-        if kind not in ('new', 'revision') or section not in _VALID_SECTIONS or not body or not reason:
+        if (kind not in ('new', 'revision', 'rewrite') or section not in _VALID_SECTIONS
+                or (section in ('facts', 'growth') and kind != 'rewrite')
+                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason):
             continue
         if not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
             continue
@@ -293,7 +295,7 @@ def parse_consolidation_output(raw_text):
         updates.append({
             'kind': kind,
             'section': section,
-            'text': body[:600],
+            'text': body if kind == 'rewrite' else body[:600],
             'replace_old_text': replace_old if kind == 'revision' else '',
             'reason': reason[:400],
             'evidence_refs': [r.strip() for r in refs[:12]],
@@ -1286,6 +1288,7 @@ class CognitiveConsolidator:
             'facts': '',
             'growth': '',
             'section_capacity': {},
+            'lan_text': {},
             'relationship_items': [],
             'ongoing_items': [],
             'vetoed_count': 0,
@@ -1304,6 +1307,7 @@ class CognitiveConsolidator:
         rel = (status.get('relationship') or {})
         for section in ('facts', 'growth'):
             item = sections.get(section) if isinstance(sections.get(section), dict) else {}
+            snap['lan_text'][section] = list(item.get('lan_text') or [])
             snap['section_capacity'][section] = {
                 'remaining_bytes': int(item.get('remaining_bytes') or 0),
                 'degraded': bool(item.get('degraded')),
@@ -1496,12 +1500,11 @@ class CognitiveConsolidator:
             'as_of': self._now(),
             **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
             'existing_cognition': {
-                # A revision must quote an exact existing paragraph; clipping the section here
-                # would hide the tail of a full/degraded section and make precise revisions
-                # impossible. Section budgets (facts 1800 B, growth 2000 B) already bound these.
+                # Rewrites need the complete section that the model saw.
                 'facts': existing['facts'],
                 'growth': existing['growth'],
                 'section_capacity': existing.get('section_capacity') or {},
+                'lan_text': existing.get('lan_text') or {},
                 'relationship': [
                     {
                         'id': r['id'], 'text': _clip(r['text'], 200), 'status': r['status'],
@@ -1959,7 +1962,7 @@ class CognitiveConsolidator:
         batch_seen_texts = list(existing_corpus)
         ordered_updates = sorted(
             parsed['cognition_updates'],
-            key=lambda item: 0 if item.get('kind') == 'revision' else 1,
+            key=lambda item: 0 if item.get('kind') in ('revision', 'rewrite') else 1,
         )
         for upd in ordered_updates:
             valid_refs = [r for r in upd['evidence_refs'] if r in batch_refs]
@@ -1969,7 +1972,8 @@ class CognitiveConsolidator:
             section = upd['section']
             kind = upd['kind']
             text = upd['text']
-            replace_old = upd['replace_old_text'] if kind == 'revision' else ''
+            replace_old = (upd['replace_old_text'] if kind == 'revision' else
+                           (batch.get('existing_cognition') or {}).get(section, '') if kind == 'rewrite' else '')
             if kind == 'new' and not self._is_novel_text(text, batch_seen_texts):
                 summary['skipped_duplicates'] += 1
                 continue
@@ -2007,7 +2011,8 @@ class CognitiveConsolidator:
                     text,
                     status=req_status,
                     sources=s3_sources,
-                    replace_old_text=replace_old or None,
+                    replace_old_text=replace_old if kind == 'rewrite' else replace_old or None,
+                    **({'rewrite_section': True} if kind == 'rewrite' else {}),
                     origin='consolidation',
                     idempotency_key=idem_key,
                 )
@@ -2015,7 +2020,7 @@ class CognitiveConsolidator:
                 if st_label == '成功':
                     batch_seen_texts.append(text)
                     entry['governance_outcome'] = 'accepted'
-                    if kind == 'revision':
+                    if kind in ('revision', 'rewrite'):
                         state['totals']['cognition_revised'] += 1
                     else:
                         state['totals']['cognition_written'] += 1
@@ -2042,6 +2047,11 @@ class CognitiveConsolidator:
                     else:
                         entry['governance_outcome'] = 'rejected'
                         entry['effective_status'] = 'rejected'
+                        if kind == 'rewrite' and lower.startswith('section changed since the request;'):
+                            # Keep the sent material for the next normal Dream. A rewrite can
+                            # cite an event, chat, or anchor instead of a new memory's own ref.
+                            retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
+                            retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
             else:
                 retryable_refs.update(valid_refs)
             summary['cognition_updates'].append(entry)
@@ -2209,6 +2219,7 @@ class CognitiveConsolidator:
             'feedback_items': list(batch.get('feedback_items') or []),
             'batch_refs': sorted(batch['batch_refs']),
             'inputs_summary': CognitiveConsolidator._inputs_summary_for(batch),
+            'existing_cognition': {s: (batch.get('existing_cognition') or {}).get(s, '') for s in ('facts', 'growth')},
             'active_memory_ids': list(batch.get('active_memory_ids') or []),
             'active_autonomy_ids': list(batch.get('active_autonomy_ids') or []),
         }
@@ -2232,7 +2243,7 @@ class CognitiveConsolidator:
             'inputs_summary': dict(raw.get('inputs_summary') or {}),
             'active_memory_ids': list(raw.get('active_memory_ids') or []),
             'active_autonomy_ids': list(raw.get('active_autonomy_ids') or []),
-            'existing_cognition': {'relationship_items': []},
+            'existing_cognition': {**dict(raw.get('existing_cognition') or {}), 'relationship_items': []},
             'existing_experiences': [],
         }
 
