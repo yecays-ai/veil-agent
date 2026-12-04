@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from veil.chat.request_context import (
+    DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
+    MIN_TOKEN_CALIBRATION_BYTES, OMITTED_RESULT, ToolRequestContext,
+    conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
+    image_tokens_for_provider, message_request_bytes, request_byte_size, usage_status_for,
+)
 from veil.system import ledger_recovery
 from veil.persona import persona_versions
 from veil import prompts
@@ -56,12 +62,8 @@ from veil.paths import PROJECT_ROOT as ROOT
 MILLION = Decimal(1_000_000)
 
 logger = logging.getLogger(__name__)
-MIN_TOKEN_CALIBRATION_BYTES = 16_384
 # One JSON message already carries its own separators; this is only the tokenizer's
 # per-item framing allowance (about four tokens), not another 256-byte payload.
-MESSAGE_FRAMING_BYTES = 16
-MIN_PLAUSIBLE_USAGE_RATIO = 0.05
-MAX_PLAUSIBLE_USAGE_RATIO = 1.0
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
 # Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
 LOOP_DEDUP_TOOLS = frozenset({
@@ -76,8 +78,6 @@ PHOTO_PLACEHOLDER = '[Lan sent a photo]'
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # Official DeepSeek vision docs cap each image at 1,024 tokens; other models keep a
 # conservative 4,096-token preflight reserve unless explicitly configured on the provider.
-DEEPSEEK_IMAGE_TOKENS = 1024
-DEFAULT_IMAGE_TOKENS = 4096
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')
 
@@ -2443,92 +2443,6 @@ def history_keep(total, limit):
         return min(total, limit)
     return limit - chunk + 1 + (total - limit - 1) % chunk
 
-
-
-def message_request_bytes(message):
-    # Do not count base64 as text; estimate_request_tokens reserves 4096 tokens per image.
-    sized = message
-    content = message.get('content') if isinstance(message, dict) else None
-    if isinstance(content, list):
-        sized = {**message, 'content': [
-            ({**part, 'image_url': {'url': 'x' * 8192}}
-             if isinstance(part, dict) and part.get('type') == 'image_url' else part)
-            for part in content
-        ]}
-    return len(json.dumps(sized, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
-
-
-def request_byte_size(messages, tools=None):
-    """Approximate the bytes the provider tokenizes, including per-item framing."""
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    schema_bytes = len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
-    return message_bytes + schema_bytes
-
-
-def image_tokens_for_provider(provider):
-    """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
-    if isinstance(provider, dict):
-        configured = provider.get('image_tokens')
-        if type(configured) is int and configured > 0:
-            return configured
-        model = str(provider.get('model') or '').casefold()
-        base_url = str(provider.get('base_url') or '').casefold()
-        if 'deepseek' in model or 'deepseek' in base_url:
-            return DEEPSEEK_IMAGE_TOKENS
-    return DEFAULT_IMAGE_TOKENS
-
-
-def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TOKENS):
-    ratio = max(0.15, min(1.0, calibration))
-    per_image = image_tokens if type(image_tokens) is int and image_tokens > 0 else DEFAULT_IMAGE_TOKENS
-    image_count = 0
-    for message in messages:
-        content = message.get('content') if isinstance(message, dict) else None
-        if isinstance(content, list):
-            image_count += sum(1 for part in content
-                               if isinstance(part, dict) and part.get('type') == 'image_url')
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    text_bytes = max(0, message_bytes - image_count * 8192)
-    return math.ceil(text_bytes * ratio + image_count * per_image)
-
-
-def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
-    """Preflight estimate using a safety ratio and a model-aware per-image token reserve."""
-    ratio = max(0.15, min(1.0, calibration))
-    schema_bytes = len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
-    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(schema_bytes * ratio)
-
-
-def conservative_token_ratio(observed_ratio):
-    if not isinstance(observed_ratio, (int, float)) or not math.isfinite(observed_ratio) or observed_ratio <= 0:
-        return 0.4
-    return min(1.0, max(0.15, observed_ratio * 1.2))
-
-
-def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previous_bytes=None):
-    """Whether provider usage can calibrate the local input budget.
-
-    A relay may report only uncached/new prompt tokens (seen as a continuation claiming ~2k prompt
-    tokens for a 158KB request). Trusting that would make the context guard think a huge request is
-    small, so impossible ratios and sudden halving at a stable size are marked unreliable.
-    """
-    if type(prompt_tokens) is not int or prompt_tokens <= 0:
-        return 'missing'
-    if type(sent_bytes) is not int or sent_bytes <= 0:
-        return 'unreliable_ratio'
-    # A small request cannot put the context guard near its limit; its usage is not used
-    # for calibration (that already requires a much larger sample), so do not reject it.
-    if sent_bytes < MIN_TOKEN_CALIBRATION_BYTES:
-        return 'reported'
-    ratio = prompt_tokens / sent_bytes
-    if ratio < MIN_PLAUSIBLE_USAGE_RATIO or ratio > MAX_PLAUSIBLE_USAGE_RATIO:
-        return 'unreliable_ratio'
-    if (type(previous_tokens) is int and previous_tokens > 0
-            and type(previous_bytes) is int and previous_bytes > 0
-            and sent_bytes >= previous_bytes * 0.8
-            and prompt_tokens < previous_tokens * 0.5):
-        return 'unreliable_underreported'
-    return 'reported'
 
 
 def stable_hash(value):
@@ -6412,7 +6326,6 @@ class Chat:
                    retry_of_request_id=None):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS, display_call
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
-        from veil.windows.windows_observer import observation_image_message
         summaries = []
         self.last_tool_summaries = summaries
         regeneration_checkpoint = None
@@ -6454,7 +6367,6 @@ class Chat:
             return (self.investigation.resume_guard(name, arguments, recorded=regeneration_checkpoint)
                     if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
         self._trace_request_id, self._trace_started = request_id, time.monotonic()
-        loop_messages = list(messages)
         snapshot_step_no = 1
 
         def take_snapshot(sent_messages, sent_tools):
@@ -6466,10 +6378,6 @@ class Chat:
                 except Exception:
                     pass
 
-        pending_image_messages = []
-        ephemeral_image_bindings = []
-        if history_start is None:
-            history_start = len(messages) - history_count - 1
         final = ''
         checkpoint_interrupted = False
         next_reservation = None
@@ -6481,9 +6389,6 @@ class Chat:
         fake_sticker_retries = 0
         mixed_sent_messages = []
         steer_sent_boundary = 0
-        result_summaries = {}
-        result_call_ids = {}
-        masked_tool_messages = set()
         loop_result_history = {}
         loop_failure_history = {}
         no_progress_batches = 0
@@ -6518,45 +6423,22 @@ class Chat:
         # Reuse provider-reported token usage from this model. A safety margin is
         # applied to new estimates; the exact measured ratio is used when removing
         # bytes already included in a previous request.
-        observed_ratio = self.budget.input_token_ratio(self.cfg)
-        measured_ratio = observed_ratio or 0.4
-        calibrated = observed_ratio is not None
-        calibration = conservative_token_ratio(observed_ratio)
-        measured_tokens = None
-        measured_bytes = 0
-        measured_message_bytes = 0
-        measured_schema_bytes = 0
+        context = ToolRequestContext(
+            messages, history_start, history_count, self.cfg.provider,
+            self.budget.input_token_ratio(self.cfg), render_result=model_tool_result,
+            resolve_name=self._resolve_tool_name, degrade_photo=self._degrade_oldest_history_photo,
+            log_tool=log_tool,
+            trim_note=self.trim_note if self.trim_noted else '')
+        loop_messages = context.loop_messages
+        pending_image_messages = context.pending_image_messages
+        ephemeral_image_bindings = context.ephemeral_image_bindings
+        result_summaries = context.result_summaries
+        result_call_ids = context.result_call_ids
 
-        def request_message_bytes():
-            # Count each message once, including tool-call arguments and reasoning.
-            return sum(message_request_bytes(message)
-                       for message in [*loop_messages, *pending_image_messages])
-
-        def request_schema_bytes(offered):
-            return len(json.dumps(offered or [], ensure_ascii=False).encode('utf-8')) + 256
-
-        def request_bytes(offered):
-            return request_message_bytes() + request_schema_bytes(offered)
-
-        def request_size(offered):
-            message_bytes = request_message_bytes()
-            schema_bytes = request_schema_bytes(offered)
-            if measured_tokens is None:
-                return estimate_request_tokens([*loop_messages, *pending_image_messages],
-                                               offered, calibration,
-                                               image_tokens=image_tokens_for_provider(self.cfg.provider))
-            # Calibrate schemas against provider usage; keep a conservative floor
-            # for denser new message/tool-result bytes. Removals use measured usage.
-            message_delta = message_bytes - measured_message_bytes
-            schema_delta = schema_bytes - measured_schema_bytes
-            message_rate = max(calibration, 0.5) if calibrated else 0.5
-            schema_rate = calibration if calibrated else 0.5
-            estimate = (measured_tokens
-                        + max(0, message_delta) * message_rate
-                        + max(0, schema_delta) * schema_rate
-                        + min(0, message_delta) * measured_ratio
-                        + min(0, schema_delta) * measured_ratio)
-            return math.ceil(max(0, estimate) * 1.05)
+        def sync_trim_note():
+            if context.trim_note and not self.trim_noted:
+                self.trim_noted = True
+                self.trim_note = context.trim_note
 
         def log_context_estimate(offered, step, estimated_tokens, *, actual_tokens=None,
                                  actual_bytes=None, last_actual_tokens=None,
@@ -6572,208 +6454,18 @@ class Chat:
                 'model': self.cfg.provider['model'],
                 'model_input_limit': self.cfg.provider['max_input_tokens'],
                 'estimated_input_tokens': estimated_tokens,
-                'estimated_input_bytes': request_bytes(offered),
+                'estimated_input_bytes': context.request_bytes(offered),
                 'actual_input_tokens': actual_tokens, 'actual_input_bytes': actual_bytes,
                 'last_actual_input_tokens': last_actual_tokens,
                 'last_actual_input_bytes': last_actual_bytes,
                 'tool_schema_bytes': len(json.dumps(offered or [], ensure_ascii=False).encode('utf-8')),
                 'tool_schema_top': schema_top(offered),
-                'calibration_ratio': calibration, 'local_limit_trigger': local_limit_trigger,
+                'calibration_ratio': context.calibration, 'local_limit_trigger': local_limit_trigger,
             }
             try:
                 append_context_log(self.store, self.cfg.id, row)
             except (OSError, UserError):
                 pass
-
-        def fit_history(offered):
-            nonlocal history_count
-            removed = False
-            while history_count and request_size(offered) > self.cfg.provider['max_input_tokens']:
-                if self._degrade_oldest_history_photo(loop_messages[history_start:history_start + history_count]):
-                    continue
-                end = history_start + 1
-                while end < history_start + history_count and loop_messages[end]['role'] != 'user':
-                    end += 1
-                del loop_messages[history_start:end]
-                history_count -= end - history_start
-                removed = True
-            if removed and not self.trim_noted:
-                self.trim_noted = True
-                kept = sum(m['role'] == 'user' for m in loop_messages[history_start:history_start + history_count])
-                self.trim_note = (f'（工具调用后的上下文估算为 {request_size(offered)} / '
-                                  f'{self.cfg.provider["max_input_tokens"]} tokens，已裁到最近 {kept} 轮；'
-                                  '完整聊天仍保存在本机。）')
-
-        def fit_old_tool_results(offered, protected=None):
-            """Mask the oldest observations from this turn before trimming chat history."""
-            if request_size(offered) <= self.cfg.provider['max_input_tokens']:
-                return True
-            current_start = history_start + history_count
-            notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
-            for message in loop_messages[current_start:]:
-                if (message is protected or message.get('role') != 'tool'
-                        or not isinstance(message.get('content'), str)
-                        or id(message) in masked_tool_messages):
-                    continue
-                content = message['content']
-                prefix = content[:600]
-                match = re.search(
-                    r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history)'
-                    r'(?:_[1-9][0-9]*)?>\s*$', content)
-                closing_tag = match.group().strip() if match and match.group() not in prefix else None
-                shortened = prefix + notice + (f'\n{closing_tag}' if closing_tag else '')
-                if len(shortened) >= len(content):
-                    continue
-                message['content'] = shortened
-                masked_tool_messages.add(id(message))
-                call_id = message.get('tool_call_id')
-                summary = result_summaries.get(call_id)
-                if summary:
-                    summary['result_state'] = '已截断'
-                    log_tool(summary['tool'], summary['path'], summary['state'],
-                             call_id=result_call_ids.get(call_id, call_id),
-                             detail='本轮较早的工具结果已缩短，模型可按需重新获取。',
-                             result_state='已截断', _observe_runtime=False)
-                if request_size(offered) <= self.cfg.provider['max_input_tokens']:
-                    return True
-            return request_size(offered) <= self.cfg.provider['max_input_tokens']
-
-        def truncate_tool_result(message, call, execution, offered, screenshot_omitted=False):
-            """Keep the largest result prefix that fits in the current input budget."""
-            raw = execution.result if isinstance(execution.result, str) else None
-            if raw is None:
-                return None
-            name = call.function.name
-            canonical_name = self._resolve_tool_name(name, offered)
-            if screenshot_omitted and canonical_name == 'desktop_read_image':
-                raw = 'Desktop image was not sent to the model; its contents were not seen.'
-            if screenshot_omitted:
-                raw = raw.replace(
-                    'Screenshot captured: yes.',
-                    'Screenshot was not sent to the model (the current request input limit was reached); '
-                    'Peter has not seen the page.',
-                )
-            marker = '\n[结果已截断，完整内容未提供。]'
-            low, high = 0, len(raw)
-            best = None
-            while low <= high:
-                mid = (low + high) // 2
-                candidate = model_tool_result(canonical_name or name,
-                                              raw[:mid] + marker, execution.state)
-                message['content'] = candidate
-                if request_size(offered) <= self.cfg.provider['max_input_tokens']:
-                    best = mid
-                    low = mid + 1
-                else:
-                    high = mid - 1
-            if best is None:
-                return None
-            prefix = raw[:best]
-            message['content'] = model_tool_result(canonical_name or name,
-                                                   prefix + marker, execution.state)
-            return prefix + marker
-
-        def append_tool_result(call, execution, next_offered):
-            name = call.function.name
-            canonical_name = self._resolve_tool_name(name, offered)
-            display_detail = model_tool_result(canonical_name or name, execution.result, execution.state)
-            tool_message = {'role': 'tool', 'tool_call_id': call.id,
-                            'content': display_detail}
-            result_state = execution.state
-            loop_messages.append(tool_message)
-            image_message = observation_image_message(execution.result)
-            if image_message:
-                pending_image_messages.append(image_message)
-                ephemeral_image_bindings.append((image_message, tool_message, execution, name))
-            image_pending = bool(image_message)
-            image_was_omitted = False
-
-            def omit_image(reason):
-                nonlocal image_was_omitted
-                raw = str(execution.result).replace(
-                    'Screenshot captured: yes.',
-                    f'Screenshot was not sent to the model ({reason}); Peter has not seen the page.',
-                )
-                if canonical_name == 'desktop_read_image':
-                    raw = f'Desktop image was not sent to the model ({reason}); Peter has not seen its contents.'
-                if canonical_name == 'xiaohongshu':
-                    raw += f'\nThe note pictures were not sent to the model ({reason}); Peter has not seen them.'
-                tool_message['content'] = model_tool_result(canonical_name or name, raw, execution.state)
-                image_was_omitted = True
-
-            def discard_pending_image():
-                if not pending_image_messages:
-                    return
-                removed = pending_image_messages.pop()
-                ephemeral_image_bindings[:] = [binding for binding in ephemeral_image_bindings
-                                               if binding[0] is not removed]
-
-            # A tool result must not evict ordinary chat history merely because
-            # the result itself (or its screenshot) cannot fit in this request.
-            history_bytes = calibration * sum(
-                message_request_bytes(message)
-                for message in loop_messages[history_start:history_start + history_count]
-            )
-            fit_old_tool_results(next_offered, protected=tool_message)
-            if (image_pending and request_size(next_offered) - history_bytes
-                    > self.cfg.provider['max_input_tokens']):
-                discard_pending_image()
-                image_pending = False
-                omit_image('the current request input limit was reached')
-                display_detail = ('桌面图片因输入长度上限未发送；Peter 尚未看见画面。'
-                                  if canonical_name == 'desktop_read_image' else
-                                  '帖子文字已读取；图片因输入长度上限未发送。'
-                                  if canonical_name == 'xiaohongshu' else
-                                  '界面文字已读取；截图因输入长度上限未发送。')
-                result_state = '已截断'
-            if (request_size(next_offered) - history_bytes
-                    > self.cfg.provider['max_input_tokens']):
-                fit_old_tool_results(next_offered, protected=tool_message)
-                if request_size(next_offered) > self.cfg.provider['max_input_tokens']:
-                    truncated = truncate_tool_result(
-                        tool_message, call, execution, next_offered,
-                        screenshot_omitted=image_was_omitted)
-                    if truncated is not None:
-                        display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
-                        result_state = '已截断'
-                    else:
-                        tool_message['content'] = too_long_result
-                        display_detail = too_long_display
-                        result_state = '结果过长'
-            fit_old_tool_results(next_offered, protected=tool_message)
-            fit_history(next_offered)
-            if request_size(next_offered) > self.cfg.provider['max_input_tokens'] and image_pending:
-                discard_pending_image()
-                image_pending = False
-                omit_image('the current request input limit was reached')
-                display_detail = ('桌面图片因输入长度上限未发送；Peter 尚未看见画面。'
-                                  if canonical_name == 'desktop_read_image' else
-                                  '帖子文字已读取；图片因输入长度上限未发送。'
-                                  if canonical_name == 'xiaohongshu' else
-                                  '界面文字已读取；截图因输入长度上限未发送。')
-                result_state = '结果过长'
-                fit_old_tool_results(next_offered, protected=tool_message)
-                fit_history(next_offered)
-            if (request_size(next_offered) > self.cfg.provider['max_input_tokens']
-                    and result_state != '结果过长'):
-                truncated = truncate_tool_result(
-                    tool_message, call, execution, next_offered,
-                    screenshot_omitted=image_was_omitted)
-                if truncated is not None:
-                    display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
-                    result_state = '已截断'
-            if request_size(next_offered) > self.cfg.provider['max_input_tokens']:
-                tool_message['content'] = too_long_result
-                display_detail = too_long_display
-                result_state = '结果过长'
-            if result_state == '结果过长' and execution.state == '成功':
-                if display_detail == too_long_display:
-                    tool_message['content'] = 'The tool succeeded, but its result was omitted. ' + too_long_result
-                    display_detail = '工具已执行成功；' + too_long_display
-            if image_was_omitted and canonical_name == 'desktop_read_image':
-                tool_message['content'] = 'Desktop image was not sent to the model; Peter has not seen its contents.'
-                display_detail = '桌面图片未发送给模型；Peter 尚未看见画面。'
-            return display_detail, result_state
 
         configured_steps = (self.cfg.tools or {}).get('max_steps', 1)
         owner = getattr(self, 'activity_settings', None)
@@ -6911,14 +6603,15 @@ class Chat:
             # Phase 2: same compact form as the first step inside tool loop steps.
             self._refresh_request_capabilities(loop_messages, offered, include_names=False)
             step_cfg = replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)) if offered is not None else self.cfg
-            fit_old_tool_results(offered)
-            fit_history(offered)
-            estimated_input_tokens = request_size(offered)
+            context.fit_old_tool_results(offered)
+            context.fit_history(offered)
+            sync_trim_note()
+            estimated_input_tokens = context.request_size(offered)
             if estimated_input_tokens > self.cfg.provider['max_input_tokens']:
                 trigger = ('local_preflight_before_first_model_call' if step == 0
                            else 'local_preflight_after_tool_step')
                 log_context_estimate(offered, step, estimated_input_tokens,
-                                     last_actual_tokens=measured_tokens, last_actual_bytes=measured_bytes,
+                                     last_actual_tokens=context.measured_tokens, last_actual_bytes=context.measured_bytes,
                                      local_limit_trigger=trigger, sent=False,
                                      usage_status='preflight')
                 if step == 0:
@@ -6941,7 +6634,7 @@ class Chat:
                         final = ''
                 break
             reservation = request_id if step == 0 else next_reservation
-            sent_bytes = request_bytes(offered)
+            sent_bytes = context.request_bytes(offered)
             model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
             take_snapshot(model_messages, offered)
             try:
@@ -6998,7 +6691,7 @@ class Chat:
                 has_transient_images = any(
                     any(message is binding[0] for message in loop_messages)
                     for binding in ephemeral_image_bindings)
-                history_slice = loop_messages[history_start:history_start + history_count]
+                history_slice = context.history()
                 has_history_images = (not has_user_uploaded_photo
                                       and any(self._message_has_image(m) for m in history_slice))
                 has_glance_image = (has_transient_glance
@@ -7043,7 +6736,7 @@ class Chat:
                                     'clearly before discussing appearance. Use text diagnostics only and '
                                     'never claim visual verification.'),
                     })
-                    sent_bytes = request_bytes(offered)
+                    sent_bytes = context.request_bytes(offered)
                     model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
                     take_snapshot(model_messages, offered)
                     self.budget.mark_dispatched(reservation)
@@ -7088,20 +6781,7 @@ class Chat:
             ephemeral_image_bindings.clear()
             call_latency = round(time.monotonic() - call_started, 3)
             message, prompt, completion, cached, *finish = response
-            usage_status = usage_status_for(prompt, sent_bytes,
-                                            previous_tokens=measured_tokens, previous_bytes=measured_bytes)
-            if usage_status == 'reported':
-                current_ratio = prompt / sent_bytes
-                measured_ratio = max(measured_ratio, current_ratio)
-                if calibrated:
-                    calibration = conservative_token_ratio(measured_ratio)
-                elif sent_bytes >= MIN_TOKEN_CALIBRATION_BYTES:
-                    calibration = conservative_token_ratio(measured_ratio)
-                    calibrated = True
-                measured_tokens, measured_bytes = prompt, sent_bytes
-                measured_message_bytes = request_message_bytes()
-                measured_schema_bytes = request_schema_bytes(offered)
-            # An implausible relay usage must not move the baseline used to protect the next request.
+            usage_status = context.observe_usage(prompt, sent_bytes, offered)
             cached_value = getattr(cached, 'tokens', None) if not isinstance(cached, int) else cached
             self.budget.settle(reservation, step_cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                tolerate_over_bound=True, usage_status=usage_status)
@@ -7416,14 +7096,13 @@ class Chat:
                 loop_messages.append(assistant_record)
                 next_offered = (None if step + 1 == max_steps - 1
                                 else self.tool_schemas())
-                too_long_result = 'Tool result exceeded this request input limit and was omitted.'
-                too_long_display = 'The tool result exceeded this request limit and was omitted from the model context.'
-                placeholders = [{'role': 'tool', 'tool_call_id': call.id, 'content': too_long_result}
+                placeholders = [{'role': 'tool', 'tool_call_id': call.id, 'content': OMITTED_RESULT}
                                 for call in message.tool_calls]
                 loop_messages.extend(placeholders)
-                fit_old_tool_results(next_offered)
-                fit_history(next_offered)
-                can_report_results = request_size(next_offered) <= self.cfg.provider['max_input_tokens']
+                context.fit_old_tool_results(next_offered)
+                context.fit_history(next_offered)
+                sync_trim_note()
+                can_report_results = context.request_size(next_offered) <= self.cfg.provider['max_input_tokens']
                 del loop_messages[-len(placeholders):]
                 if not can_report_results:
                     refusal = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
@@ -7637,8 +7316,9 @@ class Chat:
                         mixed_sent_messages.extend(self.sent_messages[sent_before:])
                     if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
                         execution = replace(execution, result=register_turn_captures(execution.result))
-                    display_detail, result_state = append_tool_result(
-                        call, execution, next_offered)
+                    display_detail, result_state = context.append_tool_result(
+                        call, execution, canonical_name or call.function.name, next_offered)
+                    sync_trim_note()
                     if compact:
                         result_state = duplicate_state
                     elif not duplicate_result and not same_failure:
