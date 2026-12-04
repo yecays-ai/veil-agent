@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         if: (needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))) || (needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12')
         with:
-          fetch-depth: ${{ needs.changes.outputs.docs_only == 'true' && '0' || '1' }}
+          fetch-depth: ${{ (needs.changes.outputs.docs_only == 'true' || (github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && matrix.python == '3.11')) && '0' || '1' }}
       - name: Check Markdown diff
         if: needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         env:
@@ -58,6 +58,11 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: requirements.lock.txt
+      - name: Guard architecture against growth
+        if: github.event_name == 'pull_request' && needs.changes.outputs.docs_only != 'true' && matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python tests/check_architecture_growth.py "$BASE" HEAD
       - name: Cache isolated Chromium for Lab preview regression
         if: needs.changes.outputs.docs_only != 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
         uses: actions/cache@v4

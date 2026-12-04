@@ -160,6 +160,36 @@ def _source(label):
             'instruction_id': None}
 
 
+def turn_labels(messages, labels, system_labels):
+    result = []
+    seen_systems = 0
+    for message in messages:
+        role = message.get('role')
+        label = labels.get(id(message))
+        if role == 'system':
+            if not label:
+                label = system_labels[seen_systems] if seen_systems < len(system_labels) else 'runtime'
+            seen_systems += 1
+        result.append(label or {'assistant': 'assistant', 'tool': 'tool_result', 'user': 'user'}.get(role, ''))
+    return result
+
+
+def turn_sources(character, persona_path, user_persona, voice_style):
+    sources = {
+        'identity.persona': {'source': 'persona/' + Path(persona_path).name
+                            if persona_path else '角色配置 · persona'},
+        'history': {'source': character + '/chat.jsonl · 当前有效历史'},
+        'user': {'source': '本次用户输入'},
+        'tool_result': {'source': '本轮实际工具返回'},
+    }
+    if user_persona:
+        frame = _source('identity.user_frame')
+        sources['identity.user'] = {**frame, 'source': 'persona/' + user_persona.path.name + '；' + frame['source']}
+    if voice_style:
+        sources['voice.frame'] = {'source': _source('voice.frame')['source'] + '；persona/' + Path(voice_style).name}
+    return sources
+
+
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
           created_at=None, sent=True, sources=None):

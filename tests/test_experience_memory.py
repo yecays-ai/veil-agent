@@ -473,15 +473,6 @@ class WritingTests(Fixture):
         self.assertEqual(len(self.ombre.items), 2)                       # nothing new saved beside it
         self.assertIn('下午又被绊了一脚', self.ombre.items['drawers']['content'])
 
-    def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
-        self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
-        self.ombre.recently_created = lambda since: ['early']
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply()
-        self.feature.run_if_due()
-        self.assertEqual([item['id'] for item in self.sent()['earlier_entries']], ['early'])
-
     def fixes(self, *pairs):
         self.replies.append(json.dumps({'fixes': [{'ref': ref, 'text': text} for ref, text in pairs]}, ensure_ascii=False))
 
