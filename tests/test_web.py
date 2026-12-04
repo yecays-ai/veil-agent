@@ -416,15 +416,12 @@ output_cny_per_million = "8"
                          [('trace', 'thought', 'req-1'), ('trace', 'tool', 'req-1')])
         self.assertEqual(events[1]['elapsed'], 4.0)
 
-    def test_ombre_memory_catalog_and_read_endpoints_are_authenticated_and_read_only(self):
+    def test_memory_read_endpoint_is_authenticated_and_read_only(self):
         calls = []
 
         class FixtureMemoryTools:
             def invoke(self, name, args):
                 calls.append((name, args))
-                if name == 'memory_catalog':
-                    return json.dumps({'items': [{'memory_id': 'fixture-id', 'title': 'Fictional memory'}],
-                                       'next_after': ''}), '成功', '记忆目录'
                 if name == 'memory_read':
                     return json.dumps({'memory_id': args['memory_id'], 'offset': args['offset'],
                                        'text': 'Fictional exact memory text', 'next_offset': None,
@@ -432,15 +429,11 @@ output_cny_per_million = "8"
                 raise AssertionError('unexpected memory tool')
 
         self.hub.memory_tools = FixtureMemoryTools()
-        self.assertEqual(self.call('/api/memory/catalog', token='wrong')[0], 403)
-        status, catalog = self.call('/api/memory/catalog?after=fixture-start')
-        self.assertEqual(status, 200)
-        self.assertEqual(catalog['items'][0]['memory_id'], 'fixture-id')
+        self.assertEqual(self.call('/api/memory/read?id=fixture-id', token='wrong')[0], 403)
         status, memory = self.call('/api/memory/read?id=fixture-id&offset=0&version=' + ('a' * 64))
         self.assertEqual(status, 200)
         self.assertEqual(memory['text'], 'Fictional exact memory text')
-        self.assertEqual(calls, [('memory_catalog', {'after': 'fixture-start'}),
-                                 ('memory_read', {'memory_id': 'fixture-id', 'offset': 0,
+        self.assertEqual(calls, [('memory_read', {'memory_id': 'fixture-id', 'offset': 0,
                                                   'version': 'a' * 64})])
 
     def test_event_timeline_endpoints_are_routed_and_authenticated(self):
@@ -476,7 +469,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/memory/event?id=V01'), (404, {'error': '没有这段经历。'}))
 
     def test_memory_get_routes_keep_authentication_and_unavailable_responses(self):
-        paths = ('panel', 'library', 'catalog', 'read', 'events', 'event')
+        paths = ('library', 'read', 'events', 'event')
         for name in paths:
             path = '/api/memory/' + name
             for headers, error in (({'token': 'wrong'}, 'token'),
@@ -494,16 +487,14 @@ output_cny_per_million = "8"
     def test_memory_tool_http_errors_and_query_defaults(self):
         tools = Mock()
         self.hub.memory_tools = tools
-        for name, refused_status, unavailable in (
-                ('catalog', 400, 'Ombre memory catalog is temporarily unavailable.'),
-                ('read', 404, 'Ombre memory could not be read right now.')):
-            path = '/api/memory/' + name
-            for state, status in (('被拒绝', refused_status), ('失败', 503)):
-                tools.invoke.return_value = ('fixture error', state, '')
-                self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
-            for rendered in ('not json', None):
-                tools.invoke.return_value = (rendered, '成功', '')
-                self.assertEqual(self.call(path), (503, {'error': unavailable}))
+        path = '/api/memory/read'
+        for state, status in (('被拒绝', 404), ('失败', 503)):
+            tools.invoke.return_value = ('fixture error', state, '')
+            self.assertEqual(self.call(path), (status, {'error': 'fixture error'}))
+        for rendered in ('not json', None):
+            tools.invoke.return_value = (rendered, '成功', '')
+            self.assertEqual(self.call(path),
+                             (503, {'error': 'Ombre memory could not be read right now.'}))
         tools.invoke.reset_mock()
         self.assertEqual(self.call('/api/memory/read?offset=bad'),
                          (400, {'error': 'Invalid memory offset.'}))
@@ -516,8 +507,6 @@ output_cny_per_million = "8"
                 ('?id=&offset=&version=', {'memory_id': '', 'offset': 0})):
             self.assertEqual(self.call('/api/memory/read' + query), (200, {}))
             tools.invoke.assert_called_with('memory_read', args)
-        self.assertEqual(self.call('/api/memory/catalog?after=first&after=second'), (200, {}))
-        tools.invoke.assert_called_with('memory_catalog', {'after': 'first'})
 
     def test_memory_library_http_reads_fixture_db_without_memory_tools(self):
         from tests.test_p4_p5_brain_routes import _build_fixture_db
@@ -543,9 +532,6 @@ output_cny_per_million = "8"
         calls = []
 
         class FixtureMemoryTools:
-            def panel_entries(self):
-                return {'items': [{'memory_id': 'fixture-id', 'title': 'Fictional memory'}], 'recent_requests': 0}
-
             def panel_edit(self, memory_id, changes, expected_sha256=''):
                 calls.append(('edit', memory_id, changes))
                 return True, 'saved'
@@ -555,18 +541,6 @@ output_cny_per_million = "8"
                 return False, 'not confirmed'
 
         self.hub.memory_tools = FixtureMemoryTools()
-        self.hub.chat = SimpleNamespace(
-            experience=SimpleNamespace(entry_ids=lambda: {'fixture-id'}, status=lambda: {'enabled': True}),
-            memory=SimpleNamespace(judge=SimpleNamespace(status=lambda: {'enabled': False})))
-        self.assertEqual(self.call('/api/memory/panel', token='wrong')[0], 403)
-        status, listing = self.call('/api/memory/panel')
-        self.assertEqual((status, listing['items'][0]['memory_id']), (200, 'fixture-id'))
-        self.assertTrue(listing['items'][0]['auto'])
-        self.assertEqual(listing['experience'], {'enabled': True})
-        self.assertEqual(listing['recall_judge'], {'enabled': False})
-        with patch.object(self.hub.memory_tools, 'panel_entries', side_effect=OSError):
-            self.assertEqual(self.call('/api/memory/panel'),
-                             (503, {'error': 'Ombre 记忆暂时无法读取。'}))
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}}, token='wrong')[0], 403)
         # Ticket 456 review: an edit without a concurrency token is refused, never written blindly.
         self.assertEqual(self.call('/api/memory/edit', {'id': 'fixture-id', 'changes': {'title': 'New'}})[0], 400)

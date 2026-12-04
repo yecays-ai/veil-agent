@@ -194,6 +194,8 @@ class BrainAuthority:
             changes['body'] = body
         if isinstance(args.get('title'), str):
             changes['title'] = args['title']
+        if isinstance(args.get('why_remembered'), str) and args['why_remembered']:
+            changes['why_remembered'] = args['why_remembered']
         if isinstance(args.get('importance'), int):
             changes['importance'] = args['importance']
         if 'pinned' in args and isinstance(args['pinned'], bool):

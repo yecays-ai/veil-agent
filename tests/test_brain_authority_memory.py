@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from unittest.mock import Mock
 
+from veil.brain.brain_p4_api import library
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
 from veil.brain.memory_agent import Memory
@@ -111,7 +112,7 @@ class MemoryAuthorityTests(unittest.TestCase):
         text = self.memory.call('hold', {'content': 'hash me', 'title': 'H'})
         memory_id = text.split('→')[1]
         tools = NativeMemoryTools(self.memory)
-        entry = next(item for item in tools.panel_entries()['items']
+        entry = next(item for item in library(SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory)), {})['items']
                      if item['memory_id'] == memory_id)
         ok, message = tools.panel_edit(memory_id, {'content': 'new body'},
                                        expected_sha256='0' * 64)
@@ -128,7 +129,7 @@ class MemoryAuthorityTests(unittest.TestCase):
         text = self.memory.call('hold', {'content': 'old body', 'title': 'Old Title'})
         memory_id = text.split('→')[1]
         tools = NativeMemoryTools(self.memory)
-        entry = next(item for item in tools.panel_entries()['items']
+        entry = next(item for item in library(SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory)), {})['items']
                      if item['memory_id'] == memory_id)
         ok, message = tools.panel_edit(memory_id, {'content': 'new body', 'title': 'New Title'},
                                        expected_sha256=entry['sha256'])
@@ -145,14 +146,14 @@ class MemoryAuthorityTests(unittest.TestCase):
         pages = tools.panel_versions(memory_id)
         self.assertEqual('Old Title', pages[0]['title'])
 
-    def test_panel_entries_expose_the_same_sha_as_the_edit_lock(self):
+    def test_library_exposes_the_same_sha_as_the_edit_lock(self):
         from veil.brain.brain_p4_api import memory_sha256
         from veil.brain.memory_native import NativeMemoryTools
         text = self.memory.call('hold', {'content': 'hash me', 'title': 'H'})
         memory_id = text.split('→')[1]
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store,
                                                     memory=self.memory))
-        entry = next(item for item in NativeMemoryTools(self.memory).panel_entries()['items']
+        entry = next(item for item in library(hub, {})['items']
                      if item['memory_id'] == memory_id)
         self.assertEqual(memory_sha256(hub, memory_id), entry['sha256'])
 

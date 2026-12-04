@@ -72,6 +72,11 @@ def _sha(value):
     return hashlib.sha256(data).hexdigest()
 
 
+def memory_edit_revision(body, title, why_remembered):
+    return 'v2:' + _sha(json.dumps([body or '', title or '', why_remembered or ''],
+                                    ensure_ascii=False))
+
+
 def now():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
 
@@ -471,9 +476,13 @@ def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
     try:
         connection.execute('BEGIN IMMEDIATE')
         if expected_sha256:
-            row = connection.execute('SELECT body, body_sha256 FROM memories WHERE id=?',
-                                     (memory_id,)).fetchone()
-            current = (row[1] or _sha(row[0] or '')) if row is not None else None
+            row = connection.execute(
+                'SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
+                (memory_id,)).fetchone()
+            current = None
+            if row is not None:
+                current = (memory_edit_revision(row[0], row[2], row[3])
+                           if expected_sha256.startswith('v2:') else (row[1] or _sha(row[0] or '')))
             if current != expected_sha256:
                 raise WriteConflict(memory_id)
         result = apply_update_memory(

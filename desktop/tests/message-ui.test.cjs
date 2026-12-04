@@ -12,7 +12,7 @@ function functionSource(start, end) {
 const sandbox = {};
 vm.runInNewContext(functionSource('function esc(s)', 'function formatVoiceTime(') +
   functionSource('function formatVoiceTime(', 'function updateVoiceMessage(') +
-  functionSource('function memoryDisplay(raw)', 'async function showMessageMemory(') +
+  functionSource('function memoryDisplay(raw)', 'async function readRawMemory(') +
   '\nthis.render=render; this.memoryDisplay=memoryDisplay; this.formatVoiceTime=formatVoiceTime;', sandbox);
 
 test('quote displays the referenced text as a bubble and keeps the answer separate', () => {

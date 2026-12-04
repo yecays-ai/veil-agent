@@ -51,7 +51,7 @@ workbench_lock = threading.Lock()
 
 MAX_BODY = 200_000
 MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
-                       '/api/memory/restore-version', '/api/memory/archive', '/api/memory/archived',
+                       '/api/memory/restore-version', '/api/memory/archive',
                        '/api/memory/unarchive',
                        '/api/memory/lock', '/api/memory/seen', '/api/memory/event/split',
                        '/api/memory/event/move')
@@ -2227,22 +2227,6 @@ def make_handler(hub, token):
             if hub.memory_tools is None:
                 self._send(404, {'error': 'Ombre memory is not available.'})
                 return
-            if url.path == '/api/memory/panel':
-                try:
-                    panel = hub.memory_tools.panel_entries()
-                    experience = getattr(hub.chat, 'experience', None)
-                    if experience is not None:
-                        written = experience.entry_ids()
-                        for item in panel['items']:
-                            item['auto'] = item['memory_id'] in written
-                        panel['experience'] = experience.status()
-                    judge = getattr(getattr(hub.chat, 'memory', None), 'judge', None)
-                    if judge is not None:
-                        panel['recall_judge'] = judge.status()
-                    self._send(200, panel)
-                except Exception:
-                    self._send(503, {'error': 'Ombre 记忆暂时无法读取。'})
-                return
             if url.path == '/api/memory/events':
                 events = getattr(hub.memory_tools, 'events', None)
                 items = []
@@ -2265,34 +2249,24 @@ def make_handler(hub, token):
                         detail.setdefault('linked_memories', [{'memory_id': mem_id, 'title': title}])
                 self._send(200, detail) if detail else self._send(404, {'error': '没有这段经历。'})
                 return
-            if url.path == '/api/memory/catalog':
-                tool = 'memory_catalog'
-                args = {'after': query.get('after', [''])[0]}
-                refused_status = 400
-                unavailable = 'Ombre memory catalog is temporarily unavailable.'
-            else:
-                tool = 'memory_read'
-                try:
-                    offset = int(query.get('offset', ['0'])[0])
-                except (TypeError, ValueError):
-                    self._send(400, {'error': 'Invalid memory offset.'})
-                    return
-                args = {'memory_id': query.get('id', [''])[0], 'offset': offset}
-                version = query.get('version', [None])[0]
-                if version is not None:
-                    args['version'] = version
-                refused_status = 404
-                unavailable = 'Ombre memory could not be read right now.'
-            rendered, state, _ = hub.memory_tools.invoke(tool, args)
-            if state != '成功':
-                self._send(refused_status if state == '被拒绝' else 503, {'error': rendered})
-                return
+            memory_id = query.get('id', [''])[0]
             try:
-                data = json.loads(rendered)
+                offset = int(query.get('offset', ['0'])[0])
             except (TypeError, ValueError):
-                self._send(503, {'error': unavailable})
+                self._send(400, {'error': 'Invalid memory offset.'})
                 return
-            self._send(200, data)
+            args = {'memory_id': memory_id, 'offset': offset}
+            version = query.get('version', [None])[0]
+            if version is not None:
+                args['version'] = version
+            rendered, state, _ = hub.memory_tools.invoke('memory_read', args)
+            if state != '成功':
+                self._send(404 if state == '被拒绝' else 503, {'error': rendered})
+            else:
+                try:
+                    self._send(200, json.loads(rendered))
+                except (TypeError, ValueError):
+                    self._send(503, {'error': 'Ombre memory could not be read right now.'})
 
         def _get_attachment(self, url, query):
             if not self._guard(self.headers.get('X-Token')):
@@ -2776,10 +2750,6 @@ def make_handler(hub, token):
                     self._send(200, {'name': hub.name, 'ready': hub.ready, 'stopped': hub.stopped})
             elif url.path.startswith('/game/'):
                 self._get_game(url)
-            elif url.path in ('/api/memory/panel', '/api/memory/library',
-                              '/api/memory/catalog', '/api/memory/read',
-                              '/api/memory/events', '/api/memory/event'):
-                self._get_memory(url, query)
             elif url.path == '/api/brain/overview':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2933,6 +2903,9 @@ def make_handler(hub, token):
                     return
                 from veil.brain.brain_p4_api import learned_versions
                 self._send(200, {'items': learned_versions(hub)})
+            elif url.path in ('/api/memory/library', '/api/memory/read',
+                              '/api/memory/events', '/api/memory/event'):
+                self._get_memory(url, query)
             elif url.path in ('/api/attachment', '/api/attachment-text'):
                 self._get_attachment(url, query)
             elif url.path == '/api/events':
@@ -3140,7 +3113,7 @@ def make_handler(hub, token):
                         self._send(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
                         return
                     from veil.brain.brain_p4_api import memory_sha256
-                    current_sha = memory_sha256(hub, body['id'])
+                    current_sha = memory_sha256(hub, body['id'], full=expected_sha.startswith('v2:'))
                     if not current_sha:
                         self._send(409, {
                             'error': '这条记忆当前读不到（可能已被删除），这次没有保存。',
@@ -3159,7 +3132,6 @@ def make_handler(hub, token):
                                                    expected_sha256=expected_sha)
                 elif url.path == '/api/memory/delete':
                     ok, message = tools.panel_delete(body['id'])
-                # Ticket 363: history, archive and lock on the memory page.
                 elif url.path == '/api/memory/versions':
                     versions = tools.panel_versions(body['id'])
                     if versions is not None:
@@ -3173,12 +3145,12 @@ def make_handler(hub, token):
                     ok, message = versions is not None, '这条记忆不存在或已经删除。'
                 elif url.path == '/api/memory/restore-version':
                     index = body.get('index')
-                    ok, message = (tools.panel_restore_version(body['id'], index) if type(index) is int
+                    expected_sha = body.get('expected_sha256', '')
+                    ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)
+                                   if type(index) is int and isinstance(expected_sha, str)
                                    else (False, '无效请求。'))
                 elif url.path == '/api/memory/archive':
                     ok, message = tools.panel_archive(body['id'])
-                elif url.path == '/api/memory/archived':
-                    ok, message, extra = True, '', {'items': tools.panel_archived()}
                 elif url.path == '/api/memory/unarchive':
                     ok, message = tools.panel_unarchive(body['id'])
                 elif url.path == '/api/memory/lock':
@@ -3198,7 +3170,8 @@ def make_handler(hub, token):
                 else:
                     ok, message = tools.panel_seen(body['id'])
             except Exception:
-                ok, message, extra = False, 'Ombre 暂时没有响应，这次没有改动。', {}
+                logger.exception('Memory change failed: %s', url.path)
+                ok, message, extra = False, '记忆操作未完成，请刷新核对后重试。', {}
             self._send(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
             return
 
@@ -3845,20 +3818,6 @@ def make_handler(hub, token):
                 except (OSError, UserError) as exc:
                     self._send(500, {'error': str(exc)})
 
-        def _post_recall_judge(self, body):
-            enabled = body.get('enabled')
-            judge = getattr(getattr(hub.chat, 'memory', None), 'judge', None)
-            if not isinstance(enabled, bool):
-                self._send(400, {'error': 'enabled'})
-            elif judge is None:
-                self._send(409, {'error': 'unavailable'})
-            else:
-                try:
-                    judge.set_enabled(enabled)
-                    self._send(200, {'ok': True, 'recall_judge': judge.status()})
-                except (OSError, UserError) as exc:
-                    self._send(500, {'error': str(exc)})
-
         def _post_work_checkpoint(self, body):
             checkpoint = getattr(hub.chat, 'work_checkpoint', None)
             checkpoint_id = body.get('id')
@@ -4099,8 +4058,6 @@ def make_handler(hub, token):
                 self._post_quiet_hours(body)
             elif url.path == '/api/experience-memory':
                 self._post_experience_memory(body)
-            elif url.path == '/api/recall-judge':
-                self._post_recall_judge(body)
             elif url.path == '/api/work-checkpoint':
                 self._post_work_checkpoint(body)
             elif url.path == '/api/voice-style':

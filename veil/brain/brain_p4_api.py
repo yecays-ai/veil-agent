@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.brain_health import load_latest_report, load_snapshots
+from veil.brain.storage.brain_writer import memory_edit_revision
 
 
 def _ro_connect(db_path):
@@ -270,16 +271,19 @@ def compute_line_diff(old_text, new_text):
     return list(difflib.unified_diff(old_lines, new_lines, fromfile='旧版本', tofile='当前版本', lineterm='', n=2))
 
 
-def memory_sha256(hub, memory_id):
+def memory_sha256(hub, memory_id, *, full=False):
     db = _brain_db_path(hub)
     if db is None or not db.is_file():
         return None
     conn = _ro_connect(db)
     try:
-        row = conn.execute('SELECT body, body_sha256, title FROM memories WHERE id=?', (memory_id,)).fetchone()
+        row = conn.execute('SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
+                           (memory_id,)).fetchone()
         if row is None:
             return None
         body = row['body'] or ''
+        if full:
+            return memory_edit_revision(body, row['title'], row['why_remembered'])
         return row['body_sha256'] or hashlib.sha256(body.encode('utf-8')).hexdigest()
     finally:
         conn.close()
@@ -462,6 +466,7 @@ def library(hub, query_params):
                 'body': body,
                 'body_exact': raw_body,
                 'sha256': sha,
+                'edit_revision': memory_edit_revision(raw_body, r['title'], r['why_remembered']),
                 'recalled': recalled_counts.get(mid, 0),
                 'version_count': vcnt,
                 'source_channel': src_kind,

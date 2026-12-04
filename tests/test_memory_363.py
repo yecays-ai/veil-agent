@@ -96,9 +96,6 @@ class NewSaveTests(Fixture):
         new = result.split('memory_id: ')[1].split()[0]
         self.assertEqual(self.native.sidecar.get(new)['links'], [old])
         self.assertIn('接着', summary)
-        panel = {item['memory_id']: item for item in self.native.panel_entries()['items']}
-        self.assertEqual(panel[new]['links'][0]['memory_id'], old)
-        self.assertEqual(panel[old]['continued_by'][0]['memory_id'], new)
 
     def test_link_to_an_unseen_memory_is_refused(self):
         self.assertEqual(self.hold(title='t', content='c', link_to='nope')[1], '被拒绝')
@@ -206,10 +203,10 @@ class RewriteTests(Fixture):
         self.native.panel_edit(self.a, {'content': 'Lan fixed this: on 11-06 fog tide.'})
         self.tools.invoke('breath_search', {'query': 'fog'}, None)
         self.assertEqual(self.hold(target_id=self.a, content='on 11-06 fog tide, my way.')[1], '成功')
-        item = next(i for i in self.native.panel_entries()['items'] if i['memory_id'] == self.a)
+        item = self.native.sidecar.get(self.a)
         self.assertTrue(item['peter_after_lan'])
         self.native.panel_seen(self.a)
-        item = next(i for i in self.native.panel_entries()['items'] if i['memory_id'] == self.a)
+        item = self.native.sidecar.get(self.a)
         self.assertIsNone(item['peter_after_lan'])
 
     def test_lan_can_restore_an_earlier_version(self):

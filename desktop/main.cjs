@@ -468,8 +468,8 @@ function detachedViewFromEvent(event) {
 const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !== null;
 // Memory page actions the renderer may post (ticket 363 added versions, archive, lock and seen).
 const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
-  '/api/memory/archive', '/api/memory/archived', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
-  '/api/memory/event/split', '/api/memory/event/move', '/api/experience-memory', '/api/recall-judge',
+  '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
+  '/api/memory/event/split', '/api/memory/event/move', '/api/experience-memory',
   '/api/work-checkpoint'];
 function allowedChatRequest(pathname, method) {
   if (method === 'GET') {
@@ -482,7 +482,7 @@ function allowedChatRequest(pathname, method) {
     if (url.pathname === '/api/memory/event') {
       return keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,80}$/.test(url.searchParams.get('id') || '');
     }
-    if (url.pathname === '/api/memory/panel' || url.pathname === '/api/config/overview' || url.pathname === '/api/config/inventory' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/brain/memory-weights' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
+    if (url.pathname === '/api/config/overview' || url.pathname === '/api/config/inventory' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/brain/memory-weights' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
     if (url.pathname === '/api/brain/consolidation') {
       return keys.every(key => ['limit', 'experience_page', 'experience_limit'].includes(key))
         && (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit') || ''))
@@ -571,8 +571,6 @@ function allowedChatRequest(pathname, method) {
     }
     if (url.pathname === '/api/mcp') return keys.length === 0 ||
       (keys.length === 1 && keys[0] === 'retry' && url.searchParams.get('retry') === '1');
-    if (url.pathname === '/api/memory/catalog')
-      return keys.every(key => key === 'after') && keys.length <= 1 && (!keys.length || /^[A-Za-z0-9_-]{1,100}$/.test(url.searchParams.get('after')));
     if (url.pathname === '/api/memory/read') {
       const id = url.searchParams.get('id'), offset = url.searchParams.get('offset'), version = url.searchParams.get('version');
       return keys.includes('id') && keys.length === new Set(keys).size && keys.every(key => ['id', 'offset', 'version'].includes(key)) &&
