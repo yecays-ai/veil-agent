@@ -78,13 +78,21 @@ test('category and experience budgets save through existing endpoints', async ()
   const payload = budgetPayload('10', '25', '10', '25');
   payload.categories = [{ id: 'autonomy', spent_cny: '0', pending_cny: '0', limit_cny: '2' },
     { id: 'glance', spent_cny: '0', pending_cny: '0', limit_cny: '1' }];
+  payload.autonomy_limits = { next_run_budget_cny: '0.416667', remaining_runs: 12, daily_max_runs: 12, max_tool_steps: 60, max_runtime_minutes: 15, glance_max_steps: 4 };
   payload.experience_memory = { daily_budget_cny: '0.5' };
   const view = setup(payload);
   await view.render();
+  const stale = setup({...payload, autonomy_limits: {...payload.autonomy_limits, wake_active: true}});
+  await stale.render();
+  const activeNote = stale.descendants('p').map(node => node.textContent).join(' ');
+  assert.match(activeNote, /本次结束后更新/);
+  assert.doesNotMatch(activeNote, /今日还可醒来 12 次/);
   const forms = view.descendants('form');
   const inputs = view.descendants('input');
   assert.equal(inputs.at(-1).value, '0.5');
-  inputs.at(-3).value = '3';
+  assert.match(view.descendants('p').map(node => node.textContent).join(' '), /剩余额度.*剩余次数/);
+  assert.ok(view.descendants('label').every(node => !node.textContent.includes('单次醒来')));
+  inputs.at(-4).value = '3';
   inputs.at(-2).value = '0.75';
   await forms[2].listeners.submit({ preventDefault() {} });
   inputs.at(-1).value = '0.8';
@@ -93,6 +101,12 @@ test('category and experience budgets save through existing endpoints', async ()
     ['/api/budget/category', '/api/experience-memory']);
   assert.deepEqual(view.bodies[0], { limits: { autonomy: '3', glance: '0.75' } });
   assert.deepEqual(view.bodies[1], { daily_budget_cny: '0.8' });
+  const staleForm = stale.descendants('form')[2];
+  await staleForm.listeners.submit({ preventDefault() {} });
+  assert.equal(stale.bodies.length, 0);
+  stale.descendants('input').at(-3).value = '8';
+  await staleForm.listeners.submit({ preventDefault() {} });
+  assert.deepEqual(stale.bodies[0], { limits: { daily_max_runs: '8' } });
 });
 
 test('breakdown filters by date, module and model while distinguishing unknown cache', async () => {

@@ -467,7 +467,27 @@ class FilesystemTools:
             if previous_core is not None:
                 previous_core['resident_memory'] = bool(previous.get('resident_memory', False))
             if previous and previous_core == core:
-                self.capability_event = previous.get('pending_event')
+                pending = previous.get('pending_event')
+                event = pending
+                if pending:
+                    retired = (
+                        'Capability update: you can use set_next_wake to schedule or replace one future',
+                        'Capability update: autonomous activity now allows up to 12 wakes per day',
+                        'Capability update: each wake now tells you how many of today',
+                        'Capability update: you now decide more of how you wake.',
+                        'Capability update: Lan can send several messages at any time',
+                        'Capability update: in chat you now have stay_silent.',
+                        'Chat update: when Lan sends a line and keeps typing,',
+                        'Capability update: during an active long task, a write, note or memory',
+                    )
+                    event = '\n'.join(line for line in pending.splitlines()
+                                      if not line.startswith(retired)) or None
+                if event != pending:
+                    if event and not event.startswith('Capability update:'):
+                        event = 'Capability update: ' + event
+                    previous = {**previous, 'pending_event': event, 'pending_event_model': event}
+                    save_capabilities(self.cap_path, previous)
+                self.capability_event = event
                 # Older manifests stored a Chinese display event and an incomplete
                 # English model summary.  An undelivered event is not chat history,
                 # so replace it with one complete English body before delivery.

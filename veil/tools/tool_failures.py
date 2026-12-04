@@ -133,7 +133,8 @@ def internal_failure(tool, exc):
     """
     error_id = 'err-' + secrets.token_hex(4)
     kind = type(exc).__name__
-    text = f'The tool failed inside the program (error id {error_id}, {kind}).'
+    text = (f'The tool failed inside the program (error id {error_id}, {kind}). '
+            'The outcome is unconfirmed; verify any side effect before retrying.')
     ledger = (f'工具内部故障（{error_id}，{kind}）；程序无法判断是否与参数有关，'
               '原始错误只保存在本机 tool-errors.jsonl')
     return text, ledger, error_id

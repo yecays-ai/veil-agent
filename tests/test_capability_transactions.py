@@ -100,6 +100,23 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertIn('long-task tools', row['pending_event'])
         self.assertTrue(other.enabled)
 
+    def test_reopen_drops_only_undelivered_retired_notices(self):
+        old = 'Capability update: in chat you now have stay_silent. Old release notes.'
+        current = 'Glance is now off.'
+        self.manager.consume_capability_event()
+        self.manager._announce_once('stay_silent_142_announced', old)
+        self.manager.record_capability_change(current, notify=True)
+
+        reopened = self.open_manager()
+        reopened._record_capabilities(['read_text_file'])
+        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
+        self.assertEqual(self.read()['pending_event_model'], reopened.capability_event)
+        self.assertIn('Old release notes.', reopened.capability_record)
+
+        reopened = self.open_manager()
+        reopened._record_capabilities(['read_text_file'])
+        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
+
     def test_web_activity_toggle_and_chat_notice_do_not_deadlock(self):
         activity = ActivityState(self.store.root / 'fictional' / 'activity.json')
         hub = Hub('Example', activity)

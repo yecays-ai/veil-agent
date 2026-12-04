@@ -594,19 +594,32 @@ model = "sonnet"
         hub.busy = False
         seen = []
 
-        def model(messages, **kwargs):
-            seen.append(hub.chat.cfg.max_output_tokens)
-            return ('fixture', 10, 5, 0)
+        import httpx
+        from openai import OpenAI
 
-        hub.chat = Chat(cfg, store, Budget(store), model)
-        writer.models.save({'output_limits': {'chat': 500, 'tools': 800}})
-        with self.assertRaisesRegex(SettingsError, '另一个进程'):
-            hub.save_models({'output_limits': {'chat': 300}})
-        hub.chat.send('fixture after stale save')
-        writer.models.save({'output_limits': {'chat': 650, 'tools': 800}})
-        with self.assertRaisesRegex(SettingsError, '另一个进程'):
-            hub.use_model('peter', 'builtin:other')
-        hub.chat.send('fixture after stale model switch')
+        def transport(request):
+            seen.append(json.loads(request.content)['max_tokens'])
+            return httpx.Response(200, json={
+                'id': 'fixture', 'object': 'chat.completion', 'created': 0, 'model': 'fake-model',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': 'fixture'}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}})
+
+        def client(**kwargs):
+            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+
+        with patch('openai.OpenAI', side_effect=client):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                hub.chat = Chat(cfg, store, Budget(store), model)
+                writer.models.save({'output_limits': {'chat': 500, 'tools': 800}})
+                with self.assertRaisesRegex(SettingsError, '另一个进程'):
+                    hub.save_models({'output_limits': {'chat': 300}})
+                hub.chat.send('fixture after stale save')
+                writer.models.save({'output_limits': {'chat': 650, 'tools': 800}})
+                with self.assertRaisesRegex(SettingsError, '另一个进程'):
+                    hub.use_model('peter', 'builtin:other')
+                hub.chat.send('fixture after stale model switch')
         self.assertEqual(seen, [500, 650])
         self.assertEqual(hub.chat.cfg.provider['model'], 'fake-model')
 

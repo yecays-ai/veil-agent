@@ -434,17 +434,25 @@ def acknowledge_glance_handoff(store, cfg, activity_started_at):
 
 
 class AutonomyController:
+    @property
+    def daily_max_runs(self):
+        return self.activity.autonomy_settings(self.chat.cfg)['daily_max_runs']
+
+    @property
+    def daily_budget(self):
+        return self.activity.autonomy_settings(self.chat.cfg)['daily_budget_cny']
+
     def __init__(self, chat, hub):
         self.chat, self.hub = chat, hub
         self.chat.autonomy_controller = self
         self.activity = hub.activity
+        self.activity.bind(chat)
+        chat.budget.autonomy_daily = chat.cfg.autonomy['daily_budget_cny']
         self.path = f'{chat.cfg.id}/autonomy.jsonl'
         self.active_path = chat.store.root / chat.cfg.id / 'autonomy-active.json'
         self.alarm_path = chat.store.root / chat.cfg.id / 'autonomy-alarm.json'
         self.rhythm_path = chat.store.root / chat.cfg.id / 'autonomy-rhythm.json'
         self.interval = timedelta(minutes=chat.cfg.autonomy['interval_minutes'])
-        self.daily_max_runs = chat.cfg.autonomy['daily_max_runs']
-        self.daily_budget = chat.cfg.autonomy['daily_budget_cny']
         self.min_alarm_gap = timedelta(minutes=chat.cfg.autonomy.get('min_alarm_gap_minutes', 15))
         self.quiet_hours = chat.cfg.autonomy.get('quiet_hours')
         self.quiet_default = chat.cfg.autonomy.get('quiet_hours_enabled', self.quiet_hours is not None)
@@ -1350,6 +1358,8 @@ class AutonomyController:
         old_message_lock = self.chat.autonomy_message_lock
         old_composing_active = getattr(self.chat, 'autonomy_composing_active', None)
         old_run_id = self.chat.autonomy_run_id
+        old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
+        old_run_start = getattr(self.chat, 'autonomy_run_spend_start', None)
         self.chat.output = lambda *_: None
         self.chat.approval = self._capture_approval
         self.chat.autonomy_should_yield = self.should_yield
@@ -1359,9 +1369,13 @@ class AutonomyController:
         self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
         self.chat.autonomy_deferred_thoughts = []
         try:
-            before = sum(self.chat.budget.category_totals(self.chat.cfg.id))
+            spent, pending = self.chat.budget.category_totals(self.chat.cfg.id)
+            before = spent + pending
+            self.chat.autonomy_run_budget = self.activity.wake_budget(
+                self.chat.cfg, self.chat.budget)['next_run_budget_cny']
+            self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
             wake_situation = self._wake_situation(wake_reason)
-            with self.chat.budget.autonomous(self.chat.cfg.id, self.daily_budget):
+            with self.chat.budget.autonomous(self.chat.cfg.id):
                 self.chat.long_tasks.begin_tool_run()
                 import inspect
                 send_kwargs = {'autonomy': True, 'memory_query': self._recall_query()}
@@ -1382,6 +1396,7 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
+            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny')
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300]
@@ -1397,16 +1412,15 @@ class AutonomyController:
                 record['result_reason'] = '在当前工具步骤后让位给聊天、暂停或服务退出。'
             elif self.chat.autonomy_budget_limited:
                 record['result'] = '搁置'
-                record['result_reason'] = '后台预算池或程序总预算已到上限；正常聊天仍可继续。'
+                record['result_reason'] = self.chat.autonomy_budget_reason or '后台预算池或程序总预算已到上限。'
             elif self.chat.autonomy_cost_limited and not self.chat.autonomy_step_limited:
                 record['result'] = '搁置'
-                cap = ((self.chat.cfg.autonomy or {}).get('run_budget_cny'))
-                record['result_reason'] = f'达到每次 ¥{cap} 的花费上限。'
+                cap = (run_snap or {}).get('run_budget_cny', '0')
+                record['result_reason'] = f'达到本次动态分配约 ¥{Decimal(cap):.6f} 的停止开工具阈值；可能另有收尾调用。'
             elif self.chat.autonomy_step_limited:
                 record['result'] = '搁置'
-                autonomy_cfg = self.chat.cfg.autonomy or {}
-                limit = (autonomy_cfg.get('max_tool_steps') if autonomy_cfg.get('run_budget_cny') is not None
-                         else (self.chat.cfg.tools or {}).get('max_steps', 1))
+                autonomy_cfg = self.activity.autonomy_settings(self.chat.cfg)
+                limit = autonomy_cfg.get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1))
                 record['result_reason'] = f'达到每次 {limit} 个工具步骤的硬上限。'
             elif self.should_yield() and not self.activity.enabled():
                 record['result'] = '被打断'
@@ -1471,6 +1485,8 @@ class AutonomyController:
                 self.chat.autonomy_message_lock = old_message_lock
                 self.chat.autonomy_composing_active = old_composing_active
                 self.chat.autonomy_run_id = old_run_id
+                self.chat.autonomy_run_budget = old_run_budget
+                self.chat.autonomy_run_spend_start = old_run_start
                 self.chat.autonomy_mode = False
                 self.deadline = None
                 self.active = False
@@ -1509,6 +1525,10 @@ class AutonomyController:
 class GlanceController:
     """Short-lived, Windows-only check-ins while Lan is actively using the desktop."""
 
+    @property
+    def daily_budget(self):
+        return self.chat.budget.glance_daily
+
     def __init__(self, chat, hub, *, clock=None, rng=None):
         self.chat, self.hub = chat, hub
         self.activity = hub.activity
@@ -1519,7 +1539,8 @@ class GlanceController:
         self.maximum = int(self.config.get('max_interval_minutes', 40))
         self.idle_seconds_limit = int(self.config.get('idle_seconds', 300))
         self.max_steps = min(int(self.config.get('max_steps', 4)), 4)
-        self.daily_budget = self.config.get('daily_budget_cny', Decimal('1'))
+        self.activity.bind(chat)
+        chat.budget.glance_daily = self.config.get('daily_budget_cny', Decimal('1'))
         self.last_path = f'{chat.cfg.id}/glance-last.json'
         self.settings_path = chat.store.root / chat.cfg.id / 'glance-settings.json'
         self._rng = rng or random
@@ -1756,7 +1777,7 @@ class GlanceController:
                 except (TypeError, ValueError):
                     pass
             try:
-                with self.chat.budget.glancing(self.chat.cfg.id, self.daily_budget):
+                with self.chat.budget.glancing(self.chat.cfg.id):
                     answer = self.chat.send(
                         'Take a brief look at what Lan is doing now.', **send_kwargs)
             finally:

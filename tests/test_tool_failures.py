@@ -78,6 +78,7 @@ class InternalFailureTests(unittest.TestCase):
         self.assertIn(error_id, text)
         self.assertIn('ValueError', text)
         self.assertIn('failed inside the program', text)
+        self.assertIn('outcome is unconfirmed; verify any side effect', text)
         self.assertNotIn('secret.txt', text)
         self.assertNotIn('C:\\Users', text)
         self.assertNotIn('secret.txt', ledger)

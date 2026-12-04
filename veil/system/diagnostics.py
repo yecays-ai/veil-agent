@@ -838,8 +838,7 @@ def module_states(root, role, hub=None, now=None):
     unverified = False
     if hub is not None and getattr(hub, 'chat', None) is not None:
         budget_row = _guard(lambda: hub.chat.budget.category_totals(hub.chat.cfg.id))
-        cfg = getattr(hub.chat, 'cfg', None)
-        daily = (getattr(cfg, 'autonomy', None) or {}).get('daily_budget_cny') if cfg is not None else None
+        daily = getattr(hub.chat.budget, 'autonomy_daily', None)
         from veil.system.ledger_recovery import is_unverified
         unverified = bool(_guard(lambda: is_unverified(hub.chat.budget.store.root)))
     if unverified:
