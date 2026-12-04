@@ -22,6 +22,23 @@ def _signature(name, arguments):
     return name + ':' + hashlib.sha256(encoded).hexdigest()[:16]
 
 
+def stable_hash(value):
+    """Stable hash for duplicate detection. Never store the raw value for this purpose."""
+    try:
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str)
+    except (TypeError, ValueError):
+        text = repr(value)
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()
+
+
+def tool_arguments_hash(arguments):
+    """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
+    try:
+        return stable_hash(json.loads(arguments or '{}'))
+    except (TypeError, ValueError):
+        return stable_hash(arguments or '')
+
+
 class InvestigationCheckpoint:
     """One role-local checkpoint; it is facts, never a saved model plan."""
 
@@ -99,6 +116,48 @@ class InvestigationCheckpoint:
         if self.resume_requested(text) and task and task['status'] in ('active', 'interrupted'):
             return task['goal']
         return text
+
+    def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
+                          regeneration_parent_message_id, retry_of_request_id):
+        """Check tool receipts across retries and regenerations before repeating an action."""
+        regeneration_checkpoint = None
+        prior_actions = {}
+        if not autonomy and regeneration_parent_message_id:
+            parent = next((row for row in history_events
+                           if row.get('message_id') == regeneration_parent_message_id), None)
+            recorded = self.read()
+            if parent and recorded and recorded.get('request_id') == parent.get('request_id'):
+                regeneration_checkpoint = recorded
+            if parent:
+                for row in self.store.read(f'{self.character_id}/tools.jsonl'):
+                    if (row.get('request_id') == parent.get('request_id')
+                            or row.get('regeneration_parent_message_id') == regeneration_parent_message_id):
+                        if row.get('call_id'):
+                            prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+
+        # Request Reply belongs to the current failed message even if the role's single
+        # investigation checkpoint still belongs to an unrelated older task.
+        if not autonomy and retry_of_request_id:
+            for row in self.store.read(f'{self.character_id}/tools.jsonl'):
+                if (row.get('call_id') and retry_of_request_id in
+                        (row.get('request_id'), row.get('retry_of_request_id'))):
+                    prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
+
+        def replay_guard(name, arguments, canonical_name, side_effect):
+            if side_effect is None:
+                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+            if side_effect and prior_actions:
+                arguments_hash = tool_arguments_hash(json.dumps(arguments))
+                for row in prior_actions.values():
+                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
+                            and row.get('arguments_hash') == arguments_hash
+                            and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
+                        return ('This side effect was already completed or has an unconfirmed outcome in an '
+                                'earlier attempt; check the recorded result before doing anything else. '
+                                + str(row.get('detail') or row.get('path') or '')[:600])
+            return (self.resume_guard(name, arguments, recorded=regeneration_checkpoint)
+                    if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
+        return replay_guard
 
     def resume_guard(self, name, arguments, recorded=None):
         """Keep a continuation from silently replaying known work."""

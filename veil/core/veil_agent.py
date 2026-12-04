@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_hash
 from veil.chat.request_context import (
     DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
     MIN_TOKEN_CALIBRATION_BYTES, OMITTED_RESULT, CacheUsage, ToolRequestContext,
@@ -1866,23 +1867,6 @@ def history_keep(total, limit):
         return min(total, limit)
     return limit - chunk + 1 + (total - limit - 1) % chunk
 
-
-
-def stable_hash(value):
-    """Stable hash for duplicate detection. Never store the raw value for this purpose."""
-    try:
-        text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str)
-    except (TypeError, ValueError):
-        text = repr(value)
-    return hashlib.sha1(text.encode('utf-8')).hexdigest()
-
-
-def tool_arguments_hash(arguments):
-    """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
-    try:
-        return stable_hash(json.loads(arguments or '{}'))
-    except (TypeError, ValueError):
-        return stable_hash(arguments or '')
 
 
 def message_field(message, name):
@@ -5643,44 +5627,11 @@ class Chat:
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         summaries = []
         self.last_tool_summaries = summaries
-        regeneration_checkpoint = None
-        prior_actions = {}
-        if not autonomy and self.regeneration_parent_message_id:
-            parent = next((row for row in self.history_events
-                           if row.get('message_id') == self.regeneration_parent_message_id), None)
-            recorded = self.investigation.read()
-            if parent and recorded and recorded.get('request_id') == parent.get('request_id'):
-                regeneration_checkpoint = recorded
-            if parent:
-                for row in self.store.read(f'{self.cfg.id}/tools.jsonl'):
-                    if (row.get('request_id') == parent.get('request_id')
-                            or row.get('regeneration_parent_message_id') == self.regeneration_parent_message_id):
-                        if row.get('call_id'):
-                            prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
-
-        # Request Reply belongs to the current failed message even if the role's single
-        # investigation checkpoint still belongs to an unrelated older task.
-        if not autonomy and retry_of_request_id:
-            for row in self.store.read(f'{self.cfg.id}/tools.jsonl'):
-                if (row.get('call_id') and retry_of_request_id in
-                        (row.get('request_id'), row.get('retry_of_request_id'))):
-                    prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
-
-        def replay_guard(name, arguments, canonical_name, side_effect):
-            from veil.autonomy.long_tasks import READ_ONLY_TOOLS
-            if side_effect is None:
-                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
-            if side_effect and prior_actions:
-                arguments_hash = tool_arguments_hash(json.dumps(arguments))
-                for row in prior_actions.values():
-                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
-                            and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
-                        return ('This side effect was already completed or has an unconfirmed outcome in an '
-                                'earlier attempt; check the recorded result before doing anything else. '
-                                + str(row.get('detail') or row.get('path') or '')[:600])
-            return (self.investigation.resume_guard(name, arguments, recorded=regeneration_checkpoint)
-                    if not autonomy and (checkpoint_resuming or regeneration_checkpoint) else None)
+        replay_guard = self.investigation.tool_replay_guard(
+            autonomy=autonomy, checkpoint_resuming=checkpoint_resuming,
+            history_events=self.history_events,
+            regeneration_parent_message_id=self.regeneration_parent_message_id,
+            retry_of_request_id=retry_of_request_id)
         self._trace_request_id, self._trace_started = request_id, time.monotonic()
         snapshot_step_no = 1
 
@@ -5860,6 +5811,27 @@ class Chat:
             )
 
         force_text_only_reply = False
+        def prepare_model_step(offered):
+            sent_bytes = context.request_bytes(offered)
+            model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
+            take_snapshot(model_messages, offered)
+            return model_messages, sent_bytes
+
+        def report_continuation_failure(reason):
+            self.tool_stop_reason = reason
+            self.output(ChatOutput(reason, request_id=request_id, is_error=True))
+            return continuation_prefix
+
+        def reserve_next_step(messages, step, *, text_only=False):
+            if text_only:
+                cfg = self.cfg
+                return self.budget.reserve(cfg, messages=messages)[0], cfg
+            tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
+            cfg = self.cfg
+            if tools is not None:
+                cfg = replace(cfg, max_output_tokens=cfg.tools.get('max_output_tokens', cfg.max_output_tokens))
+            return self.budget.reserve(cfg, messages=messages, tools=tools)[0], cfg
+
         for step in range(max_steps + 1):
             if step >= max_steps and not force_text_only_reply:
                 break
@@ -5939,17 +5911,13 @@ class Chat:
                         final = ''
                 break
             reservation = request_id if step == 0 else next_reservation
-            sent_bytes = context.request_bytes(offered)
-            model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
-            take_snapshot(model_messages, offered)
+            model_messages, sent_bytes = prepare_model_step(offered)
             try:
                 reservation = self.budget.ensure_reserve(
                     reservation, step_cfg, messages=model_messages, tools=offered)
             except BudgetExceeded as exc:
                 if continuation_prefix:
-                    self.tool_stop_reason = str(exc)
-                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                    final = continuation_prefix
+                    final = report_continuation_failure(str(exc))
                     break
                 raise
             self.budget.mark_dispatched(reservation)
@@ -5964,32 +5932,24 @@ class Chat:
                     self.investigation.interrupt('user_stop', request_id, checkpoint_resuming)
                     checkpoint_interrupted = True
                 if continuation_prefix:
-                    self.tool_stop_reason = '回复续接已中断，已保留此前生成的内容。'
-                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                    final = continuation_prefix
+                    final = report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                 else:
                     final = end_turn_here()
                 break
             except (KeyboardInterrupt, EOFError):
                 if continuation_prefix:
-                    self.tool_stop_reason = '回复续接已中断，已保留此前生成的内容。'
-                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                    final = continuation_prefix
+                    final = report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                     break
                 raise
             except RequestNotSent:
                 self.budget.release_not_sent(reservation)
                 if continuation_prefix:
-                    self.tool_stop_reason = '回复续接未发送，已保留此前生成的内容。'
-                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                    final = continuation_prefix
+                    final = report_continuation_failure('回复续接未发送，已保留此前生成的内容。')
                     break
                 raise
             except UserError as exc:
                 if continuation_prefix:
-                    self.tool_stop_reason = str(exc)
-                    self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                    final = continuation_prefix
+                    final = report_continuation_failure(str(exc))
                     break
                 raise
             except Exception as exc:
@@ -6000,18 +5960,14 @@ class Chat:
                 if recovered_images:
                     if rejected_glance:
                         self.last_transient_image_rejected = True
-                    sent_bytes = context.request_bytes(offered)
-                    model_messages = alias_system_messages(loop_messages, self.tool_aliases, tuple(self.tool_groups or ()))
-                    take_snapshot(model_messages, offered)
+                    model_messages, sent_bytes = prepare_model_step(offered)
                     self.budget.mark_dispatched(reservation)
                     try:
                         response = self._model_call(model_messages, tools=offered, message_output=True,
                                                     max_tokens=step_cfg.max_output_tokens, detail=True)
                     except (KeyboardInterrupt, EOFError):
                         if continuation_prefix:
-                            self.tool_stop_reason = '回复续接已中断，已保留此前生成的内容。'
-                            self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                            final = continuation_prefix
+                            final = report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                             break
                         raise
                     except ModelStopped:
@@ -6019,9 +5975,7 @@ class Chat:
                             self.investigation.interrupt('user_stop', request_id, checkpoint_resuming)
                             checkpoint_interrupted = True
                         if continuation_prefix:
-                            self.tool_stop_reason = '回复续接已中断，已保留此前生成的内容。'
-                            self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                            final = continuation_prefix
+                            final = report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                         else:
                             final = end_turn_here()
                         break
@@ -6037,9 +5991,7 @@ class Chat:
                     # integrity failures below must still stop the session.
                     if continuation_prefix:
                         failure = self._request_failed(exc, request_id, autonomy=autonomy)
-                        self.tool_stop_reason = str(failure)
-                        self.output(ChatOutput(self.tool_stop_reason, request_id=request_id, is_error=True))
-                        final = continuation_prefix
+                        final = report_continuation_failure(str(failure))
                         break
                     raise self._request_failed(exc, request_id, autonomy=autonomy) from exc
             ephemeral_image_bindings.clear()
@@ -6073,10 +6025,7 @@ class Chat:
                     take_steer(steered)
                     if not can_continue:
                         raise RequestFailed('已保留补充，没有发送旧回复。')
-                    next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                    next_cfg = self.cfg if next_tools is None else replace(
-                        self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
-                    next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                    next_reservation, next_cfg = reserve_next_step(loop_messages, step)
                     continuation_prefix = ''
                     continue
                 if self.user_stop.is_set():
@@ -6097,10 +6046,7 @@ class Chat:
                 final = 'The model reached its output limit, so this step did not run; previously confirmed operations were preserved.'
                 if not output_recovered and step + 1 < max_steps:
                     try:
-                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                        next_cfg = (self.cfg if next_tools is None else replace(
-                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                        next_reservation, next_cfg = reserve_next_step(loop_messages, step)
                     except BudgetExceeded as exc:
                         self.autonomy_budget_limited = autonomy
                         self.autonomy_budget_reason = str(exc)
@@ -6135,8 +6081,7 @@ class Chat:
                 content = message.content or ''
                 if content.strip() and not output_recovered and step + 1 < max_steps:
                     try:
-                        next_cfg = self.cfg
-                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages)[0]
+                        next_reservation, next_cfg = reserve_next_step(loop_messages, step, text_only=True)
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -6171,10 +6116,7 @@ class Chat:
                 if (not autonomy and self.force_reply and not content.strip()
                         and not mixed_sent_messages and step + 1 < max_steps):
                     try:
-                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                        next_cfg = (self.cfg if next_tools is None else replace(
-                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                        next_reservation, next_cfg = reserve_next_step(loop_messages, step)
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -6191,10 +6133,7 @@ class Chat:
                     # This is one more model request, so it is reserved like any other step. If it cannot be
                     # reserved (budget), or the retries are used up, the reply is shown as written.
                     try:
-                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                        next_cfg = (self.cfg if next_tools is None else replace(
-                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                        next_reservation, next_cfg = reserve_next_step(loop_messages, step)
                     except BudgetExceeded:
                         next_reservation = None
                     if next_reservation:
@@ -6220,8 +6159,7 @@ class Chat:
                         'reasoning_chars': len(reasoning) if isinstance(reasoning, str) else 0})
                     if not empty_retries:
                         try:
-                            next_cfg = self.cfg
-                            next_reservation = self.budget.reserve(next_cfg, messages=loop_messages)[0]
+                            next_reservation, next_cfg = reserve_next_step(loop_messages, step, text_only=True)
                         except BudgetExceeded:
                             next_reservation = None
                         if next_reservation:
@@ -6283,10 +6221,7 @@ class Chat:
                 if (isinstance(content, str) and not raw_tool_format
                         and lan_wrote_meanwhile(step)):
                     try:
-                        next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                        next_cfg = (self.cfg if next_tools is None else replace(
-                            self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                        next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                        next_reservation, next_cfg = reserve_next_step(loop_messages, step)
                     except BudgetExceeded:
                         next_reservation = None
                     steered = self.claim_steer() if next_reservation else None
@@ -6319,10 +6254,7 @@ class Chat:
                 self.output(final)
                 break
             try:
-                next_tools = None if step + 1 >= max_steps - 1 else self.tool_schemas()
-                next_cfg = (self.cfg if next_tools is None else
-                            replace(self.cfg, max_output_tokens=self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens)))
-                next_reservation = self.budget.reserve(next_cfg, messages=loop_messages, tools=next_tools)[0]
+                next_reservation, next_cfg = reserve_next_step(loop_messages, step)
             except BudgetExceeded as exc:
                 self.autonomy_budget_reason = str(exc)
                 if not autonomy:

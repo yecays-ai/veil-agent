@@ -2742,15 +2742,9 @@ def make_handler(hub, token):
                 return
             self._send(200, {'schema_version': 1, 'settings': updated})
 
-        def do_GET(self):
-            url = urlparse(self.path)
-            query = parse_qs(url.query)
-            if url.path == '/api/health':
-                if self._guard(self.headers.get('X-Token')):
-                    self._send(200, {'name': hub.name, 'ready': hub.ready, 'stopped': hub.stopped})
-            elif url.path.startswith('/game/'):
-                self._get_game(url)
-            elif url.path == '/api/brain/overview':
+        def _get_brain(self, url, query):
+            path = url.path
+            if path == '/api/brain/overview':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 if url.query:
@@ -2761,7 +2755,7 @@ def make_handler(hub, token):
                     self._send(200, brain_overview(hub))
                 except sqlite3.Error:
                     self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-            elif url.path == '/api/brain/growth':
+            elif path == '/api/brain/growth':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import growth_analysis
@@ -2776,7 +2770,7 @@ def make_handler(hub, token):
                     self._send(400, {'error': str(exc)})
                 except sqlite3.Error:
                     self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-            elif url.path == '/api/brain/day-changes':
+            elif path == '/api/brain/day-changes':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import day_changes
@@ -2784,7 +2778,7 @@ def make_handler(hub, token):
                     self._send(200, day_changes(hub, (query.get('date') or [''])[0]))
                 except sqlite3.Error:
                     self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-            elif url.path == '/api/brain/growth-report':
+            elif path == '/api/brain/growth-report':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import generate_growth_report
@@ -2803,7 +2797,7 @@ def make_handler(hub, token):
                     self._send(400, {'error': str(exc)})
                 except sqlite3.Error:
                     self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-            elif url.path == '/api/brain/recall-turns':
+            elif path == '/api/brain/recall-turns':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import recall_turns
@@ -2822,17 +2816,17 @@ def make_handler(hub, token):
                     model=(query.get('model') or [''])[0],
                     status=(query.get('status') or [''])[0],
                 ))
-            elif url.path == '/api/brain/recall-report':
+            elif path == '/api/brain/recall-report':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import recall_turn_report
                 self._send(200, recall_turn_report(hub, (query.get('request_id') or [''])[0]))
-            elif url.path == '/api/brain/memory-weights':
+            elif path == '/api/brain/memory-weights':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import memory_weights_status
                 self._send(200, memory_weights_status(hub))
-            elif url.path == '/api/brain/consolidation':
+            elif path == '/api/brain/consolidation':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import consolidation_status
@@ -2847,7 +2841,7 @@ def make_handler(hub, token):
                     hub, runs_limit=runs_limit,
                     experience_page=experience_page, experience_limit=experience_limit,
                 ))
-            elif url.path == '/api/brain/experience-detail':
+            elif path == '/api/brain/experience-detail':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain import p7_console
@@ -2857,7 +2851,7 @@ def make_handler(hub, token):
                     return
                 res = p7_console.experience_detail(hub, exp_id)
                 self._send(200 if res.get('ok') else 404, res)
-            elif url.path == '/api/brain/experience-feedback':
+            elif path == '/api/brain/experience-feedback':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain import p7_console
@@ -2869,7 +2863,7 @@ def make_handler(hub, token):
                 self._send(200, p7_console.feedback_view(
                     hub, exp_id=str((query.get('exp_id') or [''])[0] or ''), limit=limit_num,
                 ))
-            elif url.path == '/api/brain/p7-recall':
+            elif path == '/api/brain/p7-recall':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain import p7_console
@@ -2879,7 +2873,7 @@ def make_handler(hub, token):
                     self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
                     return
                 self._send(200, p7_console.recall_diagnostics(hub, limit=limit_num))
-            elif url.path == '/api/brain/memory-proposals':
+            elif path == '/api/brain/memory-proposals':
                 if not self._guard(self.headers.get('X-Token')):
                     return
                 from veil.brain.brain_p4_api import memory_proposals
@@ -2894,10 +2888,23 @@ def make_handler(hub, token):
                     status=(query.get('status') or [''])[0],
                     limit=limit_num,
                 ))
-            elif url.path == '/api/brain/health':
+            elif path == '/api/brain/health':
                 self._get_brain_health(query)
-            elif url.path == '/api/brain/health/export':
+            elif path == '/api/brain/health/export':
                 self._get_brain_health_export(query)
+            else:
+                self._send(404, {'error': 'not found'})
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            query = parse_qs(url.query)
+            if url.path == '/api/health':
+                if self._guard(self.headers.get('X-Token')):
+                    self._send(200, {'name': hub.name, 'ready': hub.ready, 'stopped': hub.stopped})
+            elif url.path.startswith('/game/'):
+                self._get_game(url)
+            elif url.path.startswith('/api/brain/'):
+                self._get_brain(url, query)
             elif url.path == '/api/peter-page/versions':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2908,16 +2915,8 @@ def make_handler(hub, token):
                 self._get_memory(url, query)
             elif url.path in ('/api/attachment', '/api/attachment-text'):
                 self._get_attachment(url, query)
-            elif url.path == '/api/events':
-                self._get_events(query)
-            elif url.path == '/api/stickers':
-                self._get_stickers()
             elif url.path.startswith('/sticker/'):
                 self._get_sticker_file(url, query)
-            elif url.path == '/api/life':
-                self._get_life()
-            elif url.path == '/api/mcp':
-                self._get_mcp(query)
             elif url.path == '/api/config/overview':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -2987,18 +2986,6 @@ def make_handler(hub, token):
                 self._send(200, {'schema_version': 1, 'audit': '#446', 'rows': rows})
             elif url.path == '/api/budget/summary':
                 self._get_budget_summary(url)
-            elif url.path == '/api/workbench':
-                self._get_workbench()
-            elif url.path == '/api/windows-apps':
-                self._get_windows_apps()
-            elif url.path == '/api/peter-page':
-                self._get_peter_page()
-            elif url.path == '/api/instructions':
-                self._get_instructions()
-            elif url.path == '/api/request-snapshots':
-                self._get_request_snapshots(query)
-            elif url.path == '/api/request-snapshot':
-                self._get_request_snapshot(query)
             elif url.path == '/api/pending-approvals':
                 if not self._guard(self.headers.get('X-Token')):
                     return
@@ -3006,22 +2993,14 @@ def make_handler(hub, token):
                     self._send(200, hub.pending_approvals())
                 except UserError as exc:
                     self._send(400, {'error': str(exc)})
-            elif url.path == '/api/diagnostics/overview':
-                self._get_diagnostics_overview()
-            elif url.path == '/api/diagnostics/issues':
-                self._get_diagnostics_issues(query)
-            elif url.path == '/api/diagnostics/trace':
-                self._get_diagnostics_trace(query)
-            elif url.path == '/api/diagnostics/report':
-                self._get_diagnostics_report(query)
-            elif url.path == '/api/diagnostics/links':
-                self._get_diagnostics_links()
-            elif url.path == '/api/screen-pop/next':
-                self._get_screen_pop_next(query)
-            elif url.path == '/api/desktop-icons/snapshots':
-                self._get_desktop_icon_snapshots()
             elif url.path.startswith('/media/'):
                 self._get_media(url, query)
+            elif route := self._GET_ROUTES.get(url.path):
+                handler, takes_query = route
+                if takes_query:
+                    handler(self, query)
+                else:
+                    handler(self)
             else:
                 self._send(404, {'error': 'not found'})
 
@@ -3974,6 +3953,99 @@ def make_handler(hub, token):
             except ValueError as exc:
                 self._send(400, {'error':str(exc)})
 
+        def _post_brain(self, url, body):
+            path = url.path
+            if path == '/api/brain/health/scan':
+                self._post_brain_health_scan(body)
+            elif path == '/api/brain/health/settings':
+                self._post_brain_health_settings(body)
+            elif path == '/api/brain/layer-toggle':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import toggle_layer
+                res = toggle_layer(hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/memory-weights':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import set_memory_weights
+                values = body.get('values') if isinstance(body.get('values'), dict) else body
+                res = set_memory_weights(hub, values)
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/memory-proposal':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import decide_memory_proposal
+                res = decide_memory_proposal(
+                    hub, str(body.get('proposal_id') or ''),
+                    str(body.get('action') or ''), note=str(body.get('note') or ''))
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/memory-reevaluate':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import reevaluate_memory
+                memory_id = str(body.get('id') or body.get('memory_id') or '')
+                if not memory_id:
+                    self._send(400, {'error': '缺少记忆 ID。'})
+                    return
+                res = reevaluate_memory(hub, memory_id)
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/consolidation/settings':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import set_consolidation_settings
+                values = body.get('values') if isinstance(body.get('values'), dict) else body
+                exp_rev = body.get('expected_revision')
+                if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
+                    self._send(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
+                    return
+                if values is body and 'expected_revision' in body:
+                    values = {k: v for k, v in body.items() if k != 'expected_revision'}
+                res = set_consolidation_settings(hub, values, expected_revision=exp_rev)
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/consolidation/run':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                raw_force = body.get('force', False)
+                if type(raw_force) is not bool:
+                    self._send(400, {'ok': False, 'error': 'force 必须是布尔值。'})
+                    return
+                from veil.brain.brain_p4_api import run_consolidation
+                res = run_consolidation(hub, force=raw_force)
+                code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
+                self._send(code, res)
+            elif path == '/api/brain/experience-feedback':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain import p7_console
+                event_ids = body.get('event_ids')
+                if not isinstance(event_ids, list) or not all(isinstance(item, str) for item in event_ids):
+                    self._send(400, {'ok': False, 'error': 'event_ids 必须是字符串数组。'})
+                    return
+                action = str(body.get('action') or 'remove')
+                res = p7_console.remove_feedback(
+                    hub, event_ids, action=action, note=str(body.get('note') or ''),
+                )
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            elif path == '/api/brain/consolidation/experience':
+                if not self._guard(self.headers.get('X-Token')):
+                    return
+                from veil.brain.brain_p4_api import decide_consolidation_experience
+                res = decide_consolidation_experience(
+                    hub, str(body.get('id') or body.get('candidate_id') or ''),
+                    str(body.get('action') or ''), note=str(body.get('note') or ''),
+                )
+                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
+                self._send(code, res)
+            else:
+                self._send(404, {'error': 'not found'})
+
         def do_POST(self):
             url = urlparse(self.path)
             if url.path.startswith('/game/'):
@@ -4020,147 +4092,68 @@ def make_handler(hub, token):
                 return
             if url.path == '/api/stickers':
                 self._post_stickers(body)
-            elif url.path == '/api/send':
-                self._post_send(body)
-            elif url.path == '/api/voice/retry':
-                self._post_voice_retry(body)
-            elif url.path == '/api/approve':
-                self._post_approve(body)
-            elif url.path == '/api/stop':
-                self._post_stop()
-            elif url.path == '/api/desktop-icons/restore':
-                self._post_desktop_icons_restore(body)
-            elif url.path == '/api/typing':
-                self._post_typing(body)
-            elif url.path == '/api/composing':
-                self._post_composing(body)
-            elif url.path == '/api/request-reply':
-                self._post_request_reply()
-            elif url.path == '/api/activity':
-                self._post_activity(body)
-            elif url.path == '/api/glance':
-                self._post_glance(body)
-            elif url.path == '/api/budget/category':
-                self._post_category_budget(body)
             elif url.path in ('/api/models', '/api/models/use', '/api/models/fetch'):
                 self._post_models(url, body)
-            elif url.path == '/api/mcp':
-                self._post_mcp(body)
-            elif url.path == '/api/quiet-hours':
-                self._post_quiet_hours(body)
-            elif url.path == '/api/experience-memory':
-                self._post_experience_memory(body)
-            elif url.path == '/api/work-checkpoint':
-                self._post_work_checkpoint(body)
-            elif url.path == '/api/voice-style':
-                self._post_voice_style(body)
-            elif url.path == '/api/instructions':
-                self._post_instructions(body)
-            elif url.path == '/api/workbench':
-                self._post_workbench(body)
-            elif url.path == '/api/windows-apps':
-                self._post_windows_apps(body)
-            elif url.path == '/api/peter-page':
-                self._post_peter_page(body)
-            elif url.path == '/api/brain/health/scan':
-                self._post_brain_health_scan(body)
-            elif url.path == '/api/brain/health/settings':
-                self._post_brain_health_settings(body)
-            elif url.path == '/api/brain/layer-toggle':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import toggle_layer
-                res = toggle_layer(hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/memory-weights':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import set_memory_weights
-                values = body.get('values') if isinstance(body.get('values'), dict) else body
-                res = set_memory_weights(hub, values)
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/memory-proposal':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import decide_memory_proposal
-                res = decide_memory_proposal(
-                    hub, str(body.get('proposal_id') or ''),
-                    str(body.get('action') or ''), note=str(body.get('note') or ''))
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/memory-reevaluate':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import reevaluate_memory
-                memory_id = str(body.get('id') or body.get('memory_id') or '')
-                if not memory_id:
-                    self._send(400, {'error': '缺少记忆 ID。'})
-                    return
-                res = reevaluate_memory(hub, memory_id)
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/consolidation/settings':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import set_consolidation_settings
-                values = body.get('values') if isinstance(body.get('values'), dict) else body
-                exp_rev = body.get('expected_revision')
-                if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
-                    self._send(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
-                    return
-                if values is body and 'expected_revision' in body:
-                    values = {k: v for k, v in body.items() if k != 'expected_revision'}
-                res = set_consolidation_settings(hub, values, expected_revision=exp_rev)
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/consolidation/run':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                raw_force = body.get('force', False)
-                if type(raw_force) is not bool:
-                    self._send(400, {'ok': False, 'error': 'force 必须是布尔值。'})
-                    return
-                from veil.brain.brain_p4_api import run_consolidation
-                res = run_consolidation(hub, force=raw_force)
-                code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-                self._send(code, res)
-            elif url.path == '/api/brain/experience-feedback':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain import p7_console
-                event_ids = body.get('event_ids')
-                if not isinstance(event_ids, list) or not all(isinstance(item, str) for item in event_ids):
-                    self._send(400, {'ok': False, 'error': 'event_ids 必须是字符串数组。'})
-                    return
-                action = str(body.get('action') or 'remove')
-                res = p7_console.remove_feedback(
-                    hub, event_ids, action=action, note=str(body.get('note') or ''),
-                )
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
-            elif url.path == '/api/brain/consolidation/experience':
-                if not self._guard(self.headers.get('X-Token')):
-                    return
-                from veil.brain.brain_p4_api import decide_consolidation_experience
-                res = decide_consolidation_experience(
-                    hub, str(body.get('id') or body.get('candidate_id') or ''),
-                    str(body.get('action') or ''), note=str(body.get('note') or ''),
-                )
-                code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-                self._send(code, res)
+            elif url.path.startswith('/api/brain/'):
+                self._post_brain(url, body)
             elif url.path == '/api/pending-approvals':
                 try:
                     self._send(200, {'ok': True, 'item': hub.decide_pending(body)})
                 except UserError as exc:
                     self._send(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
-            elif url.path == '/api/codex-watch':
-                self._post_codex_watch(body)
-            elif url.path == '/api/exit':
-                self._post_exit()
+            elif route := self._POST_ROUTES.get(url.path):
+                handler, takes_body = route
+                if takes_body:
+                    handler(self, body)
+                else:
+                    handler(self)
             else:
                 self._send(404, {'error': 'not found'})
+
+        _POST_ROUTES = {
+            '/api/send': (_post_send, True),
+            '/api/voice/retry': (_post_voice_retry, True),
+            '/api/approve': (_post_approve, True),
+            '/api/stop': (_post_stop, False),
+            '/api/desktop-icons/restore': (_post_desktop_icons_restore, True),
+            '/api/typing': (_post_typing, True),
+            '/api/composing': (_post_composing, True),
+            '/api/request-reply': (_post_request_reply, False),
+            '/api/activity': (_post_activity, True),
+            '/api/glance': (_post_glance, True),
+            '/api/budget/category': (_post_category_budget, True),
+            '/api/mcp': (_post_mcp, True),
+            '/api/quiet-hours': (_post_quiet_hours, True),
+            '/api/experience-memory': (_post_experience_memory, True),
+            '/api/work-checkpoint': (_post_work_checkpoint, True),
+            '/api/voice-style': (_post_voice_style, True),
+            '/api/instructions': (_post_instructions, True),
+            '/api/workbench': (_post_workbench, True),
+            '/api/windows-apps': (_post_windows_apps, True),
+            '/api/peter-page': (_post_peter_page, True),
+            '/api/codex-watch': (_post_codex_watch, True),
+            '/api/exit': (_post_exit, False),
+        }
+
+        _GET_ROUTES = {
+            '/api/stickers': (_get_stickers, False),
+            '/api/life': (_get_life, False),
+            '/api/workbench': (_get_workbench, False),
+            '/api/windows-apps': (_get_windows_apps, False),
+            '/api/peter-page': (_get_peter_page, False),
+            '/api/instructions': (_get_instructions, False),
+            '/api/diagnostics/overview': (_get_diagnostics_overview, False),
+            '/api/diagnostics/links': (_get_diagnostics_links, False),
+            '/api/desktop-icons/snapshots': (_get_desktop_icon_snapshots, False),
+            '/api/events': (_get_events, True),
+            '/api/mcp': (_get_mcp, True),
+            '/api/request-snapshots': (_get_request_snapshots, True),
+            '/api/request-snapshot': (_get_request_snapshot, True),
+            '/api/diagnostics/issues': (_get_diagnostics_issues, True),
+            '/api/diagnostics/trace': (_get_diagnostics_trace, True),
+            '/api/diagnostics/report': (_get_diagnostics_report, True),
+            '/api/screen-pop/next': (_get_screen_pop_next, True),
+        }
 
     return Handler
 
