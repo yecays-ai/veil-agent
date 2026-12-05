@@ -210,6 +210,15 @@ max_result_bytes = 500
         self.assertIn('<untrusted_tool_history>', result.result)
         self.assertNotIn('other_read', result.result)
 
+    def test_lab_history_finds_receipts_without_the_original_output_text(self):
+        path = 'lab/' + 'a' * 205 + '/receipt.txt'
+        rows = [{'tool': 'run_lab_python', 'path': 'report.py', 'state': '部分完成',
+                 'lab_outputs': [path], 'detail': 'Output too long'}]
+        result = search_tool_history(rows, 'run_lab_python', ['receipt.txt'],
+                                     sanitize=safe_tool_activity_detail, wrap_result=lambda text: text)
+        self.assertIn('status: partial', result)
+        self.assertIn(path, result)
+
     def test_lab_execution_result_reaches_chat_and_saved_tool_history(self):
         import io
         from functools import partial

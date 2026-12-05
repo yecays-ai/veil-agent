@@ -821,7 +821,7 @@ class AutonomyController:
             if row.get('result_state') in ('结果过长', '已截断'):
                 item['result_state'] = row['result_state']
             if isinstance(row.get('lab_outputs'), list):
-                item['lab_outputs'] = row['lab_outputs']
+                item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
         tools = list(projected_tools.values())
         for item in tools:
             if item['state'] == '进行中':

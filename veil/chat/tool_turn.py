@@ -979,8 +979,8 @@ class ToolTurn:
                 canonical_name or call.function.name, call.function.name,
                 args, raw_execution_result, state)
             if execution.lab_outputs:
-                activity_metadata['lab_outputs'] = [safe_tool_activity_detail(path, limit=200)
-                                                   for path in execution.lab_outputs]
+                activity_metadata['lab_outputs'] = [path for path in execution.lab_outputs
+                                                   if safe_tool_activity_detail(path, limit=len(path)) == path]
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,

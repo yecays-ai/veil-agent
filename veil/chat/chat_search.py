@@ -296,7 +296,7 @@ def lab_files_changed(tools, canonical_name):
     direct = {'write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file'}
     files = []
     for item in tools:
-        name = canonical_name(item.get('tool'))
+        name = item.get('canonical_name') or canonical_name(item.get('tool'))
         if name == 'run_lab_python' and item.get('state') in ('成功', '部分完成'):
             files.extend(path for path in item.get('lab_outputs', ()) if isinstance(path, str))
         elif name in direct and item.get('state') == '成功':
@@ -564,15 +564,18 @@ def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitiz
         result_id = clean(str(row.get('result_id') or ''))
         detail = (sanitize(clean(str(row['detail'])))
                   if status != 'not executed (confirmation requested)' and row.get('detail') else '')
-        if words and not any(word in ' '.join([*names, target, result_id, detail,
+        paths = [path for path in row.get('lab_outputs') or () if isinstance(path, str)]
+        receipt = next((path for path in paths if any(word in path.casefold() for word in words)), None)
+        artifacts = '; '.join(paths)
+        if words and not any(word in ' '.join([*names, target, result_id, artifacts, detail,
                                                clean(str(row.get('tool_input') or ''))]).casefold() for word in words):
             continue
         action = names[0] + (f' (alias: {names[-1]})' if names[0] != names[-1] else '')
         stamp = when.strftime('%Y-%m-%d %H:%M:%S') if when else 'unknown time'
-        result = '; '.join(filter(None, [result_id, detail if detail != result_id else '']))
+        result = '; '.join(filter(None, [result_id, artifacts, detail if detail != result_id else '']))
         lines.append(sanitize(
             f'{stamp} | {action} | status: {status} | target: {target or "not recorded"}'
-            f' | result: {_shorten(result, words) if result else "not recorded"}',
+            f' | result: {receipt or (_shorten(result, words) if result else "not recorded")}',
             limit=600))
         if len(lines) == 5:
             break

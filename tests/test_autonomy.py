@@ -1021,7 +1021,8 @@ daily_budget_cny = "2"
         run_id = self.budget.clock()
         self.store.replace('test/autonomy-active.json', {'started_at': run_id})
         self.store.append('test/tools.jsonl', {'request_id': 'r1', 'call_id': 'r1:lab',
-            'autonomy_run_id': run_id, 'tool': 'run_lab_python', 'path': 'report.py', 'state': '部分完成',
+            'autonomy_run_id': run_id, 'tool': 'old_lab_alias', 'canonical_name': 'run_lab_python',
+            'path': 'report.py', 'state': '部分完成',
             'lab_outputs': ['lab/summary.txt']})
         row = AutonomyController(self.chat, self.hub).rows[-1]
         self.assertEqual(row['result'], '部分完成')
