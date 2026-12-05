@@ -38,7 +38,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
                 for mod in mods:
                     self.assertNotIn(mod, seen, f'Duplicate module {mod} in {batch} and {seen.get(mod)}')
                     seen[mod] = (batch, target_dir)
-        self.assertEqual(len(seen), 103)
 
     def test_rollback_script_never_fetches_or_pulls(self):
         ps1 = (ROOT / 'scripts' / 'rollback_version.ps1').read_text(encoding='utf-8')

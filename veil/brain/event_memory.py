@@ -780,13 +780,6 @@ class EventMemory:
                 'source': stage.get('source'), 'stage_id': stage_id}
 
 
-    def missing_facts(self, memory_id, text):
-        """Ticket 478: facts the event already holds that a proposed rewrite dropped."""
-        event_id = self.event_for_memory(memory_id)
-        if not event_id:
-            return []
-        return self._missing_facts(self.stages(event_id), ' '.join(str(text or '').split()))
-
     @_serialized
     def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
@@ -1141,7 +1134,7 @@ class EventMemory:
                 except Exception as exc:
                     logging.getLogger(__name__).warning('event grouping cost settlement failed (%s)', type(exc).__name__)
         except Exception as exc:
-            from veil.core.veil_agent import RequestNotSent
+            from veil.core.agent_types import RequestNotSent
             if reservation is not None:
                 if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
                     try:
@@ -1414,7 +1407,7 @@ class EventMemory:
         except Exception as exc:
             # Same settlement as _model_choose: a request that may have been dispatched must not leave
             # its reservation unsettled when the call raises.
-            from veil.core.veil_agent import RequestNotSent
+            from veil.core.agent_types import RequestNotSent
             if reservation is not None:
                 if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
                     try:
@@ -1429,96 +1422,6 @@ class EventMemory:
                         logging.getLogger(__name__).warning(
                             'event story failure accounting failed (%s)', type(settle_exc).__name__)
             return '', None
-
-    @staticmethod
-    def _month_day_set(text):
-        """Normalize date expressions like 11-25, 11/25, 11月25日, 2026-11-25, Nov 25 into (month, day)."""
-        return {(month, day) for month, day, _year, _span in EventMemory._date_parts(text)}
-
-    @staticmethod
-    def _date_parts(text):
-        return _extract_date_parts(text)
-
-    @classmethod
-    def _independent_numbers(cls, text):
-        """Numbers that stand on their own, excluding the digits inside a date expression.
-
-        ``On 11-25 we ordered 25 tickets`` keeps an independent 25: a draft that converts the date
-        format but drops the ticket count must not pass (P6-S2 review).
-        """
-        text = text or ''
-        if not text:
-            return set()
-        blanked = list(text)
-        for _month, _day, _year, (start, end) in cls._date_parts(text):
-            blanked[start:end] = ' ' * (end - start)
-        return set(_NUMBER.findall(''.join(blanked)))
-
-    @classmethod
-    def _missing_facts(cls, stages, story):
-        missing = []
-        story_text = story or ''
-        story_numbers = set(_NUMBER.findall(story_text))
-        story_free_numbers = cls._independent_numbers(story_text)
-        story_dates = cls._date_parts(story_text)
-        for stage in stages:
-            extra = stage.get('facts') if isinstance(stage.get('facts'), dict) else {}
-            independent = cls._independent_numbers(str(stage.get('text') or ''))
-            matched_date_tokens = set()
-            missing_date_numbers = set()
-            for value in (extra.get('dates') or []):
-                sval = str(value)
-                if not sval:
-                    continue
-                if cls._contains_number_token(story_text, sval):
-                    for num in _NUMBER.findall(sval):
-                        matched_date_tokens.add(num)
-                    continue
-                parts = cls._date_parts(sval)
-                matched = [part for part in parts
-                           if any(part[0] == smonth and part[1] == sday
-                                  and (part[2] is None or syear == part[2])
-                                  for smonth, sday, syear, _span in story_dates)]
-                if not parts or len(matched) != len(parts):
-                    missing.append(sval)
-                    missing_date_numbers.update(_NUMBER.findall(sval))
-                    continue
-                for month, day, year, _span in matched:
-                    matched_date_tokens.add(str(month))
-                    matched_date_tokens.add(str(day))
-                    # A known year must survive a format change: '2026-11-25' may become
-                    # '2026年11月25日', but never '2025-11-25' or a yearless date that drops it.
-                    if year is not None and any(
-                            syear == year for smonth, sday, syear, _span in story_dates
-                            if smonth == month and sday == day):
-                        matched_date_tokens.add(str(year))
-            # Only the digits that belong to a date may be exempted; the same value written as an
-            # independent quantity stays required.
-            matched_date_tokens -= independent
-            for value in (extra.get('files') or []):
-                if str(value) and str(value) not in story_text:
-                    missing.append(str(value))
-            for value in extra.get('numbers') or []:
-                sval = str(value)
-                if sval in matched_date_tokens or sval in missing_date_numbers:
-                    continue
-                if sval in story_numbers:
-                    # A value that only occurs inside a date in the story cannot satisfy an
-                    # independent quantity from the stage (P6-S2 review).
-                    if sval in independent and sval not in story_free_numbers:
-                        missing.append(sval)
-                    continue
-                missing.append(sval)
-        return list(dict.fromkeys(missing))
-
-    @staticmethod
-    def _contains_number_token(text, value):
-        """True when `value` occurs in `text` as a whole token, not as part of a longer number."""
-        if not value:
-            return False
-        if not text:
-            return False
-        return re.search(r'(?<!\d)' + re.escape(value) + r'(?!\d)', text) is not None
 
     def _belief_history(self, event_id, extra=None):
         return brain_events.belief_history(self.stages(event_id) + ([extra] if extra else []))

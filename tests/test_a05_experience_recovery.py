@@ -8,35 +8,6 @@ FACT = 'I rebuilt 238 memory vectors for PR #469 and fixed 412-我看完了.txt;
 NARRATIVE = 'she said that she wanted to change the whole memory system tonight'
 
 
-class FakeEvents:
-    """Minimal existing EventMemory surface for the update recovery path."""
-    def __init__(self):
-        self.last_revise_status = ''
-        self.revise_calls = 0
-        self.text = ''
-
-    def event_for_memory(self, memory_id):
-        return 'e1'
-
-    def events(self):
-        return {'e1': {'event_id': 'e1', 'memory_id': 'm1', 'status': 'open'}}
-
-    def stages(self, event_id=None):
-        return []
-
-    def revise(self, event_id, text, title='', seen=None, why=''):
-        self.revise_calls += 1
-        if self.revise_calls == 1:
-            self.last_revise_status = 'fact_mismatch'
-            return False
-        self.last_revise_status = ''
-        self.text = text
-        return True
-
-    def missing_facts(self, memory_id, text):
-        return ['PR #469']
-
-
 class A05RecoveryTests(Fixture):
     def fixes(self, *pairs):
         self.replies.append(json.dumps({'fixes': [{'ref': ref, 'text': text} for ref, text in pairs]},
@@ -145,30 +116,6 @@ class A05RecoveryTests(Fixture):
         self.reply([{'title': 'new', 'text': '一段新的记忆。'}])
         self.assertEqual(self.feature.run_if_due(force=True), 'written')
         self.assertEqual(len(self.ombre.items), 1)
-
-
-    def test_fact_mismatch_gets_one_repair_then_recovery(self):
-        self.ombre.items['m1'] = {'title': 'old', 'content': 'old'}
-        self.ombre.title_for = lambda memory_id: 'old title'
-        events = FakeEvents()
-        self.feature.events = events
-        self.store.append('fake/experience-memory.jsonl', {
-            'kind': 'manual-review',
-            'source_key': 'chat:facts',
-            'covers': ['2026-11-12T10:00+08:00', '2026-11-12T11:00+08:00'],
-            'message_ids': ['m-a'],
-            'items': [{
-                'ref': 'update:m1', 'kind': 'update', 'id': 'm1',
-                'seen': 'old', 'draft': 'old without the number', 'problem': 'fact_mismatch',
-            }],
-            'time': f'{DAY1}T12:00:00+08:00',
-        })
-        self.replies.append(json.dumps({'fixes': [{'ref': 'r0', 'text': 'old with PR #469 kept'}]},
-                                       ensure_ascii=False))
-        self.assertEqual(self.feature.run_if_due(force=True), 'written')
-        self.assertEqual(events.revise_calls, 2)
-        self.assertEqual(events.text, 'old with PR #469 kept')
-        self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
 
 
 if __name__ == '__main__':

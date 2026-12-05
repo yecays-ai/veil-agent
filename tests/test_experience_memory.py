@@ -916,22 +916,6 @@ class RecoveryRegressionTests(Fixture):
         self.assertEqual('recovered', status, detail)
         self.assertIn(detail['memory_id'], self.ombre.items)
 
-    def test_a_deferred_fact_mismatch_keeps_what_automatic_repair_needs(self):
-        self.ombre.items['m1'] = {'title': 'The lamp', 'content': 'old text'}
-        self.store.append('fake/experience-memory.jsonl', {
-            'kind': 'deferred-update', 'memory_id': 'm1', 'text': 'new text',
-            'seen': 'old text', 'deferred_key': 'k:m1', 'covers': ['10:00'],
-            'message_ids': ['u1'], 'time': self.clock[0]})
-        with mock.patch.object(self.feature, '_save_update', return_value='fact_mismatch'):
-            self.feature._apply_deferred()
-        rows = [row for row in self.feature._events()
-                if row.get('kind') == 'update-pending-review']
-        self.assertEqual(1, len(rows))
-        self.assertEqual('k:m1', rows[0].get('source_key'))
-        self.assertEqual('old text', rows[0].get('seen'))
-        self.assertEqual(['u1'], rows[0].get('message_ids'))
-        self.assertEqual('new text', rows[0].get('draft'))
-
     def test_context_clips_overlong_entry_and_keeps_update_without_in_window_entry(self):
         self.ombre.items['m_old'] = {'title': 'Earlier walk', 'content': 'Walked by the pier in the rain.'}
         self.ombre.items['m_big'] = {'title': 'Huge note', 'content': 'word ' * 600}

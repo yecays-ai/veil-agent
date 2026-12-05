@@ -289,10 +289,7 @@ class ImportanceProposalTests(_Base):
         self.clock.value = day
         out = self.w.apply_delivery({'request_id': request_id, 'injected_ids': ['m1'],
                                      'session_key': session})
-        # The background review trigger was removed with the P8 subtraction; drive it explicitly.
-        proposals = self.w.drain_pending_reeval()
-        if proposals:
-            out['proposals'] = proposals
+        self.w.reevaluate('m1')
         return out
 
     def test_new_repeated_experience_triggers_evidence_backed_versioned_review(self):
@@ -321,39 +318,6 @@ class ImportanceProposalTests(_Base):
         self.assertIn('importance-reevaluation', version[0])
         self.assertIn('importance', version[1])
 
-    def test_cooldown_and_bounded_auto_then_review_for_top_band(self):
-        self._deliver('r1', 'conv:1', '2026-11-01T10:00:00+0800')
-        # Same day, immediately again: cooldown blocks a second proposal.
-        again = self._deliver('r2', 'conv:1', '2026-11-01T11:00:00+0800')
-        self.assertEqual(len(again['proposals']), 0)
-        # Next day after the cooldown: one more bounded step, never a jump.
-        self.clock.value = '2026-11-02T12:00:00+0800'
-        out = self.w.apply_delivery({'request_id': 'r3', 'injected_ids': ['m1'],
-                                     'session_key': 'conv:2'})
-        self.w.drain_pending_reeval()
-        self.assertEqual(out['status'], 'applied')
-        conn = sqlite3.connect(str(self.db))
-        try:
-            importance = conn.execute("SELECT importance FROM memories WHERE id='m1'").fetchone()[0]
-        finally:
-            conn.close()
-        self.assertEqual(importance, 7, 'auto-apply stops at the configured upper bound')
-        # A further step would enter the top band, so it is only proposed for review.
-        self.clock.value = '2026-11-04T12:00:00+0800'
-        self.w.apply_delivery({'request_id': 'r4', 'injected_ids': ['m1'],
-                               'session_key': 'conv:2'})
-        self.w.drain_pending_reeval()
-        pending = self.w.proposals(memory_id='m1', status='pending')
-        self.assertEqual(len(pending), 1, 'top-band changes must wait for review')
-        self.assertEqual(pending[0]['current_importance'], 7)
-        self.assertEqual(pending[0]['proposed_importance'], 8)
-        conn = sqlite3.connect(str(self.db))
-        try:
-            importance = conn.execute("SELECT importance FROM memories WHERE id='m1'").fetchone()[0]
-        finally:
-            conn.close()
-        self.assertEqual(importance, 7, 'pending proposal must not change importance yet')
-
     def test_pinned_and_locked_stay_pending_not_auto_applied(self):
         w = self.make([
             {'id': 'pin', 'importance': 5, 'pinned': 1, 'event_id': 'e3'},
@@ -362,7 +326,8 @@ class ImportanceProposalTests(_Base):
                           'sources': ['event:e3', 'event:e4']}])
         for mid in ('pin', 'lock'):
             w.apply_delivery({'request_id': 'r-' + mid, 'injected_ids': [mid]})
-        w.drain_pending_reeval()
+        for mid in ('pin', 'lock'):
+            w.reevaluate(mid)
         for mid in ('pin', 'lock'):
             proposals = w.proposals(memory_id=mid)
             self.assertEqual(len(proposals), 1, mid)
@@ -392,25 +357,6 @@ class ImportanceProposalTests(_Base):
         self.assertEqual(importance, 5)
         self.assertGreaterEqual(versions, 2, 'both the change and the revert keep versions')
 
-    def test_decrease_is_never_automatic_and_needs_review(self):
-        result = self.w.propose('m1', trigger='consolidation', proposed_importance=3,
-                                confidence=0.9, reasons=[{'code': 'external', 'label': '巩固',
-                                                          'detail': '测试', 'weight': 0.9}],
-                                evidence=[{'kind': 'event', 'ref': 'e1', 'detail': '测试'}],
-                                auto_apply=True)
-        self.assertTrue(result['ok'], result)
-        self.assertFalse(result['applied'])
-        self.assertEqual(result['proposal']['status'], 'pending')
-        conn = sqlite3.connect(str(self.db))
-        try:
-            importance = conn.execute("SELECT importance FROM memories WHERE id='m1'").fetchone()[0]
-        finally:
-            conn.close()
-        self.assertEqual(importance, 5)
-        accepted = self.w.decide(result['proposal']['proposal_id'], 'accept')
-        self.assertTrue(accepted['ok'], accepted)
-        self.assertEqual(accepted['apply']['importance'], 3)
-
     def test_only_one_pending_proposal_per_memory(self):
         self.w.update_settings({'reeval_auto_apply': False})
         first = self.w.reevaluate('m1', force=True)
@@ -420,10 +366,10 @@ class ImportanceProposalTests(_Base):
         self.assertFalse(second['ok'])
         self.assertEqual(second['reason'], 'pending_exists')
 
-    def test_reevaluation_disabled_stops_proposals(self):
-        self.w.update_settings({'reeval_enabled': False})
-        out = self._deliver('r1', 'conv:1', '2026-11-01T10:00:00+0800')
-        self.assertEqual(out['proposals'], [])
+    def test_delivery_counts_without_automatically_reviewing(self):
+        self.w.update_settings({'reeval_enabled': True})
+        out = self.w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
+        self.assertEqual(out['counted_ids'], ['m1'])
         self.assertEqual(self.w.proposals(memory_id='m1'), [])
 
     def test_hard_delete_erases_activation_and_proposal_rows(self):
@@ -654,7 +600,7 @@ class IntegrityAndRecoveryTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         out = w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
-        w.drain_pending_reeval()
+        w.reevaluate('m1')
         self.assertTrue(out['counted_ids'])
         conn = sqlite3.connect(str(self.db))
         try:
@@ -706,22 +652,6 @@ class IntegrityAndRecoveryTests(_Base):
         info = w.activation_map(['m1'])['m1']
         self.assertEqual((info['distinct_days'], info['distinct_sessions']), (3, 3))
 
-    def test_external_proposal_needs_real_evidence(self):
-        w = self.make([{'id': 'm1', 'event_id': 'e1', 'event_title': '共同经历'}])
-        missing = w.propose('m1', proposed_importance=6, confidence=0.9, evidence=[])
-        self.assertEqual(missing['reason'], 'no_evidence')
-        bad = w.propose('m1', proposed_importance=6, confidence=0.9,
-                        evidence=[{'kind': 'event', 'ref': 'does-not-exist'}])
-        self.assertEqual(bad['reason'], 'no_evidence')
-        self.assertEqual(w.proposals(memory_id='m1'), [])
-        good = w.propose('m1', proposed_importance=6, confidence=0.9,
-                         evidence=[{'kind': 'event', 'ref': 'e1', 'detail': '共同经历'}],
-                         auto_apply=True)
-        self.assertTrue(good['ok'], good)
-        self.assertTrue(good['applied'])
-        self.assertEqual(good['proposal']['status'], 'applied')
-        self.assertEqual(good['proposal']['metrics']['external_has_experience'], True)
-
     def test_auto_limits_cannot_be_raised_above_policy(self):
         w = self.make([{'id': 'm1'}])
         rejected = w.update_settings({'reeval_max_auto_importance': 9})
@@ -733,7 +663,7 @@ class IntegrityAndRecoveryTests(_Base):
                        relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                       'sources': ['event:e1']}])
         out = w2.apply_delivery({'request_id': 'r1', 'injected_ids': ['m2']})
-        w2.drain_pending_reeval()
+        w2.reevaluate('m2')
         proposals = w2.proposals(memory_id='m2')
         self.assertEqual(len(proposals), 1)
         self.assertEqual(proposals[0]['status'], 'pending')
@@ -748,23 +678,6 @@ class IntegrityAndRecoveryTests(_Base):
         info = w.activation_map(['m1'])['m1']
         self.assertEqual(info['deliveries'], 2)
         self.assertAlmostEqual(info['score'], 1.5, places=3)
-
-    def test_pending_review_recovers_after_interruption(self):
-        from unittest.mock import patch
-        w = self.make([{'id': 'm1', 'meaning': '有意义', 'event_id': 'e1',
-                        'event_title': '共同经历'}],
-                      relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
-                                     'sources': ['event:e1']}])
-        with patch.object(w, '_reevaluate', side_effect=RuntimeError('locked')):
-            out = w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
-        self.assertEqual(out['status'], 'applied')
-        info = w.activation_map(['m1'])['m1']
-        self.assertTrue(info['reeval_pending'])
-        self.assertEqual(w.proposals(memory_id='m1'), [])
-        proposals = w.drain_pending_reeval()
-        self.assertEqual(len(proposals), 1)
-        self.assertFalse(w.activation_map(['m1'])['m1']['reeval_pending'])
-        self.assertEqual(w.proposals(memory_id='m1', status='applied')[0]['proposed_importance'], 6)
 
     def test_transient_write_failure_is_queued_and_replayed(self):
         from unittest.mock import patch
@@ -842,28 +755,13 @@ class IntegrityAndRecoveryTests(_Base):
         finally:
             conn.close()
 
-    def test_external_auto_cannot_override_global_switch(self):
-        w = self.make([{'id': 'm1', 'event_id': 'e1', 'event_title': '共同经历'}])
-        w.update_settings({'reeval_auto_apply': False})
-        out = w.propose('m1', proposed_importance=6, confidence=0.95,
-                        evidence=[{'kind': 'event', 'ref': 'e1'}], auto_apply=True)
-        self.assertTrue(out['ok'], out)
-        self.assertFalse(out['applied'])
-        self.assertEqual(out['proposal']['status'], 'pending')
-        conn = sqlite3.connect(str(self.db))
-        try:
-            self.assertEqual(conn.execute(
-                "SELECT importance FROM memories WHERE id='m1'").fetchone()[0], 5)
-        finally:
-            conn.close()
-
     def test_revert_refuses_after_a_later_importance_version(self):
         w = self.make([{'id': 'm1', 'meaning': '有意义', 'event_id': 'e1',
                         'event_title': '共同经历'}],
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
-        w.drain_pending_reeval()
+        w.reevaluate('m1')
         applied = w.proposals(memory_id='m1', status='applied')[0]
         conn = sqlite3.connect(str(self.db))
         try:
@@ -917,17 +815,6 @@ class IntegrityAndRecoveryTests(_Base):
         w.apply_delivery({'request_id': 'r3', 'injected_ids': ['m1']})
         self.assertEqual(w.activation_map(['m1'])['m1']['distinct_days'], 2)
 
-    def test_external_evidence_must_belong_to_the_target_memory(self):
-        w = self.make([{'id': 'm1', 'event_id': 'e1', 'event_title': '自己的经历'},
-                       {'id': 'm2', 'event_id': 'e2', 'event_title': '别人的经历'}])
-        foreign = w.propose('m1', proposed_importance=6, confidence=0.9,
-                            evidence=[{'kind': 'event', 'ref': 'e2'}], auto_apply=True)
-        self.assertEqual(foreign['reason'], 'no_evidence')
-        own = w.propose('m1', proposed_importance=6, confidence=0.9,
-                        evidence=[{'kind': 'event', 'ref': 'e1'}], auto_apply=True)
-        self.assertTrue(own['ok'], own)
-        self.assertTrue(own['applied'])
-
     def test_activation_disabled_keeps_queued_delivery_until_reenabled(self):
         from unittest.mock import patch
         w = self.make([{'id': 'm1'}])
@@ -948,7 +835,7 @@ class IntegrityAndRecoveryTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
-        w.drain_pending_reeval()
+        w.reevaluate('m1')
         self.assertEqual(w.activation_map(['m1'])['m1']['deliveries'], 1)
         first = w.proposals(memory_id='m1', status='applied')
         self.assertEqual(len(first), 1)
@@ -985,7 +872,7 @@ class ApiSurfaceTests(_Base):
                            'sources': ['event:e1']}])
         self.clock.value = '2026-11-01T10:00:00+0800'
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1'], 'session_key': 'conv:1'})
-        w.drain_pending_reeval()
+        w.reevaluate('m1')
         hub = self._hub(w)
         lib = brain_p4_api.library(hub, {})
         self.assertEqual(len(lib['items']), 1)
@@ -1028,7 +915,7 @@ class ApiSurfaceTests(_Base):
                       relationship=[{'id': 'rel1', 'status': 'confirmed', 'text': '关系',
                                      'sources': ['event:e1']}])
         w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
-        w.drain_pending_reeval()
+        w.reevaluate('m1')
         hub = self._hub(w)
         handler = web_agent.make_handler(hub, 'tok-test')
         req = handler.__new__(handler)

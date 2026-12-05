@@ -195,7 +195,7 @@ def reevaluate_memory(hub, memory_id):
     weights = _weights_for(hub)
     if weights is None:
         return {'ok': False, 'error': '记忆权重模块未就绪', 'status_code': 503}
-    return weights.reevaluate(str(memory_id or ''), trigger='manual', force=True)
+    return weights.reevaluate(str(memory_id or ''))
 
 
 def _consolidator_for(hub):

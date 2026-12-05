@@ -47,10 +47,6 @@ from veil.core.veil_agent import Budget, Character, Store
 from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
 
 
-def _facts_missing(stage_text, story):
-    return EventMemory._missing_facts([{'text': stage_text, 'facts': facts(stage_text)}], story)
-
-
 class FakeEmbedder:
     usage_tokens = None
 
@@ -78,27 +74,6 @@ def _brain_memory(root: Path, role='fake'):
     memory = Memory(cfg, store, Budget(store), Mock(), backend)
     memory._embedder = FakeEmbedder()
     return memory
-
-
-class TestDateAndNumberFacts(unittest.TestCase):
-    def test_known_year_must_match(self):
-        self.assertEqual(_facts_missing('2026-11-25', '2025-11-25 we went out'), ['2026-11-25'])
-
-    def test_year_survives_a_format_change(self):
-        self.assertEqual(_facts_missing('2026-11-25', 'we went out on 2026-11-25'), [])
-        self.assertEqual(_facts_missing('2026-11-25', 'we went out on 11-25'), ['2026-11-25'])
-
-    def test_yearless_forms_stay_equivalent(self):
-        self.assertEqual(_facts_missing('11-25', '11月25日的下午去了电影院'), [])
-
-    def test_independent_quantity_is_not_exempted_by_a_date(self):
-        stage = 'On 11-25 we ordered 25 tickets'
-        self.assertEqual(_facts_missing(stage, '11-25 order placed'), ['25'])
-        self.assertEqual(_facts_missing(stage, '11-25 order placed, 25 tickets'), [])
-
-    def test_long_number_is_not_read_as_a_date(self):
-        self.assertEqual(EventMemory._month_day_set('id 11-250'), set())
-        self.assertEqual(_facts_missing('11-25', 'id 11-250'), ['11-25'])
 
 
 class TestEventWriteGuards(unittest.TestCase):
@@ -353,17 +328,6 @@ class TestExperienceDeferredStatus(unittest.TestCase):
         em._save_update = lambda *a, **k: saved_value
         em._record_failure = lambda *a, **k: None
         return em, written
-
-    def test_fact_mismatch_is_not_reported_as_applied(self):
-        em, written = self._deferred_runner('fact_mismatch')
-        applied = em._apply_deferred()
-        self.assertEqual(applied, 0)
-        kinds = [row.get('kind') for row in written]
-        self.assertNotIn('deferred-applied', kinds)
-        self.assertIn('deferred-conflict', kinds)
-        drafts = [row for row in written if row.get('kind') == 'update-pending-review']
-        self.assertEqual(len(drafts), 1)
-        self.assertEqual(drafts[0]['draft'], 'a newer draft')
 
     def test_still_locked_is_left_for_a_later_run(self):
         em, written = self._deferred_runner('locked')
@@ -770,13 +734,10 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
                 conn.close()
             self.assertTrue(any('Exact user quote' in q[0] for q in quotes))
 
-    def test_8_and_9_chinese_year_date_facts_and_strict_year_match(self):
+    def test_chinese_year_date_facts_are_extracted(self):
         extracted = facts('我们在2026年11月25日出发')
         self.assertTrue(any('2026' in d and '11' in d and '25' in d for d in extracted['dates']))
         # #9 year must belong to the matched date, not an independent order/ticket number
-        missing = _facts_missing('阶段日期 2026-11-25', '11-25 出发，编号 2026')
-        self.assertTrue(missing, '11-25 + unrelated number 2026 must NOT satisfy 2026-11-25')
-
     def test_10_timeline_redacts_api_keys_in_evidence(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
