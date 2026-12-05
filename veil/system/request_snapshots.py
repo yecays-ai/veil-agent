@@ -203,6 +203,8 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
+        if label == 'private_print_history':
+            text = '[Private print original omitted]'
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
         fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
                                                default=str).encode('utf-8')).hexdigest()

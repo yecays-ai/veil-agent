@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from veil import prompts
 from veil.chat.chat_search import recent_tool_facts_context
-from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED
+from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import TooLong, UserError, now
 from veil.persona.background import background_context
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
@@ -916,6 +916,7 @@ class InitialRequest:
         history_with_search = (project_search_history(
             self.history, chat.history_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})
+        project_recent_print(chat, self.history, chat.history_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None

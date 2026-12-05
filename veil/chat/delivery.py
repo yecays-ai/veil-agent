@@ -358,7 +358,7 @@ class MessageDelivery:
                     'or send it in a separate message.'), '被拒绝', 'send_message'
         return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=False):
+    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
         if not autonomy and not print_receipt:
@@ -466,6 +466,7 @@ class MessageDelivery:
             try:
                 if print_receipt:
                     event['print_receipt'] = True
+                    event['print_proof_id'] = print_receipt
                 with saving():
                     self.store.append(self.path, event)
                     committed = True

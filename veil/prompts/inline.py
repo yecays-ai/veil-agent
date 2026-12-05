@@ -16,6 +16,7 @@ PROMPT_MODULES = (
     'veil/core/veil_agent.py',
     'veil/core/budget.py',
     'veil/chat/request_context.py',
+    'veil/chat/mcp_turn.py',
     'veil/chat/delivery.py',
     'veil/autonomy/autonomy.py',
     'veil/persona/background.py',

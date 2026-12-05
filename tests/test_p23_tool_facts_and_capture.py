@@ -127,9 +127,61 @@ max_result_bytes = 500
         self.assertNotIn('attachments', notices[0])
         self.assertNotIn('private note', str(rows))
         self.assertTrue(any('已提交一次打印' in str(x) for x in outputs))
+        self.assertEqual(notices[0]['print_proof_id'], proof)
         self.assertIn(uri, str(model.call_args_list[1]))
         self.assertIn(proof, search_tool_history(self.store.read('test/tools.jsonl'), submit, [],
                                                 sanitize=safe_tool_activity_detail, wrap_result=str))
+
+    def test_recent_print_original_is_private_and_rolls_with_chat(self):
+        import base64
+        from veil.chat.mcp_turn import project_recent_print
+        from veil.chat.request_context import wrap_untrusted_tool_data
+        from veil.system.request_snapshots import build
+
+        proof = 'a' * 32
+        lab = self.root / 'workspace' / 'lab'
+        original = 'ONLY_PETER_SEES_THIS'
+        config = {'enabled': True, 'services': [
+            {'id': 'printer', 'enabled': True, 'args': ['veil_printer_mcp.py', str(lab / 'prints')]}]}
+        events = [{'role': 'assistant', 'content': 'Submitted.', 'print_receipt': True, 'print_proof_id': proof}]
+        reader = Mock(return_value={'mime': 'text/plain', 'data': original.encode()})
+        chat = SimpleNamespace(mcp_services=SimpleNamespace(config=config),
+                               attachment_reader=reader, tools=SimpleNamespace(lab=lab))
+        history, labels = [{'role': 'assistant', 'content': 'Submitted.'}], {}
+        project_recent_print(chat, history, events, wrap_untrusted_tool_data, labels)
+        self.assertIn(original, str(history[1]))
+        self.assertNotIn(original, str(events))
+        self.assertNotIn(original, str(build(history, ['', labels[id(history[1])]],
+                                            request_id='fixture', kind='chat', model='fake')))
+        reader.assert_called_once_with(str(Path('lab') / 'prints' / (proof + '.txt')))
+
+        def image_only(path):
+            if path.endswith('.txt'):
+                raise ValueError('Not a text print.')
+            return {'mime': 'image/png', 'data': FAKE_PNG}
+
+        chat.attachment_reader = image_only
+        history = history[:1]
+        project_recent_print(chat, history, events, wrap_untrusted_tool_data, {})
+        self.assertIn(base64.b64encode(FAKE_PNG).decode(), str(history[1]))
+        history = history[:1]
+        project_recent_print(chat, history, [], wrap_untrusted_tool_data, {})
+        self.assertEqual(len(history), 1)
+        self.store.append('test/chat.jsonl', events[0])
+        model = Mock(return_value=(self.message(content='Got it.'), 100, 20, 0))
+        next_chat = Chat(self.cfg, self.store, self.budget, model)
+        next_chat.tools = SimpleNamespace(lab=lab, tools=[], description='', capability_event=None)
+        next_chat.mcp_services = Mock(config=config)
+        next_chat.mcp_services.schemas.return_value = []
+        next_chat.attachment_reader = reader
+        next_chat.send('What did you just print?')
+        self.assertIn(original, str(model.call_args.args[0]))
+        self.assertNotIn(original, str(self.store.read('test/chat.jsonl')))
+        snapshots = list((self.store.root / 'test' / 'request-snapshots').glob('*.json'))
+        self.assertTrue(snapshots)
+        for snapshot in snapshots:
+            self.assertNotIn(original, snapshot.read_text(encoding='utf-8'))
+
 
     def test_mcp_history_keeps_link_location_without_link_credentials(self):
         tool = 'mcp__test__fetch'
