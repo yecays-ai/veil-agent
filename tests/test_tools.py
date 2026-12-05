@@ -324,180 +324,26 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertLessEqual(len(result.split('\n')[0].encode('utf-8')), 64)
         self.assertEqual(state, '成功')
 
-    def test_capability_manifest_is_versioned_relative_and_delivered_once(self):
+    def test_capability_manifest_is_versioned_and_relative(self):
         store = Store(self.root / 'data')
         manager = FilesystemTools.__new__(FilesystemTools)
         manager.cfg = SimpleNamespace(id='test')
         manager.store = store
         manager.folder_name = 'workspace'
         manager.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-        manager.capability_event = None
         manager._record_capabilities(['read_text_file', 'write_file'])
         manifest = json.loads(manager.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(manifest['version'], 1)
         self.assertEqual(manifest['folder'], 'workspace')
         self.assertEqual(manifest['tools'], {'read_text_file': 'allow', 'write_file': 'ask'})
         self.assertNotIn(str(self.root), json.dumps(manifest))
-        self.assertTrue(manager.capability_event.startswith('Capability update:'))
-        self.assertEqual(manager.capability_event_model, manager.capability_event)
         self.assertIn('write_file (direct use)', FilesystemTools._description(manager, ['write_file']))
-        manager.consume_capability_event()
         reopened = FilesystemTools.__new__(FilesystemTools)
         reopened.cfg, reopened.store = manager.cfg, store
         reopened.folder_name, reopened.cap_path = manager.folder_name, manager.cap_path
-        reopened.capability_event = None
         reopened._record_capabilities(['read_text_file', 'write_file'])
-        self.assertIsNone(reopened.capability_event)
+        self.assertEqual(json.loads(reopened.cap_path.read_text(encoding='utf-8')), manifest)
 
-    def test_lab_capability_notice_is_english_complete_and_survives_reopen(self):
-        store = Store(self.root / 'data')
-
-        def manager():
-            result = FilesystemTools.__new__(FilesystemTools)
-            result.cfg = SimpleNamespace(id='fictional', memory=None)
-            result.store, result.folder_name = store, 'fictional_lab'
-            result.cap_path = self.root / 'data' / 'fictional' / 'capabilities.json'
-            result.capability_event = result.capability_event_model = None
-            result.enabled, result.tools, result.description = True, [], 'Tools. '
-            return result
-
-        first = manager()
-        first._record_capabilities(['lab_file_digest', 'move_lab_file'])
-        event = first.capability_event
-        manifest = json.loads(first.cap_path.read_text(encoding='utf-8'))
-        self.assertTrue(event.startswith('Capability update:'))
-        self.assertNotRegex(event, r'[\u3400-\u9fff]')
-        self.assertIn('lab_file_digest', event)
-        self.assertIn('move_lab_file', event)
-        self.assertIn('direct use anywhere in your own workspace', event)
-        self.assertEqual(manifest['pending_event'], event)
-        self.assertEqual(manifest['pending_event_model'], event)
-
-        reopened = manager()
-        reopened._record_capabilities(['lab_file_digest', 'move_lab_file'])
-        self.assertEqual(reopened.capability_event, event)
-        self.assertEqual(reopened.capability_event_model, event)
-
-        legacy = json.loads(first.cap_path.read_text(encoding='utf-8'))
-        legacy['pending_event'] = '你的能力有变化：旧版未送达通知。'
-        legacy['pending_event_model'] = 'Current capability update: fixture tools are available.'
-        legacy['autonomy_announced'] = True
-        legacy['long_tasks_announced'] = True
-        legacy['memory_tools'] = ['hold']
-        first.cap_path.write_text(json.dumps(legacy), encoding='utf-8')
-        migrated = manager()
-        migrated._record_capabilities(['lab_file_digest', 'move_lab_file'])
-        self.assertTrue(migrated.capability_event.startswith('Capability update:'))
-        self.assertIn('lab_file_digest', migrated.capability_event)
-        self.assertIn('Autonomous activity remains enabled', migrated.capability_event)
-        self.assertIn('Long-task tools remain available', migrated.capability_event)
-        self.assertIn('Memory tools are available: hold.', migrated.capability_event)
-        self.assertIn('Deletion through trace requires explicit UI approval', migrated.capability_event)
-        self.assertEqual(migrated.capability_event_model, migrated.capability_event)
-        persisted = json.loads(first.cap_path.read_text(encoding='utf-8'))
-        self.assertEqual(persisted['pending_event_model'], migrated.capability_event)
-
-        reopened.consume_capability_event()
-        changed = manager()
-        changed._record_capabilities(['lab_file_digest'])
-        self.assertIn('Removed move_lab_file', changed.capability_event)
-
-        manifest = json.loads(changed.cap_path.read_text(encoding='utf-8'))
-        manifest['tools']['lab_file_digest'] = 'ask'
-        manifest['pending_event'] = manifest['pending_event_model'] = None
-        changed.cap_path.write_text(json.dumps(manifest), encoding='utf-8')
-        permission_changed = manager()
-        permission_changed._record_capabilities(['lab_file_digest'])
-        self.assertIn('Changed lab_file_digest', permission_changed.capability_event)
-
-    def test_existing_manifest_announces_send_message_once(self):
-        store = Store(self.root / 'data')
-        def manager():
-            m = FilesystemTools.__new__(FilesystemTools)
-            m.cfg, m.store, m.folder_name = SimpleNamespace(id='test'), store, 'workspace'
-            m.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-            m.capability_event, m.enabled = None, True
-            return m
-        m = manager()
-        m.cap_path.parent.mkdir(parents=True, exist_ok=True)
-        m.cap_path.write_text(json.dumps({'version': 1, 'folder': 'workspace',
-            'tools': {'read_text_file': 'allow'}, 'lab': False, 'pending_event': None}), encoding='utf-8')
-        m._record_capabilities(['read_text_file'])
-        self.assertIn('Added send_message', m.capability_event)
-        self.assertTrue(json.loads(m.cap_path.read_text(encoding='utf-8'))['messaging'])
-        m.consume_capability_event()
-        again = manager()
-        again._record_capabilities(['read_text_file'])
-        self.assertIsNone(again.capability_event)
-
-    def test_autonomy_capability_is_announced_once_and_survives_reopen(self):
-        store = Store(self.root / 'data')
-        manager = FilesystemTools.__new__(FilesystemTools)
-        manager.cfg, manager.store, manager.folder_name = SimpleNamespace(id='test'), store, 'workspace'
-        manager.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-        manager.capability_event, manager.enabled = None, True
-        manager._record_capabilities(['read_text_file'])
-        manager.consume_capability_event()
-        manager.announce_autonomy()
-        self.assertIn('send_message', manager.capability_event)
-        self.assertIn('up to three chat messages per wake', manager.capability_event)
-        self.assertIn('or none', manager.capability_event)
-        self.assertEqual(manager.capability_event_model, manager.capability_event)
-        manager.consume_capability_event()
-        reopened = FilesystemTools.__new__(FilesystemTools)
-        reopened.cfg, reopened.store, reopened.folder_name = manager.cfg, store, 'workspace'
-        reopened.cap_path, reopened.capability_event, reopened.enabled = manager.cap_path, None, True
-        reopened._record_capabilities(['read_text_file'])
-        self.assertTrue(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['autonomy_announced'])
-        reopened.announce_autonomy()
-        self.assertIsNone(reopened.capability_event)
-
-    def test_long_task_capability_is_announced_once_and_survives_capability_refresh(self):
-        store = Store(self.root / 'data')
-        manager = FilesystemTools.__new__(FilesystemTools)
-        manager.cfg, manager.store, manager.folder_name = SimpleNamespace(id='test'), store, 'workspace'
-        manager.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-        manager.capability_event, manager.enabled = None, True
-        manager._record_capabilities(['read_text_file'])
-        manager.consume_capability_event()
-        manager.announce_long_tasks()
-        self.assertIn('long-task tools are available', manager.capability_event)
-        self.assertEqual(manager.capability_event_model, manager.capability_event)
-        manager.consume_capability_event()
-
-        reopened = FilesystemTools.__new__(FilesystemTools)
-        reopened.cfg, reopened.store, reopened.folder_name = manager.cfg, store, 'workspace'
-        reopened.cap_path, reopened.capability_event, reopened.enabled = manager.cap_path, None, True
-        reopened._record_capabilities(['read_text_file'])
-        self.assertTrue(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['long_tasks_announced'])
-        reopened.announce_long_tasks()
-        self.assertIsNone(reopened.capability_event)
-
-    def test_resident_memory_capability_is_announced_once(self):
-        store = Store(self.root / 'data')
-        def manager():
-            m = FilesystemTools.__new__(FilesystemTools)
-            m.cfg, m.store, m.folder_name = SimpleNamespace(id='test', memory={'enabled': True}), store, 'workspace'
-            m.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-            m.capability_event, m.enabled = None, True
-            return m
-        first = manager()
-        first._record_capabilities(['read_text_file'])
-        self.assertIn('memories now fade naturally', first.capability_event)
-        self.assertTrue(json.loads(first.cap_path.read_text(encoding='utf-8'))['resident_memory'])
-        first.consume_capability_event()
-        second = manager()
-        second._record_capabilities(['read_text_file'])
-        self.assertIsNone(second.capability_event)
-
-    def test_autonomy_announcement_is_recorded_without_file_tools(self):
-        store = Store(self.root / 'data')
-        manager = FilesystemTools(self.root, SimpleNamespace(id='test', tools=None), store)
-        manager.announce_autonomy()
-        self.assertIn('autonomous activity is enabled', manager.capability_event)
-        row = json.loads(manager.cap_path.read_text(encoding='utf-8'))
-        self.assertTrue(row['autonomy_announced'])
-        self.assertEqual(row['capability_updates'][-1]['text'], manager.capability_event)
 
     def test_missing_node_disables_tools_without_blocking_chat_startup(self):
         store = Store(self.root / 'data')

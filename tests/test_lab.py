@@ -99,17 +99,6 @@ persistent_append_file = "growth-journal.md"
         with self.assertRaises(ValueError):
             self.tools.read_lab_attachment('lab/linked.txt')
 
-    def test_file_attachment_capability_notice_is_recorded_once(self):
-        first = self.tools.announce_file_attachments()
-        second = self.tools.announce_file_attachments()
-        row = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
-
-        self.assertTrue(first)
-        self.assertIsNone(second)
-        self.assertTrue(row['file_attachments_announced'])
-        self.assertIn('send_message with file', row['pending_event'])
-        self.assertEqual(row['pending_event'], row['pending_event_model'])
-
     def test_create_directories_files_append_and_restart_without_approval(self):
         self.assertEqual(self.call('create_directory', 'lab/research/notes')[1], '成功')
         original = '# First draft\n原文\r\n'
@@ -466,12 +455,9 @@ persistent_append_file = "growth-journal.md"
             self.assertEqual(self.call('append_file', 'lab/race.md', 'bad')[1], '被拒绝')
         self.assertEqual((self.lab / 'race.md').read_bytes(), b'replacement different length')
 
-    def test_capability_open_notice_is_delivered_once_and_instructions_are_complete(self):
+    def test_lab_capability_permissions_and_instructions_are_complete(self):
         cap = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(cap['lab'], {'folder': 'lab', 'max_write_bytes': 200000})
-        self.assertIn('Your workspace is yours, with "lab/" as the folder for experiments', self.tools.capability_event)
-        self.tools.consume_capability_event()
-        self.assertIsNone(self.open_tools().capability_event)
         for text in ('research/v1.md', 'overwrite with write_file', 'edit in place', 'delete with delete_file',
                      'previous version', 'independent', 'preview_lab_page', 'sandboxed Chromium', 'external network'):
             self.assertIn(text, self.tools.description)

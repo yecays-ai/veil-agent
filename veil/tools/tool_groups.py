@@ -94,7 +94,6 @@ SERVICE_GROUP_PREFIX = 'mcp_'
 BUDGET = {'always_on': 36000, 'tool': 1500, 'group': 12000}
 OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop', 'workbench', 'maintenance',
                              'delegate', 'windows_canvas_action'})
-REGROUP_FLAG = 'tool_groups_regrouped_357'
 
 
 def group_of(name):
@@ -168,31 +167,6 @@ def expand_schema(hidden):
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
         }, 'required': ['groups'], 'additionalProperties': False}}}
-
-
-def announce_text(groups):
-    listing = ', '.join(groups)
-    return ('Capability update: your tools are now grouped. Some abilities (' + listing + ') are not in your tool '
-            'list until you open them with expand_capability, which lists the groups. Nothing was removed and '
-            'permissions are unchanged. An opened group stays available for the rest of an autonomous wake, or for '
-            'a few more chat turns.')
-
-
-def regroup_text(groups):
-    """One-time notice for ticket 357, or None for a role that keeps the earlier grouping."""
-    moved = [group for group in ('memory_admin', 'build', 'desktop_files') if group in groups]
-    split = [group for group in SOCIAL_PARTS if group in groups]
-    if not moved and not split:
-        return None
-    parts = []
-    if moved:
-        parts.append('some abilities you rarely use moved out of your everyday tool list into groups you open '
-                     'with expand_capability: ' + '; '.join(f'{group} ({summary_of(group)})' for group in moved))
-    if split:
-        parts.append('the old social group is now ' + ', '.join(split) + ', so you open only the part you want')
-    return ('Capability update: ' + '. Also, '.join(parts) + '. Nothing was removed and permissions are unchanged. '
-            'Saving, searching and reading memories, your lab files, messages and screen viewing stay in your '
-            'list as before.')
 
 
 def inventory(schemas, configured, aliases=None):

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 from veil.tools import tool_groups
 from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZE_EXEMPT, SOCIAL_PARTS, effective_group,
-                         group_of, groups_named, inventory, regroup_text)
+                         group_of, groups_named, inventory)
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'lab', 'self', 'desktop_files',
@@ -79,7 +79,6 @@ class RegistryTests(unittest.TestCase):
             self.assertIsNone(effective_group(name, before), name)
         for name in ('xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
             self.assertEqual(effective_group(name, before), 'social')
-        self.assertIsNone(regroup_text(before))
         self.assertIsNone(effective_group('trace', ()))
 
     def test_asking_for_social_still_opens_its_parts(self):
@@ -87,11 +86,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(groups_named(['social'], ('web', 'social')), ['social'])
         self.assertEqual(groups_named(['mcp_weather', 'not_a_real_group'], PETER_GROUPS), ['mcp_weather'])
         self.assertEqual(groups_named(['mcp_weather'], ('web',)), [])
-
-    def test_regroup_notice_names_what_moved(self):
-        text = regroup_text(PETER_GROUPS)
-        for word in ('memory_admin', 'build', 'desktop_files', 'garden_forum', 'nowhere', 'Nothing was removed'):
-            self.assertIn(word, text)
 
 
 class BudgetTests(unittest.TestCase):

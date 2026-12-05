@@ -158,6 +158,22 @@ output_cny_per_million = "8"
         self.assertIsNone(chat._resolve_tool_name('experience_reflect', schemas))
         self.assertEqual(chat._resolve_tool_name('stay_silent', schemas), 'stay_silent')
 
+    def test_new_role_first_request_has_no_capability_update_notice(self):
+        final = SimpleNamespace(content='Fictional reply', tool_calls=[],
+            model_dump=lambda exclude_none=True: {'role': 'assistant', 'content': 'Fictional reply'})
+        model = Mock(return_value=(final, 100, 20, 0))
+        from veil.tools.tools_agent import FilesystemTools
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
+        files_cfg = replace(cfg, tools={**cfg.tools, 'enabled': False})
+        tools = FilesystemTools(self.root, files_cfg, self.store)
+        tools._record_capabilities(['read_text_file'])
+        chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+        chat.send('first fictional message')
+        messages = model.call_args.args[0]
+        system_texts = [str(item.get('content')) for item in messages if item.get('role') == 'system']
+        self.assertFalse(any('Program-generated capability update:' in text for text in system_texts))
+        self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
+
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
         self.chat.send('first message')
@@ -511,20 +527,6 @@ output_cny_per_million = "8"
             Chat(self.cfg, self.store, self.budget, self.model)
         self.assertEqual(self.store.read('test/chat.jsonl'), before)
 
-    def test_capability_notice_uses_the_same_english_event_for_model_and_persistent_record(self):
-        tools = SimpleNamespace(tools=[], description='Tools. ',
-            capability_event=('Capability update: added lab_file_digest and move_lab_file. '
-                              'Both tools are limited to the lab folder and cannot overwrite or delete files.'),
-            capability_event_model='Current capability update: fixture tools are available.',
-            consume_capability_event=Mock())
-        chat = Chat(self.cfg, self.store, self.budget, self.model, tools=tools)
-        chat.send('hello')
-        messages = self.model.call_args.args[0]
-        notice = next(item['content'].removeprefix('Program-generated capability update: ')
-                      for item in messages if item['role'] == 'system'
-                      and item['content'].startswith('Program-generated capability update: '))
-        self.assertEqual(notice, tools.capability_event)
-        self.assertEqual(self.store.read('test/tools.jsonl'), [])
 
     def test_tool_request_keeps_live_capabilities_outside_the_stable_facts(self):
         schemas = [
@@ -957,105 +959,6 @@ output_cny_per_million = "8"
         self.assertIn('Ugh, did they say when?', results[0])
         tools.invoke.assert_not_called()
 
-    def test_failed_capability_delivery_stays_pending_then_delivers_once(self):
-        notice = ('Capability update: added lab_file_digest and move_lab_file. Both are direct-use only '
-                  'inside the lab folder; they cannot overwrite, delete, or run scripts.')
-        tools = SimpleNamespace(tools=[], description='Tools. ', capability_event=notice,
-                                consume_capability_event=None)
-        tools.consume_capability_event = Mock(side_effect=lambda _event: setattr(tools, 'capability_event', None))
-        failing = Mock(side_effect=RuntimeError('fictional provider outage'))
-        chat = Chat(self.cfg, self.store, self.budget, failing, tools=tools)
-        with self.assertRaises(RequestFailed):
-            chat.send('first fictional request')
-        self.assertEqual(tools.capability_event, notice)
-        tools.consume_capability_event.assert_not_called()
-        self.assertEqual(self.store.read('test/tools.jsonl'), [])
-
-        delivered = Mock(return_value=('Fictional reply', 100, 20, 0))
-        chat.model = delivered
-        chat.send('retry fictional request')
-        prompt = delivered.call_args.args[0]
-        self.assertIn(notice, [item['content'].removeprefix('Program-generated capability update: ')
-                               for item in prompt if item['role'] == 'system'])
-        tools.consume_capability_event.assert_called_once_with(notice)
-        self.assertEqual(self.store.read('test/tools.jsonl'), [])
-
-        chat.send('later fictional request')
-        later = delivered.call_args.args[0]
-        self.assertNotIn(notice, [item['content'] for item in later])
-        tools.consume_capability_event.assert_called_once_with(notice)
-
-    def test_autonomous_activity_does_not_consume_normal_chat_capability_event(self):
-        notice = 'Capability update: added lab_file_digest (direct use only inside the lab folder).'
-        tools = SimpleNamespace(tools=[], description='Tools. ', capability_event=notice,
-                                consume_capability_event=None)
-        tools.consume_capability_event = Mock(side_effect=lambda _event: setattr(tools, 'capability_event', None))
-        model = Mock(return_value=('Fictional reply', 100, 20, 0))
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools)
-        chat.send('fictional autonomous wake', autonomy=True)
-        tools.consume_capability_event.assert_not_called()
-        self.assertEqual(self.store.read('test/tools.jsonl'), [])
-        autonomous_prompt = '\n'.join(item['content'] for item in model.call_args.args[0])
-        self.assertIn('CURRENT CAPABILITIES', autonomous_prompt)
-
-        chat.send('fictional normal chat')
-        prompt = model.call_args.args[0]
-        self.assertIn(notice, [item['content'].removeprefix('Program-generated capability update: ')
-                               for item in prompt if item['role'] == 'system'])
-        tools.consume_capability_event.assert_called_once_with(notice)
-
-    def test_pending_capability_event_survives_restart_and_reaches_model(self):
-        from veil.tools.tools_agent import FilesystemTools
-
-        def tools_after_startup():
-            tools = FilesystemTools.__new__(FilesystemTools)
-            tools.cfg, tools.store, tools.folder_name = self.cfg, self.store, 'fictional_lab'
-            tools.cap_path = self.store.root / self.cfg.id / 'capabilities.json'
-            tools.capability_event = tools.capability_event_model = None
-            tools.enabled, tools.tools, tools.description = True, [], 'Tools. '
-            tools._record_capabilities(['lab_file_digest', 'move_lab_file'])
-            return tools
-
-        tools_after_startup()  # The event is saved before the simulated process restart.
-        reopened_tools = tools_after_startup()
-        model = Mock(return_value=('Fictional reply after restart', 100, 20, 0))
-        Chat(self.cfg, self.store, self.budget, model, tools=reopened_tools).send('fictional first chat after restart')
-        prompt = model.call_args.args[0]
-        notice = next(item['content'].removeprefix('Program-generated capability update: ')
-                      for item in prompt if item['role'] == 'system'
-                      and item['content'].startswith('Program-generated capability update: '))
-        self.assertIn('lab_file_digest', notice)
-        self.assertIn('move_lab_file', notice)
-        # The dated record is not repeated every turn; Peter looks it up with capability_history.
-        self.assertFalse(any(item['content'].startswith('CAPABILITY RECORD') for item in prompt
-                             if item['role'] == 'system'))
-        self.assertIsNone(reopened_tools.capability_event)
-
-    def test_new_capability_event_created_during_request_is_not_consumed_by_old_request(self):
-        old = 'Capability update: added fictional_old_tool (direct use in the configured folder).'
-        newer = 'Capability update: added fictional_new_tool (Lan approval is required).'
-        tools = SimpleNamespace(tools=[], description='Tools. ', capability_event=old,
-                                consume_capability_event=Mock(return_value=False))
-
-        def first_request(messages):
-            tools.capability_event = newer
-            return 'Fictional reply', 100, 20, 0
-
-        calls = [0]
-        def model_request(messages):
-            if calls[0] == 0:
-                calls[0] += 1
-                return first_request(messages)
-            return 'Second fictional reply', 100, 20, 0
-        model = Mock(side_effect=model_request)
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools)
-        chat.send('first fictional request')
-        tools.consume_capability_event.assert_called_once_with(old)
-        self.assertEqual(chat.pending_capability_event, newer)
-        chat.send('second fictional request')
-        second_prompt = model.call_args.args[0]
-        self.assertIn(newer, [item['content'].removeprefix('Program-generated capability update: ')
-                              for item in second_prompt if item['role'] == 'system'])
 
     def test_tool_failures_pass_through_while_memory_data_is_preserved(self):
         rejected = 'The task status is invalid; choose active, paused, blocked, or completed.'

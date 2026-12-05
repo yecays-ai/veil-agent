@@ -11,7 +11,7 @@
 - 桌面图片原图上限为 25 MB，自动缩放/压缩至 4.8 MB 以下，服从 Agent 现有 5 MB 媒体硬上限。
 - 桌面启动脚本优先启动同级 E 盘桌面程序，否则启动本仓库构建版或开发版本。E 盘程序和源码目录已替换为本地聊天界面；Agent 数据和 `data\\desktop.json` 未改动。
 - 桌面后端隔离测试 2 项通过；Electron 烟测通过本地聊天、历史、拒绝审批、图片上传、语音媒体接口、TTS 气泡、活动控件、收放、尺寸、沙箱和自定义菜单。烟测不启用真实麦克风、不连接真实 Agent 或付费服务。
-- 已从 E 盘 `start-desktop.bat` 启动并核对进程使用 `E:\\Peter-Agent\\VEIL\\desktop-app\\VEIL Desktop\\VEIL.exe`。真实麦克风录音、在线转写、Peter 实际音色、图片问答及重启连续性仍待 Lan 验收。
+- 已从 E 盘 `start-desktop.bat` 启动并核对进程使用 `<local-path>\\desktop-app\\VEIL Desktop\\VEIL.exe`。真实麦克风录音、在线转写、Peter 实际音色、图片问答及重启连续性仍待 Lan 验收。
 
 ## 验收步骤
 

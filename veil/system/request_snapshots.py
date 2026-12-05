@@ -61,7 +61,6 @@ TITLES = {
     'tool_facts': '最近工具执行事实',
     'p7.experience_hints': '情境经验提示（P7）',
     'capability_state': '当前可用能力',
-    'capability_event': '能力更新',
     'mcp_problem': 'MCP 故障说明',
     'time_ledger': '时间与花费',
     'recall_candidates': '撤回候选',

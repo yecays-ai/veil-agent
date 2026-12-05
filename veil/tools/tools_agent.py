@@ -292,8 +292,6 @@ class FilesystemTools:
             self.enabled = False
             self.description = 'You have no tools (cannot open files/folders or run scripts). '
             self.client = None
-            self.capability_event = None
-            self.capability_event_model = None
             return
         if type(settings.get('enabled', True)) is not bool:
             raise UserError('文件工具配置无效，请检查 character.toml。')
@@ -313,8 +311,6 @@ class FilesystemTools:
         self.client = None
         self.web_tools = None
         self.github_tools = GitHubReadTools(integration_cfg)
-        self.capability_event = None
-        self.capability_event_model = None
         self.startup_notice = ('Windows 桌面交互白名单配置无效，启动、窗口动作和 UIA 操作已关闭。'
                                if interaction_error else None)
         if not self.enabled:
@@ -463,156 +459,24 @@ class FilesystemTools:
             'messaging': bool(getattr(self, 'enabled', False))}
         try:
             previous = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else None
-            previous_core = {k: previous.get(k) for k in core} if previous else None
-            if previous_core is not None:
-                previous_core['resident_memory'] = bool(previous.get('resident_memory', False))
-            if previous and previous_core == core:
-                pending = previous.get('pending_event')
-                event = pending
-                if pending:
-                    retired = (
-                        'Capability update: you can use set_next_wake to schedule or replace one future',
-                        'Capability update: autonomous activity now allows up to 12 wakes per day',
-                        'Capability update: each wake now tells you how many of today',
-                        'Capability update: you now decide more of how you wake.',
-                        'Capability update: Lan can send several messages at any time',
-                        'Capability update: in chat you now have stay_silent.',
-                        'Chat update: when Lan sends a line and keeps typing,',
-                        'Capability update: during an active long task, a write, note or memory',
-                    )
-                    event = '\n'.join(line for line in pending.splitlines()
-                                      if not line.startswith(retired)) or None
-                if event != pending:
-                    if event and not event.startswith('Capability update:'):
-                        event = 'Capability update: ' + event
-                    previous = {**previous, 'pending_event': event, 'pending_event_model': event}
-                    save_capabilities(self.cap_path, previous)
-                self.capability_event = event
-                # Older manifests stored a Chinese display event and an incomplete
-                # English model summary.  An undelivered event is not chat history,
-                # so replace it with one complete English body before delivery.
-                if self.capability_event and not self.capability_event.startswith('Capability update:'):
-                    self.capability_event = self._legacy_capability_event(core, previous)
-                    previous = {**previous, 'pending_event': self.capability_event,
-                                'pending_event_model': self.capability_event}
-                    self._record_update(previous, self.capability_event)
-                    save_capabilities(self.cap_path, previous)
-                self.capability_event_model = self.capability_event
-                return
-            if previous != core:
-                old = previous.get('tools', {}) if previous else {}
-                changes = []
-                if previous and previous.get('folder') != core['folder']:
-                    changes.append(f'The configured folder changed to "{core["folder"]}".')
-                if previous and previous.get('version') != core['version']:
-                    changes.append('The capability manifest version changed.')
-                for name in sorted(set(old) | set(core['tools'])):
-                    before, after = old.get(name), core['tools'].get(name)
-                    if before != after:
-                        if before is None:
-                            changes.append(f'Added {name} ({self._permission_text(after, name)}).')
-                        elif after is None:
-                            changes.append(f'Removed {name}; it is no longer available.')
-                        else:
-                            changes.append(f'Changed {name} from {self._permission_text(before, name)} '
-                                           f'to {self._permission_text(after, name)}.')
-                if previous is None:
-                    changes = ([f'Added {name} ({self._permission_text(level, name)}).'
-                                for name, level in sorted(core['tools'].items())]
-                               or ['No file tools are currently available.'])
-                memory_announcement = (core['resident_memory'] and previous is not None
-                                       and not previous.get('resident_memory', False))
-                old_lab = previous.get('lab', False) if previous else False
-                if core['lab'] and core['lab'] != old_lab:
-                    changes.append(f'Your workspace is yours, with "{self.lab.name}/" as the folder for experiments and '
-                                   'works: you may create folders, create, overwrite, edit, move and delete your files, '
-                                   'all without asking (the program keeps a previous version of anything replaced or '
-                                   'deleted). Journal permission is separate.')
-                elif old_lab and not core['lab']:
-                    changes.append('Direct-use lab permission is no longer available.')
-                old_messaging = previous.get('messaging', False) if previous else False
-                messaging = None
-                if core['messaging'] and not old_messaging:
-                    messaging = ('Added send_message: use it only for side-effect deliveries (stickers, files, '
-                                 'captured views, voice, cards, or cross-channel messages); ordinary chat replies '
-                                 'still go straight into your normal reply.')
-                elif old_messaging and not core['messaging']:
-                    messaging = ('Removed send_message: side-effect deliveries are paused; write ordinary replies '
-                                 'directly.')
-                if changes or not messaging:
-                    self.capability_event = self._capability_event(core, changes or ['The capability manifest was initialized.'])
-                    if messaging:
-                        self.capability_event += ' ' + messaging
-                else:
-                    self.capability_event = 'Capability update: ' + messaging
-                if core['resident_memory'] and (previous is None or memory_announcement):
-                    message = 'Your memories now fade naturally over time; you can review, pin, and archive them in the memory panel.'
-                    self.capability_event = (self.capability_event + '\n' + message
-                                             if self.capability_event else message)
-            self.capability_event_model = self.capability_event
-            row = {**core, 'pending_event': self.capability_event,
-                   'pending_event_model': self.capability_event_model,
-                   'memory_tools': previous.get('memory_tools', []) if previous else [],
-                   'capability_updates': previous.get('capability_updates', []) if previous else [],
-                   'autonomy_announced': bool(previous and previous.get('autonomy_announced')),
-                   'long_tasks_announced': bool(previous and previous.get('long_tasks_announced')),
-                   'photo_input_announced': bool(previous and previous.get('photo_input_announced')),
-                   'voice_input_announced': bool(previous and previous.get('voice_input_announced')),
-                   'voice_output_announced': bool(previous and previous.get('voice_output_announced')),
-                   **{key: True for key, value in (previous or {}).items()
-                      if key.endswith('_announced') and value is True}}
-            self._record_update(row, self.capability_event)
-            if previous != row:
+            if previous is not None and not isinstance(previous, dict):
+                raise ValueError('invalid capability record')
+            row = {**(previous or {}), **core}
+            row.setdefault('capability_updates', [])
+            before = (previous or {}).get('tools')
+            if isinstance(before, dict):
+                after = core['tools']
+                changes = [f'{name}: {before.get(name, "unavailable")} → {after.get(name, "unavailable")}'
+                           for name in sorted(before.keys() | after.keys())
+                           if after.get(name) != before.get(name)]
+                if changes:
+                    self._record_update(row, 'File tool permissions changed: ' + '; '.join(changes))
+            if row != previous:
                 save_capabilities(self.cap_path, row)
         except Exception:
             # Never permit tools if capability state cannot be durably recorded.
             self.enabled = False
             raise UserError('能力清单无法读取或保存，文件工具已停止；请保留 data 文件夹。')
-
-    @staticmethod
-    def _permission_text(level, name=None):
-        if name == 'run_lab_python':
-            return 'isolated container execution for Lab Python scripts with resource limits; no host execution, deletion or network'
-        if level == 'web':
-            return 'direct read-only use on public webpages'
-        if level == 'desktop_read':
-            return 'direct read-only observation of ordinary Windows application windows'
-        if level == 'desktop_file_read':
-            return "direct read-only listing, filename search, and reading of TXT, Markdown, DOCX, text PDF, JPG and PNG in Lan's Desktop, Documents, Downloads and Pictures"
-        if level == 'desktop_control':
-            return ('interaction with explicitly allowlisted Windows apps, with program checks; only saving, '
-                    'sending, submitting or overwriting asks Lan')
-        if level == 'desktop_create':
-            return ("creating new files in Lan's Desktop, Documents or Pictures folder; only files you created "
-                    "yourself can be rewritten or moved to lab/trash; Lan's files are never changed")
-        return {
-            'allow': 'direct use in the configured folder',
-            'ask': "Lan's approval only for the growth journal; anywhere else in your workspace it runs directly",
-            'workspace': 'direct use anywhere in your own workspace; a replaced or deleted file keeps a previous version',
-            'lab': 'direct use on pages and scripts in your workspace; no host scripts',
-        }.get(level, 'not available')
-
-    def _capability_event(self, core, changes):
-        return (f'Capability update: in the "{core["folder"]}" folder, ' + ' '.join(changes))
-
-    def _legacy_capability_event(self, core, previous):
-        changes = ([f'Current {name} permission: {self._permission_text(level, name)}.'
-                    for name, level in sorted(core['tools'].items())]
-                   or ['No file tools are currently available.'])
-        if previous.get('autonomy_announced'):
-            changes.append('Autonomous activity remains enabled; you may act or choose not to on each scheduled wake.')
-        if previous.get('long_tasks_announced'):
-            changes.append('Long-task tools remain available to save one active task and continue it after restart.')
-        if previous.get('photo_input_announced'):
-            changes.append('Photo input remains available; the newest photo is visible directly and older photos use placeholders.')
-        if previous.get('voice_output_announced'):
-            changes.append('Voice output remains available through send_message with voice: true.')
-        memory_tools = previous.get('memory_tools')
-        if isinstance(memory_tools, list) and memory_tools:
-            changes.append('Memory tools are available: ' + ', '.join(str(name) for name in memory_tools) +
-                           '. Deletion through trace requires explicit UI approval; requests made during '
-                           'autonomous activity remain pending for later approval.')
-        return self._capability_event(core, changes)
 
     @property
     def capability_record(self):
@@ -641,292 +505,16 @@ class FilesystemTools:
         row['capability_updates'] = updates
 
     @capability_transaction
-    def record_capability_change(self, event, *, notify=False):
-        """Record a runtime ability change and optionally deliver it with the next chat."""
+    def record_capability_change(self, event):
+        """Add one dated entry to the capability record Peter can look up on demand."""
         try:
             row = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else {}
             if not isinstance(row, dict):
                 raise ValueError('invalid capability record')
             self._record_update(row, event)
-            if notify:
-                previous = row.get("pending_event")
-                pending = previous + "\n" + event if previous else "Capability update: " + event
-                row["pending_event"] = row["pending_event_model"] = pending
             save_capabilities(self.cap_path, row)
-            if notify:
-                self.capability_event = self.capability_event_model = pending
         except Exception as exc:
             raise UserError('能力清单无法更新，未切换自主活动状态；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def consume_capability_event(self, delivered_event=None):
-        try:
-            row = json.loads(self.cap_path.read_text(encoding='utf-8'))
-            if delivered_event is not None and row.get('pending_event') != delivered_event:
-                self.capability_event = row.get('pending_event')
-                self.capability_event_model = self.capability_event
-                return False
-            row['pending_event'] = None
-            row['pending_event_model'] = None
-            save_capabilities(self.cap_path, row)
-            self.capability_event = None
-            self.capability_event_model = None
-            return True
-        except Exception:
-            self.enabled = False
-            raise UserError('能力清单无法更新，文件工具已停止；请保留 data 文件夹。')
-
-    def _announce_once(self, flag, event, *, refresh_when_announced=True):
-        """Queue a one-time capability notice; caller holds the capability transaction."""
-        row = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else {}
-        if not isinstance(row, dict):
-            raise ValueError('invalid capability record')
-        if row.get(flag):
-            if refresh_when_announced:
-                self.capability_event = row.get('pending_event')
-                self.capability_event_model = row.get('pending_event_model')
-            return None
-        previous_event = row.get('pending_event')
-        if isinstance(previous_event, str) and previous_event and event not in previous_event:
-            event = previous_event + '\n' + event
-        row[flag] = True
-        row['pending_event'] = event
-        row['pending_event_model'] = event
-        self._record_update(row, event)
-        save_capabilities(self.cap_path, row)
-        self.capability_event = event
-        self.capability_event_model = event
-        return True
-
-    @capability_transaction
-    def announce_autonomy(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            self._announce_once(
-                'autonomy_announced',
-                'Capability update: autonomous activity is enabled: you will wake on the configured schedule and may act or '
-                'choose not to. If send_message is available, you may send up to three chat messages per wake, or none.',
-                refresh_when_announced=False)
-        except Exception as exc:
-            self.enabled = False
-            raise UserError('能力清单无法更新，未开启自主活动；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def announce_long_tasks(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            self._announce_once(
-                'long_tasks_announced',
-                'Capability update: long-task tools are available to save one active task, record confirmed '
-                'progress and next steps, and continue after autonomous activity or a service restart. '
-                'Existing budgets, tool permissions, and approval rules still apply.')
-        except Exception as exc:
-            self.enabled = False
-            raise UserError('长期任务能力通知无法安全保存，工具已停止；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def announce_autonomy_history(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            self._announce_once(
-                'autonomy_history_announced',
-                'Capability update: after an autonomous activity, the record of what you did is shown to you once '
-                'in the next chat. After that, use the read-only tool autonomy_history to look up what you did '
-                'during your recent autonomous activity.')
-        except Exception as exc:
-            self.enabled = False
-            raise UserError('能力清单无法更新，文件工具已停止；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def announce_tool_groups(self, groups):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            from veil.tools.tool_groups import REGROUP_FLAG, announce_text, regroup_text
-            self._announce_once('tool_groups_announced', announce_text(groups))
-            regrouped = regroup_text(groups)
-            if regrouped:
-                self._announce_once(REGROUP_FLAG, regrouped)
-        except Exception as exc:
-            self.enabled = False
-            raise UserError('能力清单无法更新，文件工具已停止；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def announce_profile_notes(self, max_bytes):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            if isinstance(max_bytes, dict):
-                limit_note = (
-                    f"independent section limits: facts {max_bytes.get('facts', 1800)}B, "
-                    f"growth {max_bytes.get('growth', 3000)}B, "
-                    f"relationship {max_bytes.get('relationship', 1500)}B, "
-                    f"ongoing {max_bytes.get('ongoing', 900)}B"
-                )
-            else:
-                limit_note = f'the limit is {max_bytes} bytes'
-            self._announce_once(
-                'profile_notes_announced',
-                'Capability update: you now have your own notes about Lan. They are shown to you at the start '
-                'of every chat and every autonomous wake, right after your persona, so you know them without '
-                'searching memory. You write and edit them yourself with profile_append and profile_replace '
-                f'(direct use, no approval); {limit_note}. The notes start empty.')
-        except Exception as exc:
-            self.enabled = False
-            raise UserError('能力清单无法更新，文件工具已停止；请保留 data 文件夹。') from exc
-
-    @capability_transaction
-    def announce_email(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'email_announced',
-                'Capability update: you and Lan can now talk by email, for when she is away from the computer. '
-                'When she emails you, her message reaches you starting with "[Lan sent this by email; she is away '
-                'from the computer.]" and everything you say in that turn is emailed back to her as one reply. '
-                'At other times, send_message with email: true also emails that message to her. '
-                'The program always sends to Lan only.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_qq(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'qq_announced',
-                'Capability update: you and Lan can now talk on QQ through your own QQ account, for when she is '
-                'away from the computer. When she messages you there, her message reaches you starting with '
-                '"[QQ 发送]" and what you say in that turn is sent back '
-                'to her on QQ. At other times, send_message with qq: true also sends that message to her on QQ. '
-                'The program only ever writes in your chat with Lan, and only while she is not using the computer.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_desktop_freedom(self):
-        if getattr(self, 'cap_path', None) is None or not getattr(self, 'desktop_files', None) \
-                or not self.desktop_files.enabled:
-            return
-        try:
-            return self._announce_once(
-                'desktop_freedom_announced',
-                "Capability update: in the allowlisted Windows apps, ordinary clicks, navigation, selection and "
-                "typing now run without Lan's approval. Only a control that saves, sends, submits, publishes or "
-                'overwrites still asks her, and when she gave you the task on QQ she can answer there. '
-                "desktop_create_file lets you create new notes, documents, HTML pages or SVG pictures in Lan's "
-                'Desktop, Documents or Pictures folder whenever you want; it never overwrites an existing file.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_screen_pop(self):
-        if getattr(self, 'cap_path', None) is None or not getattr(self, 'screen_pop_enabled', False):
-            return
-        try:
-            return self._announce_once(
-                'screen_pop_announced',
-                'Capability update: call screen_pop with text and style popup or danmaku to show a message on '
-                'Lan’s screen. Popup count can be 1–10. Optional danmaku settings are color (#RRGGBB), '
-                'animation (scroll/fade/bounce), position (top/center/bottom), and duration (1–20 seconds; '
-                'defaults are white, scroll, top, and 12 seconds). '
-                'The tool returns '
-                'when the message is shown; later dismissal or danmaku completion is recorded in the activity log.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_glance(self):
-        if (getattr(self, 'cap_path', None) is None
-                or not ((getattr(self.cfg, 'glance', None) or {}).get('enabled') is True)):
-            return
-        try:
-            return self._announce_once(
-                'glance_announced',
-                'Capability update: while Lan is actively using her unlocked computer, you may be called '
-                'for a brief glimpse every 15–40 minutes. You can notice what she is doing, say something, '
-                'use screen_pop or a message, look at another window, remember something if you choose, or '
-                'quietly leave. This is separate from your scheduled autonomous activities and pauses with them.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_codex_watch(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'codex_watch_announced',
-                'Capability update: a read-only watcher checks Codex desktop session logs every 10 seconds. '
-                'When a task clearly completes, is aborted, or has no new record for over 10 minutes, you may '
-                'receive one event and tell Lan through a screen popup or QQ. Approval requests and questions '
-                'cannot currently be identified reliably, so do not infer that Codex is waiting for Lan.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_photo_input(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'photo_input_announced',
-                'Capability update: Lan can now send you photos in chat; you see the newest one '
-                'directly. Older photos appear as [Lan sent a photo].')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_voice_input(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'voice_input_announced',
-                'Capability update: Lan can now send you voice messages; you receive them as '
-                '[voice message] followed by the transcript.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def suppress_voice_output_notice(self):
-        """Drop an undelivered availability notice when local voice config is absent."""
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            row = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else {}
-            if not isinstance(row, dict):
-                raise ValueError('invalid capability record')
-            marker = 'send_message with voice: true'
-            pending = row.get('pending_event')
-            if isinstance(pending, str) and marker in pending:
-                remaining = '\n'.join(line for line in pending.splitlines() if marker not in line).strip()
-                row['pending_event'] = remaining or None
-                row['pending_event_model'] = remaining or None
-                row['voice_output_announced'] = False
-                save_capabilities(self.cap_path, row)
-            self.capability_event = row.get('pending_event')
-            self.capability_event_model = row.get('pending_event_model')
-            return True
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_voice_output(self):
-        if getattr(self, 'cap_path', None) is None:
-            return
-        try:
-            return self._announce_once(
-                'voice_output_announced',
-                'Capability update: You can now send a message as a voice message in your own voice '
-                'by calling send_message with voice: true.')
-        except Exception:
-            return False
 
     def _description(self, names):
         if not names:
@@ -1261,50 +849,6 @@ class FilesystemTools:
             return {**metadata, 'data': raw_bytes}
         except OSError as exc:
             raise ValueError('Lab file could not be read safely') from exc
-
-    @capability_transaction
-    def announce_stickers(self):
-        """Ticket 222: one-time notice that the sticker library exists."""
-        if not self.enabled or not getattr(self, 'cap_path', None):
-            return None
-        try:
-            return self._announce_once(
-                'stickers_announced',
-                'Capability update: you and lan now share a sticker library (表情包). A sticker is a small picture '
-                'sent in chat, like a meme or reaction image, not words. In chat it appears as the text '
-                '[表情包：pack/name]; when lan sends one you see that text and know it is a sticker, and the name says '
-                'what it shows. Send one with send_message sticker: "pack/name". The stickers tool lists a pack, lets '
-                'you look at a picture only when you want to, and saves stickers you draw yourself (SVG)'
-                + ' or pictures you made in your workspace'
-                + '. You may look or not; you are never required to.')
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_virtual_cards(self):
-        """One-time notice that Lan and Peter can exchange virtual transfers and gifts."""
-        if not self.enabled or not getattr(self, 'cap_path', None):
-            return None
-        try:
-            from veil.life.virtual_cards import ANNOUNCE_TEXT
-            return self._announce_once('virtual_cards_announced', ANNOUNCE_TEXT)
-        except Exception:
-            return False
-
-    @capability_transaction
-    def announce_file_attachments(self):
-        if not self.enabled or not self.client or not self.cap_path:
-            return None
-        try:
-            return self._announce_once(
-                'file_attachments_announced',
-                'Capability update: you may attach one file you created in your own workspace by calling '
-                'send_message with file: "path/in/workspace", e.g. "lab/page.html". HTML opens in the default browser, supported '
-                'images display in chat, and UTF-8 text opens in the chat window. Files must be '
-                'ordinary, unlinked files no larger than 5 MB; each send keeps an independent snapshot. '
-                'When this turn replies by email, up to three snapshots are attached to that email too.')
-        except Exception:
-            return False
 
     def _ensure_lab_parent(self, raw):
         parts = re.split(r'[/\\]', raw)

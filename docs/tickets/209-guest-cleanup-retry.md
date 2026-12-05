@@ -8,5 +8,5 @@ Lan 11-03 验收工单 207：16:12 开的访客窗口 16:18 才关，之后文�
 
 ## 验收
 1. 更新并完全重开 Peter。让 Peter 用访客 Chrome 打开 example.com，等 6 分钟以上再关窗口。
-2. 关闭后 10 到 20 秒内，`.local-tmp\veil-chrome-guest\` 里该子文件夹消失（你的临时文件夹在 `E:\Peter-Agent\VEIL\veil-agent\.local-tmp\`）。
+2. 关闭后 10 到 20 秒内，`.local-tmp\veil-chrome-guest\` 里该子文件夹消失（你的临时文件夹在 `<repo>\.local-tmp\`）。
 3. 上一个遗留的 `25520-7efbc6cada6e` 可以直接手动删（Chrome 已关）。

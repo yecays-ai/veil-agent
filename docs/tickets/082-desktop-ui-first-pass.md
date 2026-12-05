@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-改版已在独立 worktree `E:\Peter-Agent\VEIL\veil-agent-codex` 的 `ticket/082-desktop-ui-first-pass` 完成开发，用户已授权推送并等待审核。沿用现有 Electron 窗口、IPC、本地 Agent 状态和 `desktop.json` 持久化。外观设置包括窗口与分页面透明度、气泡透明度、背景图和自定义 CSS；日夜主题共用透明窗口设置。Peter 保持宽高比并可连续拖角缩放，聊天窗口支持自由缩放与位置记忆。活动页展示 Agent 的实际状态、下次唤醒原因、最近成果和历史。
+改版已在独立 worktree `<local-path>\veil-agent-codex` 的 `ticket/082-desktop-ui-first-pass` 完成开发，用户已授权推送并等待审核。沿用现有 Electron 窗口、IPC、本地 Agent 状态和 `desktop.json` 持久化。外观设置包括窗口与分页面透明度、气泡透明度、背景图和自定义 CSS；日夜主题共用透明窗口设置。Peter 保持宽高比并可连续拖角缩放，聊天窗口支持自由缩放与位置记忆。活动页展示 Agent 的实际状态、下次唤醒原因、最近成果和历史。
 
 日常记忆页通过 Ombre Memory 的 `memory_catalog` 与 `memory_read` 只读接口显示真实可见记录；Ombre Dashboard 为次级高级入口。本轮不迁移、改写或删除真实记忆。
 

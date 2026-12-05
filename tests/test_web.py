@@ -798,48 +798,6 @@ output_cny_per_million = "8"
             self.assertEqual((response.headers['Content-Type'], response.read()),
                              ('audio/mpeg', audio))
 
-    def test_photo_capability_notice_is_persistent_and_announced_once(self):
-        manager = object.__new__(FilesystemTools)
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
-        manager.enabled = True
-        manager.announce_photo_input()
-        first = manager.capability_event
-        self.assertIn('send you photos', first)
-        manager.announce_photo_input()
-        row = json.loads(manager.cap_path.read_text())
-        matching = [item for item in row['capability_updates'] if 'send you photos' in item['text']]
-        self.assertEqual(len(matching), 1)
-        self.assertEqual(row['pending_event'], first)
-
-    def test_voice_output_notice_is_persistent_and_can_be_suppressed(self):
-        manager = object.__new__(FilesystemTools)
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
-        manager.enabled = True
-        manager.announce_voice_output()
-        first = manager.capability_event
-        self.assertIn('send_message with voice: true', first)
-        manager.announce_voice_output()
-        row = json.loads(manager.cap_path.read_text())
-        matching = [item for item in row['capability_updates']
-                    if 'send_message with voice: true' in item['text']]
-        self.assertEqual(len(matching), 1)
-        self.assertEqual(row['pending_event'], first)
-        manager.suppress_voice_output_notice()
-        row = json.loads(manager.cap_path.read_text())
-        self.assertIsNone(row['pending_event'])
-        self.assertFalse(row['voice_output_announced'])
-        self.assertEqual(len(row['capability_updates']), 1)
-
-    def test_photo_notice_save_failure_does_not_disable_chat_tools(self):
-        manager = object.__new__(FilesystemTools)
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
-        manager.enabled = True
-        with patch('veil.tools.tools_agent.save_capabilities', side_effect=OSError('fictional')):
-            self.assertFalse(manager.announce_photo_input())
-        self.assertTrue(manager.enabled)
 
     def test_voice_is_sent_before_background_transcription_and_reaches_model_as_voice_text(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
@@ -1027,39 +985,6 @@ output_cny_per_million = "8"
         self.assertEqual([row['content'] for row in rows].count('[voice message] hello Peter'), 1)
         self.assertNotIn('delivery_error', self.hub.media_info(media['id']))
 
-    def test_voice_input_notice_is_persistent_and_announced_once(self):
-        manager = object.__new__(FilesystemTools)
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
-        manager.enabled = True
-        manager.announce_voice_input()
-        first = manager.capability_event
-        self.assertIn('send you voice messages', first)
-        manager.announce_voice_input()
-        row = json.loads(manager.cap_path.read_text())
-        matching = [item for item in row['capability_updates'] if 'send you voice messages' in item['text']]
-        self.assertEqual(len(matching), 1)
-
-    def test_voice_notice_flag_survives_capability_manifest_rebuild(self):
-        manager = object.__new__(FilesystemTools)
-        manager.cfg, manager.folder_name, manager.enabled = SimpleNamespace(memory=None), 'workspace', True
-        manager.cap_path = self.store.root / 'test' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
-        manager._record_capabilities(['read_text_file'])
-        manager.announce_voice_input()
-        manager._record_capabilities(['read_text_file', 'write_file'])
-        row = json.loads(manager.cap_path.read_text())
-        self.assertTrue(row['voice_input_announced'])
-
-        reopened = object.__new__(FilesystemTools)
-        reopened.cfg, reopened.folder_name, reopened.enabled = manager.cfg, 'workspace', True
-        reopened.cap_path = manager.cap_path
-        reopened.capability_event = reopened.capability_event_model = None
-        reopened._record_capabilities(['read_text_file', 'write_file'])
-        reopened.announce_voice_input()
-        row = json.loads(reopened.cap_path.read_text())
-        matching = [item for item in row['capability_updates'] if 'send you voice messages' in item['text']]
-        self.assertEqual(len(matching), 1)
 
     def test_photo_is_budgeted_as_vision_tokens_and_collapsed_after_first_request(self):
         messages = [{'role': 'user', 'content': [
@@ -1570,11 +1495,9 @@ output_cny_per_million = "8"
         self.hub.autonomy = AutonomyController(chat, self.hub)
         with patch('veil.server.web_agent.run_chat'):
             serve_chat(chat, self.hub)
-        chat.record_capability_change('Fixture setting changed.', notify=True)
         chat.send('hi')
         args, kwargs = self.model.call_args
         ordinary = str(args[0])
-        self.assertIn('Fixture setting changed.', ordinary)
         for obsolete in ('fresh 10 messages', '20 tool steps', 'linked to Ombre',
                          'new messages may join your turn'):
             self.assertFalse(obsolete in ordinary, f'old announcement reached the model: {obsolete}')

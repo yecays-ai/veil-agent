@@ -238,14 +238,3 @@ CARD_ACTION = {'type': 'function', 'function': {
         'action': {'type': 'string', 'enum': ['receive', 'decline', 'accept']},
     }, 'required': ['message_id', 'action'], 'additionalProperties': False},
 }}
-
-
-ANNOUNCE_TEXT = (
-    'Capability update: you and Lan can exchange VEIL virtual transfers and gifts in chat. '
-    'They are gestures, not real money, purchases, deliveries, or inventory. '
-    'Send one with send_message transfer: {"amount": number, "note": string} or '
-    'gift: {"icon": string, "content": string}; it is its own bubble, and any words go out as the next message. '
-    'When a card is addressed to you, the conversation lists its message_id. Use card_action with that id to '
-    'receive or decline a pending transfer, or accept or decline a gift. '
-    'Do not only narrate the click. You never have to send or answer one.'
-)

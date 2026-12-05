@@ -36,7 +36,7 @@ class MCPServicesTest(unittest.TestCase):
             pythonw = Path(directory) / 'pythonw.exe'
             pythonw.touch()
             command, args = mcp_services._stdio_server_command(
-                'E:/Peter-Agent/secrets/galatea-mcp.cmd', ['value & more'], windows=True,
+                str(Path(directory) / 'galatea-mcp.cmd'), ['value & more'], windows=True,
                 executable=python)
         self.assertEqual(Path(command), pythonw)
         self.assertEqual(Path(args[0]).name, 'mcp_hidden_stdio.py')

@@ -14,7 +14,7 @@ Peter 用普通 API 模型也能自己搜索、改文件、跑命令、解决问
 
 ## 验收步骤（Lan 在 Windows 上做）
 
-1. 双击 `E:\Peter-Agent\VEIL\oc-test\run-executor.cmd`，等报告 `report-exec-*.md`：聊天路径修 bug、自主路径新建并运行脚本、越界在聊天里被询问/在醒来里被拒、中途停止、费用上限、OpenCode 缺失和密钥错误时的恢复，都应为「通过」，密钥不出现在报告里。
+1. 双击 `<local-path>\VEIL\oc-test\run-executor.cmd`，等报告 `report-exec-*.md`：聊天路径修 bug、自主路径新建并运行脚本、越界在聊天里被询问/在醒来里被拒、中途停止、费用上限、OpenCode 缺失和密钥错误时的恢复，都应为「通过」，密钥不出现在报告里。
 2. 全量接入（让 Peter 在聊天里修一个测试项目，再在自主醒来时继续另一项未完成任务）需要把本分支放进开发 worktree 运行，等 lan 同意后再做。
 
 ## 已知限制（原型阶段，所以默认关、不合并）
