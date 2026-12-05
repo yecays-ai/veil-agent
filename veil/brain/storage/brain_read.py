@@ -10,10 +10,10 @@ from datetime import datetime
 from pathlib import Path
 
 
-def connect_readonly(db_path):
+def connect_readonly(db_path, *, timeout=5.0, row_factory=sqlite3.Row):
     uri = Path(db_path).resolve().as_uri()
-    connection = sqlite3.connect(f'{uri}?mode=ro', uri=True, timeout=5.0)
-    connection.row_factory = sqlite3.Row
+    connection = sqlite3.connect(f'{uri}?mode=ro', uri=True, timeout=timeout)
+    connection.row_factory = row_factory
     return connection
 
 

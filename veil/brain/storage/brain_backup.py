@@ -12,6 +12,8 @@ import json
 import os
 import shutil
 import sqlite3
+
+from veil.brain.storage.brain_read import connect_readonly
 import time
 import uuid
 from datetime import datetime
@@ -25,10 +27,6 @@ from veil.brain.storage.brain_lock import write_lock
 COUNTS = ('memories', 'versions', 'vectors', 'events', 'event_stages', 'event_ledger',
           'event_state', 'delete_requests', 'write_journal', 'tombstones',
           'experience_recoveries')
-
-
-def _ro_uri(path):
-    return Path(path).resolve().as_uri() + '?mode=ro'
 
 
 def _tables(connection):
@@ -146,7 +144,7 @@ def _actual_digest(connection):
 
 def snapshot(db_path):
     """Recompute quick_check, canonical digest and lifecycle counts from the database itself."""
-    connection = sqlite3.connect(_ro_uri(db_path), uri=True)
+    connection = connect_readonly(db_path, row_factory=None)
     try:
         check = connection.execute('PRAGMA quick_check').fetchone()
         result = {'quick_check': check[0] if check else 'missing', 'counts': {}}
@@ -204,7 +202,7 @@ def _assert_stopped(target):
 
 
 def backup(db_path, out_path):
-    source = sqlite3.connect(_ro_uri(db_path), uri=True)
+    source = connect_readonly(db_path, row_factory=None)
     target = sqlite3.connect(str(out_path))
     try:
         source.backup(target)
@@ -227,7 +225,7 @@ def restore(backup_path, db_path, *, lock_held=False):
     validation = snapshot(backup_path)
     if validation['quick_check'] != 'ok':
         raise ValueError('backup database failed quick_check')
-    connection = sqlite3.connect(_ro_uri(backup_path), uri=True)
+    connection = connect_readonly(backup_path, row_factory=None)
     try:
         if 'memories' not in _tables(connection):
             raise ValueError('backup database has no memories table')
@@ -328,7 +326,7 @@ def _merge_new_rows(current_db, target_db):
     predicate that selects their versions, vectors, links and stages. The safety database stays
     untouched; only rows whose primary identity is absent from the backup are copied.
     """
-    current = sqlite3.connect(_ro_uri(current_db), uri=True)
+    current = connect_readonly(current_db, row_factory=None)
     target = sqlite3.connect(str(target_db))
     counts = {}
     try:

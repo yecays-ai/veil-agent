@@ -6,11 +6,11 @@ a tool name; when neither record supplies one, the field stays empty and the pag
 """
 from datetime import datetime, timedelta
 import json
-import os
 from pathlib import Path
 import uuid
 
 from veil.core.agent_types import UserError, now
+from veil.paths import atomic_write_bytes
 
 MAX_CONFIRMED = 6
 MAX_UNCONFIRMED = 4
@@ -66,17 +66,10 @@ class WorkCheckpoint:
             return self._read()
 
     def _save(self, value):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + '.tmp')
         try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump(value, handle, ensure_ascii=False, indent=2)
-                handle.write('\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            atomic_write_bytes(self.path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
         except OSError as exc:
-            raise UserError('Work checkpoint could not be saved safely; the previous version was preserved.') from exc
+            raise UserError('Work checkpoint could not be saved safely.') from exc
 
     @staticmethod
     def _row(item):

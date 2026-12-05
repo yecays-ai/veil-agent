@@ -7,7 +7,7 @@
 
 ## 1. 隔离升级与回滚演练
 
-脚本：[`scripts/dev/verify_layout_drill.py`](../../scripts/dev/verify_layout_drill.py)
+脚本：[`scripts/dev/verify_layout_drill.py`](https://github.com/yecays-ai/veil-agent/blob/399d8805d35d84128f95dbccc627654c92b916c8/scripts/dev/verify_layout_drill.py)
 
 命令（在仓库根目录、无正式 Peter 运行时）：
 

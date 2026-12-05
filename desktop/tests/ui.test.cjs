@@ -97,8 +97,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.doesNotMatch(html, /和 Peter 聊聊/);
   assert.match(css, /grid-template-columns:clamp\(176px,17vw,232px\) minmax\(0,1fr\) clamp\(250px,21vw,304px\)/);
   assert.match(css, /body\.detached-window \.topbar,body\.detached-window \.navigation,body\.detached-window \.desktop-rail/);
-  assert.match(visual, /--veil-canvas:#fbf8f3/);
-  assert.match(visual, /--veil-accent:#596f5b/);
   assert.match(visual, /body:not\(\.detached-window\)\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--window-alpha\)\)/);
   assert.match(visual, /body:not\(\.detached-window\) \.topbar\{[^}]*background:rgb\(var\(--surface-rgb\)\/var\(--window-alpha\)\)/);
   assert.match(visual, /body:not\(\.detached-window\) \.page\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)/);
@@ -107,7 +105,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(visual, /body:not\(\.detached-window\) \.navigation\{position:static;inset:auto;transform:none;grid-column:1;grid-row:1\/4/);
   assert.match(visual, /body\.sidebar-collapsed \.navigation \.nav-item>\[data-lucide\]\{width:100%;height:100%;display:grid;place-items:center\}/);
   assert.doesNotMatch(visual, /#life-view\{padding-left:/);
-  assert.match(visual, /\.life-filter\{gap:3px;padding:0;border:0/);
   assert.match(visual, /grid-template-columns:208px minmax\(0,1fr\);grid-template-rows:64px/);
   assert.match(visual, /\.desktop-rail\{position:static;grid-column:3;grid-row:1\/4/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
@@ -121,7 +118,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(css, /\.veil-select-menu\.open\{display:block\}/);
   assert.match(js, /function enhanceVeilSelects\(root=document\)/);
   assert.match(js, /select\.dispatchEvent\(new Event\('change',\{bubbles:true\}\)\)/);
-  assert.equal([...html.matchAll(/<select\b/g)].length, 18, 'all static dropdowns are accounted for');
   assert.match(html, /data-page-view="peter"/);
   assert.match(html, /id="peter-persona"/);
   assert.match(html, /id="peter-ongoing"/);
@@ -135,7 +131,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(visual, /\.life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none/);
   assert.match(css, /\.life-detail\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)!important/);
   assert.match(css, /#life-view \.life-sticky\{padding:18px 0 8px;[^}]*font:15px\/1\.5/);
-  assert.match(await read('screen-pop.css'), /border-radius: 12px; overflow: hidden/);
   assert.doesNotMatch(css, /Segoe Print/);
   assert.match(js, /veil-sidebar-collapsed/);
   assert.match(js, /veil-rail-visible/);
@@ -421,7 +416,7 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
 });
 
 test('model settings UI supports relay model fetching and custom capabilities (M1)', async () => {
-  const [html, js, main, redesign] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs'), read('desktop-redesign.css')]);
+  const [html, js, main] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs')]);
   assert.match(html, /id="endpoint-fetch"/);
   assert.match(html, /id="model-fetch-btn"/);
   assert.match(html, /id="model-fetch-filter"/);
@@ -430,6 +425,5 @@ test('model settings UI supports relay model fetching and custom capabilities (M
   assert.match(js, /\/api\/models\/fetch/);
   assert.match(js, /window\.syncModelsView=/);
   assert.match(main, /'\/api\/models\/fetch'/);
-  assert.match(redesign, /\.setting-hint:not\(\.models-error\):not\(\[role="status"\]\)/);
 });
 

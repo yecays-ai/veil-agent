@@ -18,6 +18,8 @@ import hashlib
 import logging
 import json
 import sqlite3
+
+from veil.brain.storage.brain_read import connect_readonly
 import threading
 import time
 import uuid
@@ -686,9 +688,7 @@ class CognitiveConsolidator:
         db = self._db_path()
         if db is None or not db.is_file():
             return [], {}, {}, {}
-        uri = db.resolve().as_uri() + '?mode=ro'
-        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
-        conn.row_factory = sqlite3.Row
+        conn = connect_readonly(db)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'memories' not in tables:

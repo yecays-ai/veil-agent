@@ -86,7 +86,6 @@ body:not(.detached-window) .topbar{
 body:not(.detached-window) .topbar .identity{display:block;min-width:190px}
 body:not(.detached-window) .topbar .identity h1{margin:0;color:var(--veil-ink);font-size:15px;font-weight:650}
 body:not(.detached-window) .topbar .identity h1 span{display:inline;max-width:none}
-body:not(.detached-window) .topbar .identity small{display:none}
 body:not(.detached-window) .header-status{min-width:0}
 body:not(.detached-window) .header-status-item{font-size:11px}
 body:not(.detached-window) .header-wake{display:none}
@@ -139,7 +138,6 @@ body.sidebar-collapsed .sidebar-person{justify-content:center;margin-inline:0}
 body.sidebar-collapsed .sidebar-person>span,body.sidebar-collapsed .sidebar-label,body.sidebar-collapsed .sidebar-foot,body.sidebar-collapsed .nav-item:not(.active)::after{display:none}
 body.sidebar-collapsed .sidebar-person img{width:34px;height:34px}
 body.sidebar-collapsed #sidebar-toggle{position:absolute;left:51px;top:17px;width:18px;height:24px;background:var(--veil-paper);border:1px solid var(--veil-rule);border-radius:6px}
-body.sidebar-collapsed .navigation .nav-item{justify-content:center;padding:0;font-size:0}
 body.sidebar-collapsed .navigation .nav-item svg{width:18px;height:18px}
 
 /* Chat reads like a conversation, not a stack of cards. */
@@ -241,7 +239,7 @@ body:not(.detached-window) .header-status-item{font-size:13px}
 
 /* ---- 235: calm pass — one rounded window, avatar-first sidebar, no explanatory chrome ---- */
 html{background:transparent}
-.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.setting-hint:not(.models-error):not([role="status"]),.appearance-card .section-heading p,.models-card .section-heading p{display:none!important}
+.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.appearance-card .section-heading p,.models-card .section-heading p{display:none!important}
 .avatar-btn{flex:none;padding:0;border:0;border-radius:50%;background:transparent;cursor:pointer;line-height:0}
 .avatar-btn:hover img{box-shadow:0 0 0 3px rgba(125,105,95,.22)}
 .avatar-btn img{transition:box-shadow .15s}
