@@ -91,6 +91,20 @@ class PlaceholderTests(unittest.TestCase):
             saved = store.save('life.time_guidance', 'Only one short line.')
             self.assertEqual(saved['text'], 'Only one short line.')
 
+    def test_memory_writers_and_judges_allow_local_edits(self):
+        ids = ('memory.experience.prompt', 'memory.experience.fix', 'memory.experience.format_repair',
+               'memory.event.group', 'memory.event.story', 'memory.event.story.merge',
+               'memory.consolidation.prompt', 'memory.judge.prompt', 'memory.judge.wake')
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PromptStore(prompts.DEFAULTS, tmp)
+            for entry_id in ids:
+                with self.subTest(entry_id=entry_id):
+                    edited = 'Local wording.\n' + store.default(entry_id).rstrip('\n')
+                    self.assertTrue(store.save(entry_id, edited)['overridden'])
+                    self.assertEqual(store.text(entry_id).strip(), edited)
+            with self.assertRaisesRegex(Exception, '花括号'):
+                store.save(ids[0], '{example_date} {max_entries} {not_a_variable}')
+
     def test_registry_exposes_placeholders(self):
         self.assertEqual(prompts.entry('life.time_gap').placeholders, ('duration', 'when'))
         self.assertEqual(prompts.entry('life.time_guidance').placeholders, ())

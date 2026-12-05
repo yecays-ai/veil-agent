@@ -193,7 +193,7 @@ daily_budget_cny = "2"
     def test_autonomy_can_do_tool_work_and_send_a_message_in_the_same_wake(self):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6, 'max_output_tokens': 50})
-        message_call = self.message_call('message-1', '检查完了，文件也已整理好。')
+        message_call = self.message_call('message-1', '检查完了。\n\n文件也已整理好。')
         read_call = SimpleNamespace(id='read-1', function=SimpleNamespace(
             name='read_text_file', arguments=json.dumps({'path': 'lab/draft.md'})))
         first = SimpleNamespace(tool_calls=[message_call, read_call], content=None,
@@ -211,7 +211,7 @@ daily_budget_cny = "2"
         controller.run()
 
         self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')],
-                         ['检查完了，文件也已整理好。'])
+                         ['检查完了。', '文件也已整理好。'])
         tools.invoke.assert_called_once()
         name, args, approval = tools.invoke.call_args.args
         self.assertEqual((name, args), ('read_text_file', {'path': 'lab/draft.md'}))
@@ -219,7 +219,9 @@ daily_budget_cny = "2"
         self.assertEqual(model.call_count, 2)
         self.assertEqual([row['tool'] for row in self.store.read('test/tools.jsonl') if row.get('state') != '进行中'],
                          ['send_message', 'read_text_file'])
-        self.assertEqual(len(self.hub.snapshot(0)['events']), 1)
+        self.assertEqual(len(self.hub.snapshot(0)['events']), 2)
+        rows = self.store.read('test/chat.jsonl')
+        self.assertEqual([row['autonomy_tool_call_id'].rsplit(':', 1)[-1] for row in rows], ['0', '1'])
 
     def test_message_after_tool_work_keeps_a_program_origin_note(self):
         self.activity.set(True)
@@ -511,7 +513,7 @@ daily_budget_cny = "2"
         chat.autonomy_message_lock = self.hub.cond
         chat.autonomy_message_output = self.hub.output
         chat.autonomy_should_yield = lambda: False
-        text = '恢复时不要重复这条留言。'
+        text = '恢复时不要重复。\n\n这句也不要。'
         args = json.dumps({'text': text}, ensure_ascii=False)
 
         first = chat.send_message(args, 'request-1', 'call-1')
@@ -519,20 +521,20 @@ daily_budget_cny = "2"
 
         self.assertEqual(first[1], '成功')
         self.assertEqual(duplicate[1], '已存在')
-        self.assertEqual(len(self.store.read('test/chat.jsonl')), 1)
-        self.assertEqual(len(self.hub.snapshot(0)['events']), 1)
+        self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
+        self.assertEqual(len(self.hub.snapshot(0)['events']), 2)
 
         chat.autonomy_should_yield = lambda: True
         blocked = chat.send_message(json.dumps({'text': '不应再插入。'}), 'request-2', 'call-2')
         self.assertEqual(blocked[1], '被拒绝')
-        self.assertEqual(len(self.store.read('test/chat.jsonl')), 1)
+        self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
 
         chat.autonomy_should_yield = None
         controller = AutonomyController(chat, self.hub)
         controller.active_path.parent.mkdir(parents=True, exist_ok=True)
         controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
         recovered = AutonomyController(chat, self.hub)
-        self.assertEqual(len(self.store.read('test/chat.jsonl')), 1)
+        self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
         self.assertEqual(recovered.rows[-1]['result'], '失败')
         model.assert_not_called()
 

@@ -227,12 +227,14 @@ class MessageDelivery:
 
     def _paragraph_bubbles(self, args):
         """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
-        if (self.autonomy_mode or not (self.cfg.tools or {}).get('split_bubbles', True)
+        if (not (self.cfg.tools or {}).get('split_bubbles', True)
                 or not isinstance(args, dict) or not set(args) <= {'text', 'done'}
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = 10 - self.send_message_count
+        if self.autonomy_mode and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+            return None  # Hold the whole thought while Lan is composing.
+        room = MAX_TOOL_BUBBLES if self.autonomy_mode else 10 - self.send_message_count
         parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
         return parts if len(parts) > 1 else None
 
@@ -251,7 +253,7 @@ class MessageDelivery:
                 outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
                                             f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
                                             split=False)
-                if outcome[1] in ('被拒绝', '出错') or self.turn_done:
+                if outcome[1] not in ('成功', '已存在') or self.turn_done:
                     break
             return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
