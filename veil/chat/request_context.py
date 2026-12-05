@@ -684,7 +684,7 @@ class InitialRequest:
         chat = self.chat
         # Order matters for the provider's prefix cache: everything that stays the same between requests
         # comes first, then the chat history, then what changes every request (recalled memories,
-        # capability notice, time and ledger) right before the user's message.
+        # time and ledger) right before the user's message.
         self.head = [{'role': 'system', 'content': chat.cfg.persona}]
         # Ticket 403: source labels for the request snapshot, kept by object identity so trimming can drop blocks.
         self.labels = {}
