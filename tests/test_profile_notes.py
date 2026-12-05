@@ -104,8 +104,6 @@ class ProfileChatTests(unittest.TestCase):
             prompts.append((list(messages), kwargs.get('tools')))
             return (first if len(prompts) == 1 else final), 100, 20, 0
         chat = Chat(cfg, store, Budget(store), Mock(side_effect=fake_model), tools=tools, output=lambda _: None)
-        tools.announce_profile_notes.assert_called_once_with(500)
-
         chat.send('I killed my cactus.')
         first_prompt, offered = prompts[0]
         self.assertIn('profile_append', {item['function']['name'] for item in offered})

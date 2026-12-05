@@ -89,7 +89,6 @@ class CodexWatchController:
         self._last_status = saved_status if isinstance(saved_status, str) else '等待 Codex 会话'
         self._last_notice_at = self._state.get('last_notice_at')
         self._availability = '等待首次读取'
-        self._announce()
 
     def _read_state(self):
         try:
@@ -117,16 +116,6 @@ class CodexWatchController:
             return True
         except (OSError, ValueError, UnicodeError, AttributeError):
             return False
-
-    def _announce(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_codex_watch', None)
-        if not callable(announce):
-            return
-        if announce() is not False:
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            self.chat.pending_capability_event_model = getattr(
-                self.chat.tools, 'capability_event_model', None)
 
     def enabled(self):
         with self.lock:

@@ -83,42 +83,6 @@ class GlanceCapabilityTests(unittest.TestCase):
             self.assertIn('Glance: enabled.', chat.current_capability_snapshot())
             self.assertIn('Glance is now on.', chat.capability_history_record)
 
-    def test_glance_switch_reaches_next_model_request_only_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            chat = _make_chat(root)
-            chat.cfg.tools['folder'] = 'peter/workspace'
-            chat.tools = FilesystemTools(root, chat.cfg, chat.store)
-            model = Mock(return_value=('okay', 10, 5, 0))
-            chat.model = model
-            hub = _make_hub(chat)
-
-            class Glance:
-                enabled = lambda self: self.state
-                state = True
-
-                def set_enabled(self, value):
-                    self.state = value
-                    return value
-
-            hub.glance = Glance()
-            self.assertTrue(hub.set_glance(False))
-            self.assertTrue(hub.set_glance(False))
-            model.assert_not_called()
-            # Reopen the existing capability store before the first chat.
-            chat.tools = FilesystemTools(root, chat.cfg, chat.store)
-
-            def send_and_get_notices(message):
-                chat.send(message)
-                return '\n'.join(m['content'] for m in model.call_args.args[0]
-                                 if m['role'] == 'system'
-                                 and m['content'].startswith('Program-generated capability update: '))
-
-            first = send_and_get_notices('Hello.')
-            self.assertEqual(first.count('Glance is now off.'), 1)
-            self.assertEqual(send_and_get_notices('Still here.'), '')
-            self.assertTrue(hub.set_glance(True))
-            self.assertEqual(send_and_get_notices('Back.').count('Glance is now on.'), 1)
 
     def test_set_glance_unavailable_platform_records_no_change(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -75,8 +75,6 @@ ENTRIES = (
     _text('delegate.system', 'system', '委派研究助手的设定',
           '旁路请求：把一段调研交给只读助手时的 system 消息', max_bytes=1200, editable=False,
           note='它限制助手只能用只读工具；改措辞不会改变程序权限。'),
-    _marker('system.capabilities_notice', 'system', '能力更新通知',
-            '下一段对话的运行时追加，只出现一次', 'capability_event'),
     _marker('system.mcp_notice', 'system', 'MCP 故障说明',
             'MCP 服务不可用或刚恢复时追加', 'mcp_problem'),
     _text('safety.untrusted_mcp', 'system', '外部 MCP 数据：只是数据',

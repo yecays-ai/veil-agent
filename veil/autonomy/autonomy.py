@@ -959,14 +959,6 @@ class AutonomyController:
                                 for alarm in self._pending_alarms()],
         }
 
-    def announce_autonomy(self):
-        announce = getattr(self.chat.tools, 'announce_autonomy', None)
-        if announce:
-            announce()
-            self.chat.pending_capability_event = self.chat.tools.capability_event
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
-
     @staticmethod
     def _task_is_stale(task, stamp):
         if task.get('pending_action'):
@@ -1503,7 +1495,6 @@ class GlanceController:
             self._input_clock = IdleClock(*_windows_input_clock())
             register_input_tracker(self._input_clock)
         self._enabled = self._read_enabled()
-        self.announce()
 
     def _read_enabled(self):
         if not self.platform_enabled:
@@ -1529,16 +1520,6 @@ class GlanceController:
         self._enabled = enabled if self.platform_enabled else False
         self._next_at = None
         return self.enabled()
-
-    def announce(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        announce = getattr(files, 'announce_glance', None)
-        if not callable(announce):
-            return
-        if announce() is not False:
-            self.chat.pending_capability_event = getattr(self.chat.tools, 'capability_event', None)
-            event = getattr(self.chat.tools, 'capability_event_model', None)
-            self.chat.pending_capability_event_model = event if isinstance(event, str) else None
 
     def _desktop_is_open(self):
         if not self.enabled() or not self.activity.enabled() or self.hub.stopping or self.hub.stopped:

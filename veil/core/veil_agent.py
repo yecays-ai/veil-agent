@@ -75,13 +75,6 @@ def with_text(schema, entry_id):
 
 
 _UNSET_TOOL_SCHEMAS = object()
-def capability_model_notice(tools):
-    # A capability update is one program-generated event.  The display and the
-    # model must receive the same body; never substitute a short model summary.
-    event = getattr(tools, 'capability_event', None) if tools else None
-    return event if isinstance(event, str) else None
-
-
 def capability_record(tools):
     record = getattr(tools, 'capability_record', None) if tools else None
     return record if isinstance(record, str) else None
@@ -399,8 +392,6 @@ class Chat(MessageDelivery):
                 self.mcp_services.register_adapter('github', filesystem_tools.github_tools)
             if getattr(filesystem_tools, 'xiaohongshu_tools', None):
                 self.mcp_services.register_adapter('xiaohongshu', filesystem_tools.xiaohongshu_tools)
-        self.pending_capability_event = tools.capability_event if tools else None
-        self.pending_capability_event_model = capability_model_notice(tools)
         from veil.autonomy.long_tasks import LongTaskStore
         self.long_tasks = LongTaskStore(store, cfg.id)
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
@@ -438,28 +429,8 @@ class Chat(MessageDelivery):
                 approval=self.approval, hours=executor.get('maintenance_hours', 2),
                 token_file=executor.get('github_token_file') or Path(ROOT).resolve().parent.parent / 'secrets' / 'github-token.txt',
                 stopped=lambda: bool(getattr(self, 'user_stop', None) and self.user_stop.is_set()))
-        if self.task_tools_enabled and tools and hasattr(tools, 'announce_long_tasks'):
-            tools.announce_long_tasks()
-            self.pending_capability_event = tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(tools)
-        if tools and hasattr(tools, 'announce_autonomy_history'):
-            tools.announce_autonomy_history()
-            self.pending_capability_event = tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(tools)
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.expanded_groups = {}
-        if self.tool_groups and tools and hasattr(tools, 'announce_tool_groups'):
-            tools.announce_tool_groups(self.tool_groups)
-            self.pending_capability_event = tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(tools)
-        if tools and hasattr(tools, 'announce_screen_pop'):
-            tools.announce_screen_pop()
-            self.pending_capability_event = tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(tools)
-        if tools and hasattr(tools, 'announce_glance'):
-            tools.announce_glance()
-            self.pending_capability_event = tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(tools)
         # Ticket 355: Lan's rules and sample exchanges for how he talks, the same for every model.
         self.voice_style = (VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name)
                             if getattr(cfg, 'voice_style', None) else None)
@@ -471,12 +442,6 @@ class Chat(MessageDelivery):
             else:
                 from veil.persona.profile_notes import ProfileNotes
                 self.profile = ProfileNotes(store.root, cfg.id, cfg.profile)
-            if tools and hasattr(tools, 'announce_profile_notes'):
-                tools.announce_profile_notes(
-                    cfg.profile.get('section_budgets') or cfg.profile['max_bytes']
-                )
-                self.pending_capability_event = tools.capability_event
-                self.pending_capability_event_model = capability_model_notice(tools)
         self.user_persona = None
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
@@ -878,13 +843,13 @@ class Chat(MessageDelivery):
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
-    def record_capability_change(self, event, *, notify=False):
+    def record_capability_change(self, event):
         files = getattr(self.tools, 'files', None) if self.tools else None
         if files is None:
             files = self.tools
         recorder = getattr(files, 'record_capability_change', None) if files else None
         if callable(recorder):
-            return recorder(event, notify=True) if notify else recorder(event)
+            return recorder(event)
         from veil.core.capability_state import capability_lock, save_capabilities
         path = self.store.root / self.cfg.id / 'capabilities.json'
         with capability_lock(path):
@@ -2109,9 +2074,6 @@ class Chat(MessageDelivery):
                                                else None)
         self.pending_recall_message_id = None
         self.long_tasks.begin_tool_run()
-        if self.tools and self.tools.capability_event:
-            self.pending_capability_event = self.tools.capability_event
-            self.pending_capability_event_model = capability_model_notice(self.tools)
 
     def _turn_life_facts(self, autonomy, skip_recall, message_id, user_events):
         return_gap = ''
@@ -2231,18 +2193,6 @@ class Chat(MessageDelivery):
                 reservation, prompt, completion, cached, sent_bytes, usage_status = usage
                 self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
-            # The event was included in the successful normal-chat request above.
-            # Do not mark it delivered before the provider returns usable text:
-            # failed requests must leave the durable pending event for a retry.
-            if self.pending_capability_event and not autonomy:
-                delivered_event = self.pending_capability_event
-                consumed = self.tools.consume_capability_event(delivered_event)
-                if consumed is False:
-                    self.pending_capability_event = getattr(self.tools, 'capability_event', None)
-                    self.pending_capability_event_model = capability_model_notice(self.tools)
-                else:
-                    self.pending_capability_event = None
-                    self.pending_capability_event_model = None
         if opening_turn:
             self.opening_pending = False
         if not autonomy:
@@ -3212,8 +3162,6 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 chat.set_activity_enabled(activity, False)
                 output('自主活动已暂停。')
             elif text == '/resume':
-                if autonomy is not None:
-                    autonomy.announce_autonomy()
                 chat.set_activity_enabled(activity, True)
                 output('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。')
             elif text == '/autonomy':

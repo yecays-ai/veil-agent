@@ -8,11 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from veil.autonomy.autonomy import AutonomyController
-from veil.brain.memory_native import NativeMemoryTools
+from veil.core.veil_agent import Store, UserError
 from veil.tools.tools_agent import FilesystemTools
-from veil.core.veil_agent import ActivityState, Store, UserError
-from veil.server.web_agent import Hub
 
 
 class CapabilityTransactionTests(unittest.TestCase):
@@ -30,7 +27,6 @@ class CapabilityTransactionTests(unittest.TestCase):
         manager.store = self.store
         manager.folder_name = 'workspace'
         manager.cap_path = self.store.root / 'fictional' / 'capabilities.json'
-        manager.capability_event = manager.capability_event_model = None
         manager.enabled = True
         return manager
 
@@ -76,87 +72,29 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertTrue(self.manager.enabled)
 
-    def test_consume_and_autonomy_keep_tools_enabled_and_survive_reopen(self):
-        self.interleave(self.manager.consume_capability_event, self.manager.announce_autonomy)
-        row = self.read()
-        self.assertTrue(row['autonomy_announced'])
-        self.assertIn('send_message', row['pending_event'])
-        self.assertEqual(self.manager.capability_event, row['pending_event'])
-        reopened = self.open_manager()
-        reopened._record_capabilities(['read_text_file'])
-        self.assertEqual(reopened.capability_event, row['pending_event'])
-        reopened.consume_capability_event()
-        reopened.announce_autonomy()
-        self.assertIsNone(reopened.capability_event)
-        self.assertTrue(self.read()['autonomy_announced'])
-
-    def test_separate_managers_keep_both_announcement_flags_and_notices(self):
+    def test_manifest_writes_from_two_managers_keep_tools_enabled(self):
         other = self.open_manager()
-        self.interleave(self.manager.announce_autonomy, other.announce_long_tasks)
+        self.interleave(lambda: self.manager._record_capabilities(['read_text_file', 'write_file']),
+                        lambda: other._record_capabilities(['read_text_file']))
         row = self.read()
-        self.assertTrue(row['autonomy_announced'])
-        self.assertTrue(row['long_tasks_announced'])
-        self.assertIn('autonomous activity', row['pending_event'])
-        self.assertIn('long-task tools', row['pending_event'])
+        self.assertEqual(row['tools'], {'read_text_file': 'allow'})
         self.assertTrue(other.enabled)
 
-    def test_reopen_drops_only_undelivered_retired_notices(self):
-        old = 'Capability update: in chat you now have stay_silent. Old release notes.'
-        current = 'Glance is now off.'
-        self.manager.consume_capability_event()
-        self.manager._announce_once('stay_silent_142_announced', old)
-        self.manager.record_capability_change(current, notify=True)
-
-        reopened = self.open_manager()
-        reopened._record_capabilities(['read_text_file'])
-        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
-        self.assertEqual(self.read()['pending_event_model'], reopened.capability_event)
-        self.assertIn('Old release notes.', reopened.capability_record)
-
-        reopened = self.open_manager()
-        reopened._record_capabilities(['read_text_file'])
-        self.assertEqual(reopened.capability_event, 'Capability update: ' + current)
-
-    def test_web_activity_toggle_and_chat_notice_do_not_deadlock(self):
-        activity = ActivityState(self.store.root / 'fictional' / 'activity.json')
-        hub = Hub('Example', activity)
-        controller = AutonomyController.__new__(AutonomyController)
-        controller.chat = SimpleNamespace(tools=self.manager)
-        hub.autonomy = controller
-
-        def chat_consume():
-            self.manager.consume_capability_event()
-            hub.push('notice', 'fictional chat continues')
-
-        self.interleave(chat_consume, lambda: hub.set_activity(True))
-        self.assertTrue(activity.enabled())
-        self.assertTrue(self.read()['autonomy_announced'])
-        self.assertEqual(hub.events[-1]['text'], 'fictional chat continues')
-        self.assertEqual(controller.chat.pending_capability_event, self.read()['pending_event'])
-
-    def test_native_binding_and_capability_refresh_preserve_each_others_fields(self):
-        native = NativeMemoryTools.__new__(NativeMemoryTools)
-        native.memory = SimpleNamespace(store=self.store,
-                                        cfg=SimpleNamespace(id='fictional', name='Example'))
-        native.tools = [SimpleNamespace(name='hold')]
-        self.interleave(lambda: self.manager._record_capabilities(['read_text_file', 'write_file']),
-                        lambda: native.bind_capabilities(self.manager))
+    def test_change_record_and_manifest_write_preserve_each_other(self):
+        self.interleave(lambda: self.manager.record_capability_change('Fixture setting changed.'),
+                        lambda: self.manager._record_capabilities(['read_text_file', 'write_file']))
         row = self.read()
-        self.assertEqual(row['memory_tools'], ['hold'])
-        self.assertEqual(row['tools']['write_file'], 'ask')
-        self.assertIn('new memory tools are available', row['pending_event'])
-        self.assertTrue(any('new memory tools are available' in update.get('text', '')
-                            for update in row['capability_updates']))
-        self.assertEqual(self.manager.capability_event, row['pending_event'])
+        self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'ask'})
+        self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
+        self.assertIn('Fixture setting changed.', self.manager.capability_record)
 
     def test_failed_replace_keeps_original_and_stops_tools(self):
         before = self.manager.cap_path.read_bytes()
-        with patch('os.replace', side_effect=OSError('fictional storage failure')):
+        with patch('veil.tools.tools_agent.save_capabilities', side_effect=OSError('fictional storage failure')):
             with self.assertRaises(UserError):
-                self.manager.announce_autonomy()
+                self.manager._record_capabilities(['write_file'])
         self.assertEqual(self.manager.cap_path.read_bytes(), before)
         self.assertFalse(self.manager.enabled)
-        self.assertFalse(self.read()['autonomy_announced'])
 
 
 if __name__ == '__main__':

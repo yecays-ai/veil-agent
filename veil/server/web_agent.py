@@ -1520,8 +1520,6 @@ class Hub(ScreenPopMixin):
             previous = self.activity.enabled()
             if previous == enabled:
                 return True
-            if enabled and self.autonomy is not None:
-                self.autonomy.announce_autonomy()
             self.activity_transition(enabled)
             return True
 
@@ -1536,7 +1534,7 @@ class Hub(ScreenPopMixin):
                 recorder = getattr(self.chat, 'record_capability_change', None)
                 if callable(recorder):
                     try:
-                        recorder(f'Glance is now {state}.', notify=True)
+                        recorder(f'Glance is now {state}.')
                     except Exception:
                         self.glance.set_enabled(previous)
                         raise
@@ -2080,13 +2078,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
     chat.screen_pop_handler = hub.request_screen_pop
     files = getattr(chat.tools, 'files', None) if chat.tools else None
     files = files or chat.tools
-    announce_stickers = getattr(files, 'announce_stickers', None)
-    if hub.sticker_library is not None and callable(announce_stickers):
-        announce_stickers()
-    announce_cards = getattr(files, 'announce_virtual_cards', None)
-    if callable(announce_cards) and announce_cards() and chat.tools is not None:
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
 
     def publish_virtual_card(message_id, card, content=''):
         hub.push('message_updated', content or '', message_id=message_id, virtual_card=card)
@@ -2101,12 +2092,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
         chat.attachment_reader = files.read_lab_attachment
         chat.attachment_saver = hub.save_attachment
         chat.attachment_discarder = hub._remove_unreferenced_media
-        announce_attachments = getattr(files, 'announce_file_attachments', None)
-        if callable(announce_attachments):
-            if announce_attachments() is False:
-                hub.output('附件能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-            chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-            chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
     def publish_recalled(row):
         hub.push('message_recalled', '[Message recalled]', message_id=row['message_id'])
         try:
@@ -2122,27 +2107,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
             except (OSError, UserError):
                 pass
     chat.message_removed = publish_removed
-    announcements = [('announce_desktop_freedom', '桌面'),
-                     ('announce_photo_input', '图片'),
-                     ('announce_voice_input', '语音')]
-    if chat.voice is not None:
-        announcements.append(('announce_voice_output', '语音'))
-    for method, label in announcements:
-        announce = getattr(files, method, None)
-        if not callable(announce):
-            continue
-        if announce() is False:
-            hub.output(f'{label}能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = (
-            getattr(chat.tools, 'capability_event_model', None) if method in ('announce_desktop_freedom', 'announce_voice_input')
-            else chat.pending_capability_event)
-    if chat.voice is None:
-        suppress_voice = getattr(files, 'suppress_voice_output_notice', None)
-        if callable(suppress_voice):
-            suppress_voice()
-            chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-            chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
     for message in chat.history_events:
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)
@@ -2198,12 +2162,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
         chat.away_channels[channel.name] = bridge.requested
         if channel.name == 'email':
             chat.email_attachment_admission = bridge.can_add_reply_attachment
-        announce = getattr(files, 'announce_' + channel.name, None)
-        if callable(announce):
-            if announce() is False:
-                hub.output(f'{channel.label}能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-            chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-            chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
     if acceptance:
         hub.autonomy = hub.glance = hub.codex_watch = None
     else:

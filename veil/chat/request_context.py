@@ -731,8 +731,8 @@ class InitialRequest:
             self.labels[id(experience_message)] = 'memory.experience'
         self.tool_schema = chat.current_request_tool_schemas()
         chat._active_capability_schemas = self.tool_schema
-        # Tool definitions already tell the model what it can use. Peter gets the one-time update
-        # notice below and reads the dated record himself through capability_history.
+        # Tool definitions already tell the model what it can use; Peter reads the dated
+        # capability record himself through capability_history when he needs it.
         # Ticket 121: background paragraphs that match this moment sit after the history, before
         # recalled memories. The file is read again on every request.
         background_current = text if isinstance(text, str) else ''
@@ -821,10 +821,6 @@ class InitialRequest:
         if self.relationship_capture is not None:
             self.runtime_required.append(self.relationship_capture)
             self.labels[id(self.relationship_capture)] = 'memory.relationship.capture'
-        if isinstance(chat.pending_capability_event_model, str) and chat.pending_capability_event_model and not autonomy:
-            self.runtime_required.append({'role': 'system', 'content':
-                'Program-generated capability update: ' + chat.pending_capability_event_model})
-            self.labels[id(self.runtime_required[-1])] = 'capability_event'
         mcp_problem = chat.mcp_services.problem_note() if (chat.cfg.tools or {}).get('enabled', True) else None
         if isinstance(mcp_problem, str) and mcp_problem:  # ticket 343: only while an MCP service is down or just recovered
             self.runtime_required.append({'role': 'system', 'content': mcp_problem})

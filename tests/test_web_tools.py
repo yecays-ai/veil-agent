@@ -337,7 +337,7 @@ class WebToolsTests(unittest.TestCase):
 
 
 class FilesystemWebToolIntegrationTests(unittest.TestCase):
-    def test_web_tools_are_directly_available_and_announced_in_capabilities(self):
+    def test_web_tools_are_directly_available(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             store = Store(root / 'data')
@@ -354,9 +354,6 @@ class FilesystemWebToolIntegrationTests(unittest.TestCase):
                 manager = FilesystemTools(root, cfg, store, web_factory=lambda *_: web)
             self.assertIn('web_search', [tool.name for tool in manager.tools])
             self.assertIn('web_fetch', [tool.name for tool in manager.tools])
-            self.assertIn('web_search', manager.capability_event)
-            record = manager.capability_record
-            self.assertIn('web_fetch', record)
             self.assertEqual(manager.invoke('web_search', {'query': 'fixture'})[0], 'result')
             manager.preview_summary('web_fetch', {'url': 'https://example.com/'})
             manager.__exit__(None, None, None)

@@ -5,7 +5,6 @@ Deleting is not offered to the model: /delete stays with the user.
 """
 from types import SimpleNamespace
 import unicodedata
-import inspect
 import json
 import logging
 from datetime import datetime, timezone
@@ -16,7 +15,6 @@ import uuid
 
 from veil.core.agent_types import UserError
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.core.capability_state import capability_lock, save_capabilities
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
@@ -312,35 +310,6 @@ class NativeMemoryTools:
     def _too_long(self, text):
         limit = self._memory_limit()
         return (len(text), limit) if limit and len(text) > limit else None
-
-    def bind_capabilities(self, files):
-        path = self.memory.store.root / self.memory.cfg.id / 'capabilities.json'
-        with capability_lock(path):
-            try:
-                row = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-                current = sorted(tool.name for tool in self.tools)
-                previous = row.get('memory_tools')
-                if previous != current:
-                    names = ', '.join(name for name in current if name in NATIVE_TOOLS)
-                    event = ('Capability update: new memory tools are available: ' + names +
-                             '. Deletion through trace requires explicit UI approval; requests made during '
-                             'autonomous activity remain pending for later approval.')
-                    old = row.get('pending_event')
-                    if not isinstance(old, str) or event not in old:
-                        row['pending_event'] = (old + '\n' + event).strip() if old else event
-                    row['pending_event_model'] = row['pending_event']
-                    updates = row.get('capability_updates')
-                    updates = updates if isinstance(updates, list) else []
-                    if not updates or not isinstance(updates[-1], dict) or updates[-1].get('text') != event:
-                        row['capability_updates'] = [*updates[-20:], {
-                            'at': datetime.now(timezone.utc).isoformat(), 'text': event}]
-                    row['memory_tools'] = current
-                    save_capabilities(path, row)
-                if hasattr(files, 'capability_event'):
-                    files.capability_event = row.get('pending_event')
-                    files.capability_event_model = row.get('pending_event_model')
-            except Exception as exc:
-                raise UserError('The memory capability manifest could not be saved safely, so memory tools were stopped.') from exc
 
     def handles(self, name):
         return name in NATIVE_TOOLS
@@ -1490,7 +1459,6 @@ class ToolSet:
     """Files (006) and memory (007) behind the one interface Chat already uses."""
     def __init__(self, files, native):
         self.files, self.native = files, native
-        self.native.bind_capabilities(files)
 
     @property
     def tools(self):
@@ -1501,37 +1469,12 @@ class ToolSet:
         return self.files.description + self.native.description
 
     @property
-    def capability_event(self):
-        return self.files.capability_event
-
-    @property
-    def capability_event_model(self):
-        return getattr(self.files, 'capability_event_model', None)
-
-    @property
     def capability_record(self):
         return getattr(self.files, 'capability_record', None)
 
     @property
     def startup_notice(self):
         return getattr(self.files, 'startup_notice', None)
-
-    def consume_capability_event(self, delivered_event=None):
-        consume = getattr(self.files, 'consume_capability_event', None)
-        if consume:
-            # Older file-tool adapters only expose the original no-argument
-            # acknowledgement hook.  Keep them usable while the persistent
-            # Filesystem implementation receives the delivered snapshot.
-            try:
-                parameters = inspect.signature(consume).parameters.values()
-            except (TypeError, ValueError):
-                return consume(delivered_event)
-            accepts_event = any(parameter.kind == parameter.VAR_POSITIONAL or
-                                parameter.kind in (parameter.POSITIONAL_ONLY,
-                                                   parameter.POSITIONAL_OR_KEYWORD)
-                                for parameter in parameters)
-            return consume(delivered_event) if accepts_event else consume()
-        return False
 
     def set_autonomy(self, enabled):
         self.native.autonomy_mode = bool(enabled)
@@ -1540,29 +1483,6 @@ class ToolSet:
         begin = getattr(self.files, 'begin_request', None)
         if begin:
             begin()
-
-    def announce_autonomy(self):
-        self.files.announce_autonomy()
-
-    def announce_long_tasks(self):
-        announce = getattr(self.files, 'announce_long_tasks', None)
-        if announce:
-            announce()
-
-    def announce_autonomy_history(self):
-        announce = getattr(self.files, 'announce_autonomy_history', None)
-        if announce:
-            announce()
-
-    def announce_tool_groups(self, groups):
-        announce = getattr(self.files, 'announce_tool_groups', None)
-        if announce:
-            announce(groups)
-
-    def announce_profile_notes(self, max_bytes):
-        announce = getattr(self.files, 'announce_profile_notes', None)
-        if announce:
-            announce(max_bytes)
 
     def invoke(self, name, args, approval=input, *, should_stop=None):
         if self.native.handles(name):
