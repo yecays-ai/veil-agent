@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from veil import prompts
 from veil.chat.chat_search import recent_tool_facts_context
+from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED
 from veil.core.agent_types import TooLong, UserError, now
 from veil.persona.background import background_context
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
@@ -332,6 +333,8 @@ class ToolRequestContext:
                 'Screenshot captured: yes.',
                 'The current model rejected image input; Peter has not seen the page.',
             )
+            if (resolve_name(image_tool_name, offered) or image_tool_name) in PRIVATE_PRINT_TOOLS:
+                text_result = PRINT_PROOF_OMITTED
             if image_tool_name == 'desktop_read_image':
                 text_result = 'The current model rejected image input; Peter has not seen the Desktop image.'
             if image_tool_name == 'xiaohongshu':
@@ -396,6 +399,8 @@ class ToolRequestContext:
         raw = execution.result if isinstance(execution.result, str) else None
         if raw is None:
             return None
+        if screenshot_omitted and name in PRIVATE_PRINT_TOOLS:
+            raw = PRINT_PROOF_OMITTED
         if screenshot_omitted and name == 'desktop_read_image':
             raw = 'Desktop image was not sent to the model; its contents were not seen.'
         if screenshot_omitted:
@@ -451,6 +456,8 @@ class ToolRequestContext:
                 'Screenshot captured: yes.',
                 f'Screenshot was not sent to the model ({reason}); Peter has not seen the page.',
             )
+            if name in PRIVATE_PRINT_TOOLS:
+                raw = PRINT_PROOF_OMITTED
             if name == 'desktop_read_image':
                 raw = f'Desktop image was not sent to the model ({reason}); Peter has not seen its contents.'
             elif name == 'xiaohongshu':

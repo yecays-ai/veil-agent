@@ -1,6 +1,7 @@
 """Ticket 355 + P2-1: every line of a normal reply is its own bubble, with no cap and no merging."""
 import json
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -108,9 +109,41 @@ output_cny_per_million = "8"
         self.send({'text': 'first\nsecond', 'voice': True})
         self.assertNotEqual(self.chat.sent_messages[:2], ['first', 'second'])
 
-    def test_autonomous_wake_messages_are_not_split(self):
+    def test_awake_message_splits_under_one_composing_gate(self):
         self.chat.autonomy_mode = True
-        self.assertIsNone(self.chat._paragraph_bubbles({'text': 'first\nsecond'}))
+        self.chat.autonomy_run_id = 'wake-1'
+        gate = self.chat.autonomy_message_lock = threading.Condition()
+        text = 'first paragraph\n\nsecond paragraph'
+
+        self.chat.autonomy_composing_active = lambda: True
+        self.assertEqual(self.send({'text': text})[1], '已暂缓')
+        self.assertEqual(self.chat.autonomy_deferred_thoughts, [text])
+        self.assertEqual(self.shown, [])
+
+        lock_available = []
+        original_delivery = self.chat._deliver_message
+
+        def deliver(*args, **kwargs):
+            outcome = original_delivery(*args, **kwargs)
+            if len(self.shown) == 1:
+                def try_composing():
+                    acquired = gate.acquire(False)
+                    lock_available.append(acquired)
+                    if acquired:
+                        gate.release()
+
+                typing_thread = threading.Thread(target=try_composing)
+                typing_thread.start()
+                typing_thread.join()
+            return outcome
+
+        self.chat._deliver_message = deliver
+        self.chat.autonomy_composing_active = lambda: False
+        self.assertEqual(self.send({'text': text})[1], '成功')
+        self.assertEqual(self.shown, ['Test: first paragraph', 'Test: second paragraph'])
+        self.assertEqual(lock_available, [False])
+        self.assertEqual(self.send({'text': text})[1], '已存在')
+        self.assertEqual(len(self.shown), 2)
 
     def test_tool_send_still_keeps_its_four_bubble_boundary(self):
         self.send({'text': 'a\nb\nc\nd\ne\nf'})

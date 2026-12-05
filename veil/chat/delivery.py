@@ -232,8 +232,6 @@ class MessageDelivery:
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        if self.autonomy_mode and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
-            return None  # Hold the whole thought while Lan is composing.
         room = MAX_TOOL_BUBBLES if self.autonomy_mode else 10 - self.send_message_count
         parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
         return parts if len(parts) > 1 else None
@@ -243,19 +241,26 @@ class MessageDelivery:
             args = json.loads(arguments)
         except (ValueError, TypeError):
             args = None
-        parts = self._paragraph_bubbles(args) if split else None
-        if parts:
-            # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
-            outcome = None
-            for index, part in enumerate(parts):
-                last = index == len(parts) - 1
-                piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
-                                            f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
-                                            split=False)
-                if outcome[1] not in ('成功', '已存在') or self.turn_done:
-                    break
-            return outcome
+        if split:
+            # A wake's paragraphs share one composing window, not one per bubble.
+            gate = self.autonomy_message_lock if self.autonomy_mode else None
+            with gate if gate is not None else nullcontext():
+                parts = self._paragraph_bubbles(args)
+                if parts:
+                    if (self.autonomy_mode and callable(self.autonomy_composing_active)
+                            and self.autonomy_composing_active()):
+                        return self._deliver_message(args, arguments, request_id, tool_call_id, None)
+                    # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
+                    outcome = None
+                    for index, part in enumerate(parts):
+                        last = index == len(parts) - 1
+                        piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
+                        outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
+                                                    f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
+                                                    split=False)
+                        if outcome[1] not in ('成功', '已存在') or self.turn_done:
+                            break
+                    return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
         allowed.update(self.away_channels)
         if callable(self.attachment_reader) and callable(self.attachment_saver):
@@ -349,10 +354,10 @@ class MessageDelivery:
                     'or send it in a separate message.'), '被拒绝', 'send_message'
         return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload):
+    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=False):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
-        if not autonomy:
+        if not autonomy and not print_receipt:
             if self.send_message_count >= 10:
                 return ('You may send at most 10 messages since Lan last wrote. This message was not sent; its tool call '
                         'remains in the conversation context so you can continue in a later turn.',
@@ -360,10 +365,10 @@ class MessageDelivery:
             self.send_message_count += 1
         gate = self.autonomy_message_lock if autonomy else None
         with gate if gate is not None else nullcontext():
-            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
+            if not print_receipt and autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
-            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+            if not print_receipt and autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
                 thought = text.strip()[:300]
                 if thought:
                     self.autonomy_deferred_thoughts.append(thought)
@@ -455,6 +460,8 @@ class MessageDelivery:
                     event['autonomy_origin'] = note  # ticket 360: shown to the model only
             committed = False
             try:
+                if print_receipt:
+                    event['print_receipt'] = True
                 with saving():
                     self.store.append(self.path, event)
                     committed = True
@@ -485,7 +492,7 @@ class MessageDelivery:
             self.turn_done = True
             self.message_turn_done = True
             result += ' Your turn ends here.'
-        elif not autonomy and self.send_message_count >= 10:
+        elif not autonomy and not print_receipt and self.send_message_count >= 10:
             # Ticket 142: the 10th message closes the turn instead of letting later sends bounce.
             self.turn_done = True
             self.message_turn_done = True
