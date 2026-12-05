@@ -31,6 +31,7 @@ import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
+from veil.core.agent_types import UserError
 from veil.tools.workbench_scope import safe_permission_display as _safe_display
 from typing import NamedTuple
 from veil.windows.windows_process import hidden_subprocess_kwargs
@@ -377,7 +378,10 @@ def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=
             'read': '读取敏感文件', 'edit': '修改文件', 'write': '写入文件'}.get(permission, '操作')
     if autonomy:
         if defer_approval is not None:
-            defer_approval(f'工作台想在项目“{project}”中{what}。本次未执行，具体操作须另行确认。')
+            try:
+                defer_approval(f'工作台想在项目 {json.dumps(project, ensure_ascii=False)} 中{what}。本次未执行，具体操作须另行确认。')
+            except UserError:
+                return 'reject', 'approval could not be recorded; not executed'
         return 'reject', 'needs Lan\'s approval; not executed during autonomous activity'
     command = metadata.get('command') if isinstance(metadata, dict) else None
     shown = _safe_display(command if isinstance(command, str) else ', '.join(str(p) for p in patterns))

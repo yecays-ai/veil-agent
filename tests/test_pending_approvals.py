@@ -39,8 +39,8 @@ class PendingApprovalsTests(unittest.TestCase):
         self.pending.mark_told(shown)
         text, remaining = self.pending.wake_offer()
         self.assertEqual(remaining, tuple(item['id'] for item in items[5:]))
-        self.assertIn('Lan denied: note 5', text)
-        self.assertIn('Lan approved: note 6', text)
+        self.assertIn('Lan denied: "note 5"', text)
+        self.assertIn('Lan approved: "note 6"', text)
 
     def test_duplicate_pending_is_not_added_twice(self):
         a = self.pending.add('same prompt')
@@ -55,6 +55,20 @@ class PendingApprovalsTests(unittest.TestCase):
         pending = self.pending.add('important pending')
         items = self.pending.list()['items']
         self.assertIn(pending['id'], [item['id'] for item in items])
+
+    def test_full_store_keeps_unresolved_requests_and_decisions(self):
+        from unittest.mock import patch
+
+        with patch('veil.tools.pending_approvals.MAX_ITEMS', 2):
+            pending = self.pending.add('still waiting')
+            decided = self.pending.add('decision not sent yet')
+            self.pending.decide(decided['id'], 'approved')
+            with self.assertRaises(UserError):
+                self.pending.add('new request')
+            self.assertEqual({r['id'] for r in self.pending.list()['items']}, {pending['id'], decided['id']})
+            self.pending.mark_told((decided['id'],))
+            self.pending.add('new request')
+            self.assertEqual(self.pending.list()['pending'], 2)
 
     def test_expired_is_not_pending(self):
         item = self.pending.add('old request')

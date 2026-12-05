@@ -2697,7 +2697,8 @@ class Chat(MessageDelivery):
                 outcome = ex.run(task, command=command, workdir=Path(workdir), home=role / 'workbench-home',
                                  provider=provider, key=key, limits=limits, autonomy=autonomy, ask=self.approval,
                                  stopped=stopped, record_cost=record_cost, container=container, protect=protect,
-                                 defer_approval=(self.approval if autonomy and self.autonomy_run_id
+                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id))
+                                                 if autonomy and self.autonomy_run_id
                                                  and not self.glance_mode and not self.codex_watch_mode
                                                  and not maintenance else None),
                                  diagnostic=record_permission_diagnostic, maintenance=maintenance,

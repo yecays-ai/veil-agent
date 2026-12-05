@@ -61,13 +61,28 @@ daily_budget_cny = "2"
 
     def test_deferred_workbench_approval_returns_on_one_successful_wake(self):
         from veil.core.agent_types import RequestNotSent
+        from veil.tools import executor_opencode as executor
         from veil.tools.executor_opencode import decide
 
         live_ask, open_network, reveal = Mock(return_value='y'), Mock(), Mock()
-        reply, _ = decide('read', ['synthetic-private.txt'], {}, self.root / 'sample',
-                          autonomy=True, ask=live_ask, defer_approval=self.controller._capture_approval,
-                          allow_network=open_network, reveal=reveal)
-        self.assertEqual(reply, 'reject')
+        def fake_executor(_task, **opts):
+            reply, reason = decide('read', ['synthetic-private.txt'], {}, opts['workdir'],
+                                   autonomy=opts['autonomy'], ask=opts['ask'],
+                                   defer_approval=opts['defer_approval'],
+                                   allow_network=open_network, reveal=reveal)
+            self.assertEqual(reply, 'reject')
+            return executor.ExecutorResult(reason, 'blocked')
+
+        self.chat.cfg = replace(self.chat.cfg, tools={'folder': 'sample'},
+                                executor={'max_seconds': 1, 'repeat_limit': 1, 'run_budget_cny': '0.2'})
+        self.chat.approval = live_ask
+        self.chat.autonomy_run_id = 'fixture-wake'
+        with patch('veil.core.veil_agent.ROOT', self.root), patch('dotenv.dotenv_values', return_value={'FAKE_KEY': 'fake'}), \
+                patch.object(executor, 'find_command', return_value='offline-fixture'), \
+                patch.object(executor, 'run', side_effect=fake_executor) as runner:
+            self.chat._run_workbench('synthetic approval', 'fixture-request', autonomy=True)
+        runner.assert_called_once()
+        self.chat.autonomy_run_id = None
         live_ask.assert_not_called()
         open_network.assert_not_called()
         reveal.assert_not_called()
