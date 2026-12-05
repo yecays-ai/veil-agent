@@ -1455,7 +1455,7 @@ class AutonomyController:
                     item['path'] for item in record['tools'] if item.get('state') == '成功'
                     and self.chat.canonical_tool_name(item.get('tool')) in
                     ('write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file')))
-                successful = any(item.get('state') == '成功' for item in record['tools'])
+                successful = any(item.get('state') in ('成功', '部分完成') for item in record['tools'])
                 failures = [item for item in record['tools'] if tool_failed(item)]
                 stop = self.chat.tool_stop_reason
                 if stop and record['result'] not in ('被打断',):

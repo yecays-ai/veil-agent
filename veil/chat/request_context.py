@@ -593,7 +593,12 @@ def wrap_untrusted_tool_data(label, header, result):
 
 def model_tool_result(name, result, state):
     """Preserve tool data and failures, wrapping untrusted external results."""
-    if not isinstance(result, str) or state != '成功':
+    if not isinstance(result, str):
+        return result
+    if name in ('run_lab_python', 'tinker_in_lab'):
+        return wrap_untrusted_tool_data(
+            'lab_python', prompts.text('safety.untrusted_lab_python'), result)
+    if state != '成功':
         return result
     if name.startswith('mcp__'):
         return wrap_untrusted_tool_data(
@@ -611,9 +616,6 @@ def model_tool_result(name, result, state):
     if name in WINDOWS_DESKTOP_TOOL_NAMES:
         return wrap_untrusted_tool_data(
             'windows_desktop', prompts.text('safety.untrusted_windows'), result)
-    if name in ('run_lab_python', 'tinker_in_lab'):
-        return wrap_untrusted_tool_data(
-            'lab_python', prompts.text('safety.untrusted_lab_python'), result)
     return result
 
 

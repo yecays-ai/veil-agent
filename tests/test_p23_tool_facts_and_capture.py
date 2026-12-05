@@ -218,7 +218,7 @@ max_result_bytes = 500
 
         lab = self.root / 'lab'
         lab.mkdir()
-        for name in ('make.py', 'fail.py'):
+        for name in ('make.py', 'fail.py', 'partial.py'):
             (lab / name).write_text('pass', encoding='utf-8')
         sandbox = LabPythonSandbox(lab, enabled=True,
                                    docker_check_fn=lambda: (True, '29.0', 'linux'))
@@ -228,8 +228,9 @@ max_result_bytes = 500
         tools.preview_summary = partial(FilesystemTools.preview_summary, tools)
         model = Mock(side_effect=[
             (self.message([self.tool_call('run_lab_python', '{"path":"make.py"}', 'make'),
-                           self.tool_call('run_lab_python', '{"path":"fail.py"}', 'fail')]), 100, 8, 0),
-            (self.message(content='One script wrote an output; the other failed.'), 100, 8, 0),
+                           self.tool_call('run_lab_python', '{"path":"fail.py"}', 'fail'),
+                           self.tool_call('run_lab_python', '{"path":"partial.py"}', 'partial')]), 100, 8, 0),
+            (self.message(content='One succeeded, one failed, and one saved partial output.'), 100, 8, 0),
         ])
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         chat.expanded_groups['lab'] = 3
@@ -239,24 +240,43 @@ max_result_bytes = 500
             succeeded = command[-1].endswith('make.py')
             if succeeded:
                 (staged / 'result.txt').write_text('synthetic receipt', encoding='utf-8')
+            elif command[-1].endswith('partial.py'):
+                (staged / 'partial.txt').write_text('saved before error', encoding='utf-8')
             return Mock(returncode=0 if succeeded else 1, poll=Mock(return_value=0 if succeeded else 1),
                         stdout=io.StringIO(), stderr=io.StringIO())
 
         with patch('veil.life.lab_sandbox.subprocess.Popen', side_effect=launch) as execution, \
                 patch('veil.life.lab_sandbox.subprocess.run'):
-            chat.send('Run the two local Lab scripts and tell me what happened.')
+            chat.send('Run the local Lab scripts and tell me what happened.')
             continued = model.call_args[0][0]
             tool_messages = [str(row['content']) for row in continued if row['role'] == 'tool']
             self.assertTrue(any('Success (Exit Code: 0)' in row and 'result.txt' in row for row in tool_messages))
             self.assertTrue(any('Failed (Exit Code: 1)' in row for row in tool_messages))
+            self.assertEqual(len(tool_messages), 3)
+            for row in tool_messages:
+                self.assertIn('<untrusted_lab_python>', row)
             self.assertEqual((lab / 'result.txt').read_text(encoding='utf-8'), 'synthetic receipt')
+            self.assertEqual((lab / 'partial.txt').read_text(encoding='utf-8'), 'saved before error')
+            prior = next(row['request_id'] for row in self.store.read('test/tools.jsonl')
+                         if row.get('canonical_name') == 'run_lab_python')
+            model.side_effect = [
+                (self.message([self.tool_call('run_lab_python', '{"path":"make.py"}', 'again-good'),
+                               self.tool_call('run_lab_python', '{"path":"partial.py"}', 'again-partial')]), 100, 8, 0),
+                (self.message(content='The saved results were not repeated.'), 100, 8, 0),
+            ]
+            chat.send('Check the last two outputs again.', retry_of_request_id=prior, persist_user=False)
+            retry_messages = model.call_args[0][0]
+            self.assertEqual(sum('already completed' in str(row.get('content'))
+                                 for row in retry_messages if row['role'] == 'tool'), 2)
             chat.start_new_conversation()
             result = chat._execute_tool_call(
                 self.tool_call('search_chat_history', '{"tool":"run_lab_python"}'), 'later', 'history', False)
             self.assertIn('status: succeeded | target: make.py', result.result)
             self.assertIn('result.txt', result.result)
             self.assertIn('status: failed | target: fail.py', result.result)
-            self.assertEqual(execution.call_count, 2)
+            self.assertIn('status: partial | target: partial.py', result.result)
+            self.assertIn('partial.txt', result.result)
+            self.assertEqual(execution.call_count, 3)
 
     def test_web_search_follows_its_chat_turn_and_can_be_found_after_rollout(self):
         from dataclasses import replace
