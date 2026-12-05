@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from veil.core.agent_types import format_cny
+from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
@@ -162,7 +163,7 @@ class ModelSettings:
         if backup.exists():
             return
         try:
-            self._atomic_bytes(backup, self.path.read_bytes())
+            atomic_write_bytes(backup, self.path.read_bytes())
         except OSError as exc:
             raise SettingsError('模型配置迁移前无法保留备份；原文件未改动，请检查磁盘权限。') from exc
 
@@ -233,7 +234,7 @@ class ModelSettings:
                                                 'fallback_keyed': fallback_keyed}}
         self._clean(migrated)  # validate before touching the real file
         self._backup_before_cc_migration()
-        self._atomic_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
         return migrated
 
     @staticmethod
@@ -276,32 +277,6 @@ class ModelSettings:
         return ''.join(parts)
 
     # ---- reading -------------------------------------------------------
-    @staticmethod
-    def _sync_directory(path):
-        if os.name == 'nt':
-            return
-        descriptor = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
-    @staticmethod
-    def _atomic_bytes(path, content, mode=0o600):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + '.tmp')
-        try:
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-            with os.fdopen(descriptor, 'wb') as stream:
-                os.chmod(tmp, mode)
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(tmp, path)
-            ModelSettings._sync_directory(path.parent)
-        finally:
-            tmp.unlink(missing_ok=True)
-
     def _recover(self):
         if not self.journal.exists():
             self.blocked = False
@@ -318,26 +293,19 @@ class ModelSettings:
                     if original is None:
                         path.unlink(missing_ok=True)
                         if path.parent.exists():
-                            self._sync_directory(path.parent)
+                            sync_directory(path.parent)
                     else:
                         mode = record.get('env_mode', 0o600) if key == 'env' else 0o600
-                        self._atomic_bytes(path, base64.b64decode(original, validate=True), mode)
+                        atomic_write_bytes(path, base64.b64decode(original, validate=True), mode)
             elif record['state'] != 'committed':
                 raise ValueError('bad transaction state')
             self.journal.unlink()
-            self._sync_directory(self.journal.parent)
+            sync_directory(self.journal.parent)
             self.env_stage.unlink(missing_ok=True)
             self.blocked = False
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
-
-    @staticmethod
-    def _snapshot(path):
-        try:
-            return base64.b64encode(path.read_bytes()).decode('ascii')
-        except FileNotFoundError:
-            return None
 
     def _read(self):
         try:
@@ -754,6 +722,19 @@ class ModelSettings:
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
     # ---- changes from the settings page -------------------------------
+    def runtime_save_changes(self, payload):
+        """Compare request-sensitive model edits before saving a busy session."""
+        requested_output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
+        output_change = (
+            'output_limits' in payload
+            and requested_output_limits != self.data['output_limits']
+            and requested_output_limits != self.effective_output_limits()
+        )
+        builtin_change = self._builtin_overrides(
+            payload.get('builtin_overrides', self.data['builtin_overrides'])
+        ) != self.data['builtin_overrides']
+        return output_change, builtin_change
+
     def save(self, payload):
         """Save configuration using the existing model-settings transaction."""
         if not isinstance(payload, dict):
@@ -839,14 +820,14 @@ class ModelSettings:
                 self.data = data
                 self._source_bytes = self._current_bytes()
                 return self.public()
-            record = {'state': 'prepared', 'env': self._snapshot(self.env_path),
-                      'models': self._snapshot(self.path),
+            record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
+                      'models': snapshot_base64(self.path),
                       'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
-            self._atomic_bytes(self.journal, json.dumps(record).encode('utf-8'))
+            atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
             try:
                 self._write_env(new_keys, removed)
                 self._write(data)
-                self._atomic_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
+                atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
             except Exception:
                 self._recover()
                 self._source_bytes = self._current_bytes()
@@ -855,7 +836,7 @@ class ModelSettings:
             self._source_bytes = self._current_bytes()
             try:
                 self.journal.unlink()
-                self._sync_directory(self.journal.parent)
+                sync_directory(self.journal.parent)
             except OSError:
                 # Both files and the committed marker are durable. A leftover marker is
                 # cleaned on restart; cleanup must not turn a committed save into failure.
@@ -896,7 +877,7 @@ class ModelSettings:
             return self.chosen(role)
 
     def _write(self, data):
-        self._atomic_bytes(self.path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        atomic_write_bytes(self.path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
         if not new_keys and not removed:
@@ -917,7 +898,7 @@ class ModelSettings:
             with staged.open('rb+') as stream:
                 os.fsync(stream.fileno())
             os.replace(staged, self.env_path)
-            self._sync_directory(self.env_path.parent)
+            sync_directory(self.env_path.parent)
         finally:
             staged.unlink(missing_ok=True)
 

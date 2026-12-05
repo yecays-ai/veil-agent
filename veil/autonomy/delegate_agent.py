@@ -66,7 +66,7 @@ def run(task, model, cfg, budget, tools, invoke, request_id, stopped=lambda: Fal
                 max_tokens=min(step_cfg.max_output_tokens, MAX_OUTPUT_TOKENS),
                 request_timeout=min(45, remaining))
         except Exception as exc:
-            from veil.core.veil_agent import RequestNotSent
+            from veil.core.agent_types import RequestNotSent
             if isinstance(exc, RequestNotSent):
                 budget.release_not_sent(reservation)
             return DelegateResult(

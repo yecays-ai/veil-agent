@@ -37,7 +37,7 @@ from veil.persona.background import append_context_log, background_path, context
 from contextlib import contextmanager, nullcontext
 
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, CODEX_WATCH_WAKE, EmptyReplyError,
-                         GLANCE_WAKE, ChatOutput, ModelStopped, RequestFailed, RequestNotSent,
+                         GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now)
 from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
@@ -1747,14 +1747,6 @@ def collapse_latest_photo(messages):
                          if isinstance(part, dict) and part.get('type') == 'text'), '')
             message['content'] = PHOTO_PLACEHOLDER + (('\n' + text) if text else '')
             return
-
-
-class LifeNotice(str):
-    """Ticket 385: a grey notice about a shared calendar record; `life_id` lets the chat open it."""
-    def __new__(cls, text, life_id=None):
-        value = super().__new__(cls, text)
-        value.life_id = life_id if isinstance(life_id, str) else None
-        return value
 
 
 def _repair_tool_arguments(raw):

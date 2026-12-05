@@ -482,7 +482,7 @@ class ChatPlacementTests(unittest.TestCase):
 
     def test_peter_changing_lans_record_tells_her_in_a_notice_not_in_his_history(self):
         # Ticket 385: one grey line for Lan; ticking her daily to-do sends nothing.
-        from veil.core.veil_agent import LifeNotice
+        from veil.core.agent_types import LifeNotice
         chat = self.chat('2026-11-12T08:55:00+08:00')
         shown = []
         chat.output = shown.append

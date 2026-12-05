@@ -76,7 +76,7 @@ class CalendarAgreements:
                 output,prompt,completion,cached=chat.model(req_messages,
                                                              json_output=True,max_tokens=512,thinking='disabled')
             except Exception as exc:
-                from veil.core.veil_agent import RequestNotSent
+                from veil.core.agent_types import RequestNotSent
                 if isinstance(exc,RequestNotSent) and callable(getattr(chat.budget,'release_not_sent',None)):
                     chat.budget.release_not_sent(reservation)
                 else:
@@ -133,7 +133,7 @@ class CalendarAgreements:
             chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
                               {'at':now(),'undo_id':undo_id,'before':before,'after':row})
             chat.pending_calendar_context=notice
-            from veil.core.veil_agent import LifeNotice
+            from veil.core.agent_types import LifeNotice
             line=LifeNotice(notice,row['id'])
             line.calendar_undo_id=undo_id
             line.calendar_can_remind=bool(row.get('time') and not row.get('remind') and row.get('state')=='active')

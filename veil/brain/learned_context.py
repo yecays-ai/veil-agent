@@ -29,7 +29,7 @@ from types import SimpleNamespace
 from veil import prompts
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import UserError
-from veil.core.model_settings import ModelSettings
+from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
@@ -1505,7 +1505,7 @@ class LearnedContext:
     def _write(self, data):
         data['updated_at'] = _now()
         text = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
-        ModelSettings._atomic_bytes(self.path, text.encode('utf-8'))
+        atomic_write_bytes(self.path, text.encode('utf-8'))
 
     def _record(self, tool, before, after):
         row = {
@@ -1520,7 +1520,7 @@ class LearnedContext:
                 raise OSError('short version write')
             handle.flush()
             os.fsync(handle.fileno())
-        ModelSettings._sync_directory(self.versions.parent)
+        sync_directory(self.versions.parent)
 
     def _recover_storage_transaction(self):
         """Recover with the role's Brain write lock already held (including bundle callers)."""
@@ -1539,7 +1539,7 @@ class LearnedContext:
                 # An append can only extend the file. Never manufacture missing history.
                 if size is None:
                     self.versions.unlink(missing_ok=True)
-                    ModelSettings._sync_directory(self.versions.parent)
+                    sync_directory(self.versions.parent)
                 else:
                     with self.versions.open('r+b') as handle:
                         disk_size = os.fstat(handle.fileno()).st_size
@@ -1550,22 +1550,22 @@ class LearnedContext:
                         os.fsync(handle.fileno())
                 if original is None:
                     self.path.unlink(missing_ok=True)
-                    ModelSettings._sync_directory(self.path.parent)
+                    sync_directory(self.path.parent)
                 else:
-                    ModelSettings._atomic_bytes(self.path, original)
+                    atomic_write_bytes(self.path, original)
                 self._journal.unlink()
-                ModelSettings._sync_directory(self._journal.parent)
+                sync_directory(self._journal.parent)
             elif state == 'committed':
                 # A prior replace may have reached disk before its directory sync failed.
                 # Keep the marker and stop if we still cannot confirm the commit.
                 try:
-                    ModelSettings._sync_directory(self._journal.parent)
+                    sync_directory(self._journal.parent)
                 except OSError as exc:
                     raise UserError('笔记正文与版本已写入，但无法确认保存是否持久化；请修复磁盘并刷新确认，不要重试写入。') from exc
                 # Match the model settings contract: a cleanup error is not a lost save.
                 try:
                     self._journal.unlink()
-                    ModelSettings._sync_directory(self._journal.parent)
+                    sync_directory(self._journal.parent)
                 except OSError:
                     pass
             else:
@@ -1586,12 +1586,12 @@ class LearnedContext:
                     size = self.versions.stat().st_size
                 except FileNotFoundError:
                     size = None
-                record = {'state': 'prepared', 'body': ModelSettings._snapshot(self.path),
+                record = {'state': 'prepared', 'body': snapshot_base64(self.path),
                           'versions_size': size}
-                ModelSettings._atomic_bytes(self._journal, json.dumps(record).encode('utf-8'))
+                atomic_write_bytes(self._journal, json.dumps(record).encode('utf-8'))
                 self._write(data)
                 self._record(tool, before, data)
-                ModelSettings._atomic_bytes(self._journal, b'{"state":"committed"}')
+                atomic_write_bytes(self._journal, b'{"state":"committed"}')
             except Exception as exc:
                 if self._recover_storage_transaction() == 'committed':
                     return
@@ -2097,7 +2097,7 @@ class LearnedContext:
                 f'{self.path.stem}.pre-s3-migrate-{uuid.uuid4().hex[:8]}.bak.json'
             )
             try:
-                ModelSettings._atomic_bytes(backup_path, self.path.read_bytes())
+                atomic_write_bytes(backup_path, self.path.read_bytes())
             except OSError as exc:
                 raise UserError(f'创建迁移备份失败：{exc}') from exc
             before = copy.deepcopy(data)

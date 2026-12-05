@@ -1589,15 +1589,7 @@ class Hub(ScreenPopMixin):
         try:
             with models.env_lock, models.lock:
                 before = models.startup_choice('peter')
-                requested_output_limits = models._output_limits(payload.get('output_limits', models.data['output_limits']))
-                output_change = (
-                    'output_limits' in payload
-                    and requested_output_limits != models.data['output_limits']
-                    and requested_output_limits != models.effective_output_limits()
-                )
-                builtin_change = models._builtin_overrides(
-                    payload.get('builtin_overrides', models.data['builtin_overrides'])
-                ) != models.data['builtin_overrides']
+                output_change, builtin_change = models.runtime_save_changes(payload)
                 if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
                     raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
@@ -3037,7 +3029,7 @@ def save_crash_traceback(path, tb_text):
     """Save a redacted crash traceback alongside web_service_error.txt for diagnostics."""
     try:
         from veil.system import diagnostics
-        safe = diagnostics._redact(tb_text or '')[-4000:]
+        safe = diagnostics.redact_text(tb_text or '')[-4000:]
         if not safe.strip():
             return
         path.parent.mkdir(parents=True, exist_ok=True)

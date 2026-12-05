@@ -1573,7 +1573,7 @@ class CognitiveConsolidator:
 
     def _fit_messages(self, system, batch, max_bytes):
         """Adaptively bound payload size (UTF-8 bytes) and return the exact sent subset."""
-        from veil.core.veil_agent import request_byte_size
+        from veil.chat.request_context import request_byte_size
 
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])
@@ -1627,7 +1627,7 @@ class CognitiveConsolidator:
         return None, 'unreported'
 
     def _call_model(self, batch, cap, timeout, stopped, *, state):
-        from veil.core.veil_agent import RequestNotSent
+        from veil.core.agent_types import RequestNotSent
 
         if self.model is None or getattr(self.cfg, 'provider', {}).get('missing'):
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
@@ -1708,8 +1708,8 @@ class CognitiveConsolidator:
         def format_upstream_error(prefix, exc):
             err_type = type(exc).__name__
             try:
-                from veil.system.diagnostics import _redact
-                detail = _redact(str(exc or '')).strip()
+                from veil.system.diagnostics import redact_text
+                detail = redact_text(str(exc or '')).strip()
             except Exception:
                 detail = ''
             if detail and detail != err_type:

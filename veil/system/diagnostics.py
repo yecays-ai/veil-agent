@@ -169,7 +169,7 @@ def valid_id(value):
     return bool(ID_PATTERN.match(_text(value)))
 
 
-def _redact(value):
+def redact_text(value):
     """Hide obvious secrets in text that was already written to a ledger."""
     text = SECRET.sub('[已隐藏]', _text(value))
     text = URL_CREDENTIAL.sub(r'\1[已隐藏]@', text)
@@ -630,7 +630,7 @@ def module_states(root, role, hub=None, now=None):
                                last_ok=(exp_status.get('last') or {}).get('time') if (exp_status.get('last') or {}).get('kind') == 'checkpoint' else None))
     elif tidy and tidy[1].get('kind') == 'error':
         modules.append(_module('memory_tidy', 'error', 'experience-memory.jsonl 最新一条是 error',
-                               reason=_redact(tidy[1].get('reason') or tidy[1].get('detail'))[:120],
+                               reason=redact_text(tidy[1].get('reason') or tidy[1].get('detail'))[:120],
                                last_fail=tidy[0]))
     elif exp_manual > 0:
         modules.append(_module('memory_tidy', 'attention',
@@ -661,7 +661,7 @@ def module_states(root, role, hub=None, now=None):
         if eff.get('last_status') == 'error' or int(eff.get('consecutive_failures') or 0) > 0:
             modules.append(_module('consolidation', 'error',
                                    '认知巩固最近一次运行失败' if eff.get('last_status') == 'error' else '认知巩固存在连续失败',
-                                   reason=_redact(eff.get('last_reason') or '')[:120],
+                                   reason=redact_text(eff.get('last_reason') or '')[:120],
                                    last_ok=last_ok_at or None, last_fail=last_run_at or None))
         elif eff_code in ('disabled', 'paused_budget_zero', 'budget_exhausted'):
             modules.append(_module('consolidation', 'paused', '来自认知巩固设置/预算状态',
@@ -687,7 +687,7 @@ def module_states(root, role, hub=None, now=None):
     if sched_err_time and (latest_time is None or sched_err_time >= latest_time):
         modules.append(_module('brain_health', 'error',
                                'health-reports/scheduler-status.json 记录了定时巡检失败',
-                               reason=_redact(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
+                               reason=redact_text(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
                                last_ok=latest_time, last_fail=sched_err_time))
     elif isinstance(bh_latest, dict):
         bh_sum = bh_latest.get('summary') or {}
@@ -721,20 +721,20 @@ def module_states(root, role, hub=None, now=None):
                                last_ok=last_ok_run.get('finished_at') if last_ok_run else None))
     elif last_run and last_run.get('result') == '失败':
         modules.append(_module('autonomy', 'error', 'autonomy.jsonl 最近一次活动结果为失败',
-                               reason=_redact(last_run.get('result_reason'))[:100],
+                               reason=redact_text(last_run.get('result_reason'))[:100],
                                last_ok=last_ok_run.get('finished_at') if last_ok_run else None,
                                last_fail=last_run.get('finished_at') or last_run.get('started_at'),
                                extra={'next_wake_at': _time_text(next_at)}))
     elif enabled is True:
         modules.append(_module('autonomy', 'running', '自主活动调度已启用',
                                reason=(f"上次 {last_run.get('result')}："
-                                       f"{_redact(last_run.get('result_reason'))[:80]}") if last_run else '等待下一次唤醒',
+                                       f"{redact_text(last_run.get('result_reason'))[:80]}") if last_run else '等待下一次唤醒',
                                last_ok=last_ok_run.get('finished_at') if last_ok_run else None,
                                extra={'next_wake_at': _time_text(next_at)}))
     elif last_run:
         modules.append(_module('autonomy', 'observed', 'autonomy.jsonl 有历史活动记录（服务状态未确认）',
                                reason=f"上次 {last_run.get('result')}："
-                                      f"{_redact(last_run.get('result_reason'))[:80]}",
+                                      f"{redact_text(last_run.get('result_reason'))[:80]}",
                                last_ok=last_ok_run.get('finished_at') if last_ok_run else None))
     else:
         modules.append(_module('autonomy', 'unknown', '没有活动记录',
@@ -765,7 +765,7 @@ def module_states(root, role, hub=None, now=None):
     if tool_fail and (tool_ok is None or tool_fail[0] > tool_ok[0]):
         modules.append(_module('tools', 'error', 'tools.jsonl 的最新失败晚于最近一次成功',
                                reason=f"{tool_fail[1].get('tool')}："
-                                      f"{_redact(tool_fail[1].get('detail'))[:80]}",
+                                      f"{redact_text(tool_fail[1].get('detail'))[:80]}",
                                last_ok=tool_ok[0] if tool_ok else None, last_fail=tool_fail[0]))
     elif tool_ok:
         modules.append(_module('tools', 'observed', 'tools.jsonl 最近有成功的调用（历史证据）', last_ok=tool_ok[0]))
@@ -796,9 +796,9 @@ def module_states(root, role, hub=None, now=None):
                                 default=None)
             if mcp_errors or err_rows:
                 reason = '；'.join(
-                    f"{s.get('id')}: {_redact(s.get('error') or mcp_errors.get(s.get('id')))[:60]}"
+                    f"{s.get('id')}: {redact_text(s.get('error') or mcp_errors.get(s.get('id')))[:60]}"
                     for s in err_rows[:3]) or '；'.join(
-                    f'{key}: {_redact(value)[:60]}' for key, value in list(mcp_errors.items())[:3])
+                    f'{key}: {redact_text(value)[:60]}' for key, value in list(mcp_errors.items())[:3])
                 modules.append(_module('mcp', 'error', 'MCP 运行期连接或错误表异常',
                                        reason=reason, last_fail=latest_err_at,
                                        extra={'services': [s.get('id') for s in enabled_rows][:10]}))
@@ -880,7 +880,7 @@ def _issue_id(*parts):
 
 def _issue(time_value, module, kind, severity, title, detail='', request_id='', run_id='',
            call_id='', confirmed=True, extra=None, stable_key=''):
-    detail = _redact(detail)[:1200]
+    detail = redact_text(detail)[:1200]
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)
     # Ticket 432 review: a row with no structured id can only mean "happened
     # nearby", never "this exact turn"; the caller cannot override that.
@@ -1129,7 +1129,7 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules
             auto_recovered.append({
                 'module': issue.get('module_label') or issue.get('module') or '',
                 'title': f"{issue.get('title') or ''}（同 ID 后续已成功）",
-                'detail': _redact(issue.get('detail'))[:160],
+                'detail': redact_text(issue.get('detail'))[:160],
                 'time': issue.get('time') or '',
             })
 
@@ -1179,7 +1179,7 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules
             auto_recovered.append({
                 'module': '运行安全摘要',
                 'title': f"安全恢复：{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}",
-                'detail': _redact(runtime_row.get('action'))[:160],
+                'detail': redact_text(runtime_row.get('action'))[:160],
                 'time': _time_text(runtime_row.get('time')),
             })
         elif rstate in ('attention', 'paused'):
@@ -1187,7 +1187,7 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules
                 'module': '运行安全摘要',
                 'severity': 'error' if rstate == 'paused' else 'attention',
                 'title': f"需人工确认：{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}",
-                'detail': _redact(runtime_row.get('action'))[:180],
+                'detail': redact_text(runtime_row.get('action'))[:180],
                 'time': _time_text(runtime_row.get('time')),
                 'page': '',
             })
@@ -1258,7 +1258,7 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules
                 'module': '配置与连接',
                 'severity': 'error',
                 'title': item.get('title') or '',
-                'detail': _redact(item.get('hint') or item.get('detail'))[:160],
+                'detail': redact_text(item.get('hint') or item.get('detail'))[:160],
                 'time': '',
                 'page': 'mcp' if fid.startswith('mcp-') else ('more' if fid.startswith('model-') else ''),
             })
@@ -1273,7 +1273,7 @@ def recovery_and_actions(root, role, hub=None, issues=None, config=None, modules
                 'module': mod.get('name') or mid,
                 'severity': 'error',
                 'title': mod.get('evidence') or f"{mod.get('name', mid)} 当前处于异常状态",
-                'detail': _redact(mod.get('reason'))[:160],
+                'detail': redact_text(mod.get('reason'))[:160],
                 'time': mod.get('last_fail_at') or '',
                 'page': 'brain-health' if mid == 'brain_health' else 'brain-home',
             })
@@ -1372,7 +1372,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                                   'completion_tokens', 'cached_tokens', 'latency_seconds', 'finish_reason',
                                   'history_rounds', 'context_modules', 'p7_experience_hints',
                                   'empty_memory_notices_omitted')})
-        chain['context'][-1]['trim_note'] = _redact(row.get('trim_note'))
+        chain['context'][-1]['trim_note'] = redact_text(row.get('trim_note'))
     for row in recalls:
         if ids and _text(row.get('request_id')) in ids:
             keep = ('ombre', 'hidden', 'judge', 'dropped', 'injected',
@@ -1411,7 +1411,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
             continue
         chain['tools'].append({'time': _time_text(row.get('time')), 'tool': row.get('tool'),
                                'state': row.get('state'), 'call_id': row.get('call_id') or '',
-                               'detail': _redact(row.get('detail'))[:400],
+                               'detail': redact_text(row.get('detail'))[:400],
                                'arguments_hash': row.get('arguments_hash') or '',
                                'result_hash': row.get('result_hash') or ''})
     if wake is not None:
@@ -1419,7 +1419,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                              ('started_at', 'finished_at', 'decision', 'reason', 'result',
                               'result_reason', 'current_focus', 'next_step', 'cost_cny')}
         for key in ('decision', 'reason', 'result_reason', 'current_focus', 'next_step'):
-            chain['autonomy'][key] = _redact(chain['autonomy'].get(key))
+            chain['autonomy'][key] = redact_text(chain['autonomy'].get(key))
     chain['model_calls'] = [row for row in chain['context']
                             if row.get('kind') in ('tool_step_context', 'chat', 'autonomy',
                                                    'glance', 'qq', 'codex')]
@@ -1552,8 +1552,8 @@ def service_info(root, role, hub=None):
             'platform': f'{platform.system()} {platform.release()} {platform.machine()}',
             'cpu_count': os.cpu_count() or 0, 'memory': _memory_bytes(),
             'data_bytes': data_bytes, 'data_bytes_complete': data_complete, 'character': role,
-            'error_file': _redact(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or ''),
-            'traceback': _redact(_guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip()[-600:]) or '')}
+            'error_file': redact_text(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or ''),
+            'traceback': redact_text(_guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip()[-600:]) or '')}
     if hub is not None:
         started = getattr(hub, 'started_at', None)
         news['started_at'] = _time_text(started)
@@ -1826,7 +1826,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
     blocks.append('\n[8] 自动恢复与待人工处理\n' + ('\n'.join(rec_lines) if rec_lines else '  暂无自动恢复或待人工处理项'))
 
     blocks.append('\n—— 这段可直接发给维护 agent；不含聊天正文、记忆正文和 API Key ——')
-    return _redact('\n'.join(blocks))
+    return redact_text('\n'.join(blocks))
 
 
 def write_snapshot(root, role, data):

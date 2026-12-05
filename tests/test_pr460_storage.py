@@ -12,7 +12,7 @@ from unittest.mock import patch
 from veil.brain.learned_context import LearnedContext
 from veil.brain.storage import brain_authority_init, brain_backup
 from veil.core.agent_types import UserError
-from veil.core.model_settings import ModelSettings
+from veil.paths import atomic_write_bytes
 
 
 class TestPR460Storage(unittest.TestCase):
@@ -84,7 +84,6 @@ lc.save_section('facts', 'crashed write')
         self.lc.save_section('facts', 'before')
         self.lc._journal.write_bytes(b'{"state":"committed"}')
         original_unlink = Path.unlink
-        atomic_bytes = ModelSettings._atomic_bytes
 
         def keep_marker(path, *args, **kwargs):
             if path == self.lc._journal:
@@ -94,10 +93,10 @@ lc.save_section('facts', 'crashed write')
         def fail_prepare(path, data):
             if path == self.lc._journal:
                 raise OSError('injected prepare failure')
-            atomic_bytes(path, data)
+            atomic_write_bytes(path, data)
 
         with patch.object(Path, 'unlink', new=keep_marker), \
-                patch.object(ModelSettings, '_atomic_bytes', side_effect=fail_prepare):
+                patch('veil.brain.learned_context.atomic_write_bytes', side_effect=fail_prepare):
             with self.assertRaises(UserError):
                 self.lc.save_section('facts', 'not saved')
             self.assertEqual(self.lc.read()['facts']['text'], 'before')
