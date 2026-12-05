@@ -43,8 +43,8 @@ UIA_SEARCH_TIMEOUT_SECONDS = 2
 MAX_ABANDONED_READS = 3
 UNRESPONSIVE_WINDOW_SECONDS = 600
 DWMWA_CLOAKED = 14
-# QQ holds the shared desktop gate for a moment while it works with the foreground window or clipboard; waiting a
-# few seconds avoids bouncing Peter's observation, but never more than half of the observation's own time limit.
+# Another desktop operation holds the shared gate for a moment while it works with the foreground window or
+# clipboard; waiting a few seconds avoids bouncing the observation, but never over half its own time limit.
 DESKTOP_LOCK_WAIT_SECONDS = 3
 
 PROTECTED_PROCESSES = frozenset({

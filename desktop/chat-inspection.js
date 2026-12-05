@@ -162,7 +162,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     if(snapTab){snapTab.classList.toggle('active',instructionsTab==='snapshots');snapTab.setAttribute('aria-selected',String(instructionsTab==='snapshots'))}
     if(instructionsTab==='snapshots')loadSnapshots();
   }
-  function snapshotKind(kind){return {chat:'聊天',autonomy:'自主活动',glance:'瞄一眼',qq:'QQ',codex:'Codex'}[kind]||kind||'请求'}
+  function snapshotKind(kind){return {chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'}[kind]||kind||'请求'}
   async function loadSnapshots(openLatest=false){
     const box=$('snapshot-list');if(!box)return;
     const load=++snapshotListLoad;

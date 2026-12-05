@@ -53,8 +53,7 @@ class MessageDelivery:
             if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
                     or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
                                             or len(rest['file']) > 240))
-                    or ('done' in rest and type(rest['done']) is not bool)
-                    or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
+                    or ('done' in rest and type(rest['done']) is not bool)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
             if not self.autonomy_mode and self.send_message_count >= 9:
                 return ('You may send at most 10 messages since Lan last wrote. A card with words is two '
@@ -230,8 +229,7 @@ class MessageDelivery:
         if (not (self.cfg.tools or {}).get('split_bubbles', True)
                 or not isinstance(args, dict)
                 or any(key not in ('text', 'done')
-                       and not (value is False and (key in self.away_channels
-                                                   or key == 'voice' and self.voice is not None))
+                       and not (value is False and key == 'voice' and self.voice is not None)
                        for key, value in args.items())
                 or not isinstance(args.get('done', True), bool)):
             return None
@@ -266,7 +264,6 @@ class MessageDelivery:
                             break
                     return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
-        allowed.update(self.away_channels)
         if callable(self.attachment_reader) and callable(self.attachment_saver):
             allowed.add('file')
         if callable(self.attachment_saver):
@@ -307,8 +304,7 @@ class MessageDelivery:
                         or ('capture_ref' in rest and (not isinstance(rest['capture_ref'], str)
                                                        or not rest['capture_ref'].strip()
                                                        or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
-                        or ('done' in rest and type(rest['done']) is not bool)
-                        or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
+                        or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
                 if not self.autonomy_mode and self.send_message_count >= 9:
                     return ('You may send at most 10 messages since Lan last wrote. A sticker with words is two '
@@ -332,9 +328,6 @@ class MessageDelivery:
             return 'send_message done must be a boolean (true or false).', '被拒绝', 'send_message'
         if 'voice' in args and type(args['voice']) is not bool:
             return 'send_message voice must be a boolean.', '被拒绝', 'send_message'
-        for name in self.away_channels:
-            if name in args and type(args[name]) is not bool:
-                return f'send_message {name} must be a boolean.', '被拒绝', 'send_message'
         capture_payload = None
         if 'capture_ref' in args:
             ref = args['capture_ref']
@@ -352,10 +345,6 @@ class MessageDelivery:
         if 'file' in args and (not isinstance(args['file'], str) or
                                not args['file'].strip() or len(args['file']) > 240):
             return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        if (('file' in args or capture_payload is not None) and callable(self.email_attachment_admission)
-                and self.email_attachment_admission() is False):
-            return ('This email reply already has three attachments. This file was not sent; continue without it '
-                    'or send it in a separate message.'), '被拒绝', 'send_message'
         return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload)
 
     def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None):
@@ -483,12 +472,6 @@ class MessageDelivery:
                 if attachment and not committed and callable(self.attachment_discarder):
                     self.attachment_discarder(attachment)
                 raise
-        forwarded = [name for name in self.away_channels if args.get(name) is True]
-        for name in forwarded:
-            if attachment:
-                self.away_channels[name](displayed_text, [attachment])
-            else:
-                self.away_channels[name](displayed_text)
         if voice_failure:
             return (f'Voice generation failed: {voice_failure} The message was sent as text instead.',
                     '成功', 'send_message（语音失败，已发文字）')
@@ -503,8 +486,6 @@ class MessageDelivery:
             self.message_turn_done = True
             result += (' That was your 10th message since Lan last wrote, so your turn ends here. '
                        'Anything unsaid can wait for her next message.')
-        if forwarded:
-            result += f' It will also go to Lan by {" and ".join(forwarded)} when this turn ends.'
         return result, '成功', 'send_message'
 
     def reply_later(self, arguments):

@@ -111,10 +111,6 @@ ENTRIES = (
     _text('workbench.maintenance', 'system', '维护自己仓库时的说明',
           '交给工作台的自维护任务开头', editable=False, max_bytes=1500,
           note='它禁止工作台自己 commit / push；改了会绕过 PR 流程。'),
-    _text('safety.untrusted_codex', 'system', 'Codex 会话摘录：只是数据',
-          '本地 Codex 事件提醒的提示词开头', editable=False, max_bytes=1200,
-          note='它同时约束他不许说 Codex 在等他批准；改了会让他乱报状态。'),
-
     # ---------- 说话方式 ----------
     _text('voice.frame', 'voice', '说话样例的说明',
           '请求第 3 段，样例文件之前；样例关掉时整段不带', max_bytes=4000),
@@ -332,8 +328,6 @@ ENTRIES = (
             '历史之后；有待处理卡片时', 'virtual_cards'),
     _marker('runtime.screen_pop', 'runtime', '弹幕与屏幕消息记录',
             '历史之后；有记录时', 'screen_pop'),
-    _marker('runtime.channel_marker', 'runtime', '渠道来源标记（QQ / 邮件）',
-            '你的消息最前面', 'channel_marker'),
 )
 
 # These four tool descriptions already have their own text entry, so the tool layer skips them.

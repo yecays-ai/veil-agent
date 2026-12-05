@@ -6,7 +6,6 @@ from decimal import Decimal, InvalidOperation
 
 AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
-CODEX_WATCH_WAKE = object()
 
 
 class UserError(Exception):
@@ -32,7 +31,7 @@ class EmptyReplyError(UserError):
 # Ticket 133: during Peter's own autonomous activity nobody is asked; tools report that truthfully.
 NOT_ASKED = 'not asked'
 NOT_ASKED_TEXT = ('Lan is not asked during your own autonomous activity, so this was not done. '
-                  'It needs her approval: ask her later in chat or on QQ.')
+                  'It needs her approval: ask her later in chat.')
 
 
 def not_asked(*_):

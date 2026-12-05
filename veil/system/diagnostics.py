@@ -56,7 +56,7 @@ MODULE_LABELS = {
     'chat': '聊天服务', 'model': '模型接口', 'memory': '记忆',
     'memory_tidy': '记忆后台整理', 'consolidation': '认知巩固', 'brain_health': 'Brain 健康巡检',
     'autonomy': '自主活动', 'glance': '瞄一眼',
-    'codex': 'Codex 观察', 'tools': '工具执行', 'mcp': 'MCP 服务',
+    'tools': '工具执行', 'mcp': 'MCP 服务',
     'long_task': '长期任务', 'budget': '后台预算', 'desktop': '桌面连接',
     'runtime': '运行安全摘要',
 }
@@ -72,7 +72,6 @@ MODULE_DEPENDENCIES = {
     'tools': {'depends_on': ['chat', 'mcp'], 'note': '本地工具运行时与已连接的 MCP 服务'},
     'autonomy': {'depends_on': ['chat', 'model', 'budget', 'memory', 'tools'], 'note': '自主唤醒依赖主对话、模型、预算、记忆与工具'},
     'glance': {'depends_on': ['model', 'budget', 'tools'], 'note': '瞄一眼依赖视觉模型、瞄一眼日限与屏幕观察'},
-    'codex': {'depends_on': ['chat'], 'note': 'Codex 观察后台控制器'},
     'long_task': {'depends_on': ['tools', 'memory'], 'note': '长期任务检查点依赖工具结果与记忆上下文'},
     'desktop': {'depends_on': ['chat'], 'note': '桌面端通过本机 HTTP 与事件轮询连接聊天服务'},
 }
@@ -754,12 +753,6 @@ def module_states(root, role, hub=None, now=None):
     else:
         modules.append(_module('glance', 'unknown', '没有瞄一眼记录'))
 
-    codex_status = _guard(lambda: hub.codex_watch.status() if getattr(hub, 'codex_watch', None) else {}) or {}
-    codex_on = codex_status.get('codex_watch_enabled')
-    modules.append(_module('codex', 'paused' if codex_on is False else
-                           'running' if codex_on else 'unknown',
-                           '来自 Codex 观察控制器' if codex_on is not None else '没有状态'))
-
     tool_fail = _latest(tools, lambda row: row.get('state') in ('出错', '失败'))
     tool_ok = _latest(tools, lambda row: row.get('state') == '成功')
     if tool_fail and (tool_ok is None or tool_fail[0] > tool_ok[0]):
@@ -1422,7 +1415,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
             chain['autonomy'][key] = redact_text(chain['autonomy'].get(key))
     chain['model_calls'] = [row for row in chain['context']
                             if row.get('kind') in ('tool_step_context', 'chat', 'autonomy',
-                                                   'glance', 'qq', 'codex')]
+                                                   'glance')]
     return chain
 
 

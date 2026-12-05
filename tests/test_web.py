@@ -167,7 +167,7 @@ output_cny_per_million = "8"
             entered.set()
             release.wait(5)
             return {}
-        self.hub.codex_watch = SimpleNamespace(status=slow_status)
+        self.hub.glance = SimpleNamespace(status=slow_status)
         snapshot = threading.Thread(target=self.hub.snapshot, args=(0,))
         snapshot.start()
         try:
@@ -300,15 +300,8 @@ output_cny_per_million = "8"
         })
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.busy = False
-        email = SimpleNamespace(name='email', label='Email')
-        with patch('veil.server.web_agent.run_chat'), patch('veil.integrations.away_bridge.AwayBridge.start'), \
-                patch.object(self.hub, 'request_stop'):
-            serve_chat(chat, self.hub, channels=(email,))
-        email_bridge = self.hub.away[-1]
-        email_bridge.in_turn = True
-        email_bridge.collected_attachments = [{'id': str(index)} for index in range(3)]
-        self.assertFalse(chat.email_attachment_admission())
-        email_bridge.in_turn = False
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
 
         self.assertEqual(self.hub.message_action('delete', message_id='deleted-message'), '消息已删除。')
         self.assertNotIn(deleted['id'], self.hub.media_index)
@@ -328,9 +321,8 @@ output_cny_per_million = "8"
             'request_id': 'edit-request', 'message_id': 'edit-message'})
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.busy = False
-        with patch('veil.server.web_agent.run_chat'), patch('veil.integrations.away_bridge.AwayBridge.start'), \
-                patch.object(self.hub, 'request_stop'):
-            serve_chat(chat, self.hub, channels=())
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
         self.hub.busy = False
         self.assertEqual(self.hub.message_action('edit', message_id='edit-message', content='Edited reply.'), '消息已更新。')
         event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]

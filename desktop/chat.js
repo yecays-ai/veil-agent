@@ -7,7 +7,7 @@ const speechDraftKey='veil-speech-draft';
 let speechRecorder=null,speechStream=null,speechChunks=[],speechSession=null,speechState='idle',speechPermissionPending=false,speechCancelled=false,speechDraftActive=false,speechTimer=null,speechErrorTimer=null;
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
-let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, activityEnabled=false, codexWatchEnabled=false, exiting=false;
+let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, activityEnabled=false, exiting=false;
 let pollFailures=0;
 const recentErrors=new Map();
 const displayedErrorRequests=new Set();
@@ -86,7 +86,7 @@ let imageChoice=0;
 const draftRequests=new Map();
 const IMAGE_TYPES=new Set(['image/png','image/jpeg','image/gif','image/webp']);
 const GROUP_GAP=15*60*1000;
-// 工单 392：同一句系统提示只留一条。QQ 通道失败时后端每轮都发同一句，以前一条条堆在对话里。
+// 工单 392：同一句系统提示只留一条。后端每轮可能都发同一句，以前一条条堆在对话里。
 const NOTICE_REPEAT_MS=6*60*60*1000;
 const recentNotices=new Map();
 function speechIsActive(){return speechState==='listening'||speechState==='processing'||!!speechRecorder||speechPermissionPending}
@@ -264,7 +264,7 @@ function showEvent(e){
   }
   if(e.kind==='trace'){scrollIfFollowing(()=>addTrace(e));return}
   if(e.kind==='notice'&&typeof e.text==='string'){
-    // 工单 392：后端每轮都发同一句（QQ 通道找不到窗口那类），这里只显示第一条。
+    // 工单 392：后端每轮都发同一句，这里只显示第一条。
     // 只拦来自事件的提示；本地点按钮产生的回执（取消录音等）仍走 add()，不受影响。
     const key=e.calendar_undo_id||e.text.trim(),seenAt=recentNotices.get(key);
     if(seenAt!==undefined&&Date.now()-seenAt<NOTICE_REPEAT_MS)return;
@@ -1300,7 +1300,7 @@ function renderActivityTimeline(){
 function renderActivity(record,history=[],tools=[],glances=[]){
   toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
 }
-const CONTEXT_KINDS={chat:'聊天',qq:'QQ',autonomy:'自主活动',glance:'瞄一眼',codex:'Codex 提醒'};
+const CONTEXT_KINDS={chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'};
 let liveContextKey='';
 function shortTime(value){const d=value?new Date(value):null;return d&&Number.isFinite(d.getTime())?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}
 function contextRow(parts){
@@ -1586,11 +1586,6 @@ async function poll(){
     $('glance-next').textContent=glanceNext&&Number.isFinite(glanceNext.getTime())?glanceNext.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):(!glanceEnabled?'未排定':!activityEnabled?'恢复后重新计时':'等待电脑前活动');
     $('glance-toggle').textContent=glanceEnabled?'暂停瞄一眼':'开启瞄一眼';
     $('glance-toggle').disabled=stopping||stopped||exiting;
-    codexWatchEnabled=s.codex_watch_enabled===true;
-    $('codex-watch-status').textContent=!codexWatchEnabled?'已暂停':
-      (s.codex_watch_available==='没找到 Codex 会话文件'?s.codex_watch_available:(s.codex_watch_status||'正在同步'));
-    $('codex-watch-toggle').textContent=codexWatchEnabled?'暂停监视':'开启监视';
-    $('codex-watch-toggle').disabled=stopping||stopped||exiting;
     $('exit-service').disabled=stopping||stopped||exiting;
     document.title=s.name;$('title').textContent=s.name;$('header-model-name').textContent=s.name;
     const capabilityText=s.capability_record||'No capability updates recorded yet.';
@@ -1980,18 +1975,6 @@ $('glance-toggle').onclick=async()=>{
     if(!r.ok)throw new Error(r.status);
   }catch(e){$('glance-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
   finally{$('glance-toggle').disabled=stopping||stopped||exiting}
-};
-$('codex-watch-toggle').onclick=async()=>{
-  $('codex-watch-toggle').disabled=true;
-  try{
-    const enabled=!codexWatchEnabled;
-    const r=await api('/api/codex-watch',{enabled});
-    if(!r.ok)throw new Error(r.status);
-    codexWatchEnabled=enabled;
-    $('codex-watch-status').textContent=enabled?'等待 Codex 会话':'已暂停';
-    $('codex-watch-toggle').textContent=enabled?'暂停监视':'开启监视';
-  }catch(e){$('codex-watch-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
-  finally{$('codex-watch-toggle').disabled=stopping||stopped||exiting}
 };
 $('exit-service').onclick=async()=>{
   if(exiting||stopped||!confirm('确定退出 Peter 网页服务吗？'))return;

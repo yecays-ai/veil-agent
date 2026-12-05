@@ -556,7 +556,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>getComputedStyle(head.parentElement).display==="none")'),true,'empty favorites view must not leave avatar rows');
   await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .activity-switch-card").length===4 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity 2-col switch layout missing');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .activity-switch-card").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity 2-col switch layout missing');
 
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:760,y:320})'), true, 'chat detach for pin test failed');
   let pinnedChat;

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.windows.desktop_access import desktop_access
+from veil.windows.desktop_access import IdleClock, desktop_access, program_input_made, register_input_tracker
 from veil.tools.tools_agent import tool_policy
 from veil.chat.request_context import model_tool_result
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -155,7 +155,7 @@ class WindowsObserverTests(unittest.TestCase):
         thread = threading.Thread(target=hold)
         thread.start()
         self.assertTrue(holder.wait(2))
-        threading.Timer(0.3, release.set).start()  # QQ lets go after a moment: well inside the wait
+        threading.Timer(0.3, release.set).start()  # the other desktop user lets go: well inside the wait
         result, state, _ = tools.invoke('windows_list', {})
         thread.join(5)
         self.assertEqual(state, '成功')
@@ -207,7 +207,7 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertGreater(backend.read_calls, 0)
         self.assertEqual(backend.capture_calls, 0)
 
-    def test_observation_does_not_run_while_qq_owns_shared_desktop_gate(self):
+    def test_observation_does_not_run_while_another_desktop_user_holds_the_gate(self):
         backend = FakeBackend()
         holder = threading.Event()
         release = threading.Event()
@@ -603,31 +603,30 @@ class StuckWindowReadTests(unittest.TestCase):
         self.assertEqual(tools._live_abandoned_count(), 0)
 
 
-class QQWindowDiscoveryTests(unittest.TestCase):
-    def test_chat_window_is_found_through_the_win32_adapter(self):
-        from veil.integrations.qq_channel import QQWindow
-        handles = []
+class IdleClockTests(unittest.TestCase):
+    def test_own_input_does_not_count_as_lan_returning(self):
+        now = [100_000]
+        last = [100_000]
+        clock = IdleClock(lambda: last[0], lambda: now[0])
+        now[0] = 300_000
+        self.assertEqual(clock.idle_seconds(), 200)
+        clock.mark_own_input()           # the program clicked and typed at 300 s
+        last[0] = 300_500
+        now[0] = 310_000
+        self.assertEqual(clock.idle_seconds(), 210)
+        last[0] = 309_000                # a real key press long after the program's input
+        self.assertEqual(clock.idle_seconds(), 1)
 
-        class FakeAuto:
-            @staticmethod
-            def ControlFromHandle(handle):
-                handles.append(handle)
-                return SimpleNamespace(Name='Lan')
-
-        class FakeBackend:
-            def list_windows(self, _stopped):
-                return [
-                    {'process': 'weixin.exe', 'title': 'Lan', 'width': 900, 'height': 700,
-                     'handle': 1},
-                    {'process': 'qq.exe', 'title': 'Lan', 'width': 900, 'height': 700,
-                     'handle': 2},
-                ]
-
-        with patch('veil.windows.windows_observer.WindowsDesktopBackend', FakeBackend):
-            window = QQWindow('Lan')._chat_window(FakeAuto)
-
-        self.assertEqual(window.Name, 'Lan')
-        self.assertEqual(handles, [2])
+    def test_input_made_by_another_part_of_veil_is_not_lan(self):
+        now = [100_000]
+        last = [100_000]
+        clock = IdleClock(lambda: last[0], lambda: now[0])
+        register_input_tracker(clock)
+        now[0] = 300_000
+        program_input_made(object())     # e.g. Peter's keyboard fallback typed into Notepad
+        last[0] = 300_200
+        now[0] = 301_000
+        self.assertEqual(clock.idle_seconds(), 201)
 
 
 if __name__ == '__main__':

@@ -1,17 +1,13 @@
-"""Ticket 419 review acceptance: tool follow-up context and the QQ local entry path.
+"""Ticket 419 review acceptance: tool follow-up context and read-through.
 
-The tool path uses the real Chat/Memory assembly with a fake model and a fake tool result; the QQ
-path uses a fake channel/hub pair around the real AwayBridge and the real Chat.send. No network,
-no real QQ message and no paid call.
+The tool path uses the real Chat/Memory assembly with a fake model and a fake tool result.
+No network and no paid call.
 """
 import copy
-import queue
-import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.integrations.away_bridge import AwayBridge, Incoming
 from test_recall_budget_419 import ChatAssemblyBudgetTests
 
 
@@ -57,91 +53,10 @@ class ToolFollowUpTests(ChatAssemblyBudgetTests):
         self.assertTrue(memory.last_memory_budget)
 
 
-class QQEntryTests(unittest.TestCase):
-    class FakeChannel:
-        name = 'qq'
-        label = 'QQ'
-        prefix = ''
-        poll_seconds = 60
+"""Ticket 419 second review: Chat tool-loop read-through and real Chat restart."""
 
-        def __init__(self):
-            self.acked = []
-            self.replies = []
-            self.pending = [Incoming(key='k1', text='你还记得第一次挑视频 video 那次吗', reply_ref='r1')]
-
-        def poll(self):
-            items, self.pending = self.pending, []
-            return items
-
-        def ack(self, incoming):
-            self.acked.append(incoming.key)
-
-        def ready_to_send(self):
-            return True
-
-        def reply(self, text, reply_ref, attachments=()):
-            self.replies.append((text, reply_ref))
-            return None
-
-    class FakeHub:
-        def __init__(self):
-            self.stopped = False
-            self.cond = threading.Condition()
-            self.pending = None
-            self.inbox = queue.Queue()
-            self.submitted = []
-            self.pushed = []
-
-        def submit(self, text, request_id, media_id=None, *, allow_while_busy=True):
-            self.submitted.append((text, request_id))
-            self.inbox.put((text, None, True, request_id, True))
-            return 'accepted'
-
-        def push(self, kind, text):
-            self.pushed.append((kind, text))
-
-        def answer(self, *_args, **_kwargs):
-            return False
-
-    def test_qq_inbound_reaches_chat_and_the_reply_goes_to_the_fake_outbox(self):
-        case = ChatAssemblyBudgetTests('test_several_memories_and_the_recent_exchange_reach_the_model_together')
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        case.seed_history()
-        chat, model, memory = case.build(9000)
-        hub = self.FakeHub()
-        channel = self.FakeChannel()
-        bridge = AwayBridge(channel, hub)
-        bridge.poll_once()
-        self.assertEqual('accepted', 'accepted')
-        self.assertEqual(1, len(hub.submitted))
-        text, request_id = hub.submitted[0]
-        self.assertIn('video', text)
-        self.assertEqual(['k1'], channel.acked)
-        chat.send(text, message_id=request_id)
-        reply = 'A fictional QQ reply.'
-        bridge.turn_started(SimpleNamespace(message_id=request_id))
-        bridge.assistant_message(reply)
-        bridge.turn_ended()
-        bridge.send_pending()
-        self.assertEqual([(reply, 'r1')], channel.replies)
-        self.assertIn('[bucket_id:', '\n'.join(
-            message.get('content') if isinstance(message.get('content'), str) else ''
-            for message in model.call_args.args[0]))
-
-"""Ticket 419 second review: Chat tool-loop read-through, real Hub QQ dispatch, real Chat restart."""
-
-import threading
-import time
-import unittest
-from types import SimpleNamespace
-from unittest.mock import Mock
-
-from veil.integrations.away_bridge import AwayBridge, Incoming
 from veil.brain.memory_native import NativeMemoryTools
-from test_recall_budget_419 import ChatAssemblyBudgetTests
-from veil.core.veil_agent import ActivityState, Chat, Store, load_character, run_chat
-from veil.server.web_agent import Hub
+from veil.core.veil_agent import Chat, Store, load_character
 
 
 class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
@@ -228,67 +143,6 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
             for message in requests[-1])
         self.assertIn('the cat now lives with us and sleeps on the windowsill', second_request)
         self.assertIn('she explained she had gone to buy a carrier', second_request)
-
-
-class RealHubQQTests(ChatAssemblyBudgetTests):
-    class FakeChannel:
-        name = 'qq'
-        label = 'QQ'
-        prefix = ''
-        poll_seconds = 60
-
-        def __init__(self):
-            self.acked = []
-            self.replies = []
-            self.pending = [Incoming(key='hub-k1', text='你还记得第一次挑视频 video 那次吗', reply_ref='hub-r1')]
-
-        def poll(self):
-            items, self.pending = self.pending, []
-            return items
-
-        def ack(self, incoming):
-            self.acked.append(incoming.key)
-
-        def ready_to_send(self):
-            return True
-
-        def reply(self, text, reply_ref, attachments=()):
-            self.replies.append((text, reply_ref))
-            return None
-
-    def test_real_hub_consumes_the_qq_message_and_sends_the_fake_reply(self):
-        self.seed_history()
-        chat, model, memory = self.build(9000)
-        channel = self.FakeChannel()
-        activity = ActivityState(self.root / 'data' / 'resident-state.json')
-        hub = Hub('Peter', activity, media_root=self.root / 'data' / 'media',
-                  data_root=self.root / 'data', config_root=self.root)
-        hub.chat = chat
-        hub.busy = False   # the real loop is waiting for input at this point
-        bridge = AwayBridge(channel, hub)
-        hub.away.append(bridge)
-        chat.away_channels[channel.name] = bridge.requested
-        bridge.poll_once()
-        self.assertEqual(['hub-k1'], channel.acked)
-        original_output = hub.output
-
-        def output(item):
-            original_output(item)
-            text = str(item) if isinstance(item, str) else getattr(item, 'text', '')
-            if isinstance(text, str) and 'Fictional reply' in text:
-                hub.stopping = True
-
-        try:
-            run_chat(chat, input_fn=hub.input_fn, output=output, start_notes=False)
-        finally:
-            bridge.send_pending()
-        self.assertTrue(channel.replies, 'the reply never reached the fake QQ outbox')
-        self.assertIn('Fictional reply', channel.replies[0][0])
-        self.assertGreaterEqual(len(model.call_args_list), 1)
-        first_request = '\n'.join(
-            message.get('content') if isinstance(message.get('content'), str) else ''
-            for message in model.call_args_list[0].args[0])
-        self.assertIn('[bucket_id:', first_request)
 
 
 class RealChatRestartSequenceTests(ChatAssemblyBudgetTests):

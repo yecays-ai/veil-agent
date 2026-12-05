@@ -32,7 +32,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.core.agent_types import AUTONOMY_WAKE, CODEX_WATCH_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
+from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
@@ -46,7 +46,6 @@ from veil.server.local_http import (
     MAX_VOICE_UPLOAD_BYTES, VOICE_MIME, VOICE_TYPES, _get_desktop_icons_manager,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
-from veil.autonomy.codex_watch import CodexWatchController
 
 MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
 MAX_PENDING_MEDIA = 32
@@ -200,7 +199,6 @@ class Hub(ScreenPopMixin):
         self.emitted_error_requests = set()
         self.autonomy = None
         self.glance = None
-        self.codex_watch = None
         self.last_client_seen = None
         self.models_view = None       # ticket 134: what the 模型 settings card shows
         self.models_reload_pending = False
@@ -218,7 +216,6 @@ class Hub(ScreenPopMixin):
         self.last_interaction = time.monotonic() - 1200
         self.next_calendar_poll = 0.0
         self.autonomy_interrupted = threading.Event()
-        self.away = []   # tickets 098/102: an AwayBridge per configured channel (email, QQ)
         self.media_root = Path(media_root) if media_root else None
         self.media_index = {}
         self.startup_media_ids = set()
@@ -1326,8 +1323,6 @@ class Hub(ScreenPopMixin):
                 attachment = self.attachment_info(item.get('id')) if isinstance(item, dict) else None
                 if attachment:
                     safe_attachments.append(attachment)
-            for bridge in self.away:
-                bridge.assistant_message(text[len(prefix):], safe_attachments)
             self.push('assistant', text[len(prefix):],
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
@@ -1390,12 +1385,7 @@ class Hub(ScreenPopMixin):
             self._publish_output(output)
 
     def input_fn(self, _prompt=''):
-        for bridge in self.away:
-            bridge.turn_ended()
-        item = self._input_fn()
-        for bridge in self.away:
-            bridge.turn_started(item)
-        return item
+        return self._input_fn()
 
     def _input_fn(self):
         with self.cond:
@@ -1443,14 +1433,6 @@ class Hub(ScreenPopMixin):
                     with self.cond:
                         self.busy = True
                     return ChatAction('reply_later_due', due)
-            if self.codex_watch is not None and self.codex_watch.claim_due():
-                with self.cond:
-                    if (not self.stopping and not self.stopped and self.inbox.empty()
-                            and not self.submission_pending):
-                        self.autonomy_busy = True
-                        self.busy = True
-                        self.autonomy_interrupted.clear()
-                        return CODEX_WATCH_WAKE
             if self.glance is not None and not self.is_user_composing() and self.glance.due():
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.inbox.empty()
@@ -1609,13 +1591,6 @@ class Hub(ScreenPopMixin):
                 self.refresh_models(reload=True)
             raise
         return self.refresh_models()
-
-    def set_codex_watch(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped or self.codex_watch is None:
-                return False
-            self.codex_watch.set_enabled(enabled)
-            return True
 
     def submit(self, text, request_id, media_id=None, *, allow_while_busy=True):
         digest_input = text.encode('utf-8') + b'\0' + (media_id.encode() if isinstance(media_id, str) else b'')
@@ -1858,9 +1833,6 @@ class Hub(ScreenPopMixin):
             while not self.answers.empty():
                 self.answers.get_nowait()
             self.pending = self.push('approval', prompt)
-        for bridge in self.away:
-            # Ticket 114: a task Lan gave on QQ can be approved from QQ too.
-            bridge.approval_asked(prompt)
         deadline = time.monotonic() + APPROVAL_WAIT_SECONDS
         while True:
             try:
@@ -2024,7 +1996,6 @@ class Hub(ScreenPopMixin):
         capability_record = self.capability_record()
         autonomy = self.autonomy.status() if self.autonomy else {}
         glance = self.glance.status() if self.glance else {}
-        codex_watch = self.codex_watch.status() if self.codex_watch else {}
         activity_enabled = self.activity.enabled()
         runtime_status = self.runtime_status()
         with self.cond:
@@ -2040,7 +2011,7 @@ class Hub(ScreenPopMixin):
                     'tool_activity': tool_activity,
                     'live_context': live_context,
                     'memory_available': self.memory_tools is not None,
-                    'models': self.models_view, **autonomy, **glance, **codex_watch}
+                    'models': self.models_view, **autonomy, **glance}
 
 
 def make_handler(hub, token):
@@ -2060,7 +2031,7 @@ def start_server(hub, token, port):
     return server
 
 
-def serve_chat(chat, hub, channels=(), acceptance=False):
+def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
     hub.activity.bind(chat)
     if hasattr(chat, 'refresh_tool_inventory'):
@@ -2154,22 +2125,12 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
             hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
             hub.inbox.put((text, media, complete, req_id, True))
             hub.busy = True
-    if channels:
-        from veil.integrations.away_bridge import AwayBridge
-    for channel in channels:
-        bridge = AwayBridge(channel, hub)
-        hub.away.append(bridge)
-        chat.away_channels[channel.name] = bridge.requested
-        if channel.name == 'email':
-            chat.email_attachment_admission = bridge.can_add_reply_attachment
     if acceptance:
-        hub.autonomy = hub.glance = hub.codex_watch = None
+        hub.autonomy = hub.glance = None
     else:
         hub.autonomy = AutonomyController(chat, hub)
         hub.glance = GlanceController(chat, hub)
         hub.autonomy.glance = hub.glance
-        hub.codex_watch = CodexWatchController(chat, hub, glance=hub.glance)
-        hub.autonomy.codex_watch = hub.codex_watch
     hub.capability_record = lambda: chat.capability_history_record
     hub.activity_transition = lambda enabled: chat.set_activity_enabled(hub.activity, enabled)
     chat.activity_enabled = hub.activity.enabled
@@ -2177,8 +2138,6 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
     hub.current_capabilities = chat.current_capability_snapshot
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
-    for bridge in hub.away:
-        bridge.start()
     try:
         run_chat(chat, input_fn=hub.input_fn, output=hub.output, drop=lambda: False,
                  activity=hub.activity, autonomy=None if acceptance else hub.autonomy,
@@ -2238,7 +2197,7 @@ def main(argv=None):
     parser.add_argument('--data-dir', default='',
                         help=argparse.SUPPRESS)  # independent test instance: chat, memory, budget, endpoint
     parser.add_argument('--acceptance', action='store_true',
-                        help=argparse.SUPPRESS)  # no autonomy, external channels or memory side effects
+                        help=argparse.SUPPRESS)  # no autonomy or memory side effects
     args = parser.parse_args(argv)
     if args.acceptance and (not args.config_root or not args.data_dir):
         parser.error('--acceptance requires --config-root and --data-dir')
@@ -2258,7 +2217,7 @@ def main(argv=None):
             cfg = load_character(config_root, args.character)
             if args.acceptance:
                 from dataclasses import replace
-                cfg = replace(cfg, memory={}, voice=None, email=None, qq=None,
+                cfg = replace(cfg, memory={}, voice=None,
                               windows_observation=None, windows_interaction=None,
                               desktop_file_read=None, screen_pop=None, glance=None,
                               executor={**(cfg.executor or {}), 'enabled': False})
@@ -2275,11 +2234,6 @@ def main(argv=None):
             background_client, background_model = make_model(config_root, cfg, provider=cfg.background_provider,
                                                              purpose='background')
             voice = make_voice(config_root, cfg, store, budget)
-            from veil.integrations.email_channel import EmailChannel
-            from veil.integrations.qq_channel import QQChannel
-            channels = [] if args.acceptance else [
-                channel for channel in (EmailChannel.from_env(config_root, cfg, store.root),
-                                        QQChannel.from_env(config_root, cfg, store.root)) if channel]
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity)
@@ -2319,7 +2273,7 @@ def main(argv=None):
                                 serve_chat(Chat(cfg, store, budget, model, memory, tools,
                                                 approval=hub.approval, output=hub.output,
                                                 voice=voice, runtime_monitor=runtime_monitor,
-                                                background_model=background_model), hub, channels,
+                                                background_model=background_model), hub,
                                            acceptance=args.acceptance)
                                 for notice in memory.notices():
                                     hub.output(notice)
@@ -2327,7 +2281,7 @@ def main(argv=None):
                             serve_chat(Chat(cfg, store, budget, model, tools=tools,
                                             approval=hub.approval, output=hub.output,
                                             voice=voice, runtime_monitor=runtime_monitor,
-                                            background_model=background_model), hub, channels,
+                                            background_model=background_model), hub,
                                        acceptance=args.acceptance)
             except UserError as exc:
                 hub.push('error', str(exc))

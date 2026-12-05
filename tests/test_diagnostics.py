@@ -478,7 +478,6 @@ class S2MaintenanceClosureTests(Base):
             activity=SimpleNamespace(enabled=lambda: True),
             autonomy=SimpleNamespace(status=lambda: {}),
             glance=SimpleNamespace(status=lambda: {'glance_enabled': True}),
-            codex_watch=SimpleNamespace(status=lambda: {'codex_watch_enabled': False}),
             chat=SimpleNamespace(
                 cfg=SimpleNamespace(id=self.role, autonomy={}, provider=None),
                 mcp_services=fake_mcp,

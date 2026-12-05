@@ -1161,7 +1161,6 @@ class ApiRoutes:
         '/api/workbench': ('_post_workbench', True),
         '/api/windows-apps': ('_post_windows_apps', True),
         '/api/peter-page': ('_post_peter_page', True),
-        '/api/codex-watch': ('_post_codex_watch', True),
         '/api/exit': ('_post_exit', False),
     }
 

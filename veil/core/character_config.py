@@ -29,8 +29,6 @@ class Character:
     autonomy: dict = None
     voice: dict = None
     profile: dict = None
-    email: dict = None
-    qq: dict = None
     web: dict = None
     windows_observation: dict = None
     windows_interaction: dict = None
@@ -454,21 +452,6 @@ def load_character(root, character_id):
                 raise ValueError('user_persona.file must be a .md filename')
             user_persona = {'file': user_file,
                             'max_bytes': positive_int(user_persona.get('max_bytes', 4000))}
-        email = cfg.get('email')
-        if email is not None:
-            email = {'enabled': email.get('enabled', False) is True,
-                     'poll_seconds': positive_int(email.get('poll_seconds', 60)),
-                     'daily_max_sent': positive_int(email.get('daily_max_sent', 20)),
-                     'smtp_host': str(email.get('smtp_host', 'smtp.qq.com')),
-                     'smtp_port': positive_int(email.get('smtp_port', 465)),
-                     'imap_host': str(email.get('imap_host', 'imap.qq.com')),
-                     'imap_port': positive_int(email.get('imap_port', 993))}
-        qq = cfg.get('qq')
-        if qq is not None:
-            qq = {'enabled': qq.get('enabled', False) is True,
-                  'poll_seconds': positive_int(qq.get('poll_seconds', 20)),
-                  'idle_seconds': positive_int(qq.get('idle_seconds', 120)),
-                  'daily_max_sent': positive_int(qq.get('daily_max_sent', 100))}
         web = cfg.get('web')
         if web is not None:
             enabled = web.get('enabled', False)
@@ -519,7 +502,7 @@ def load_character(root, character_id):
         return Character(character_id, str(cfg['name']), persona,
                          positive_int(cfg.get('history_rounds', 20)),
                          chat_output_limit, provider, provider_name,
-                         memory, tools, autonomy, voice, profile, email, qq, web, windows_observation,
+                         memory, tools, autonomy, voice, profile, web, windows_observation,
                          windows_interaction, desktop_file_read, screen_pop, glance,
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),

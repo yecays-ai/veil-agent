@@ -154,10 +154,9 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertEqual(seen, [12000, 6000])
         self.assertEqual(self.chat.cfg.provider['max_input_tokens'], 6000)
 
-    def test_self_facts_name_real_channels_and_memory_page(self):
-        stable, _ = self_facts(self.cfg, self.budget, memory=True, capabilities=SimpleNamespace(description=''),
-                               channels=('email', 'qq'))
-        self.assertIn('Lan talks with you in VEIL (desktop app or terminal), and also on email and QQ', stable)
+    def test_self_facts_name_memory_page(self):
+        stable, _ = self_facts(self.cfg, self.budget, memory=True, capabilities=SimpleNamespace(description=''))
+        self.assertIn('Lan talks with you in VEIL (desktop app or terminal)', stable)
         self.assertIn('memory page', stable)
         self.assertIn('capability_history', stable)
         self.assertNotIn('Unlisted abilities', stable)
