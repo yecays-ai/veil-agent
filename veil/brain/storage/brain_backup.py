@@ -18,7 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.brain.learned_context import LearnedContext, _matches_governed_claim
+from veil.brain.learned_context import LearnedContext
+from veil.brain.learned_evidence import _matches_governed_claim
 from veil.brain.storage.brain_lock import write_lock
 
 COUNTS = ('memories', 'versions', 'vectors', 'events', 'event_stages', 'event_ledger',

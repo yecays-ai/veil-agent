@@ -6,7 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-const brainSource = fs.readFileSync(path.join(__dirname, '..', 'workspace-brain.js'), 'utf8');
+const brainSource = ['workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
+  .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 
 function chatRequestGate() {
   const start = mainSource.indexOf('const MEMORY_POSTS');

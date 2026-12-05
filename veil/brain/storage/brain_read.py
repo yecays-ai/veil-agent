@@ -6,15 +6,35 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+
+
+def connect_readonly(db_path):
+    uri = Path(db_path).resolve().as_uri()
+    connection = sqlite3.connect(f'{uri}?mode=ro', uri=True, timeout=5.0)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def record_wall_time(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    s = value.strip()
+    if s.endswith('Z'):
+        s = s[:-1] + '+00:00'
+    for candidate in (s, s[:19], s[:10]):
+        try:
+            return datetime.fromisoformat(candidate).replace(tzinfo=None)
+        except ValueError:
+            continue
+    return None
 
 
 class BrainRead:
     def __init__(self, db_path):
         self.db_path = Path(db_path)
-        uri = self.db_path.resolve().as_uri()
-        self.connection = sqlite3.connect('%s?mode=ro' % uri, uri=True)
-        self.connection.row_factory = sqlite3.Row
+        self.connection = connect_readonly(db_path)
 
     def close(self):
         self.connection.close()

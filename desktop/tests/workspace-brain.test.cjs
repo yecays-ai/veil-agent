@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 
-const brainSrc = readFileSync(path.join(__dirname, '../workspace-brain.js'), 'utf8');
+const brainSrc = ['workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
+  .map(file => readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 const shellSrc = readFileSync(path.join(__dirname, '../workspace-shell.js'), 'utf8');
 const html = readFileSync(path.join(__dirname, '../chat.html'), 'utf8');
 const mainSrc = readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');

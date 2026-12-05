@@ -33,7 +33,7 @@ test('chat shell exposes appearance CSS, custom background, global and per-page 
   assert.match(html, /data-page-view="instructions"/);
   assert.match(html, /id="instr-tab-snapshots"/);
   assert.match(html, /id="instructions-pane-snapshots"/);
-  assert.match(js, /\/api\/request-snapshots\?limit=/);
+  assert.match(await read('chat-inspection.js'), /\/api\/request-snapshots\?limit=/);
   assert.match(main, /\/api\/instructions/);
   assert.match(js, /api\('\/api\/life'/);
   assert.match(html, /id="memory-view"/);
@@ -421,7 +421,7 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
 });
 
 test('model settings UI supports relay model fetching and custom capabilities (M1)', async () => {
-  const [html, js, main, redesign] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-redesign.css')]);
+  const [html, js, main, redesign] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs'), read('desktop-redesign.css')]);
   assert.match(html, /id="endpoint-fetch"/);
   assert.match(html, /id="model-fetch-btn"/);
   assert.match(html, /id="model-fetch-filter"/);

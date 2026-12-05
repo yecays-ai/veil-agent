@@ -478,7 +478,7 @@ output_cny_per_million = "8"
                 with self.subTest(path=path, headers=headers):
                     self.assertEqual(self.call(path, **headers), (403, {'error': error}))
             if name != 'library':
-                self.assertEqual(self.call(path), (404, {'error': 'Ombre memory is not available.'}))
+                self.assertEqual(self.call(path), (404, {'error': 'Memory is not available.'}))
             else:
                 self.assertEqual(self.call(path),
                                  (200, {'items': [], 'total': 0, 'filtered': 0, 'source': 'unavailable'}))

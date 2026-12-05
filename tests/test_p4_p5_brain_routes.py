@@ -8,6 +8,7 @@ import hashlib
 import json
 import sqlite3
 
+from veil.brain.recall import recall_reports
 from veil.brain import brain_health
 from veil.system import diagnostics
 from veil.system import request_snapshots
@@ -333,7 +334,7 @@ class P4P5BrainRoutesTest(TestCase):
             fh.write(json.dumps({'id': 'req_000', 'type': 'settle', 'amount': 0.0456}, ensure_ascii=False) + '\n')
 
         # Direct lookup for req_000 (which is #120 in reverse-time order, beyond page 1 / top 100)
-        rep = brain_p4_api.recall_turn_report(self.hub, 'req_000')
+        rep = recall_reports.recall_turn_report(self.hub, 'req_000')
         self.assertTrue(rep['ok'])
         turn = rep['turn']
         self.assertIsNone(turn['tokens']['cache_hit'])
@@ -344,7 +345,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('召回追踪证据缺失', rep['markdown'])
 
         # Missing drop_reason must not guess '预算/相关性筛选'
-        rep1 = brain_p4_api.recall_turn_report(self.hub, 'req_001')
+        rep1 = recall_reports.recall_turn_report(self.hub, 'req_001')
         self.assertIn('未记录未入选原因', rep1['markdown'])
         self.assertNotIn('预算/相关性筛选', rep1['markdown'])
 

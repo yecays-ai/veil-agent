@@ -100,10 +100,6 @@ def begin_glance(store, cfg, started_at):
         ]})
 
 
-def has_recent_glance(store, cfg):
-    return any(item.get('kind') == 'glance' for item in _current_items(store, cfg, tolerant=True))
-
-
 def record_glance(store, cfg, activity):
     entry = {
         'id': 'glance:' + activity['started_at'], 'kind': 'glance',

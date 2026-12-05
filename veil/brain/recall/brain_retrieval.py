@@ -264,20 +264,6 @@ class BrainIndex:
         raw = bm25.get_scores(tokens)
         return {rows[index][0]: float(score) for index, score in enumerate(raw)}
 
-    def vector_similarities(self, query_vector, memory_ids, *, model=''):
-        """Reuse loaded vectors to compute cosine similarity for a bounded set of candidate IDs."""
-        if not query_vector or not memory_ids:
-            return {}
-        self.refresh()
-        with self.lock:
-            embedding_model = self.embedding_model
-            if model and embedding_model and str(model).strip() != embedding_model:
-                return {}
-            expected = len(query_vector)
-            usable = [mid for mid in memory_ids
-                      if mid in self.vectors and len(self.vectors[mid]) == expected]
-            return self._vector_scores(query_vector, usable)
-
     def search(self, query, limit=8, embedder=None, *, query_vector=None,
                model='', date_from='', date_to='', diagnostics=None):
         """Rank visible memories: vector cosine plus BM25, normalized and fused.

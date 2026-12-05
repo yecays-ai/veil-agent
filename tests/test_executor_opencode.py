@@ -456,7 +456,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(protected['permission']['edit']['/data/journal.jsonl'], 'deny')
 
     def test_old_workbench_json_with_removed_host_keys_still_loads(self):
-        from veil.core.veil_agent import workbench_local_settings
+        from veil.core.character_config import workbench_local_settings
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'data' / 'peter' / 'workbench.json'
             path.parent.mkdir(parents=True)
@@ -1791,7 +1791,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(len([p for p in (base / 'snaps').iterdir()]), 2)
 
     def test_project_roots_must_be_a_list(self):
-        from veil.core.veil_agent import _executor_roots
+        from veil.core.character_config import _executor_roots
         self.assertEqual(_executor_roots(['/a', ' /b ']), ['/a', '/b'])
         for bad in ('/a/b', [1], [''], None):
             with self.assertRaises(ValueError):

@@ -607,41 +607,6 @@ class ExperienceMemory:
             return 0.0
         return 0.0
 
-    def _recent_entry_coverage(self, item):
-        """A manual write a few minutes after the failure can cover an entry whose source IDs differ.
-
-        Only a distinctive CJK title token is used, and only from a memory written within two hours
-        of the failed draft. This avoids calling an unrelated event "covered" just because one
-        message ID overlaps.
-        """
-        stamp = _when(item.get('time'))
-        title = str(item.get('title') or '')
-        if stamp is None or not title:
-            return False
-        tokens = [token for token in re.findall(r'[\u3400-\u9fff]{2,4}', title)]
-        if not tokens:
-            return False
-        try:
-            for row in self._events():
-                if row.get('kind') != 'entry':
-                    continue
-                written = _when(row.get('time'))
-                if written is None or abs((written - stamp).total_seconds()) > 7200:
-                    continue
-                memory_id = row.get('memory_id')
-                body = self.memory.content_for(memory_id, refresh=True) if memory_id else ''
-                if body and any(token in body for token in tokens):
-                    return True
-            recent = getattr(self.memory, 'recently_created', None)
-            if callable(recent):
-                for memory_id in (recent(stamp - timedelta(hours=2)) or [])[:50]:
-                    body = self.memory.content_for(memory_id, refresh=True)
-                    if body and any(token in body for token in tokens):
-                        return True
-        except Exception:
-            return False
-        return False
-
     @staticmethod
     def _normalized(text):
         return ' '.join(str(text or '').split())

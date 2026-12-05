@@ -8,6 +8,7 @@ import stat
 
 
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
 ATTACHMENT_TYPES = {
     '.html': ('text/html', 'html'),
     '.htm': ('text/html', 'html'),

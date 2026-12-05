@@ -39,7 +39,7 @@ class ApiRoutes:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
             return
         if self.hub.memory_tools is None:
-            self._send(404, {'error': 'Ombre memory is not available.'})
+            self._send(404, {'error': 'Memory is not available.'})
             return
         if url.path == '/api/memory/events':
             events = getattr(self.hub.memory_tools, 'events', None)
@@ -378,7 +378,7 @@ class ApiRoutes:
         elif path == '/api/brain/recall-turns':
             if not self._guard(self.headers.get('X-Token')):
                 return
-            from veil.brain.brain_p4_api import recall_turns
+            from veil.brain.recall.recall_reports import recall_turns
             try:
                 page_num = int((query.get('page') or ['1'])[0] or 1)
                 limit_num = int((query.get('limit') or ['20'])[0] or 20)
@@ -397,7 +397,7 @@ class ApiRoutes:
         elif path == '/api/brain/recall-report':
             if not self._guard(self.headers.get('X-Token')):
                 return
-            from veil.brain.brain_p4_api import recall_turn_report
+            from veil.brain.recall.recall_reports import recall_turn_report
             self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
         elif path == '/api/brain/memory-weights':
             if not self._guard(self.headers.get('X-Token')):
