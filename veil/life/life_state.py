@@ -255,7 +255,7 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     # Ticket 385: today and the next EVENT_DAYS days, in time order; anything past MAX_EVENTS is counted, not dropped
     # silently, so he knows to look the rest up.
     last_day = _plus_days(today, EVENT_DAYS)
-    upcoming = sorted((r for r in rows if r['kind'] == 'event' and today <= str(r.get('date') or '') <= last_day),
+    upcoming = sorted((r for r in rows if r['kind'] == 'event' and r.get('state', 'active') == 'active' and today <= str(r.get('date') or '') <= last_day),
                       key=lambda r: (r.get('date', ''), r.get('time') or '99:99'))
     events = []
     for r in upcoming[:MAX_EVENTS]:

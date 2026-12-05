@@ -1017,6 +1017,17 @@ daily_budget_cny = "2"
         self.assertIn('先核实所有“结果未确认”', row['next_step'])
         self.assertIn('lab/progress.md', recovered._context())
 
+    def test_crash_recovery_keeps_saved_lab_artifacts_when_script_partly_completed(self):
+        run_id = self.budget.clock()
+        self.store.replace('test/autonomy-active.json', {'started_at': run_id})
+        self.store.append('test/tools.jsonl', {'request_id': 'r1', 'call_id': 'r1:lab',
+            'autonomy_run_id': run_id, 'tool': 'old_lab_alias', 'canonical_name': 'run_lab_python',
+            'path': 'report.py', 'state': '部分完成',
+            'lab_outputs': ['lab/summary.txt']})
+        row = AutonomyController(self.chat, self.hub).rows[-1]
+        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(row['lab_files_changed'], ['lab/summary.txt'])
+
     def test_failed_tools_only_are_not_reported_as_a_completed_activity(self):
         final = SimpleNamespace(tool_calls=[], content='决定：结束\n原因：工具不可用')
         controller, model, tools = self.progress_chat((final, 100, 20, 0))

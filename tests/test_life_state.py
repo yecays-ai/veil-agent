@@ -256,6 +256,13 @@ class StateBriefTests(unittest.TestCase):
         self.assertIn('Lan: 🌧️ (updated today 14:20)', text)
         self.assertIn('Peter 🙂', text)
 
+    def test_cancelled_event_is_not_presented_as_an_upcoming_plan(self):
+        rows = [dict(id=str(i), kind='event', title=title, date='2026-11-12', state=state)
+                for i, (state, title) in enumerate((('active', 'Keep this'), ('cancelled', 'Cancelled plan')))]
+        brief = state_brief(life_rows=rows, today='2026-11-12')
+        self.assertIn('Keep this', brief)
+        self.assertNotIn('Cancelled plan', brief)
+
     def test_lan_completed_todo_and_updated_event_include_relative_time_anchors(self):
         rows = [
             {'id': 'e1', 'kind': 'event', 'title': '看电影', 'date': '2026-11-12', 'time': '19:30',

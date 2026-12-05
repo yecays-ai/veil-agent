@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from veil import prompts
 from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_hash
+from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
@@ -977,6 +978,9 @@ class ToolTurn:
             activity_metadata = tool_activity_metadata(
                 canonical_name or call.function.name, call.function.name,
                 args, raw_execution_result, state)
+            if execution.lab_outputs:
+                activity_metadata['lab_outputs'] = [path for path in execution.lab_outputs
+                                                   if safe_tool_activity_detail(path, limit=len(path)) == path]
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,
@@ -984,6 +988,8 @@ class ToolTurn:
                                               arguments_hash=tool_arguments_hash(call.function.arguments),
                                               result_hash=result_hash,
                                               **dedup_metadata, **metadata, **activity_metadata))
+            if 'lab_outputs' in activity_metadata:
+                self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():

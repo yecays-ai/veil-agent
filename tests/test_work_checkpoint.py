@@ -51,6 +51,11 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(len(saved['confirmed']), 1)
         self.assertEqual(saved['next_step'], '')
 
+    def test_partial_lab_result_stays_partial_in_the_checkpoint(self):
+        self.make([evidence(tool='run_lab_python', path='report.py', state='部分完成')])
+        self.assertEqual(self.checkpoint.capture()['confirmed'][0]['state'], '部分完成')
+        self.assertIn('run_lab_python report.py (部分完成;', self.checkpoint.context('day', 0))
+
     def test_a_read_only_turn_is_not_carried_forward(self):
         self.make([evidence(tool='read_text_file', read_only=True)])
         self.assertIsNone(self.checkpoint.capture())

@@ -3969,6 +3969,7 @@ class Chat:
                          user_events=user_events, transient_images=transient_images)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
+        self._turn_recall_request_id = context.bind_recall_request(request_id)
         if self.last_send_persisted and callable(on_input_committed):
             on_input_committed(True)
         self.refresh_tool_inventory()
@@ -3981,7 +3982,6 @@ class Chat:
                              for message in runtime_context])
         from veil.system.request_snapshots import TurnSnapshots
         snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
-        self._turn_recall_request_id = str(request_id or '')
         tool_summaries = []
         usage = None
         if self.tool_mode:
@@ -4523,7 +4523,7 @@ class Chat:
         structured = (getattr(result, 'fix', None) is not None
                       or getattr(result, 'received', None) is not None)
         return _ToolExecution(text, state, summary, checkpoint_verified, activity_detail,
-                              failure_detail or (ledger if structured else None))
+                              failure_detail or (ledger if structured else None), getattr(result, "saved_files", ()))
 
     def _record_internal_failure(self, tool, error_id, exc, arguments):
         """Keep the original program error locally; only its id leaves the machine.

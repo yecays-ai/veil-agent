@@ -100,7 +100,7 @@ class WorkCheckpoint:
             if not isinstance(item, dict):
                 continue
             state = item.get('state')
-            if state == '成功' and item.get('read_only') is False:
+            if state in ('成功', '部分完成') and item.get('read_only') is False:
                 confirmed.append(self._row(item))
             elif state == '结果未知':
                 unconfirmed.append(self._row(item))
@@ -200,7 +200,7 @@ class WorkCheckpoint:
             lines.append('goal: ' + value['goal'] + (' [long task]' if value['goal_source'] == 'long_task' else ' [your earlier request]'))
         if value['confirmed']:
             lines.append('confirmed (program-verified): ' + '; '.join(
-                f"{row['tool']} {row['path']} ({row['time'][:16]})" for row in value['confirmed'][-MAX_CONFIRMED:]))
+                f"{row['tool']} {row['path']} ({row['state']}; {row['time'][:16]})" for row in value['confirmed'][-MAX_CONFIRMED:]))
         if value['unconfirmed']:
             lines.append('unconfirmed outcomes (check before reusing): ' + '; '.join(
                 f"{row['tool']} {row['path']}" for row in value['unconfirmed']))

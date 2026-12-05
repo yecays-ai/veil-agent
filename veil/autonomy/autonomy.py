@@ -11,6 +11,7 @@ import time
 import uuid
 
 from veil import prompts
+from veil.chat.chat_search import lab_files_changed
 from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 
 
@@ -819,13 +820,13 @@ class AutonomyController:
             item.update({field: row[field] for field in ('tool', 'path', 'state')})
             if row.get('result_state') in ('结果过长', '已截断'):
                 item['result_state'] = row['result_state']
+            if isinstance(row.get('lab_outputs'), list):
+                item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
         tools = list(projected_tools.values())
         for item in tools:
             if item['state'] == '进行中':
                 item['state'] = '结果未确认'
-        files = list(dict.fromkeys(item['path'] for item in tools if item['state'] == '成功'
-                     and self.chat.canonical_tool_name(item['tool']) in
-                     ('write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file')))
+        files = lab_files_changed(tools, self.chat.canonical_tool_name)
         events = self.chat.store.read('costs.jsonl')
         run_ids = {event['id'] for event in events if event.get('type') == 'reserve'
                    and event.get('category') == 'autonomy' and event.get('character') == self.chat.cfg.id
@@ -835,7 +836,7 @@ class AutonomyController:
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '结果未确认') for item in tools) else '失败',
+                      'result': '部分完成' if any(item['state'] in ('成功', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
                       'cost_cny': str(sum(settled.values(), Decimal(0)))})
@@ -1401,9 +1402,6 @@ class AutonomyController:
             record['note'] = note
             record['decision'] = note[:300]
             record['reason'] = ''
-            record['lab_files_changed'] = [item.get('path') for item in record['tools']
-                                           if item.get('state') == '成功' and self.chat.canonical_tool_name(item.get('tool')) in
-                                           ('write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file')]
             if time.monotonic() >= self.deadline:
                 record['result'] = '失败'
                 record['result_reason'] = f'达到每次 {MAX_RUNTIME_SECONDS // 60} 分钟的硬时限。'
@@ -1451,11 +1449,8 @@ class AutonomyController:
                     run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
                 if isinstance(run_snap, dict):
                     record['tools'] = list(run_snap.get('tools') or [])
-                record['lab_files_changed'] = list(dict.fromkeys(
-                    item['path'] for item in record['tools'] if item.get('state') == '成功'
-                    and self.chat.canonical_tool_name(item.get('tool')) in
-                    ('write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file')))
-                successful = any(item.get('state') == '成功' for item in record['tools'])
+                record['lab_files_changed'] = lab_files_changed(record['tools'], self.chat.canonical_tool_name)
+                successful = any(item.get('state') in ('成功', '部分完成') for item in record['tools'])
                 failures = [item for item in record['tools'] if tool_failed(item)]
                 stop = self.chat.tool_stop_reason
                 if stop and record['result'] not in ('被打断',):

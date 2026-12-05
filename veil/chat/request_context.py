@@ -593,7 +593,12 @@ def wrap_untrusted_tool_data(label, header, result):
 
 def model_tool_result(name, result, state):
     """Preserve tool data and failures, wrapping untrusted external results."""
-    if not isinstance(result, str) or state != '成功':
+    if not isinstance(result, str):
+        return result
+    if name in ('run_lab_python', 'tinker_in_lab'):
+        return wrap_untrusted_tool_data(
+            'lab_python', prompts.text('safety.untrusted_lab_python'), result)
+    if state != '成功':
         return result
     if name.startswith('mcp__'):
         return wrap_untrusted_tool_data(
@@ -611,14 +616,18 @@ def model_tool_result(name, result, state):
     if name in WINDOWS_DESKTOP_TOOL_NAMES:
         return wrap_untrusted_tool_data(
             'windows_desktop', prompts.text('safety.untrusted_windows'), result)
-    if name in ('run_lab_python', 'tinker_in_lab'):
-        return wrap_untrusted_tool_data(
-            'lab_python', prompts.text('safety.untrusted_lab_python'), result)
     return result
 
 
 class InitialRequest:
     """The first request and the input-dependent blocks that can change mid-turn."""
+
+    def bind_recall_request(self, request_id):
+        request_id = str(request_id or '')
+        bind = getattr(self.chat.memory, 'bind_recall_request', None)
+        if callable(bind) and not self.skip_recall:
+            bind(request_id)
+        return request_id
 
     def __init__(self, chat, text, *, opening_turn, autonomy, memory_query, wake_context):
         self.chat = chat
@@ -1042,6 +1051,7 @@ class InitialRequest:
                 self.recalled_memories = chat.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                     calibration=self.calibration)
+            self.bind_recall_request(chat._turn_recall_request_id)
             for message in self.recalled_memories:
                 self.labels[id(message)] = 'memory.recalled'
                 sent_messages.insert(len(sent_messages) - 1, message)

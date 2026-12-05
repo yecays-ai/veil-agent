@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory, vault_path
 from test_recall_rotation import FictionalOmbre
-from veil.core.veil_agent import Budget, Character, Store
+from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store
 
 
 ROWS = {
@@ -43,6 +43,22 @@ class RecallDiagnosticsTests(unittest.TestCase):
         self.assertTrue(debug['injected'])
         self.assertEqual(debug['injected'], ['rose'])
         self.assertEqual(debug['judge']['status'], 'skipped')  # no judge attached
+
+    def test_failed_chat_turn_reverses_recall_marks_for_its_request(self):
+        def fail_after_recall(messages, **_):
+            self.assertIn('rose', self.memory.rotation.last)
+            pending = self.memory._pending_deliveries
+            self.assertTrue(pending)
+            self.assertNotIn('', pending)
+            raise RuntimeError('fixture model transport failed')
+
+        chat = Chat(self.memory.cfg, self.store, self.memory.budget, fail_after_recall,
+                    memory=self.memory, output=lambda _: None)
+        with self.assertRaises(RequestFailed):
+            chat.send('garden roses')
+        self.assertNotIn('rose', self.memory.rotation.last)
+        self.assertNotIn('rose', self.memory.surfaced_ids)
+        self.assertFalse(self.memory._pending_deliveries)
 
     def test_an_archived_hit_is_explained_instead_of_silently_dropped(self):
         self.memory.context('archived garden roses')
