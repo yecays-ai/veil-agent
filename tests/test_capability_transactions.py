@@ -87,10 +87,13 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'ask'})
         self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
         self.assertIn('Fixture setting changed.', self.manager.capability_record)
+        self.assertIn('write_file: unavailable → ask', self.manager.capability_record)
+        self.manager._record_capabilities(['read_text_file'])
+        self.assertIn('write_file: ask → unavailable', self.manager.capability_record)
 
     def test_failed_replace_keeps_original_and_stops_tools(self):
         before = self.manager.cap_path.read_bytes()
-        with patch('veil.tools.tools_agent.save_capabilities', side_effect=OSError('fictional storage failure')):
+        with patch('veil.core.capability_state.os.replace', side_effect=OSError('fictional storage failure')):
             with self.assertRaises(UserError):
                 self.manager._record_capabilities(['write_file'])
         self.assertEqual(self.manager.cap_path.read_bytes(), before)

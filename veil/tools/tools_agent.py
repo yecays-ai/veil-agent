@@ -463,6 +463,14 @@ class FilesystemTools:
                 raise ValueError('invalid capability record')
             row = {**(previous or {}), **core}
             row.setdefault('capability_updates', [])
+            before = (previous or {}).get('tools')
+            if isinstance(before, dict):
+                after = core['tools']
+                changes = [f'{name}: {before.get(name, "unavailable")} → {after.get(name, "unavailable")}'
+                           for name in sorted(before.keys() | after.keys())
+                           if after.get(name) != before.get(name)]
+                if changes:
+                    self._record_update(row, 'File tool permissions changed: ' + '; '.join(changes))
             if row != previous:
                 save_capabilities(self.cap_path, row)
         except Exception:

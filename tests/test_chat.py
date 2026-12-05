@@ -162,9 +162,12 @@ output_cny_per_million = "8"
         final = SimpleNamespace(content='Fictional reply', tool_calls=[],
             model_dump=lambda exclude_none=True: {'role': 'assistant', 'content': 'Fictional reply'})
         model = Mock(return_value=(final, 100, 20, 0))
-        tools = SimpleNamespace(tools=[], description='Fictional tools.')
-        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}),
-                    self.store, self.budget, model, tools=tools)
+        from veil.tools.tools_agent import FilesystemTools
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
+        files_cfg = replace(cfg, tools={**cfg.tools, 'enabled': False})
+        tools = FilesystemTools(self.root, files_cfg, self.store)
+        tools._record_capabilities(['read_text_file'])
+        chat = Chat(cfg, self.store, self.budget, model, tools=tools)
         chat.send('first fictional message')
         messages = model.call_args.args[0]
         system_texts = [str(item.get('content')) for item in messages if item.get('role') == 'system']

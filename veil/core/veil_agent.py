@@ -120,12 +120,12 @@ def send_message_schema(voice=False, channels=(), files=False, stickers=False, c
     schema['function']['description'] = prompts.text('chat.send_message')
     properties = schema['function']['parameters']['properties']
     properties['transfer'] = {
-        'type': 'object',
+        'type': 'object', 'description': 'Virtual transfer in chat; no real money.',
         'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}},
         'required': ['amount'],
     }
     properties['gift'] = {
-        'type': 'object',
+        'type': 'object', 'description': 'Virtual gift in chat; no purchase or delivery.',
         'properties': {'icon': {'type': 'string'}, 'content': {'type': 'string'}},
         'required': ['content'],
     }
