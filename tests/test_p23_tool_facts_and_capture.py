@@ -81,6 +81,43 @@ max_result_bytes = 500
         lib.add_bytes('pack', 'wave', FAKE_PNG, create_pack=True)
         return lib
 
+    def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
+        import base64
+        from veil.chat.chat_search import search_tool_history
+
+        preview = 'mcp__printer__preview_note'
+        submit = 'mcp__printer__submit_print'
+        proof = 'c' * 32
+        uri = 'data:image/png;base64,' + base64.b64encode(FAKE_PNG).decode()
+        outputs = []
+        model = Mock(side_effect=[
+            (self.message([self.tool_call(preview, '{"text":"private note"}', 'proof')]), 100, 20, 0),
+            (self.message([self.tool_call(submit, json.dumps({'proof': proof}), 'submit')]), 100, 20, 0),
+            (self.message(content='Printed.'), 100, 20, 0),
+        ])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=outputs.append)
+        specs = [{'type': 'function', 'function': {'name': name, 'description': 'printer',
+                                                   'parameters': {'type': 'object'}}}
+                 for name in (preview, submit)]
+        chat.mcp_services = Mock()
+        chat.mcp_services.schemas.return_value = specs
+        chat.mcp_services.needs_checkpoint.return_value = False
+        chat.mcp_services.invoke.side_effect = [
+            (CaptureToolResult('Proof ' + proof, image_data_uris=[uri]), '成功', preview),
+            ('Submitted: ' + proof, '成功', submit),
+        ]
+        chat.send('Print something.')
+        rows = self.store.read('test/chat.jsonl')
+        notices = [row for row in rows if row.get('print_receipt')]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]['content'], '🖨️ 已提交一次打印。')
+        self.assertNotIn('attachments', notices[0])
+        self.assertNotIn('private note', str(rows))
+        self.assertTrue(any('已提交一次打印' in str(x) for x in outputs))
+        self.assertIn(uri, str(model.call_args_list[1]))
+        self.assertIn(proof, search_tool_history(self.store.read('test/tools.jsonl'), submit, [],
+                                                sanitize=safe_tool_activity_detail, wrap_result=str))
+
     def test_mcp_history_keeps_link_location_without_link_credentials(self):
         tool = 'mcp__test__fetch'
         url = 'https://example.invalid/report?fixture=private#fragment'

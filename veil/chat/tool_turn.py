@@ -937,6 +937,9 @@ class ToolTurn:
                     else:
                         self.loop_failure_history[result_key] = result_hash
             log_detail = execution.result
+            if call.function.name in ('mcp__printer__preview_note', 'mcp__printer__preview_image',
+                                      'mcp__printer__read_print'):
+                log_detail = 'Private printer tool.'
             if canonical_name in DESKTOP_FILE_READ_TOOL_NAMES:
                 log_detail = f'{canonical_name}: {execution.summary} ({state})'
             if canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser':

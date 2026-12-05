@@ -2457,25 +2457,8 @@ class Chat(MessageDelivery):
                 if not isinstance(args, dict):
                     raise ValueError('arguments must be an object')
                 if call.function.name.startswith('mcp__'):
-                    if not (self.cfg.tools or {}).get('enabled', True) or (self.cfg.tools or {}).get('max_steps', 1) <= 1:
-                        result, state, summary = 'MCP tools are unavailable for this role.', '被拒绝', call.function.name
-                    else:
-                        target = self.long_tasks.checkpoint_target(call.function.name, args, call.function.name)
-                        checkpoint_needed = self.mcp_services.needs_checkpoint(call.function.name)
-                        blocked, checkpoint_started = (self.long_tasks.before_tool(
-                            call.function.name, target, autonomy, args) if checkpoint_needed else (None, False))
-                        if blocked:
-                            result, state, summary = blocked, '被拒绝', call.function.name
-                        else:
-                            should_stop = lambda: (self.user_stop.is_set() or bool(
-                                autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                            result, state, summary = self.mcp_services.invoke(
-                                call.function.name, args, self.approval, should_stop=should_stop)
-                            if state == '出错' and '执行结果未知' in str(result):
-                                state = '结果未知'
-                            if checkpoint_started:
-                                self.long_tasks.finish_tool(call.function.name, target, state, result)
-                        self.long_tasks.observe_tool_result(call.function.name, target, state, result)
+                    from veil.chat.mcp_turn import invoke_mcp
+                    result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
                                                                     self.approval)

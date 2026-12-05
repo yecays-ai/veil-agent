@@ -260,7 +260,23 @@ class _Worker:
                             value = '\n'.join(str(getattr(block, 'text', '')) for block in response.content)
                             if not value and response.structuredContent is not None:
                                 value = json.dumps(response.structuredContent, ensure_ascii=False)
-                            self._finish(reply, value=value if self.result_limit is None else value[:self.result_limit])
+                            if self.result_limit is not None:
+                                value = value[:self.result_limit]
+                            if self.service['id'] == 'printer' and name in (
+                                    'preview_note', 'preview_image', 'read_print'):
+                                from veil.chat.attachment_utils import CaptureToolResult, decode_image_data_uri
+                                images = []
+                                for block in response.content:
+                                    if getattr(block, 'type', None) != 'image' or block.mimeType != 'image/png':
+                                        continue
+                                    uri = 'data:image/png;base64,' + block.data
+                                    if decode_image_data_uri(uri) is not None:
+                                        images.append(uri)
+                                        break
+                                if images:
+                                    value = CaptureToolResult(value, image_data_uris=images,
+                                                              image_prompt='Private printer proof.')
+                            self._finish(reply, value=value)
                         except TimeoutError:
                             self._finish(reply, error=RuntimeError('MCP 工具调用超时，执行结果未知。'))
                             if not self.survive_timeout:
