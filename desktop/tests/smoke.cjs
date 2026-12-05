@@ -30,7 +30,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
-  let previewWorkbench = { enabled: true, project_roots: ['E:/Peter-Agent/VEIL'], allowed_hosts: ['github.com'] };
+  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], allowed_hosts: ['github.com'] };
   let mcpRevision = 0;
   const media = new Map();
   const voiceFixture=wavFixture();
