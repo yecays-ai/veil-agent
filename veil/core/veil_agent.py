@@ -1952,7 +1952,7 @@ class Chat(MessageDelivery):
             autonomy, context.skip_recall, message_id, user_events)
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
-                         persist_user=persist_user,
+                         persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
@@ -3074,12 +3074,10 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     chat.life_records.complete_due_reminder(due)
                     continue
                 try:
-                    reply = chat.send('A calendar reminder became due.', persist_user=False, force_reply=True,
-                                      extra_context=(f"Calendar event: {due['title']}; date {due['date']}; "
-                                                     f"time {due['time']}; written by {due['created_by']}; "
-                                                     f"remind {due['remind_before']} minutes before; "
-                                                     f"late by {due['late_minutes']} minutes. "
-                                                     'Send Lan a natural reminder now.'))
+                    reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
+                                      persist_user=False, force_reply=True,
+                                      extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
+                                                     f"before; late by {due['late_minutes']} minutes."))
                     try:
                         current = chat.life_records.current_due_reminder(due)
                     except (OSError,ValueError,UnicodeError):

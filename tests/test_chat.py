@@ -722,7 +722,9 @@ output_cny_per_million = "8"
         due = chat.life_records.claim_due_reminder(datetime(2026, 11, 25, 20, 0, tzinfo=timezone.utc))
         self.assertIsNotNone(due)
 
-        def cancel_during_generation(*args, **kwargs):
+        def cancel_during_generation(text, **kwargs):
+            self.assertIn('Movie, 2026-11-25 20:00', text)
+            self.assertFalse(kwargs['persist_user'])
             chat.life_records.write({'id': event['id'], 'state': 'cancelled'}, 'Lan')
             return 'fictional calendar reminder'
 
