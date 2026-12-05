@@ -2135,7 +2135,7 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
             hub.output(f'{label}能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
         chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
         chat.pending_capability_event_model = (
-            getattr(chat.tools, 'capability_event_model', None) if method == 'announce_desktop_freedom'
+            getattr(chat.tools, 'capability_event_model', None) if method in ('announce_desktop_freedom', 'announce_voice_input')
             else chat.pending_capability_event)
     if chat.voice is None:
         suppress_voice = getattr(files, 'suppress_voice_output_notice', None)
