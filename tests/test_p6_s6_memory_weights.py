@@ -113,14 +113,12 @@ class _Base(unittest.TestCase):
         make_db(self.db, rows, relationship=relationship)
         kwargs.setdefault('review_inline', True)
         w = MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, **kwargs)
-        # P8 subtraction keeps automatic re-evaluation off by default; these cases exercise the
-        # review machinery, so they opt in explicitly (the disabled case still turns it off).
-        w.update_settings({'reeval_enabled': True, 'reeval_auto_apply': True})
+        w.update_settings({'reeval_auto_apply': True})
         return w
 
     def weights(self):
         w = MemoryWeights(self.cfg, Store(self.root), now_fn=self.clock, review_inline=True)
-        w.update_settings({'reeval_enabled': True, 'reeval_auto_apply': True})
+        w.update_settings({'reeval_auto_apply': True})
         return w
 
 
@@ -367,7 +365,8 @@ class ImportanceProposalTests(_Base):
         self.assertEqual(second['reason'], 'pending_exists')
 
     def test_delivery_counts_without_automatically_reviewing(self):
-        self.w.update_settings({'reeval_enabled': True})
+        self.w.store.replace(self.w.path(), {'reeval_enabled': True})
+        self.assertFalse(self.w.status()['effective']['reevaluation'])
         out = self.w.apply_delivery({'request_id': 'r1', 'injected_ids': ['m1']})
         self.assertEqual(out['counted_ids'], ['m1'])
         self.assertEqual(self.w.proposals(memory_id='m1'), [])
@@ -393,7 +392,6 @@ class ImportanceProposalTests(_Base):
 class SettingsAndRankingTests(_Base):
     def test_defaults_keep_ranking_off_and_protect_importance(self):
         self.assertFalse(DEFAULTS['ranking_enabled'])
-        self.assertIs(DEFAULTS['reeval_enabled'], False)
         self.assertIs(DEFAULTS['reeval_auto_apply'], False)
         self.assertEqual(DEFAULTS['reeval_max_auto_importance'], 7)
         settings = brain_retrieval.load_settings({})
@@ -861,6 +859,28 @@ class ApiSurfaceTests(_Base):
         chat = NS(cfg=cfg, store=store, memory=memory)
         return NS(name='Peter', ready=True, stopped=False, data_root=self.root, chat=chat,
                   memory_tools=None)
+
+    def test_manual_review_of_top_importance_waits_for_confirmation(self):
+        from veil.brain import brain_p4_api
+        w = self.make([{'id': 'm1', 'importance': 5, 'event_id': 'e1',
+                        'event_title': '记忆系统长谈', 'title': '一起讨论他能不能自己记住',
+                        'why_remembered': '这是她第一次认真谈我的记忆', 'meaning': '关于我如何记得她'}],
+                      relationship=[{'id': 'rel1', 'status': 'confirmed',
+                                     'text': 'Lan 希望我记得我们讨论过的事', 'sources': ['event:e1'],
+                                     'updated_at': '2026-10-02T10:00:00+0800'}])
+        hub = self._hub(w)
+        for i, day in enumerate((1, 2, 4), 1):
+            self.clock.value = f'2026-11-{day:02d}T12:00:00+0800'
+            w.apply_delivery({'request_id': f'r{i}', 'injected_ids': ['m1'],
+                              'session_key': f'conv:{min(i, 2)}'})
+            result = brain_p4_api.reevaluate_memory(hub, 'm1')
+            self.assertTrue(result['ok'], result)
+        self.assertFalse(result['applied'])
+        self.assertEqual(result['proposal']['proposed_importance'], 8)
+        from contextlib import closing
+        with closing(sqlite3.connect(self.db)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT importance FROM memories WHERE id='m1'").fetchone()[0], 7)
 
     def test_library_and_controls_expose_activation_and_versioned_review(self):
         from veil.brain import brain_p4_api

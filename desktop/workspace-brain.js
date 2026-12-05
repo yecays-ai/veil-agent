@@ -261,11 +261,8 @@
       memorySwitchRow('活跃度参与排序（实验）', draft.ranking_enabled === true,
         '#455 的 AB-R5b 证据不足，默认关闭；打开后只加在检索分数上，不改重要度。',
         v => { draft.ranking_enabled = v; }),
-      memorySwitchRow('动态重评', draft.reeval_enabled === true,
-        '新经历会生成有证据、可追溯的版本化重评建议。',
-        v => { draft.reeval_enabled = v; }),
       memorySwitchRow('自动应用安全增量', draft.reeval_auto_apply === true,
-        '只自动提升到 ' + (draft.reeval_max_auto_importance || 7) + ' 及以下；降权、置顶、锁定与重要记忆只提建议。',
+        '手动发起重评后，符合条件的提升最多到 ' + (draft.reeval_max_auto_importance || 7) + '；降权、置顶、锁定与重要记忆仍需确认。',
         v => { draft.reeval_auto_apply = v; }),
     );
     grid.append(
@@ -276,9 +273,6 @@
         min: 0, max: 0.2, step: 0.01,
         detail: '现网 importance 静态加分上限为 0.05；默认 0.05，排序开关关闭时不生效。',
       }, v => { draft.ranking_weight = v; }),
-      memoryNumberRow('重评冷却（小时）', draft.reeval_cooldown_hours, {
-        min: 1, max: 720, step: 1, detail: '同一条记忆两次重评之间的最小间隔。',
-      }, v => { draft.reeval_cooldown_hours = v; }),
       memoryNumberRow('自动上限重要度', draft.reeval_max_auto_importance, {
         min: 5, max: 7, step: 1, detail: '自动提升不会越过这个值，硬上限 7；更高区间需要你确认。',
       }, v => { draft.reeval_max_auto_importance = v; }),
@@ -1548,7 +1542,6 @@
             pending_exists: '已有一条待你确认的建议。',
             no_new_evidence: '没有出现新的证据。',
             memory_missing: '这条记忆不存在或已删除。',
-            reeval_disabled: '动态重评已关闭。',
           };
           actionStatus.textContent = reasons[out.data?.reason] || out.data?.error || '本次没有可调整的长期重要度证据。';
         }

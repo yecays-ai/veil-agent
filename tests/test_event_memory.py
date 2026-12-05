@@ -453,6 +453,8 @@ class EventMemoryTests(unittest.TestCase):
     def test_event_facts_do_not_treat_version_components_as_counts(self):
         from veil.brain.event_memory import facts
         self.assertEqual(facts('Version 1.2.3.')['numbers'], [])
+        self.assertEqual(facts('id 11-250')['dates'], [])
+        self.assertIn('11月25日', facts('11月25日一起喝了咖啡')['dates'])
 
     def test_duplicate_stage_can_add_a_new_interpretation(self):
         when = '2026-11-20T10:00:00+08:00'

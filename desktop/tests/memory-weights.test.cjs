@@ -103,6 +103,7 @@ test('S6-1 memory weights UI exposes activation, protective decay and review con
   assert.match(text, /保护性衰减/);
   assert.match(text, /活跃度参与排序（实验）/);
   assert.match(text, /重评建议（2）/);
+  assert.doesNotMatch(text, /动态重评|重评冷却/);
   assert.match(text, /策略 s6-1\.v1/);
 });
 

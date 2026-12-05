@@ -57,9 +57,7 @@ DEFAULTS = {
     # justify turning it on, so it stays off until the real-run comparison supports it.
     'ranking_enabled': False,
     'ranking_weight': 0.05,
-    # Ticket 481 P8 subtraction: automatic importance re-evaluation is off by default. Manual
-    # importance edits and the explicit memory-page re-evaluate action stay available.
-    'reeval_enabled': False,
+    # Explicit memory-page review can apply safe increases when enabled.
     'reeval_auto_apply': False,
     'reeval_cooldown_hours': 24,
     'reeval_rejected_cooldown_hours': 168,
@@ -68,8 +66,7 @@ DEFAULTS = {
     # Retained for older persisted files; automatic proposals are always one step (AUTO_STEP).
     'delivery_event_keep': 20000,
 }
-_BOOL_KEYS = ('activation_enabled', 'decay_enabled', 'ranking_enabled', 'reeval_enabled',
-              'reeval_auto_apply')
+_BOOL_KEYS = ('activation_enabled', 'decay_enabled', 'ranking_enabled', 'reeval_auto_apply')
 _INT_RANGES = {
     'decay_half_life_days': (7, 365),
     'reeval_cooldown_hours': (1, 720),
@@ -339,7 +336,7 @@ class MemoryWeights:
                 'never_decays': 'importance>=7 或 pinned',
                 'ranking_signal': bool(values['ranking_enabled']),
                 'ranking_weight': float(values['ranking_weight']),
-                'reevaluation': bool(values['reeval_enabled']),
+                'reevaluation': False,
                 'auto_apply': bool(values['reeval_auto_apply']),
                 'auto_upper_bound': int(values['reeval_max_auto_importance']),
             },
