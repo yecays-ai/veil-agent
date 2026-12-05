@@ -125,8 +125,9 @@ try {
 def _powershell(script, payload):
     exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     command = base64.b64encode((SETUP + script).encode("utf-16-le")).decode("ascii")
-    run = subprocess.run(
-        [str(exe), "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+    # Fixed scripts and OS-inherited SystemRoot form argv; tool content is JSON stdin, never code.
+    run = subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+        [str(exe), "-NoProfile", "-NonInteractive", "-EncodedCommand", command],  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args
         input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         capture_output=True, timeout=12, creationflags=subprocess.CREATE_NO_WINDOW, check=False,
     )
