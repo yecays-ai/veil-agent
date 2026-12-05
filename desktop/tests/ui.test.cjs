@@ -416,7 +416,7 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
 });
 
 test('model settings UI supports relay model fetching and custom capabilities (M1)', async () => {
-  const [html, js, main, redesign] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs'), read('desktop-redesign.css')]);
+  const [html, js, main] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs')]);
   assert.match(html, /id="endpoint-fetch"/);
   assert.match(html, /id="model-fetch-btn"/);
   assert.match(html, /id="model-fetch-filter"/);

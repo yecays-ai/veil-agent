@@ -2122,31 +2122,22 @@ def serve_chat(chat, hub, channels=(), acceptance=False):
             except (OSError, UserError):
                 pass
     chat.message_removed = publish_removed
-    announce_desktop = getattr(files, 'announce_desktop_freedom', None)
-    if callable(announce_desktop):
-        if announce_desktop() is False:
-            hub.output('桌面能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
+    announcements = [('announce_desktop_freedom', '桌面'),
+                     ('announce_photo_input', '图片'),
+                     ('announce_voice_input', '语音')]
+    if chat.voice is not None:
+        announcements.append(('announce_voice_output', '语音'))
+    for method, label in announcements:
+        announce = getattr(files, method, None)
+        if not callable(announce):
+            continue
+        if announce() is False:
+            hub.output(f'{label}能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
         chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
-    announce_photo = getattr(files, 'announce_photo_input', None)
-    if callable(announce_photo):
-        if announce_photo() is False:
-            hub.output('图片能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = chat.pending_capability_event
-    announce_voice_input = getattr(files, 'announce_voice_input', None)
-    if callable(announce_voice_input):
-        if announce_voice_input() is False:
-            hub.output('语音能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = getattr(chat.tools, 'capability_event_model', None)
-    announce_voice = getattr(files, 'announce_voice_output', None)
-    if chat.voice is not None and callable(announce_voice):
-        if announce_voice() is False:
-            hub.output('语音能力通知暂时无法保存；聊天仍可使用，下次启动会重试。')
-        chat.pending_capability_event = getattr(chat.tools, 'capability_event', None)
-        chat.pending_capability_event_model = chat.pending_capability_event
-    elif chat.voice is None:
+        chat.pending_capability_event_model = (
+            getattr(chat.tools, 'capability_event_model', None) if method == 'announce_desktop_freedom'
+            else chat.pending_capability_event)
+    if chat.voice is None:
         suppress_voice = getattr(files, 'suppress_voice_output_notice', None)
         if callable(suppress_voice):
             suppress_voice()
