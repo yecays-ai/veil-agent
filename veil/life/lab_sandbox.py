@@ -468,7 +468,11 @@ class LabPythonSandbox:
 
         # 4. Monitor loop with timeout, should_stop and live disk usage check
         while True:
-            ret = proc.poll()
+            try:
+                ret = proc.poll()
+            except OSError:
+                # A lost status observation may still be recovered by wait below.
+                break
             if ret is not None:
                 break
             if should_stop and should_stop():
@@ -514,21 +518,28 @@ class LabPythonSandbox:
 
         # 5. Format execution status
         if cancelled:
-            status_desc = "Cancelled (interrupted by user or system)"
+            status_desc, state = "Cancelled (interrupted by user or system)", "已停止"
         elif timed_out:
-            status_desc = f"Timed Out (exceeded {timeout}s limit)"
+            status_desc, state = f"Timed Out (exceeded {timeout}s limit)", "已停止"
         elif disk_exceeded:
             status_desc = f"Failed (Workspace disk limit {MAX_WORKSPACE_DISK_BYTES // (1024*1024)}MB exceeded)"
+            state = "已停止"
+        elif proc.returncode is None:
+            status_desc, state = "Unconfirmed (no exit code was recorded)", "结果未知"
         elif proc.returncode == 0:
-            status_desc = "Success (Exit Code: 0)"
+            status_desc, state = "Success (Exit Code: 0)", "成功"
         else:
-            status_desc = f"Failed (Exit Code: {proc.returncode})"
+            status_desc, state = f"Failed (Exit Code: {proc.returncode})", "出错"
 
-        # 6. Check and write back generated files (skip on timeout, cancellation, or disk exceeded)
-        if cancelled or timed_out or disk_exceeded:
-            generated_files, write_back_errors = [], []
-        else:
+        # 6. Only write back outputs once the container's exit is confirmed.
+        generated_files, write_back_errors = [], []
+        if state in ("成功", "出错"):
             generated_files, write_back_errors = self._sync_output_files(temp_path, initial_hashes)
+            if state == "成功" and write_back_errors:
+                status_desc, state = "Partial (Exit Code: 0; file save warnings)", "部分完成"
+            elif state == "出错" and generated_files:
+                status_desc += "; partial files saved"
+                state = "部分完成"
 
         # 7. Format output report for Peter
         report = self._build_report(
@@ -542,7 +553,7 @@ class LabPythonSandbox:
             write_back_errors=write_back_errors,
         )
 
-        return report, "成功", summary
+        return report, state, summary
 
     def _terminate_container(self, container_name: str, proc: subprocess.Popen) -> None:
         try:
@@ -647,19 +658,13 @@ class LabPythonSandbox:
             f"Script: {self.lab.name}/{script}",
             f"Status: {status}",
             f"Duration: {duration:.2f}s",
-            "",
-            "--- Standard Output ---",
-            self._truncate_stream(stdout) if stdout.strip() else "(None)",
-            "",
-            "--- Standard Error ---",
-            self._truncate_stream(stderr) if stderr.strip() else "(None)",
         ]
 
         if generated_files:
-            lines.append("")
-            lines.append(f"--- Generated / Updated Files ({len(generated_files)}) ---")
+            # Keep receipts before potentially long process output in the tool history.
+            lines.append("Saved to Lab:")
             for path, size in generated_files:
-                lines.append(f"- {path} ({self._format_bytes(size)})")
+                lines.append(f"- {path} ({size} bytes)")
 
         if write_back_errors:
             lines.append("")
@@ -667,6 +672,14 @@ class LabPythonSandbox:
             for err in write_back_errors:
                 lines.append(f"- {err}")
 
+        lines.extend([
+            "",
+            "--- Standard Output ---",
+            self._truncate_stream(stdout) if stdout.strip() else "(None)",
+            "",
+            "--- Standard Error ---",
+            self._truncate_stream(stderr) if stderr.strip() else "(None)",
+        ])
         return "\n".join(lines)
 
     @staticmethod
@@ -681,11 +694,3 @@ class LabPythonSandbox:
 
         truncated = encoded[:MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore")
         return truncated + f"\n... [Output truncated; exceeded {MAX_OUTPUT_BYTES // 1024} KB limit]"
-
-    @staticmethod
-    def _format_bytes(size: int) -> str:
-        if size < 1024:
-            return f"{size} B"
-        elif size < 1024 * 1024:
-            return f"{size / 1024:.1f} KB"
-        return f"{size / (1024 * 1024):.1f} MB"

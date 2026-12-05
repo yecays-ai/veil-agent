@@ -281,8 +281,10 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'succeeded'
     if state == '已存在':
         return '[confirmed]', 'succeeded'
-    if state == '已暂缓':
+    if state in ('已暂缓', '部分完成'):
         return '[confirmed]', 'partial'
+    if state == '已停止':
+        return '[confirmed]', 'stopped'
     if state == '结果未知':
         return '[unconfirmed]', 'unconfirmed'
     if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
@@ -481,7 +483,7 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
             bits.append(f'result: {result_id}')
         elif tool_input:
             bits.append(f'input: {tool_input[:80]}')
-        elif status in ('failed', 'unconfirmed', 'partial') and row.get('detail'):
+        elif status in ('failed', 'stopped', 'unconfirmed', 'partial') and row.get('detail'):
             note = ' '.join(clean(str(row['detail'])).split())[:90]
             if note and note != action:
                 bits.append(f'note: {note}')

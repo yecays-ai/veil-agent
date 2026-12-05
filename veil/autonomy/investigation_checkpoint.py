@@ -168,7 +168,7 @@ class InvestigationCheckpoint:
         item = next((row for row in reversed(task['evidence']) if row.get('call') == call), None)
         if not item:
             return None
-        if not item.get('read_only') and item.get('state') in ('成功', '被拒绝', '已停止', '结果未知'):
+        if not item.get('read_only') and item.get('state') in ('成功', '被拒绝', '已停止', '结果未知', '部分完成'):
             return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
         if item.get('read_only') and item.get('state') == '成功':
             try:

@@ -148,7 +148,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=fake_popen):
             res, state, summary = sandbox.invoke({"path": "bad.py"})
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "出错")
         self.assertIn("Status: Failed (Exit Code: 1)", res)
         self.assertIn("ZeroDivisionError: division by zero", res)
 
@@ -176,7 +176,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("time.monotonic", side_effect=[0.0, 0.1, 5.0, 5.1]):
             res, state, summary = sandbox.invoke({"path": "good.py", "timeout": 2})
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "已停止")
         self.assertIn("Timed Out", res)
         self.assertTrue(any("docker" in k and "kill" in k for k in killed))
 
@@ -203,9 +203,27 @@ class LabSandboxExecutionTests(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=fake_popen):
             res, state, summary = sandbox.invoke({"path": "good.py"}, should_stop=lambda: True)
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "已停止")
         self.assertIn("Cancelled", res)
         self.assertTrue(any("docker" in k and "kill" in k for k in killed))
+
+    def test_lost_exit_status_keeps_staged_files_unconfirmed(self):
+        sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
+        proc = Mock(returncode=None, stdout=io.StringIO("Started"), stderr=io.StringIO())
+        proc.poll.side_effect = OSError("lost process status")
+        proc.wait.side_effect = subprocess.TimeoutExpired("docker", 5)
+
+        def launch(cmd, **kwargs):
+            host_temp = cmd[cmd.index("-v") + 1].split(":/workspace")[0]
+            (Path(host_temp) / "unconfirmed.txt").write_text("staged output", encoding="utf-8")
+            return proc
+
+        with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"):
+            res, state, _ = sandbox.invoke({"path": "good.py"})
+
+        self.assertEqual(state, "结果未知")
+        self.assertIn("Unconfirmed (no exit code was recorded)", res)
+        self.assertFalse((self.lab / "unconfirmed.txt").exists())
 
     def test_generated_files_are_saved_back_to_lab(self):
         sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
@@ -314,7 +332,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("time.monotonic", side_effect=[0.0, 0.1, 5.0, 5.1]):
             res, state, summary = sandbox.invoke({"path": "good.py", "timeout": 2})
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "已停止")
         self.assertIn("Timed Out", res)
         self.assertFalse((self.lab / "corrupt.json").exists())
 
@@ -348,7 +366,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("veil.life.lab_sandbox.MAX_WORKSPACE_DISK_BYTES", 512):
             res, state, summary = sandbox.invoke({"path": "good.py"})
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "已停止")
         self.assertIn("Workspace disk limit", res)
         self.assertTrue(any("docker" in k and "kill" in k for k in killed))
 
@@ -436,7 +454,7 @@ class LabSandboxRealDockerTests(unittest.TestCase):
         sandbox = LabPythonSandbox(self.lab, enabled=True)
         res, state, summary = sandbox.invoke({"path": "div_zero.py"})
 
-        self.assertEqual(state, "成功")
+        self.assertEqual(state, "出错")
         self.assertIn("ZeroDivisionError: division by zero", res)
         self.assertIn("Status: Failed (Exit Code: 1)", res)
 
