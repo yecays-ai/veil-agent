@@ -59,6 +59,43 @@ daily_budget_cny = "2"
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
 
+    def test_deferred_workbench_approval_returns_on_one_successful_wake(self):
+        from veil.core.agent_types import RequestNotSent
+        from veil.tools.executor_opencode import decide
+
+        live_ask, open_network, reveal = Mock(return_value='y'), Mock(), Mock()
+        reply, _ = decide('read', ['synthetic-private.txt'], {}, self.root / 'sample',
+                          autonomy=True, ask=live_ask, defer_approval=self.controller._capture_approval,
+                          allow_network=open_network, reveal=reveal)
+        self.assertEqual(reply, 'reject')
+        live_ask.assert_not_called()
+        open_network.assert_not_called()
+        reveal.assert_not_called()
+        pending = self.chat.pending_approvals
+        item = pending.list(include_decided=False)['items'][0]
+        self.assertIn('sample', item['prompt'])
+        self.assertNotIn('synthetic-private.txt', item['prompt'])
+        pending.decide(item['id'], 'approved')
+        other = pending.add('synthetic operation B')
+        pending.decide(other['id'], 'denied')
+
+        self.model.side_effect = RequestNotSent('offline fixture')
+        with self.assertRaises(RequestNotSent):
+            self.controller.run()
+        self.assertEqual(len(pending.wake_offer()[1]), 2)
+
+        self.model.side_effect = None
+        self.controller.run()
+        messages = self.model.call_args.args[0]
+        payload = str(messages)
+        self.assertIn('Lan approved', payload)
+        self.assertIn('Lan denied', payload)
+        self.assertEqual(pending.wake_offer(), ('', ()))
+        self.assertEqual(decide('read', ['synthetic-private.txt'], {}, self.root / 'sample',
+                                autonomy=True, ask=live_ask, reveal=reveal)[0], 'reject')
+        live_ask.assert_not_called()
+        reveal.assert_not_called()
+
     def test_peter_config_has_the_selected_autonomy_limits(self):
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
         with path.open('rb') as handle:

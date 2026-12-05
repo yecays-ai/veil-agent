@@ -19,16 +19,28 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertEqual(item['status'], 'pending')
         listed = self.pending.list()
         self.assertEqual(listed['pending'], 1)
-        self.assertIn('waiting for Lan', self.pending.context())
+        self.assertIn('waiting for Lan', self.pending.wake_offer()[0])
         decided = self.pending.decide(item['id'], 'approved')
         self.assertEqual(decided['status'], 'approved')
-        context = self.pending.context()
+        context, shown = self.pending.wake_offer()
         self.assertIn('Lan approved', context)
-        self.assertIn('Lan approved', self.pending.context())  # still not delivered
-        self.pending.mark_told()
-        self.assertEqual(self.pending.context(), '')  # told once
+        self.assertIn('Lan approved', self.pending.wake_offer()[0])  # still not delivered
+        self.pending.mark_told(shown)
+        self.assertEqual(self.pending.wake_offer(), ('', ()))
         with self.assertRaises(UserError):
             self.pending.decide(item['id'], 'approved')
+
+    def test_confirm_only_the_decisions_in_the_offer(self):
+        items = [self.pending.add(f'note {i}') for i in range(7)]
+        for item in items[:6]:
+            self.pending.decide(item['id'], 'denied')
+        _, shown = self.pending.wake_offer()
+        self.pending.decide(items[-1]['id'], 'approved')
+        self.pending.mark_told(shown)
+        text, remaining = self.pending.wake_offer()
+        self.assertEqual(remaining, tuple(item['id'] for item in items[5:]))
+        self.assertIn('Lan denied: note 5', text)
+        self.assertIn('Lan approved: note 6', text)
 
     def test_duplicate_pending_is_not_added_twice(self):
         a = self.pending.add('same prompt')

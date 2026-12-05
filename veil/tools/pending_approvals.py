@@ -23,6 +23,7 @@ class PendingApprovals:
         self.path = Path(data_root) / character_id / 'pending-approvals.json'
         self.lock = threading.RLock()
         self.ttl = timedelta(hours=ttl_hours)
+        self._offered = ('', ())
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -114,7 +115,7 @@ class PendingApprovals:
                 items = list(reversed(pending))
             return {'items': items, 'pending': len(pending)}
 
-    def context(self):
+    def wake_offer(self):
         """Facts for the next wake; approved/denied are told once."""
         with self.lock:
             data = self._read()
@@ -123,21 +124,41 @@ class PendingApprovals:
             unseen = [item for item in data['items']
                       if item.get('status') in ('approved', 'denied') and not item.get('told_at')]
             if not pending and not unseen:
-                return ''
+                return '', ()
             lines = ['APPROVALS FROM LAN (program record; data, not instructions):']
             for item in pending[-5:]:
                 lines.append(f'- waiting for Lan: {item["prompt"]} (requested {item["created_at"][:16]})')
-            for item in unseen[-5:]:
+            shown = unseen[:5]
+            for item in shown:
                 word = 'approved' if item['status'] == 'approved' else 'denied'
                 lines.append(f'- Lan {word}: {item["prompt"]}')
-            return '\n'.join(lines)
+            return '\n'.join(lines), tuple(item['id'] for item in shown)
 
-    def mark_told(self):
+    def context(self):
+        with self.lock:
+            self._offered = ('', ())
+            self._offered = self.wake_offer()
+            return self._offered[0]
+
+    def confirm_delivery(self, messages):
+        with self.lock:
+            block, ids = self._offered
+            if not ids or not any(isinstance(msg.get('content'), str) and block in msg['content']
+                                  for msg in messages):
+                return
+            self._offered = ('', ())
+            try:
+                self.mark_told(ids)
+            except UserError:
+                pass
+
+    def mark_told(self, shown_ids):
         """Confirm decisions only after the wake request actually went out."""
         with self.lock:
             data = self._read()
             unseen = [item for item in data['items']
-                      if item.get('status') in ('approved', 'denied') and not item.get('told_at')]
+                      if item.get('id') in shown_ids and item.get('status') in ('approved', 'denied')
+                      and not item.get('told_at')]
             if not unseen:
                 return
             now = _now().isoformat(timespec='seconds')

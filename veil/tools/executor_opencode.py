@@ -30,6 +30,8 @@ import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
+
+from veil.tools.workbench_scope import safe_permission_display as _safe_display
 from typing import NamedTuple
 from veil.windows.windows_process import hidden_subprocess_kwargs
 from veil import prompts
@@ -269,15 +271,6 @@ def _operation_summary(permission, patterns, metadata):
 
 
 
-def _safe_display(value, limit=300):
-    text = re.sub(r'(?i)(https?://)[^/@\s]+@', r'\1[redacted]@', str(value))
-    text = re.sub(r'(?i)(--?(?:token|password|passwd|secret|api[-_]?key)\s*[= ]\s*)(\S+)',
-                  r'\1[redacted]', text)
-    return text[:limit]
-
-
-
-
 PACKAGE_HOSTS = {
     'pip': {'pypi.org', 'files.pythonhosted.org', 'pypi.python.org'},
     'npm': {'registry.npmjs.org', 'registry.yarnpkg.com'},
@@ -367,10 +360,10 @@ def _ephemeral_container_path(pattern):
 
 
 def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=None, task_scope=None,
-           allow_network=None, isolated_tests=False, reveal=None):
+           allow_network=None, isolated_tests=False, reveal=None, defer_approval=None):
     """VEIL's answer to an OpenCode permission request: (reply, reason). OpenCode only raises what the config
     marks "ask" (a push, an install, a download, a path outside the project, a secret file), so each request is
-    one card for Lan. During autonomous activity nobody is there to ask, so it is refused."""
+    one card for Lan. A wake may record an intent to ask later, but still refuses the operation."""
     if permission in {'task', 'skill', 'todowrite'}:
         return 'once', 'inside the workbench'
     if permission not in KNOWN_ASKED:
@@ -379,13 +372,15 @@ def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=
     if permission == 'external_directory' and isolated_tests and patterns and all(
             _ephemeral_container_path(item) for item in patterns):
         return 'once', 'ephemeral container temp directory'  # /tmp in the disposable container holds no Lan data
-    if autonomy:
-        return 'reject', 'needs Lan\'s approval; not asked during autonomous activity'
-    command = metadata.get('command') if isinstance(metadata, dict) else None
-    shown = _safe_display(command if isinstance(command, str) else ', '.join(str(p) for p in patterns))
     project = task_scope.project_name if task_scope is not None else Path(workdir).name
     what = {'bash': '执行命令', 'webfetch': '访问外部地址', 'external_directory': '访问项目外的位置',
             'read': '读取敏感文件', 'edit': '修改文件', 'write': '写入文件'}.get(permission, '操作')
+    if autonomy:
+        if defer_approval is not None:
+            defer_approval(f'工作台想在项目“{project}”中{what}。本次未执行，具体操作须另行确认。')
+        return 'reject', 'needs Lan\'s approval; not executed during autonomous activity'
+    command = metadata.get('command') if isinstance(metadata, dict) else None
+    shown = _safe_display(command if isinstance(command, str) else ', '.join(str(p) for p in patterns))
     reply, why = _ask_lan(f'Peter 的工作台想在项目“{project}”的本次任务中{what}：{shown}。同意吗？y/N ',
                           _operation_summary(permission, patterns, metadata),
                           _approval_scope(permission, patterns, metadata), ask,
@@ -1101,7 +1096,7 @@ def container_command(container, *, name, workdir, port, env, masks, bootstrap_g
 def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, stopped, record_cost,
         api_factory=None, events_factory=None, proxy_factory=None, container=None, protect=(), popen=subprocess.Popen, clock=time.monotonic,
         sleep=time.sleep, diagnostic=None, maintenance=False, approval_data=None, save_approval=None,
-        container_name=None, browser_gateway=None, web_hosts=None):
+        container_name=None, browser_gateway=None, web_hosts=None, defer_approval=None):
     """Run one task. `record_cost(cost)` is called once with the estimated cost, whatever the outcome."""
     limits = {**DEFAULT_LIMITS, **(limits or {})}
     workdir, home = Path(workdir), Path(home)
@@ -1331,7 +1326,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                                         request.get('metadata'), workdir, autonomy=autonomy, ask=ask,
                                         approvals=approvals, task_scope=task_scope,
                                         allow_network=allow_network, isolated_tests=bool(container),
-                                        reveal=reveal if container else None)
+                                        reveal=reveal if container else None, defer_approval=defer_approval)
                     if stopped():
                         stop = 'stopped by Lan'
                         break
