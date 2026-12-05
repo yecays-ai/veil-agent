@@ -45,9 +45,10 @@ class LowConfidenceModel(StubModel):
 class StoryModel(StubModel):
     """Grouping stays JSON; the story request gets a natural narrative that keeps every stage."""
     def __call__(self, messages, **kwargs):
-        if 'Rewrite the dated notes' in messages[0]['content'] or 'natural, complete story' in messages[0]['content']:
-            payload = json.loads(messages[-1]['content'])
-            parts = [f"{str(stage.get('at'))[:10]} {stage['text']}" for stage in payload['stages']]
+        payload = json.loads(messages[-1]['content'])
+        if 'existing_story' in payload and 'stages' in payload:
+            parts = [payload['existing_story']] if payload['existing_story'] else []
+            parts.extend(f"{str(stage.get('at'))[:10]} {stage['text']}" for stage in payload['stages'])
             for belief in payload.get('beliefs') or []:
                 parts.append(f"At the time I thought {belief['belief']} ({str(belief.get('at'))[:10]}).")
             return ('\n\n'.join(parts), 1, 1, 0, None)
