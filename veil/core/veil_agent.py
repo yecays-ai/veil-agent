@@ -237,7 +237,6 @@ class RecallRejected(UserError):
     """A message cannot be recalled right now (too old, wrong sender, already handled)."""
 
 
-MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
 
 
 def memory_mode(memory):
@@ -1689,7 +1688,10 @@ class Chat(MessageDelivery):
             kwargs['_purpose'] = ('glance' if self.glance_mode else
                                   'autonomy' if self.autonomy_mode else 'peter')
         if self.autonomy_mode:
-            return self.model(*args, **kwargs)
+            response = self.model(*args, **kwargs)
+            if self.autonomy_run_id and not self.glance_mode and not self.codex_watch_mode:
+                self.pending_approvals.confirm_delivery(args[0] if args else kwargs.get('messages', ()))
+            return response
         fn = getattr(self.model, '__dict__', {}).get('raw') or self.model
         if fn is not self.model:
             kwargs['_provider'] = dict(self.cfg.provider)
@@ -2580,35 +2582,6 @@ class Chat(MessageDelivery):
         from veil.tools.executor_opencode import find_command
         return find_command(settings.get('command', '')) is not None
 
-    def _approve_run_budget(self, task, limits, requested):
-        """Peter asked for a bigger cost limit for this one job. Lan decides on the same approval card as every other
-        risky step; a yes raises this run's limit, plus today's day/month limit by whatever the job would not fit in.
-        Returns a refusal text, or None when the limit was raised."""
-        try:
-            wanted = Decimal(str(requested))
-        except (ArithmeticError, ValueError):
-            return 'budget_cny must be a number of yuan.'
-        if not wanted.is_finite() or wanted <= 0 or wanted > MAX_RUN_BUDGET_REQUEST:
-            return f'budget_cny must be more than 0 and at most {MAX_RUN_BUDGET_REQUEST} yuan.'
-        wanted = wanted.quantize(Decimal('0.01'))
-        current = Decimal(limits['run_budget_cny'])
-        if wanted <= current:
-            return None
-        day_room, month_room = self.budget.headroom()
-        shortfall = max(wanted - day_room, wanted - month_room, Decimal(0))
-        extra = (f'，并把今天的总上限（¥{self.budget.daily_limit()}/天、¥{self.budget.monthly_limit()}/月）'
-                 f'临时提高 ¥{shortfall.quantize(Decimal("0.01"))}，仅限今天' if shortfall > 0 else '')
-        shown = ' '.join(str(task).split())[:120]
-        answer = self.approval(f'Peter 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
-                               f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ')
-        if str(answer).strip().casefold() != 'y':
-            return (f'Lan did not approve the higher cost limit ({answer}). The job was not run. '
-                    f'You can run it again within ¥{current}, or split it.')
-        if shortfall > 0:
-            self.budget.raise_today(shortfall)
-        limits['run_budget_cny'] = str(wanted)
-        return None
-
     def _autonomy_tool_room(self):
         owner = getattr(self, 'activity_settings', None) or ActivityState(
             self.store.root / self.cfg.id / 'resident-state.json')
@@ -2675,7 +2648,7 @@ class Chat(MessageDelivery):
                     workbench_lock.release()
                 return ex.ExecutorResult('This wake has no allocated tool budget remaining.', '被拒绝')
         if budget_cny is not None and not autonomy:
-            refused = self._approve_run_budget(task, limits, budget_cny)
+            refused = self.budget.approve_workbench_run(task, limits, budget_cny, self.approval)
             if refused:
                 if workbench_lock is not None:
                     workbench_lock.release()
@@ -2724,6 +2697,10 @@ class Chat(MessageDelivery):
                 outcome = ex.run(task, command=command, workdir=Path(workdir), home=role / 'workbench-home',
                                  provider=provider, key=key, limits=limits, autonomy=autonomy, ask=self.approval,
                                  stopped=stopped, record_cost=record_cost, container=container, protect=protect,
+                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id))
+                                                 if autonomy and self.autonomy_run_id
+                                                 and not self.glance_mode and not self.codex_watch_mode
+                                                 and not maintenance else None),
                                  diagnostic=record_permission_diagnostic, maintenance=maintenance,
                                  approval_data=(maintenance_task['authorization'].get('workbench')
                                                 if maintenance else None),

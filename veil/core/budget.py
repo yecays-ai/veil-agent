@@ -144,6 +144,9 @@ class ActivityState:
 ESTIMATE_ACCOUNTINGS = frozenset({'embedding-estimate', 'ombre-model-estimate', 'memory-extraction',
                                   'short-term-notes-extraction', 'workbench-estimate'})
 
+MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
+
+
 class Budget:
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
                  autonomy_daily=Decimal('2'), glance_daily=Decimal('1')):
@@ -896,3 +899,32 @@ class Budget:
                 'pending_cny': format_cny(bucket['pending_cny']),
             })
         return rows
+
+    def approve_workbench_run(self, task, limits, requested, ask):
+        """Peter asked for a bigger cost limit for this one job. Lan decides on the same approval card as every other
+        risky step; a yes raises this run's limit, plus today's day/month limit by whatever the job would not fit in.
+        Returns a refusal text, or None when the limit was raised."""
+        try:
+            wanted = Decimal(str(requested))
+        except (ArithmeticError, ValueError):
+            return 'budget_cny must be a number of yuan.'
+        if not wanted.is_finite() or wanted <= 0 or wanted > MAX_RUN_BUDGET_REQUEST:
+            return f'budget_cny must be more than 0 and at most {MAX_RUN_BUDGET_REQUEST} yuan.'
+        wanted = wanted.quantize(Decimal('0.01'))
+        current = Decimal(limits['run_budget_cny'])
+        if wanted <= current:
+            return None
+        day_room, month_room = self.headroom()
+        shortfall = max(wanted - day_room, wanted - month_room, Decimal(0))
+        extra = (f'，并把今天的总上限（¥{self.daily_limit()}/天、¥{self.monthly_limit()}/月）'
+                 f'临时提高 ¥{shortfall.quantize(Decimal("0.01"))}，仅限今天' if shortfall > 0 else '')
+        shown = ' '.join(str(task).split())[:120]
+        answer = ask(f'Peter 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
+                               f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ')
+        if str(answer).strip().casefold() != 'y':
+            return (f'Lan did not approve the higher cost limit ({answer}). The job was not run. '
+                    f'You can run it again within ¥{current}, or split it.')
+        if shortfall > 0:
+            self.raise_today(shortfall)
+        limits['run_budget_cny'] = str(wanted)
+        return None

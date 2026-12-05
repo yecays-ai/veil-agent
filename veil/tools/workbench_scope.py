@@ -314,3 +314,10 @@ def merge_legacy_workbench(old, workspace):
     except OSError:
         pass
     return moved
+
+
+def safe_permission_display(value, limit=300):
+    text = re.sub(r'(?i)(https?://)[^/@\s]+@', r'\1[redacted]@', str(value))
+    text = re.sub(r'(?i)(--?(?:token|password|passwd|secret|api[-_]?key)\s*[= ]\s*)(\S+)',
+                  r'\1[redacted]', text)
+    return text[:limit]
