@@ -128,7 +128,7 @@ class MessageDelivery:
             self.turn_done = True
             self.message_turn_done = True
             result += ' Your turn ends here.'
-        elif not autonomy and not print_receipt and self.send_message_count >= 10:
+        elif not autonomy and self.send_message_count >= 10:
             self.turn_done = True
             self.message_turn_done = True
             result += (' That was your 10th message since Lan last wrote, so your turn ends here. '

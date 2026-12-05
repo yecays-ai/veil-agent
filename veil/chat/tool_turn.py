@@ -8,6 +8,7 @@ from veil import prompts
 from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_hash
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import register_tool_captures
+from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
     LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata,
@@ -845,14 +846,16 @@ class ToolTurn:
                            else call.function.name)
             except (ValueError, TypeError, AttributeError):
                 summary = call.function.name
+            private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
+            record_investigation = not (self.autonomy or private_print)
             self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
                      arguments_hash=tool_arguments_hash(call.function.arguments),
-                     **mcp_tool_fact_metadata(canonical_name, call.function.name, args, None, ''))
+                     **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
             replay_block = self.replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
-                if not self.autonomy:
+                if record_investigation:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
@@ -862,17 +865,17 @@ class ToolTurn:
                         call, self.request_id,
                         f'{step}:{getattr(call, "id", None) or call_index}', self.autonomy, self.offered)
                 except BaseException as exc:
-                    note = chat._internal_note(call.function.name, exc, args)
+                    note = 'Private printer tool.' if private_print else chat._internal_note(call.function.name, exc, args)
                     uncertain = bool(mcp_side_effect or chat.long_tasks.is_side_effect(checkpoint_name))
                     self.log_tool(call.function.name, summary,
                              '结果未知' if uncertain else '出错',
                              call_id=call_id, detail=note)
-                    if not self.autonomy:
+                    if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
                                                   self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
                     raise
-            if not self.autonomy and not replay_block:
+            if record_investigation and not replay_block:
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
                                           self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
@@ -937,9 +940,6 @@ class ToolTurn:
                     else:
                         self.loop_failure_history[result_key] = result_hash
             log_detail = execution.result
-            if call.function.name in ('mcp__printer__preview_note', 'mcp__printer__preview_image',
-                                      'mcp__printer__read_print'):
-                log_detail = 'Private printer tool.'
             if canonical_name in DESKTOP_FILE_READ_TOOL_NAMES:
                 log_detail = f'{canonical_name}: {execution.summary} ({state})'
             if canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser':
@@ -957,9 +957,11 @@ class ToolTurn:
                 # Ticket 415: the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.
                 log_detail = execution.failure_detail
+            if private_print:
+                log_detail = display_detail = 'Private printer tool.'
             activity_metadata = tool_activity_metadata(
-                canonical_name or call.function.name, call.function.name,
-                args, raw_execution_result, state)
+                checkpoint_name, call.function.name,
+                {} if private_print else args, None if private_print else raw_execution_result, state)
             if execution.lab_outputs:
                 activity_metadata['lab_outputs'] = [path for path in execution.lab_outputs
                                                    if safe_tool_activity_detail(path, limit=len(path)) == path]

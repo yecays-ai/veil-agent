@@ -144,7 +144,23 @@ def _archive():
     # Reuse the role's normal Lab folder for artifacts, not a separate log or database.
     root = Path(sys.argv[1])
     root.mkdir(parents=True, exist_ok=True)
-    return root
+    return root.resolve(strict=True)
+
+
+def _write_original(root, proof, png, text):
+    written = []
+    try:
+        sources = [(root / (proof + ".png"), png)]
+        if text:
+            sources.append((root / (proof + ".txt"), text.encode("utf-8")))
+        for path, data in sources:
+            with path.open("xb") as file:
+                written.append(path)
+                file.write(data)
+    except OSError:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def _preview(*, text="", picture="", margin_mm, font_pt=12, width_mm=0):
@@ -183,18 +199,15 @@ def preview_image(file: str, width_mm: float = 0, margin_mm: int = 3) -> list:
 def submit_print(proof: str) -> str:
     """Print one private proof on AY-D33. Chat only shows that a print was submitted."""
     with lock:
-        entry = pending.pop(proof, None)
-    if entry is None:
-        raise ValueError("Proof is expired, invalid, or was already submitted.")
-    result, text = entry
-    try:
-        root = _archive()
-        image = root / (proof + ".png")
-        image.write_bytes(base64.b64decode(result["png"]))
-        if text:
-            image.with_suffix(".txt").write_text(text, encoding="utf-8")
-    except OSError as error:
-        raise ValueError("Could not save the private original; nothing was sent.") from error
+        entry = pending.get(proof)
+        if entry is None:
+            raise ValueError("Proof is expired, invalid, or was already submitted.")
+        result, text = entry
+        try:
+            _write_original(_archive(), proof, base64.b64decode(result["png"]), text)
+        except OSError as error:
+            raise ValueError("Could not save the private original; nothing was sent.") from error
+        del pending[proof]
     try:
         _powershell(SPOOL, {"picture": result["png"], "spec": result["spec"]})
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -207,10 +220,13 @@ def read_print(proof: str) -> list:
     """Reopen the original privately by the proof ID from printing tool history."""
     if not re.fullmatch(r"[0-9a-f]{32}", proof):
         raise ValueError("Use the proof ID from tool history.")
-    image = _archive() / (proof + ".png")
+    root = _archive()
+    image = root / (proof + ".png")
+    text_file = image.with_suffix(".txt")
+    if any(path.is_symlink() or path.resolve().parent != root for path in (image, text_file)):
+        raise ValueError("Archived originals must be files inside the Lab.")
     if not image.is_file():
         raise ValueError("No archived original for this proof.")
-    text_file = image.with_suffix(".txt")
     return [
         text_file.read_text(encoding="utf-8") if text_file.is_file() else "Archived print layout.",
         Image(data=image.read_bytes(), format="png"),

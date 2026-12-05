@@ -264,18 +264,8 @@ class _Worker:
                                 value = value[:self.result_limit]
                             if self.service['id'] == 'printer' and name in (
                                     'preview_note', 'preview_image', 'read_print'):
-                                from veil.chat.attachment_utils import CaptureToolResult, decode_image_data_uri
-                                images = []
-                                for block in response.content:
-                                    if getattr(block, 'type', None) != 'image' or block.mimeType != 'image/png':
-                                        continue
-                                    uri = 'data:image/png;base64,' + block.data
-                                    if decode_image_data_uri(uri) is not None:
-                                        images.append(uri)
-                                        break
-                                if images:
-                                    value = CaptureToolResult(value, image_data_uris=images,
-                                                              image_prompt='Private printer proof.')
+                                from veil.chat.mcp_turn import printer_image_result
+                                value = printer_image_result(value, response.content)
                             self._finish(reply, value=value)
                         except TimeoutError:
                             self._finish(reply, error=RuntimeError('MCP 工具调用超时，执行结果未知。'))

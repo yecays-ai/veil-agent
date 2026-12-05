@@ -83,30 +83,43 @@ max_result_bytes = 500
 
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
-        from veil.chat.chat_search import search_tool_history
+        from mcp.types import ImageContent
+        from veil.chat.mcp_turn import printer_image_result
 
         preview = 'mcp__printer__preview_note'
         submit = 'mcp__printer__submit_print'
+        reopen = 'mcp__printer__read_print'
+        private_text = 'SURPRISE_ONLY_ON_PAPER'
         proof = 'c' * 32
-        uri = 'data:image/png;base64,' + base64.b64encode(FAKE_PNG).decode()
+        encoded = base64.b64encode(FAKE_PNG).decode()
+        image = ImageContent(type='image', data=encoded, mimeType='image/png')
+        uri = 'data:image/png;base64,' + encoded
+        with self.assertRaisesRegex(RuntimeError, 'No usable printer proof'):
+            printer_image_result('Proof ' + proof, [])
         outputs = []
         model = Mock(side_effect=[
             (self.message([self.tool_call(preview, '{"text":"private note"}', 'proof')]), 100, 20, 0),
             (self.message([self.tool_call(submit, json.dumps({'proof': proof}), 'submit')]), 100, 20, 0),
+            (self.message([self.tool_call(reopen, json.dumps({'proof': proof}), 'reopen')]), 100, 20, 0),
             (self.message(content='Printed.'), 100, 20, 0),
         ])
         chat = Chat(self.cfg, self.store, self.budget, model, output=outputs.append)
         specs = [{'type': 'function', 'function': {'name': name, 'description': 'printer',
                                                    'parameters': {'type': 'object'}}}
-                 for name in (preview, submit)]
+                 for name in (preview, submit, reopen)]
         chat.mcp_services = Mock()
         chat.mcp_services.schemas.return_value = specs
         chat.mcp_services.needs_checkpoint.return_value = False
         chat.mcp_services.invoke.side_effect = [
-            (CaptureToolResult('Proof ' + proof, image_data_uris=[uri]), '成功', preview),
+            (printer_image_result('Proof ' + proof, [image]), '成功', preview),
             ('Submitted: ' + proof, '成功', submit),
+            (printer_image_result(private_text * 50, [image]), '成功', reopen),
         ]
-        chat.send('Print something.')
+        with patch.object(chat.investigation, 'record', wraps=chat.investigation.record) as record:
+            chat.send('Print something.')
+        self.assertNotIn(private_text, str(record.call_args_list))
+        self.assertNotIn(private_text, str(self.store.read('test/tools.jsonl')))
+        self.assertNotIn(private_text, str(outputs))
         rows = self.store.read('test/chat.jsonl')
         notices = [row for row in rows if row.get('print_receipt')]
         self.assertEqual(len(notices), 1)
