@@ -6,7 +6,7 @@ import secrets
 from datetime import date as calendar_date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from veil.core.veil_agent import now
+from veil.core.agent_types import UserError, now
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Your shared calendar with the user: events (kind event, optional time HH:MM; '
@@ -552,3 +552,126 @@ class LifeRecords:
             return json.dumps(row,ensure_ascii=False),'成功',row['title']
         except (OSError,ValueError,UnicodeError) as exc:
             return str(exc),'被拒绝','life record'
+
+
+def desktop_records(chat):
+    """Project shared records and long tasks for the desktop life view."""
+    records = chat.life_records
+    rows = [effective(row) for row in records.read()
+            if isinstance(row, dict) and row.get('kind') != 'diary']
+    missed = records.missed_reminders()
+    rows = [{**row, 'reminder_missed': missed[(row.get('id'), row.get('updated_at'))]}
+            if (row.get('id'), row.get('updated_at')) in missed else row for row in rows]
+    task = chat.long_tasks.read()
+    if task:
+        rows.append(_desktop_active_task(task, read_only=True))
+    for old in chat.store.read(f'{chat.cfg.id}/long-task-history.jsonl'):
+        if not isinstance(old, dict) or not isinstance(old.get('task_id'), str):
+            continue
+        if task and old['task_id'] == task['task_id']:
+            continue
+        rows.append({'id': 'long-task:' + old['task_id'], 'kind': 'plan',
+                     'title': old.get('title', ''), 'content': old.get('goal', ''),
+                     'owner': 'Peter', 'date': old.get('created_at', '')[:10],
+                     'state': 'completed', 'completed_at': old.get('updated_at', ''),
+                     'created_by': 'Peter', 'created_at': old.get('created_at', ''),
+                     'updated_by': 'Peter', 'updated_at': old.get('updated_at', ''),
+                     'source': 'long_task_update', 'progress': old.get('progress', []),
+                     'read_only': True})
+    rows, folded = fold_completed(rows)
+    return {'records': rows, 'folded': folded, 'auto_record_enabled': records.auto_record_enabled(),
+            'moods': records.moods(), 'daily_checks': records.daily_checks()}
+
+
+def _desktop_active_task(task, *, read_only, record_id=None):
+    return {'id': record_id or 'long-task:' + task['task_id'], 'kind': 'plan',
+            'title': task['title'], 'content': task['goal'], 'owner': 'Peter',
+            'date': task['created_at'][:10], 'state': task['status'], 'created_by': 'Peter',
+            'created_at': task['created_at'], 'updated_by': task.get('updated_by', 'Peter'),
+            'updated_at': task['updated_at'], 'source': 'long_task_update',
+            'progress': task['progress'], 'read_only': read_only}
+
+
+def edit_desktop_record(chat, body):
+    """Apply one desktop calendar action and report its response status and payload."""
+    if 'auto_record' in body:
+        try:
+            if set(body)!={'auto_record'}:
+                raise ValueError('invalid calendar setting')
+            chat.life_records.set_auto_record_enabled(body['auto_record'])
+            return (200,{'auto_record_enabled':body['auto_record']})
+        except (OSError,ValueError,UnicodeError) as exc:
+            return (400,{'error':str(exc)})
+    if 'undo_auto' in body:
+        try:
+            if set(body)!={'undo_auto'}:
+                raise ValueError('invalid undo request')
+            restored=chat.life_records.undo_auto(body['undo_auto'])
+            return (200,{'ok':True,'record':restored})
+        except (ValueError,OSError,UnicodeError) as exc:
+            return (409,{'error':str(exc)})
+    source_id=body.get('id')
+    if 'find' in body:
+        # Ticket 385: a notice names one record; it may be an old completed note folded out of the list.
+        key=body.get('find')
+        if set(body)!={'find'} or not isinstance(key,str) or not key:
+            return (400, {'error':'invalid lookup'})
+        try:
+            row=next((r for r in chat.life_records.read() if isinstance(r,dict) and r.get('id')==key and r.get('kind')!='diary'),None)
+        except (OSError,ValueError,UnicodeError):
+            return (500, {'error':'生活记录无法安全读取。'})
+        return (200, {'found':row is not None,'record':effective(row) if row else None})
+    if 'mood' in body:
+        # Ticket 385: Lan sets only her own slot; Peter sets his through his tool.
+        try:
+            mood=body['mood']
+            if set(body)!={'mood'} or not isinstance(mood,dict) or set(mood)-{'date','emoji'}:
+                raise ValueError('invalid mood')
+            emoji=mood.get('emoji') or ''
+            if not isinstance(emoji,str):
+                raise ValueError('invalid mood')
+            slot=chat.life_records.set_mood(mood.get('date'),'Lan',emoji.strip())
+            return (200, {'ok':True,'date':mood.get('date'),'moods':slot})
+        except (OSError,UnicodeError):
+            return (500, {'error':'心情没能安全保存。'})
+        except ValueError as exc:
+            return (400, {'error':str(exc)})
+    if isinstance(source_id,str) and source_id.startswith('long-task:'):
+        task_id=source_id.split(':',1)[1]
+        try:
+            if set(body)-{'id','title','content','state','progress_update'}:
+                raise ValueError('invalid long task edit')
+            if 'title' in body or 'content' in body:
+                current=chat.long_tasks.read()
+                if not current or current['task_id']!=task_id:
+                    raise ValueError('long task is no longer editable')
+                chat.long_tasks.edit_from_desktop(task_id,body.get('title',current['title']),
+                                                      body.get('content',current['goal']))
+            if 'state' in body:
+                update={'action':'update','task_id':task_id,'status':body['state']}
+                if 'progress_update' in body: update['progress_update']=body['progress_update']
+                result,state,_=chat.long_tasks._update(update,actor='Lan')
+                if state!='成功':
+                    raise ValueError(result)
+            current=chat.long_tasks.read()
+            return (200, {'ok': True, 'record': _desktop_active_task(
+                current, record_id=source_id, read_only=current['status'] == 'completed')})
+        except (ValueError,UserError) as exc:
+            return (400,{'error':str(exc)})
+    if body.get('delete') is True:
+        try:
+            if set(body)!={'id','delete'} or not isinstance(source_id,str):
+                raise ValueError('invalid delete')
+            chat.life_records.delete(source_id)
+            return (200, {'ok':True,'deleted':source_id})
+        except (OSError,UnicodeError):
+            return (500, {'error':'生活记录未能安全删除。'})
+        except ValueError as exc:
+            return (400, {'error':str(exc)})
+    try:
+        row=chat.life_records.write(body,'Lan')
+        return (200, {'ok':True,'record':row})
+    except (OSError,UnicodeError):
+        return (500, {'error':'生活记录未能安全保存。'})
+    except ValueError as exc:
+        return (400, {'error':str(exc)})

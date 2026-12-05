@@ -1,4 +1,5 @@
 """Shared types and errors used across the Agent's core modules."""
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -66,3 +67,35 @@ def format_cny(value):
         trimmed = trimmed.ljust(2, '0')
     return f'{whole}.{trimmed}'
 
+
+class ModelStopped(RequestFailed):
+    """Lan pressed stop while a model request was still in flight; the request was abandoned."""
+
+
+class RequestNotSent(UserError):
+    """The provider request failed locally before anything was sent, so nothing was charged."""
+
+
+class ChatOutput(str):
+    def __new__(cls, text, media=None, message_id=None, request_id=None, memory_refs=None, attachments=None,
+                is_error=False, *, virtual_card=None, virtual_card_event=None):
+        value = super().__new__(cls, text)
+        value.media = media
+        value.message_id = message_id
+        value.request_id = request_id
+        value.memory_refs = list(memory_refs or [])
+        value.attachments = list(attachments or [])
+        value.is_error = bool(is_error)
+        value.virtual_card = virtual_card if isinstance(virtual_card, dict) else None
+        value.virtual_card_event = virtual_card_event if isinstance(virtual_card_event, dict) else None
+        return value
+
+
+@dataclass(frozen=True)
+class _ToolExecution:
+    result: object
+    state: str
+    summary: str
+    checkpoint_verified: bool = False
+    activity_detail: str = None
+    failure_detail: str = None

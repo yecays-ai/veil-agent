@@ -108,11 +108,6 @@ def _busy_timeout_sql(seconds):
     return _BUSY_TIMEOUT_SQL[choice]
 
 
-def _fingerprint_evidence(rows):
-    """Fingerprint evidence without local `seq`, so receipts saved before seq existed still match."""
-    return [{key: value for key, value in row.items() if key != 'seq'} for row in rows or []]
-
-
 def _resolve_evidence_budget(settings, default_ms=EVIDENCE_BUDGET_MS):
     raw = settings.get('evidence_budget_ms') if isinstance(settings, dict) else None
     if type(raw) is int and 100 <= raw <= 10000:
@@ -1284,13 +1279,6 @@ class LearnedContext:
                     and _matches_governed_claim(text, item['text'])):
                 return 'This overlaps a locked or higher-priority relationship cognition; nothing was changed.'
         return None
-
-    def _verified_sources(self, sources):
-        """Backwards-compatible helper returning (verified_chat, pointers, dropped)."""
-        ev = self._evaluate_sources(sources)
-        verified = [s for s in ev['kept_refs'] if s.startswith('chat:')]
-        pointers = [s for s in ev['kept_refs'] if not s.startswith('chat:')]
-        return verified, pointers, ev['dropped']
 
     def _relationship_provenance(self, status, sources, claim_text='', data=None):
         """Strict evidence-chain provenance check.

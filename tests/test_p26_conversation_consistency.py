@@ -5,7 +5,7 @@ from dataclasses import replace
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
-import veil.core.veil_agent as agent
+from veil.chat import request_context
 from tests import test_free_reply as helpers
 from tests.test_free_reply import _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
@@ -34,7 +34,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat, hub, shown = self.make_chat(model)
         hub.submit('first', 'first')
         initial = hub._chat_batch(hub.inbox.get_nowait())
-        original = agent.background_context
+        original = request_context.background_context
         queued = False
 
         def preparing(*args, **kwargs):
@@ -45,7 +45,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                 hub.submit('last line', 'third')
             return original(*args, **kwargs)
 
-        with patch.object(agent, 'background_context', side_effect=preparing):
+        with patch.object(request_context, 'background_context', side_effect=preparing):
             self.assertEqual(chat.send(str(initial), user_events=initial.user_events), 'complete')
         self.assertEqual(len(prompts), 1)
         content = prompts[0][-1]['content']
@@ -88,7 +88,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                     lambda messages, **kw: (prompts.append(copy.deepcopy(messages))
                                           or (_text_message('complete') if tools_enabled else 'complete'), 10, 2, 0))
                 self.assertEqual(chat.tool_mode, tools_enabled)
-                original = agent.background_context
+                original = request_context.background_context
                 queries = []
 
                 def background(config, text, history):
@@ -98,7 +98,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                                    'second' if len(queries) == 1 else 'third')
                     return original(config, text, history)
 
-                with patch.object(agent, 'background_context', side_effect=background):
+                with patch.object(request_context, 'background_context', side_effect=background):
                     chat.send('first')
                 self.assertEqual(len(prompts), 1)
                 self.assertEqual(queries, ['first', 'first\nsecond', 'first\nsecond\nthird'])
@@ -133,7 +133,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                         return _text_message('obsolete' if len(prompts) == 1 and phase == 'generating' else 'complete'), 10, 2, 0
 
                     chat, hub, shown = self.make_chat(model)
-                    original = agent.background_context
+                    original = request_context.background_context
                     signaled = False
 
                     def prepare(*args, **kwargs):
@@ -158,7 +158,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                     worker = Thread(target=complete_input)
                     worker.start()
                     try:
-                        with patch.object(agent, 'background_context', side_effect=prepare):
+                        with patch.object(request_context, 'background_context', side_effect=prepare):
                             self.assertEqual(chat.send('first'), 'complete')
                     finally:
                         worker.join(3)
@@ -462,7 +462,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                          ['one', 'two', 'three'])
 
     def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
-        from veil.core.veil_agent import tool_arguments_hash
+        from veil.autonomy.investigation_checkpoint import tool_arguments_hash
         for state in ('进行中', '结果未知'):
             with self.subTest(state=state):
                 arguments = {'text': 'unconfirmed fact'}

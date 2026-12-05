@@ -15,9 +15,12 @@ from veil.tools import tools_agent
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
                          permitted_tools, tool_policy)
+from veil.chat.request_context import model_tool_result
+from veil.chat.bubble_split import join_reply_continuation
+from veil.autonomy.investigation_checkpoint import stable_hash
 from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, load_character,
-                        UserError, join_reply_continuation, model_tool_result, request_byte_size,
-                        run_chat, stable_hash)
+                        UserError, request_byte_size,
+                        run_chat)
 
 
 class FilesystemServerLaunchTests(unittest.TestCase):

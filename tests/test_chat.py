@@ -11,11 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from veil.chat.request_context import message_field, model_tool_result
 from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, conservative_token_ratio,
                         estimate_request_tokens, usage_status_for, reasoning_field_for,
-                        copy_reasoning, message_field, message_request_bytes, MESSAGE_FRAMING_BYTES,
+                        copy_reasoning, message_request_bytes, MESSAGE_FRAMING_BYTES,
                         interrupted_tool_action_context,
-                        load_character, make_model, model_tool_result, run_chat, UserError,
+                        load_character, make_model, run_chat, UserError,
                         RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
 
 
@@ -87,7 +88,7 @@ class UsageAndProtocolTests(unittest.TestCase):
 
     def test_retry_turn_keeps_only_the_explicit_reasoning_field(self):
         message = SimpleNamespace(content='x', reasoning_content='legacy', reasoning='other')
-        from veil.core.veil_agent import assistant_retry_turn
+        from veil.chat.request_context import assistant_retry_turn
         self.assertEqual(assistant_retry_turn(message, 'again')['reasoning_content'], 'legacy')
         self.assertNotIn('reasoning', assistant_retry_turn(message, 'again'))
         self.assertEqual(assistant_retry_turn(message, 'again', 'reasoning')['reasoning'], 'other')
@@ -649,7 +650,7 @@ output_cny_per_million = "8"
                 self.assertNotIn('content', diagnostic)
 
     def test_plain_tool_name_mention_is_not_treated_as_raw_tool_call_text(self):
-        from veil.core.veil_agent import raw_tool_call_text_format
+        from veil.chat.request_context import raw_tool_call_text_format
 
         self.assertIsNone(raw_tool_call_text_format(
             'Peter explained that send_message can send up to three separate messages.'))
@@ -1494,7 +1495,8 @@ output_cny_per_million = "8"
 
         with patch('veil.brain.recent_experiences.recent_experience_context', return_value='OPTIONAL_CONTEXT'), \
              patch('veil.windows.screen_pop.screen_pop_history_context', return_value='OPTIONAL_CONTEXT'), \
-             patch('veil.core.veil_agent.estimate_request_tokens', side_effect=estimate):
+             patch('veil.chat.request_context.estimate_request_tokens', side_effect=estimate), \
+             patch('veil.chat.tool_turn.estimate_request_tokens', side_effect=estimate):
             self.chat.send('继续')
 
         self.assertIn('Investigation checkpoint:',

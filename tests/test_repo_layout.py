@@ -12,10 +12,6 @@ from veil.paths import PROJECT_ROOT, repo_path
 ROOT = Path(__file__).resolve().parents[1]
 MAP_PATH = ROOT / 'scripts' / 'dev' / 'module_map.json'
 
-# Flipped to True in batch B7 once all modules have migrated into veil/.
-STRICT_LAYOUT = True
-
-
 def _tracked_files() -> list[str]:
     out = subprocess.run(
         ['git', '-c', 'safe.directory=*', 'ls-files'],
@@ -71,8 +67,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
         self.assertIn('previous code restored', ps1)
 
     def test_root_python_files_and_legacy_imports(self):
-        if not STRICT_LAYOUT:
-            self.skipTest('Strict layout assertions activate in batch B7 after all batches migrate')
         data = json.loads(MAP_PATH.read_text(encoding='utf-8'))
         allowed_shims = set(data['root_shims'])
         tracked = _tracked_files()
