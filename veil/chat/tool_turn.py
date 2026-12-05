@@ -62,7 +62,6 @@ class ToolTurn:
         self.output_recovered = False
         self.continuation_prefix = ''
         self.empty_retries = 0
-        self.fake_sticker_retries = 0
         self.mixed_sent_messages = []
         self.steer_sent_boundary = 0
         self.loop_result_history = {}
@@ -542,26 +541,6 @@ class ToolTurn:
                 self.loop_messages.append({'role': 'system', 'content': (
                     'Lan pressed Request Reply. This one request must produce actual message text. '
                     'reply_later is unavailable; write your reply directly before ending.')})
-                return True
-        fake_sticker = chat.sticker_library.unknown_marker(content) if chat.sticker_library is not None else None
-        if fake_sticker and self.fake_sticker_retries < 2 and step + 1 < self.max_steps:
-            # Ticket 224: a plain reply that only looks like a sticker. The window cannot draw it,
-            # so tell Peter and let him choose again; nothing is saved or sent for him.
-            # This is one more model request, so it is reserved like any other step. If it cannot be
-            # reserved (budget), or the retries are used up, the reply is shown as written.
-            try:
-                self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step)
-            except BudgetExceeded:
-                self.next_reservation = None
-            if self.next_reservation:
-                self.fake_sticker_retries += 1
-                self.loop_messages.append(assistant_retry_turn(
-                    message, content, reasoning_field_for(chat.cfg.provider)))
-                self.loop_messages.append({'role': 'system', 'content': (
-                    'Typing "[表情包：' + fake_sticker[0] + '/' + fake_sticker[1] + ']" in a reply does not send '
-                    'a sticker, and there is no such sticker in the library. Nothing was shown to Lan. To send '
-                    'a sticker, look at the packs with the stickers tool and use send_message with its sticker '
-                    'field; or answer with words only.')})
                 return True
         if (not self.autonomy and not content.strip() and not self.mixed_sent_messages
                 and not chat.reply_later_called and not chat.silent_chosen):

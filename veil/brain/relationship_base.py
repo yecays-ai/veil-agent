@@ -64,7 +64,7 @@ def _order(items):
 
 def select(items, *, notes='', conflict_texts=(), max_chars=480, max_items=8):
     """Select whole, current items in priority order and report omissions by reason."""
-    from veil.brain.learned_context import _matches_governed_claim
+    from veil.brain.learned_evidence import _matches_governed_claim
 
     notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
     cross_section_conflicts = [line for line in sorted(notes_lines) if any(

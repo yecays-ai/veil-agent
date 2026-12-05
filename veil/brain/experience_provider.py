@@ -7,9 +7,7 @@ import os
 import sqlite3
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
-
 
 
 # One synchronous chat turn shares this wall-clock budget for *all* evidence reads.
@@ -17,28 +15,12 @@ EVIDENCE_BUDGET_MS = 150
 # A long task record is a single JSON document; never read an unbounded file inside a chat turn.
 MAX_EVIDENCE_BYTES = 512 * 1024
 MAX_CACHE_ENTRIES = 512
-MAX_TOPIC_CHARS = 400
 EVIDENCE_KINDS = frozenset({'memory', 'event', 'chat', 'autonomy', 'tool', 'long_task', 'ongoing'})
 _CORE_KINDS = {
     'L1_user_feedback': frozenset({'chat', 'memory', 'event'}),
     'L2_objective_action': frozenset({'tool', 'long_task', 'autonomy', 'ongoing'}),
     'L3_autonomy_reflection': frozenset({'autonomy'}),
 }
-_DATA_START = '<<<EXPERIENCE_DATA'
-_DATA_END = '<<<END_EXPERIENCE_DATA'
-
-
-def clean_experience_text(value, *, limit=MAX_TOPIC_CHARS):
-    """Render untrusted experience prose as one bounded data field.
-
-    Control characters and the data-boundary markers are removed so a stored
-    experience can never close its own data block and appear to be instructions.
-    """
-    text = ''.join(char for char in str(value or '') if char in '\n\t' or ord(char) >= 32)
-    text = ' '.join(text.split())
-    for marker in (_DATA_START, _DATA_END):
-        text = text.replace(marker, '')
-    return text[:limit]
 
 
 def evidence_refs_of(candidate):

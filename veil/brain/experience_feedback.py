@@ -71,7 +71,6 @@ class ExperienceFeedbackLedger:
         lock_key = (os.path.normcase(os.path.abspath(str(store.root))), self.role)
         with self._ROLE_LOCKS_MUTEX:
             self._mutex = self._ROLE_LOCKS.setdefault(lock_key, threading.RLock())
-        self._scan_cache = None
 
     @property
     def role_dir(self) -> Path:
@@ -80,181 +79,6 @@ class ExperienceFeedbackLedger:
     @property
     def path(self) -> Path:
         return self.role_dir / FEEDBACK_FILENAME
-
-    @staticmethod
-    def _row_keys(row, keys, reserved):
-        key = row.get('idem_key')
-        if isinstance(key, str) and key:
-            keys.add(key)
-        else:
-            keys.add(make_idem_key(
-                row.get('request_id'), row.get('exp_id'),
-                row.get('event_type'), row.get('result_id'),
-            ))
-        if (row.get('event_type') in ('trial_reserved', 'trial_started', 'trial_delivered', 'trial_outcome')
-                and row.get('exp_id')):
-            reserved.add(str(row.get('exp_id')))
-        if row.get('event_type') == 'trial_cancelled' and row.get('trial_id'):
-            # Cancellation releases the reservation but keeps all other trial rows intact.
-            cancelled = row.get('exp_id')
-            if cancelled:
-                reserved.discard(str(cancelled))
-
-    def _scan_new_rows_locked(self, path, offset, keys, reserved):
-        try:
-            with path.open('rb') as handle:
-                handle.seek(offset)
-                data = handle.read()
-        except OSError:
-            return offset
-        consumed = offset
-        for raw in data.splitlines(keepends=True):
-            if not raw.endswith(b'\n'):
-                break
-            consumed += len(raw)
-            try:
-                row = json.loads(raw.decode('utf-8', 'replace'))
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                self._row_keys(row, keys, reserved)
-        return consumed
-
-    @staticmethod
-    def _prefix_sha(path, length):
-        if length <= 0:
-            return ''
-        try:
-            with path.open('rb') as handle:
-                return hashlib.sha256(handle.read(length)).hexdigest()
-        except OSError:
-            return ''
-
-    def _scan_state_locked(self):
-        """Incrementally rebuild idempotency keys from only the appended tail of the ledger."""
-        path = self.path
-        try:
-            size = path.stat().st_size if path.is_file() else 0
-        except OSError:
-            size = 0
-        cache = self._scan_cache
-        keys, reserved = set(), set()
-        offset = 0
-        if (isinstance(cache, dict) and size >= cache.get('offset', 0)
-                and cache.get('offset', 0) > 0):
-            sig = self._prefix_sha(path, cache.get('head_len', 0))
-            if sig == cache.get('head_sha'):
-                offset = int(cache['offset'])
-                keys = cache.get('keys') if isinstance(cache.get('keys'), set) else set()
-                reserved = cache.get('reserved') if isinstance(cache.get('reserved'), set) else set()
-        consumed = self._scan_new_rows_locked(path, offset, keys, reserved)
-        head_len = min(consumed, 4096)
-        self._scan_cache = {
-            'offset': consumed,
-            'head_len': head_len,
-            'head_sha': self._prefix_sha(path, head_len),
-            'keys': keys,
-            'reserved': reserved,
-        }
-        return keys, reserved
-
-    def _append_records(self, records, *, reject_trial_exp_ids=(), prelocked=False):
-        """Append under the role write lock (or under a caller-held write lock)."""
-        if not records:
-            return []
-        if prelocked:
-            return self._append_records_locked(records, reject_trial_exp_ids=reject_trial_exp_ids)
-        with write_lock(self.store, self.role):
-            return self._append_records_locked(records, reject_trial_exp_ids=reject_trial_exp_ids)
-
-    def _append_records_locked(self, records, *, reject_trial_exp_ids=()):
-        """Atomically append deduplicated records; the caller holds the role write lock."""
-        if not records:
-            return []
-        self.role_dir.mkdir(parents=True, exist_ok=True)
-        written = []
-        with self._mutex:
-            seen, reserved = self._scan_state_locked()
-            if reserved & {str(e) for e in reject_trial_exp_ids if e}:
-                return []
-            to_write = []
-            pending_keys, pending_reserved, pending_release = set(), set(), set()
-            for rec in records:
-                if not isinstance(rec, dict):
-                    continue
-                req_id = str(rec.get('request_id') or '').strip()
-                exp_id = str(rec.get('exp_id') or '').strip()
-                ev_type = str(rec.get('event_type') or '').strip()
-                res_id = str(rec.get('result_id') or '').strip()
-                if not ev_type or not res_id:
-                    continue
-                idem_key = make_idem_key(req_id, exp_id, ev_type, res_id)
-                if idem_key in seen or idem_key in pending_keys:
-                    continue
-                pending_keys.add(idem_key)
-                if ev_type in ('trial_reserved', 'trial_started', 'trial_delivered', 'trial_outcome') and exp_id:
-                    pending_reserved.add(exp_id)
-                elif ev_type == 'trial_cancelled' and exp_id:
-                    pending_release.add(exp_id)
-                event_id = str(rec.get('event_id') or '').strip()
-                if not event_id:
-                    event_id = 'fb-' + hashlib.sha256(idem_key.encode('utf-8')).hexdigest()[:16]
-                payload = {
-                    'schema_version': FEEDBACK_SCHEMA_VERSION,
-                    'event_id': event_id,
-                    'idem_key': idem_key,
-                    'at': str(rec.get('at') or self._now()),
-                    'role': self.role,
-                    'request_id': req_id,
-                    'exp_id': exp_id,
-                    'event_type': ev_type,
-                    'result_id': res_id,
-                }
-                for key, value in rec.items():
-                    if key in payload:
-                        continue
-                    payload[key] = value
-                to_write.append(payload)
-            if not to_write:
-                return []
-            # Rewrite/append cleanly: ensure existing file ends with newline before appending
-            # and fsync so power/process loss never loses committed records.
-            need_prefix_nl = False
-            if self.path.is_file() and self.path.stat().st_size > 0:
-                try:
-                    with self.path.open('rb') as check:
-                        check.seek(-1, os.SEEK_END)
-                        need_prefix_nl = check.read(1) != b'\n'
-                except OSError:
-                    need_prefix_nl = False
-            chunk = ('\n' if need_prefix_nl else '') + ''.join(
-                json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n'
-                for item in to_write
-            )
-            with self.path.open('a', encoding='utf-8') as handle:
-                handle.write(chunk)
-                handle.flush()
-                try:
-                    os.fsync(handle.fileno())
-                except OSError:
-                    pass
-            seen.update(pending_keys)
-            reserved.update(pending_reserved)
-            reserved.difference_update(pending_release)
-            try:
-                new_offset = self.path.stat().st_size
-            except OSError:
-                new_offset = self._scan_cache.get('offset', 0) if isinstance(self._scan_cache, dict) else 0
-            head_len = min(new_offset, 4096)
-            self._scan_cache = {
-                'offset': new_offset,
-                'head_len': head_len,
-                'head_sha': self._prefix_sha(self.path, head_len),
-                'keys': seen,
-                'reserved': reserved,
-            }
-            written = to_write
-        return written
 
     def read_all(self):
         with self._mutex:
@@ -290,33 +114,46 @@ class ExperienceFeedbackLedger:
         wanted = [str(item) for item in (event_ids or ()) if item]
         if not wanted:
             return []
-        rows = self.read_all()
-        by_id = {str(row.get('event_id') or ''): row for row in rows if isinstance(row, dict)}
-        state = self._removal_state(rows)
-        stamp = self._now()
-        records = []
-        for event_id in dict.fromkeys(wanted):
-            row = by_id.get(event_id)
-            if row is None:
-                continue
-            current = state.get(event_id, 'active')
-            if action == 'remove' and current == 'removed':
-                continue
-            if action == 'restore' and current != 'removed':
-                continue
-            records.append({
-                'request_id': '',
-                'exp_id': str(row.get('exp_id') or ''),
-                'event_type': 'feedback_removed' if action == 'remove' else 'feedback_restored',
-                'result_id': f'{action}:{event_id}:{uuid.uuid4().hex[:10]}',
-                'removed_event_id': event_id,
-                'removed_event_type': str(row.get('event_type') or ''),
-                'actor': 'lan',
-                'note': _sanitize_text(note, 200),
-                'at': stamp,
-            })
-        return self._append_records(records)
-
+        with write_lock(self.store, self.role), self._mutex:
+            rows = _read_jsonl_safe(self.path)
+            by_id = {str(row.get('event_id') or ''): row for row in rows}
+            state = self._removal_state(rows)
+            stamp = self._now()
+            records = []
+            for event_id in dict.fromkeys(wanted):
+                row = by_id.get(event_id)
+                removed = state.get(event_id) == 'removed'
+                if row is None or removed == (action == 'remove'):
+                    continue
+                exp_id = str(row.get('exp_id') or '')
+                event_type = 'feedback_removed' if action == 'remove' else 'feedback_restored'
+                result_id = f'{action}:{event_id}:{uuid.uuid4().hex[:10]}'
+                idem_key = make_idem_key('', exp_id, event_type, result_id)
+                records.append({
+                    'schema_version': FEEDBACK_SCHEMA_VERSION, 'role': self.role,
+                    'request_id': '', 'exp_id': exp_id, 'event_type': event_type,
+                    'result_id': result_id, 'idem_key': idem_key, 'at': stamp,
+                    'event_id': 'fb-' + hashlib.sha256(idem_key.encode('utf-8')).hexdigest()[:16],
+                    'removed_event_id': event_id,
+                    'removed_event_type': str(row.get('event_type') or ''),
+                    'actor': 'lan', 'note': _sanitize_text(note, 200),
+                })
+            if not records:
+                return []
+            data = ''.join(json.dumps(item, ensure_ascii=False, separators=(',', ':')) + '\n'
+                           for item in records).encode('utf-8')
+            with self.path.open('a+b') as handle:
+                if handle.seek(0, os.SEEK_END):
+                    handle.seek(-1, os.SEEK_END)
+                    if handle.read(1) != b'\n':
+                        handle.write(b'\n')
+                handle.write(data)
+                handle.flush()
+                try:
+                    os.fsync(handle.fileno())
+                except OSError:
+                    pass
+            return records
 
     def purge_events(self, event_ids, *, note=''):
         """Permanently remove feedback rows and rewrite the ledger atomically.
@@ -365,5 +202,4 @@ class ExperienceFeedbackLedger:
                 except OSError:
                     pass
             os.replace(temporary, self.path)
-            self._scan_cache = None
         return markers

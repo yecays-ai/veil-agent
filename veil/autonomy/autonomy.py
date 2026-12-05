@@ -388,52 +388,6 @@ def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name
     return lines
 
 
-def recent_chat_handoff(store, cfg):
-    """The last activity record, until one chat turn has delivered it (ticket 094)."""
-    activity_started_at, context = recent_activity_context(store, cfg)
-    if activity_started_at is None:
-        return None, None
-    handoffs = store.read(f'{cfg.id}/autonomy-chat-handoffs.jsonl')
-    if any(isinstance(item, dict) and item.get('activity_started_at') == activity_started_at
-           for item in handoffs):
-        return None, None
-    return activity_started_at, (context + '\nThis record is shown once after the activity; '
-                                 'later, use autonomy_history to look up what you did.')
-
-
-def acknowledge_chat_handoff(store, cfg, activity_started_at):
-    store.append(f'{cfg.id}/autonomy-chat-handoffs.jsonl', {
-        'activity_started_at': activity_started_at,
-    })
-
-
-def recent_glance_handoff(store, cfg):
-    """Deliver the latest short-term desktop glimpse with the next ordinary chat turn."""
-    from veil.brain.recent_experiences import has_recent_glance
-    if has_recent_glance(store, cfg):
-        return None, None
-    rows = store.read(f'{cfg.id}/glance-last.json')
-    activity = rows[-1].get('activity') if rows else None
-    if not isinstance(activity, dict) or not isinstance(activity.get('started_at'), str):
-        return None, None
-    try:
-        delivered = store.read(f'{cfg.id}/glance-delivered.json')
-    except UserError:
-        raise
-    if delivered and delivered[-1].get('activity_started_at') == activity['started_at']:
-        return None, None
-    fact = {key: activity.get(key) for key in ('started_at', 'foreground', 'decision', 'result', 'result_reason')}
-    if isinstance(activity.get('deferred_thought'), str) and activity['deferred_thought'].strip():
-        fact['deferred_thought'] = activity['deferred_thought']
-    return activity['started_at'], (
-        prompts.text('autonomy.glance.record') + ' '
-        + json.dumps(fact, ensure_ascii=False, separators=(',', ':')))
-
-
-def acknowledge_glance_handoff(store, cfg, activity_started_at):
-    store.replace(f'{cfg.id}/glance-delivered.json', {'activity_started_at': activity_started_at})
-
-
 class AutonomyController:
     @property
     def daily_max_runs(self):
@@ -1808,9 +1762,6 @@ class GlanceController:
                     row['deferred_thought'] = '；'.join(deferred)[:500]
                 self.chat.store.replace(self.last_path, {'activity': row})
                 record_glance(self.chat.store, self.chat.cfg, row)
-                # Only the legacy one-shot handoff is acknowledged. The new private
-                # experience remains available until the next glance starts.
-                acknowledge_glance_handoff(self.chat.store, self.chat.cfg, started_at)
             finally:
                 self.chat.output, self.chat.autonomy_should_yield = old_output, old_yield
                 self.chat.approval = old_approval

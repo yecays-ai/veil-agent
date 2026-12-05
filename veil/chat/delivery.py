@@ -1,0 +1,586 @@
+"""Publish messages and cards, and own the tools that defer or skip a reply."""
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timedelta
+import json
+import signal
+import uuid
+
+from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
+from veil.core.agent_types import BudgetExceeded, ChatOutput, UserError
+
+
+@contextmanager
+def saving():
+    # Once a reply is available, finish saving before honoring Ctrl+C.
+    interrupted = []
+    previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if interrupted:
+        raise KeyboardInterrupt
+
+
+def memory_ref_fields(chat):
+    """Ticket 353: the memories a reply was given and how each was chosen, for the recall panel."""
+    refs = list(getattr(chat, 'turn_memory_refs', []) or [])
+    kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
+    fields = {'memory_refs': refs}
+    labelled = {key: kinds[key] for key in refs if isinstance(kinds.get(key), str)}
+    if labelled:
+        fields['memory_ref_kinds'] = labelled
+    return fields
+
+
+class MessageDelivery:
+    def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
+        from veil.life.virtual_cards import VirtualCardError, build_card
+
+        if 'transfer' in args and 'gift' in args:
+            return 'Send a transfer or a gift, not both in one call. Nothing was sent.', '被拒绝', 'send_message'
+        if args.get('voice') is True or 'file' in args or 'sticker' in args:
+            return ('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.',
+                    '被拒绝', 'send_message')
+        kind = 'transfer' if 'transfer' in args else 'gift'
+        try:
+            card = build_card(kind, args.get(kind), 'assistant')
+        except VirtualCardError as exc:
+            return f'{exc.en} Nothing was sent.', '被拒绝', 'send_message'
+        rest = {key: value for key, value in args.items() if key not in ('transfer', 'gift')}
+        has_text = isinstance(rest.get('text'), str) and rest['text'].strip()
+        if has_text:
+            if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
+                    or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
+                                            or len(rest['file']) > 240))
+                    or ('done' in rest and type(rest['done']) is not bool)
+                    or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
+                return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
+            if not self.autonomy_mode and self.send_message_count >= 9:
+                return ('You may send at most 10 messages since Lan last wrote. A card with words is two '
+                        'messages, so nothing was sent; its tool call remains in the conversation context.',
+                        '被拒绝', 'send_message')
+            first = self._commit_assistant_card(card, request_id, tool_call_id, done=False)
+            if first[1] in ('被拒绝', '出错'):
+                return first
+            return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+                                     f'{tool_call_id}:text' if tool_call_id else tool_call_id, split=False)
+        if rest:
+            if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
+                return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
+        return self._commit_assistant_card(card, request_id, tool_call_id, done=args.get('done') is True)
+
+    def _commit_assistant_card(self, card, request_id, tool_call_id, done=False):
+        from veil.life.virtual_cards import card_text
+
+        autonomy = self.autonomy_mode
+        if not autonomy:
+            if self.send_message_count >= 10:
+                return ('You may send at most 10 messages since Lan last wrote. This card was not sent; its tool call '
+                        'remains in the conversation context so you can continue in a later turn.',
+                        '被拒绝', 'send_message')
+            self.send_message_count += 1
+        gate = self.autonomy_message_lock if autonomy else None
+        with gate if gate is not None else nullcontext():
+            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
+                self.autonomy_interrupted = True
+                return 'Autonomous activity yielded before sending this card; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+                thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
+                if thought:
+                    self.autonomy_deferred_thoughts.append(thought)
+                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
+            rows = self.store.read(self.path) if autonomy else []
+            run_id = self.autonomy_run_id if autonomy else None
+            if autonomy and (not isinstance(run_id, str) or not run_id or
+                             not isinstance(tool_call_id, str) or not tool_call_id):
+                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy:
+                existing = next((row for row in rows
+                                 if row.get('autonomy_run_id') == run_id
+                                 and row.get('autonomy_tool_call_id') == tool_call_id), None)
+                if existing:
+                    self.history, self.rounds = self.recent()
+                    return 'This card was already saved and will not be sent again.', '已存在', 'send_message'
+            message_id = uuid.uuid4().hex
+            content = card_text(card, message_id, 'Lan', self.cfg.name)
+            event = {'role': 'assistant', 'content': content, 'request_id': request_id,
+                     'origin': 'reply', 'message_id': message_id,
+                     **memory_ref_fields(self),
+                     'virtual_card': card}
+            regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
+            if isinstance(regeneration_parent, str) and regeneration_parent:
+                event['regeneration_parent_message_id'] = regeneration_parent
+            if autonomy:
+                event.update({'autonomy_run_id': run_id, 'autonomy_tool_call_id': tool_call_id})
+            with saving():
+                self.store.append(self.path, event)
+                self.sent_messages.append(content)
+                self.history, self.rounds = self.recent()
+                output = self.autonomy_message_output if autonomy else None
+                (output or self.output)(ChatOutput(
+                    f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
+                    memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
+        result = (f'Sent a virtual {card["type"]} to Lan. message_id={message_id}. '
+                  'It is an in-chat gesture, not real money or property.')
+        if done and not autonomy:
+            self.turn_done = True
+            self.message_turn_done = True
+            result += ' Your turn ends here.'
+        elif not autonomy and self.send_message_count >= 10:
+            self.turn_done = True
+            self.message_turn_done = True
+            result += (' That was your 10th message since Lan last wrote, so your turn ends here. '
+                       'Anything unsaid can wait for her next message.')
+        return result, '成功', 'send_message'
+
+    def create_virtual_card(self, sender, kind, fields, client_action_id=None):
+        """Save one card from Lan or from a caller that is not inside send_message."""
+        from veil.life.virtual_cards import build_card, card_text, client_action_id as normalize_client
+
+        client_action_id = normalize_client(client_action_id)
+        if client_action_id:
+            existing = next((row for row in reversed(self.store.read(self.path))
+                             if row.get('client_action_id') == client_action_id
+                             and isinstance(row.get('virtual_card'), dict)), None)
+            if existing:
+                return existing, False
+        card = build_card(kind, fields, sender)
+        message_id = uuid.uuid4().hex
+        content = card_text(card, message_id, 'Lan', self.cfg.name)
+        row = {'role': 'assistant' if sender == 'assistant' else 'user', 'content': content,
+               'message_id': message_id, 'origin': 'reply' if sender == 'assistant' else 'card',
+               'virtual_card': card}
+        if client_action_id:
+            row['client_action_id'] = client_action_id
+        self.store.append(self.path, row)
+        try:
+            self.history, self.rounds = self.recent()
+        except UserError:
+            pass
+        return row, True
+
+    def act_on_virtual_card(self, actor, message_id, action):
+        from veil.life.virtual_cards import (MESSAGE_ID_RE, VirtualCardError, can_apply, card_text, event_payload,
+                                   event_text, next_status)
+
+        if not isinstance(message_id, str) or not MESSAGE_ID_RE.fullmatch(message_id):
+            raise VirtualCardError('无效的消息。', 'The message id is invalid.')
+        if not isinstance(action, str):
+            raise VirtualCardError('这个操作无效。', 'This card action is invalid.')
+        index, row = self.message_record(message_id)
+        card = row.get('virtual_card')
+        if not isinstance(card, dict) or card.get('type') not in ('transfer', 'gift'):
+            raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
+        if not can_apply(card, actor, action):
+            if card.get('sender') == actor and card.get('recipient') != actor:
+                raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
+            raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
+        updated = {**card, 'status': next_status(card, action)}
+        content = card_text(updated, message_id, 'Lan', self.cfg.name)
+        self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content})
+        event_id = uuid.uuid4().hex
+        payload = event_payload(updated, message_id, action, actor)
+        event = {'role': 'assistant' if actor == 'assistant' else 'user',
+                 'content': event_text(updated, message_id, action, actor, 'Lan', self.cfg.name),
+                 'message_id': event_id, 'origin': 'reply' if actor == 'assistant' else 'card',
+                 'virtual_card_event': payload}
+        self.store.append(self.path, event)
+        try:
+            self.history, self.rounds = self.recent()
+        except UserError:
+            pass
+        return updated, event, content
+
+    def card_action(self, arguments):
+        from veil.life.virtual_cards import VirtualCardError
+
+        try:
+            args = json.loads(arguments or '{}')
+        except (ValueError, TypeError):
+            args = None
+        if (not isinstance(args, dict) or set(args) != {'message_id', 'action'}
+                or not isinstance(args.get('message_id'), str) or not isinstance(args.get('action'), str)):
+            return 'card_action needs a message_id and an action. Nothing was changed.', '被拒绝', 'card_action'
+        try:
+            with saving():
+                updated, event, content = self.act_on_virtual_card('assistant', args['message_id'], args['action'])
+        except VirtualCardError as exc:
+            return f'{exc.en} Nothing was changed.', '被拒绝', 'card_action'
+        except UserError as exc:
+            return f'{exc} Nothing was changed.', '被拒绝', 'card_action'
+        callback = getattr(self, 'virtual_card_changed', None)
+        if callable(callback):
+            callback(args['message_id'], updated, content)
+        output = self.autonomy_message_output if self.autonomy_mode else None
+        (output or self.output)(ChatOutput(
+            f'{self.cfg.name}: {event["content"]}', message_id=event['message_id'],
+            virtual_card_event=event['virtual_card_event']))
+        return (f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
+                f'Result message_id={event["message_id"]}. No real money or property moved.',
+                '成功', 'card_action')
+
+    def virtual_card_context(self):
+        from veil.life.virtual_cards import card_context
+        return card_context(self.history_events, self.cfg.name)
+
+    def _paragraph_bubbles(self, args):
+        """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
+        if (self.autonomy_mode or not (self.cfg.tools or {}).get('split_bubbles', True)
+                or not isinstance(args, dict) or not set(args) <= {'text', 'done'}
+                or not isinstance(args.get('done', True), bool)):
+            return None
+        # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
+        room = 10 - self.send_message_count
+        parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
+        return parts if len(parts) > 1 else None
+
+    def send_message(self, arguments, request_id, tool_call_id=None, split=True):
+        try:
+            args = json.loads(arguments)
+        except (ValueError, TypeError):
+            args = None
+        parts = self._paragraph_bubbles(args) if split else None
+        if parts:
+            # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
+            outcome = None
+            for index, part in enumerate(parts):
+                last = index == len(parts) - 1
+                piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
+                outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
+                                            f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
+                                            split=False)
+                if outcome[1] in ('被拒绝', '出错') or self.turn_done:
+                    break
+            return outcome
+        allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
+        allowed.update(self.away_channels)
+        if callable(self.attachment_reader) and callable(self.attachment_saver):
+            allowed.add('file')
+        if callable(self.attachment_saver):
+            allowed.add('capture_ref')
+        if self.sticker_library is not None:
+            allowed.add('sticker')
+        if not isinstance(args, dict):
+            return 'send_message requires non-empty text inside a JSON object.', '被拒绝', 'send_message'
+        if 'transfer' in args or 'gift' in args:
+            return self._send_virtual_card_message(args, allowed, request_id, tool_call_id)
+        if 'sticker' in args and self.sticker_library is not None:
+            # Ticket 222: a sticker is sent as the plain-text marker the chat window draws as a picture.
+            if args.get('voice') is True:
+                return 'A sticker cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
+            sticker_ref = args['sticker']
+            pack_name, _, sticker_name = (sticker_ref.partition('/') if isinstance(sticker_ref, str) else ('', '', ''))
+            found = self.sticker_library.find(pack_name, sticker_name) if sticker_name else None
+            if not found:
+                available = []
+                try:
+                    for pack in self.sticker_library.snapshot().get('packs', []):
+                        for sticker in pack.get('stickers', []):
+                            available.append(f"{pack['name']}/{sticker['name']}")
+                except Exception:
+                    available = []
+                hint = (' Available: ' + ', '.join(available[:12]) + '.' if available else '')
+                return ('No sticker "' + str(sticker_ref)[:80] + '"; nothing was sent. Use the stickers tool to list a '
+                        'pack and copy "pack/name" exactly.' + hint), '被拒绝', 'send_message'
+            from veil.chat import stickers as sticker_module
+            if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
+                # Ticket 223: a sticker is always its own bubble. Words or attachments sent with it go next.
+                rest = {k: v for k, v in args.items() if k != 'sticker'}
+                rest.setdefault('text', '')
+                if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
+                        or ('file' in rest and 'capture_ref' in rest)
+                        or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
+                                                or len(rest['file']) > 240))
+                        or ('capture_ref' in rest and (not isinstance(rest['capture_ref'], str)
+                                                       or not rest['capture_ref'].strip()
+                                                       or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
+                        or ('done' in rest and type(rest['done']) is not bool)
+                        or any(name in rest and type(rest[name]) is not bool for name in self.away_channels)):
+                    return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
+                if not self.autonomy_mode and self.send_message_count >= 9:
+                    return ('You may send at most 10 messages since Lan last wrote. A sticker with words is two '
+                            'messages, so nothing was sent; its tool call remains in the conversation context.',
+                            '被拒绝', 'send_message')
+                first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
+                                          tool_call_id)
+                if first[1] in ('被拒绝', '出错'):
+                    return first
+                return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+                                         f'{tool_call_id}:text' if tool_call_id else tool_call_id, split=False)
+            args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
+            del args['sticker']
+            arguments = json.dumps(args, ensure_ascii=False)
+        if not set(args).issubset(allowed):
+            unknown = sorted(set(args) - allowed)
+            return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'
+        if 'file' in args and 'capture_ref' in args:
+            return 'Use either file or capture_ref in one send_message call, not both.', '被拒绝', 'send_message'
+        if 'done' in args and type(args['done']) is not bool:
+            return 'send_message done must be a boolean (true or false).', '被拒绝', 'send_message'
+        if 'voice' in args and type(args['voice']) is not bool:
+            return 'send_message voice must be a boolean.', '被拒绝', 'send_message'
+        for name in self.away_channels:
+            if name in args and type(args[name]) is not bool:
+                return f'send_message {name} must be a boolean.', '被拒绝', 'send_message'
+        capture_payload = None
+        if 'capture_ref' in args:
+            ref = args['capture_ref']
+            if not isinstance(ref, str) or not ref.strip() or len(ref) > 80:
+                return 'send_message capture_ref must be the token returned by a browsing tool.', '被拒绝', 'send_message'
+            capture_payload = (getattr(self, '_turn_captures', None) or {}).get(ref.strip())
+            if capture_payload is None:
+                return ('This capture_ref is invalid, expired, or not from the current turn; nothing was sent.'), '被拒绝', 'send_message'
+            if args.get('voice') is True:
+                return 'A captured image cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
+            if 'text' in args and not isinstance(args['text'], str):
+                return 'send_message text must be a string.', '被拒绝', 'send_message'
+        elif ('text' not in args or not isinstance(args['text'], str) or not args['text'].strip()):
+            return 'send_message requires non-empty text (or sticker/capture_ref).', '被拒绝', 'send_message'
+        if 'file' in args and (not isinstance(args['file'], str) or
+                               not args['file'].strip() or len(args['file']) > 240):
+            return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
+        if (('file' in args or capture_payload is not None) and callable(self.email_attachment_admission)
+                and self.email_attachment_admission() is False):
+            return ('This email reply already has three attachments. This file was not sent; continue without it '
+                    'or send it in a separate message.'), '被拒绝', 'send_message'
+        return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload)
+
+    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload):
+        text = args.get('text', '')
+        autonomy = self.autonomy_mode
+        if not autonomy:
+            if self.send_message_count >= 10:
+                return ('You may send at most 10 messages since Lan last wrote. This message was not sent; its tool call '
+                        'remains in the conversation context so you can continue in a later turn.',
+                        '被拒绝', 'send_message')
+            self.send_message_count += 1
+        gate = self.autonomy_message_lock if autonomy else None
+        with gate if gate is not None else nullcontext():
+            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
+                self.autonomy_interrupted = True
+                return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
+                thought = text.strip()[:300]
+                if thought:
+                    self.autonomy_deferred_thoughts.append(thought)
+                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
+            rows = self.store.read(self.path) if autonomy else []
+            run_id = self.autonomy_run_id if autonomy else None
+            if autonomy and (not isinstance(run_id, str) or not run_id or
+                             not isinstance(tool_call_id, str) or not tool_call_id):
+                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
+            if autonomy:
+                existing = next((row for row in rows
+                                 if row.get('autonomy_run_id') == run_id
+                                 and row.get('autonomy_tool_call_id') == tool_call_id), None)
+                if existing:
+                    self.history, self.rounds = self.recent()
+                    return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
+            voice_requested = args.get('voice') is True
+            attachment_snapshot = None
+            if 'file' in args:
+                try:
+                    attachment_snapshot = self.attachment_reader(args['file'])
+                except (OSError, ValueError, UserError):
+                    return ('The Lab file was rejected or could not be copied safely; nothing was sent. '
+                            'Use an ordinary supported file inside your own Lab, no larger than 5 MB.',
+                            '被拒绝', 'send_message')
+            elif capture_payload is not None:
+                try:
+                    from veil.chat.attachment_utils import inspect_attachment
+                    meta = inspect_attachment(capture_payload.filename, capture_payload.data)
+                    attachment_snapshot = {
+                        'name': meta['name'],
+                        'mime': meta['mime'],
+                        'view': meta['view'],
+                        'size': meta['size'],
+                        'data': capture_payload.data,
+                    }
+                except ValueError:
+                    return 'The captured image could not be validated; nothing was sent.', '被拒绝', 'send_message'
+            attachment = None
+            if attachment_snapshot is not None:
+                try:
+                    attachment = self.attachment_saver(attachment_snapshot)
+                    if not isinstance(attachment, dict):
+                        msg = ('The captured image could not be saved as an attachment; nothing was sent.'
+                               if capture_payload is not None else
+                               'The Lab file could not be saved as an attachment; nothing was sent.')
+                        return msg, '出错', 'send_message'
+                except (OSError, ValueError, UserError):
+                    return ('The attachment was rejected or could not be saved safely; nothing was sent.',
+                            '被拒绝', 'send_message')
+            media = None
+            voice_failure = None
+            if voice_requested:
+                try:
+                    media = self.voice.synthesize(text)
+                except BudgetExceeded as exc:
+                    voice_failure = str(exc)
+                except Exception as exc:
+                    from veil.chat.voice_output import VoiceError
+                    if not isinstance(exc, VoiceError):
+                        if attachment and callable(self.attachment_discarder):
+                            self.attachment_discarder(attachment)
+                        raise
+                    voice_failure = exc.user_message
+            displayed_text = (f'语音生成失败：{voice_failure}\n{text}' if voice_failure else text)
+            message_id = uuid.uuid4().hex
+            event = {'role': 'assistant', 'content': displayed_text,
+                     'request_id': request_id, 'origin': 'reply', 'message_id': message_id,
+                     **memory_ref_fields(self)}
+            regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
+            if isinstance(regeneration_parent, str) and regeneration_parent:
+                event['regeneration_parent_message_id'] = regeneration_parent
+            if media:
+                event['media'] = media
+            if attachment:
+                event['attachments'] = [attachment]
+            if capture_payload is not None:
+                event['capture_source'] = {
+                    'source': capture_payload.source,
+                    'summary': capture_payload.summary,
+                }
+            if autonomy:
+                event.update({'autonomy_run_id': run_id,
+                              'autonomy_tool_call_id': tool_call_id})
+                from veil.autonomy.autonomy import origin_note
+                note = origin_note(self.last_tool_summaries, self.canonical_tool_name)
+                if note:
+                    event['autonomy_origin'] = note  # ticket 360: shown to the model only
+            committed = False
+            try:
+                with saving():
+                    self.store.append(self.path, event)
+                    committed = True
+                    self.sent_messages.append(displayed_text)
+                    if autonomy:
+                        self.history, self.rounds = self.recent()
+                    output = self.autonomy_message_output if autonomy else None
+                    (output or self.output)(ChatOutput(f'{self.cfg.name}: {displayed_text}', media,
+                                                       message_id, request_id, getattr(self, 'turn_memory_refs', []),
+                                                       [attachment] if attachment else []))
+            except BaseException:
+                if media and not committed:
+                    self.voice.discard(media)
+                if attachment and not committed and callable(self.attachment_discarder):
+                    self.attachment_discarder(attachment)
+                raise
+        forwarded = [name for name in self.away_channels if args.get(name) is True]
+        for name in forwarded:
+            if attachment:
+                self.away_channels[name](displayed_text, [attachment])
+            else:
+                self.away_channels[name](displayed_text)
+        if voice_failure:
+            return (f'Voice generation failed: {voice_failure} The message was sent as text instead.',
+                    '成功', 'send_message（语音失败，已发文字）')
+        result = 'Sent as a voice message.' if media else 'Sent.'
+        if args.get('done') is True and not autonomy:
+            self.turn_done = True
+            self.message_turn_done = True
+            result += ' Your turn ends here.'
+        elif not autonomy and self.send_message_count >= 10:
+            # Ticket 142: the 10th message closes the turn instead of letting later sends bounce.
+            self.turn_done = True
+            self.message_turn_done = True
+            result += (' That was your 10th message since Lan last wrote, so your turn ends here. '
+                       'Anything unsaid can wait for her next message.')
+        if forwarded:
+            result += f' It will also go to Lan by {" and ".join(forwarded)} when this turn ends.'
+        return result, '成功', 'send_message'
+
+    def reply_later(self, arguments):
+        try:
+            args = json.loads(arguments or '{}')
+        except (ValueError, TypeError):
+            args = None
+        if self.force_reply:
+            return 'reply_later is unavailable because Lan requested an actual reply now.', '被拒绝', 'reply_later'
+        if isinstance(args, dict) and args.get('cancel') is True and set(args) == {'cancel'}:
+            path = f'{self.cfg.id}/reply-later.json'
+            try:
+                saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
+            except (OSError, ValueError, TypeError):
+                saved = {'pending': [], 'wake_log': []}
+            dropped = 0
+            for row in saved.get('pending', []):
+                if isinstance(row, dict) and row.get('state') == 'pending':
+                    row['state'] = 'cancelled_by_peter'
+                    dropped += 1
+            if dropped:
+                self.store.replace(path, saved)
+            if self.reply_later_called:
+                self.reply_later_called = False
+                if not self.message_turn_done and not self.silent_chosen:
+                    self.turn_done = False
+            return (f'Cancelled {dropped} pending reply_later reminder(s).' if dropped
+                    else 'No reply_later is pending.'), '成功', 'reply_later'
+        if (not isinstance(args, dict) or set(args) - {'minutes', 'at', 'note'}
+                or not isinstance(args.get('note'), str) or not args['note'].strip()
+                or (('minutes' in args) == ('at' in args))):
+            return 'Give exactly one of minutes or at, plus a non-empty note.', '被拒绝', 'reply_later'
+        current = datetime.now().astimezone()
+        try:
+            if 'minutes' in args:
+                if type(args['minutes']) is not int or args['minutes'] < 1:
+                    raise ValueError
+                due = current + timedelta(minutes=args['minutes'])
+            else:
+                due = datetime.fromisoformat(args['at'])
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=current.tzinfo)
+                due = due.astimezone()
+        except (ValueError, TypeError, OverflowError):
+            return 'The reply_later time is invalid.', '被拒绝', 'reply_later'
+        max_hours = int((self.cfg.tools or {}).get('reply_later_max_hours', 24))
+        if due <= current or due > current + timedelta(hours=max_hours):
+            return f'reply_later must be in the future and no more than {max_hours} hours away.', '被拒绝', 'reply_later'
+        path = f'{self.cfg.id}/reply-later.json'
+        try:
+            saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            saved = {'pending': [], 'wake_log': []}
+        rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
+        pending = [x for x in rows if x.get('state') == 'pending']
+        if len(pending) >= int((self.cfg.tools or {}).get('reply_later_max_pending', 3)):
+            return 'At most 3 reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
+        batch = self.reply_later_batch or uuid.uuid4().hex
+        deferrals = sum(1 for x in rows if x.get('batch_id') == batch)
+        if deferrals >= int((self.cfg.tools or {}).get('reply_later_max_deferrals', 2)):
+            return 'The same message batch may be postponed at most 2 times.', '被拒绝', 'reply_later'
+        rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(),
+                     'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending'})
+        self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
+        self.reply_later_called = True
+        self.turn_done = True
+        return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
+
+    def stay_silent(self):
+        # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
+        if self.autonomy_mode:
+            return 'stay_silent is only for chat turns.', '被拒绝', 'stay_silent'
+        if self.force_reply:
+            return 'Lan pressed Request Reply, so this turn needs actual message text.', '被拒绝', 'stay_silent'
+        self.silent_chosen = True
+        self.turn_done = True
+        return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
+
+    def pending_reply_later_context(self, cancel=False):
+        path = self.store.root / self.cfg.id / 'reply-later.json'
+        try:
+            saved = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            return None
+        pending = [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
+        if not pending:
+            return None
+        if cancel:
+            for row in pending:
+                row['state'] = 'cancelled_by_request_reply'
+            self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
+        lines = [f"- due {row.get('due')}: {row.get('note')}" for row in pending]
+        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines)

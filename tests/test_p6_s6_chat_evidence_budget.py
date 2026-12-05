@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from veil.brain import learned_context as lc_mod
+from veil.brain import learned_evidence as evidence
 from veil.brain import relationship_base
 from veil.brain.learned_context import LearnedContext
 
@@ -42,7 +42,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
 
     def test_bounded_cache_still_resolves_old_evidence_on_demand(self):
         self.write_rows([self.user_row('u%d' % i, '旧消息内容 %d' % i) for i in range(40)])
-        with patch.object(lc_mod, 'CHAT_CACHE_LIMIT', 5):
+        with patch.object(evidence, 'CHAT_CACHE_LIMIT', 5):
             index = self.lc._chat_user_index()
         self.assertLessEqual(len(index), 5)
         self.assertNotIn('u0', index)
@@ -77,7 +77,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         ]
         rows.extend(self.user_row('u%d' % i, '填充消息 %d' % i) for i in range(8))
         self.write_rows(rows)
-        with patch.object(lc_mod, 'CHAT_CACHE_LIMIT', 2):
+        with patch.object(evidence, 'CHAT_CACHE_LIMIT', 2):
             index = self.lc._chat_user_index()
             self.assertNotIn('yes', index)
             info, status = self.lc._chat_lookup('yes')
@@ -92,7 +92,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
             {'id': 'q1', 'role': 'assistant', 'content': '你喜欢喝茶吗？'},
             self.user_row('tail', '后面还有一条'),
         ])
-        with patch.object(lc_mod, 'CHAT_CACHE_LIMIT', 1):
+        with patch.object(evidence, 'CHAT_CACHE_LIMIT', 1):
             self.lc._chat_user_index()
             info, status = self.lc._chat_lookup('yes')
         self.assertEqual('ok', status)
@@ -118,7 +118,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         rows.extend(self.user_row('u%d' % i, '唯一消息 %d' % i) for i in range(6))
         rows.append(self.user_row('old-dup', '淘汰之后又出现'))
         self.write_rows(rows)
-        with patch.object(lc_mod, 'CHAT_SEEN_LIMIT', 3):
+        with patch.object(evidence, 'CHAT_SEEN_LIMIT', 3):
             index = self.lc._chat_user_index()
             self.assertNotIn('old-dup', index)
             self.assertEqual('missing', self.lc._chat_lookup('old-dup')[1])
@@ -134,7 +134,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
             self.user_row('d2', '重复乙'),
             self.user_row('d1', '重复甲又来了'),
         ])
-        with patch.object(lc_mod, 'CHAT_DUP_LIMIT', 1):
+        with patch.object(evidence, 'CHAT_DUP_LIMIT', 1):
             index = self.lc._chat_user_index()
             self.assertNotIn('d1', index)
             self.assertNotIn('d2', index)

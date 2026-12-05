@@ -56,6 +56,13 @@
   - 区分状态：**已合并 ≠ 已部署 ≠ 已验收**。验收以 lan 的真实体验为准，不以测试通过为准。
   - 合并后确认 `worktree` 无未提交改动再清理，绝不碰其他 Agent 的目录或正式目录。
 
+### 仓库导航
+
+- 聊天轮次从 veil/core/veil_agent.py 进；请求上下文、工具续轮和消息投递在 veil/chat/。预算与角色配置分别找 veil/core/budget.py、character_config.py。
+- 桌面进程与 Hub 找 veil/server/web_agent.py；HTTP 接入在 local_http.py，桌面 API 分派在 http_routes.py。
+- 记忆读写从 veil/brain/ 进；Brain 库读写各归 storage/brain_read.py、storage/brain_writer.py，召回在 recall/；Dream 运行归 cognitive_consolidation.py，持久状态归 consolidation_state.py。
+- 桌面入口 desktop/chat.html 列出实际加载的脚本；聊天、模型与指令、Brain 各页不挤回同一文件。历史交接和旧工单查 Git，不追加到当前清单。
+
 ## 3. AI 审查机器人降噪规则
 
 - PR 审查以单个默认审查器为主（Cubic，不可用时再切 CodeRabbit），不让多个审查器反复空转；纯文档改动不主动请求 AI 审查。
