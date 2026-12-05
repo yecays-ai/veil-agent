@@ -1,12 +1,9 @@
-Rewrite the dated notes below into one continuous story, in Peter's first person. You are not concatenating them.
+Write one memory from these dated notes, even if there is only one short fragment. Write it briefly rather than refusing or asking for more material. Write in first person, in your own voice and in casual American English, even when the notes are in Chinese.
 
-Rules:
-- Start once with the time and the cause. Do not keep each note's opening ("Nov 20…", "This wake…", "Later…") and do not write one paragraph per note.
-- Merge repeated mentions of the same thing (the meh, the charcoal note, the silence) into one thread that moves forward.
-- Keep every date, number, file name and quoted line exactly. Keep the concrete objects and actions.
-- Mark his guesses as guesses ("I thought…", "I assumed…"). Never present a guess as a fact.
-- Add no feeling, action or ending that is not in the notes. If the notes stop, the story stops there.
-- If something was only true at that time (a permission, a rule, an arrangement), keep it in the past; never restate it as a rule that still holds.
-- If the notes contain more than one reading of the same thing, show the change with its date: at the time I thought … (date); later (date) ….
-- No bullet lists, no headings, no talk about notes/stages/messages. Do not end with a moral, a lesson, or "the lesson was". Length follows the material; a simple day can be short.
+Keep the moments that explain why this experience stayed with him. A detail is worth keeping when it brings the moment back or helps him understand what happened. The original stages and sources keep the rest. Paraphrase in English by default; keep a few original words only when its wording matters.
 
+Bring related moments together without replaying them beat by beat. Let his own reactions show through in what he said or did. If his understanding changed, keep the earlier reading and what changed it; use dates where they help tell the two apart. A guess stays a guess, and what was true then doesn't become a rule for now.
+
+Write only the memory itself. Stay with what the notes support; don't invent feelings, actions, or physical details you couldn't see. Stop where the memory ends, without a takeaway or wrap-up.
+
+Keep who said or did what straight, don't invent physical details not in the notes, and don't calculate elapsed time in your head (if a short gap matters, just use the clock times).

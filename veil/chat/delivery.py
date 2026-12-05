@@ -227,12 +227,12 @@ class MessageDelivery:
 
     def _paragraph_bubbles(self, args):
         """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
-        if (self.autonomy_mode or not (self.cfg.tools or {}).get('split_bubbles', True)
+        if (not (self.cfg.tools or {}).get('split_bubbles', True)
                 or not isinstance(args, dict) or not set(args) <= {'text', 'done'}
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = 10 - self.send_message_count
+        room = MAX_TOOL_BUBBLES if self.autonomy_mode else 10 - self.send_message_count
         parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
         return parts if len(parts) > 1 else None
 
@@ -241,19 +241,26 @@ class MessageDelivery:
             args = json.loads(arguments)
         except (ValueError, TypeError):
             args = None
-        parts = self._paragraph_bubbles(args) if split else None
-        if parts:
-            # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
-            outcome = None
-            for index, part in enumerate(parts):
-                last = index == len(parts) - 1
-                piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
-                                            f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
-                                            split=False)
-                if outcome[1] in ('被拒绝', '出错') or self.turn_done:
-                    break
-            return outcome
+        if split:
+            # A wake's paragraphs share one composing window, not one per bubble.
+            gate = self.autonomy_message_lock if self.autonomy_mode else None
+            with gate if gate is not None else nullcontext():
+                parts = self._paragraph_bubbles(args)
+                if parts:
+                    if (self.autonomy_mode and callable(self.autonomy_composing_active)
+                            and self.autonomy_composing_active()):
+                        return self._deliver_message(args, arguments, request_id, tool_call_id, None)
+                    # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
+                    outcome = None
+                    for index, part in enumerate(parts):
+                        last = index == len(parts) - 1
+                        piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
+                        outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
+                                                    f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
+                                                    split=False)
+                        if outcome[1] not in ('成功', '已存在') or self.turn_done:
+                            break
+                    return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
         allowed.update(self.away_channels)
         if callable(self.attachment_reader) and callable(self.attachment_saver):
