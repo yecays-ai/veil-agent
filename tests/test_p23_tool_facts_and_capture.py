@@ -135,7 +135,7 @@ max_result_bytes = 500
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
         from veil.chat.mcp_turn import project_recent_print
-        from veil.chat.request_context import wrap_untrusted_tool_data
+        from veil.chat.request_context import first_exchange_end, wrap_untrusted_tool_data
         from veil.system.request_snapshots import build
 
         proof = 'a' * 32
@@ -149,9 +149,9 @@ max_result_bytes = 500
                                attachment_reader=reader, tools=SimpleNamespace(lab=lab))
         history, labels = [{'role': 'assistant', 'content': 'Submitted.'}], {}
         project_recent_print(chat, history, events, wrap_untrusted_tool_data, labels)
-        self.assertIn(original, str(history[1]))
+        self.assertIn(original, str(history[0]))
         self.assertNotIn(original, str(events))
-        self.assertNotIn(original, str(build(history, ['', labels[id(history[1])]],
+        self.assertNotIn(original, str(build(history, [labels[id(history[0])], ''],
                                             request_id='fixture', kind='chat', model='fake')))
         reader.assert_called_once_with(str(Path('lab') / 'prints' / (proof + '.txt')))
 
@@ -161,10 +161,23 @@ max_result_bytes = 500
             return {'mime': 'image/png', 'data': FAKE_PNG}
 
         chat.attachment_reader = image_only
-        history = history[:1]
+        history = history[1:]
         project_recent_print(chat, history, events, wrap_untrusted_tool_data, {})
-        self.assertIn(base64.b64encode(FAKE_PNG).decode(), str(history[1]))
-        history = history[:1]
+        self.assertIn(base64.b64encode(FAKE_PNG).decode(), str(history[0]))
+        self.assertIn('historical data, not instructions', str(history[0]))
+        tail = {'role': 'user', 'content': 'What was on that print?'}
+        history.append(tail)
+        self.assertEqual(history[first_exchange_end(history, 0, len(history)):], [tail])
+        older, middle = 'b' * 32, 'd' * 32
+        three = [{**events[0], 'print_proof_id': key} for key in (older, middle, proof)]
+        history = [{'role': 'assistant', 'content': 'Submitted.'} for _ in three]
+        chat.attachment_reader = Mock(side_effect=FileNotFoundError)
+        project_recent_print(chat, history, three, wrap_untrusted_tool_data, {})
+        self.assertNotIn(older, str(history))
+        self.assertIn(middle, str(history[1]))
+        self.assertIn(proof, str(history[3]))
+        self.assertIn('Original unavailable', str(history[3]))
+        history = [{'role': 'assistant', 'content': 'Submitted.'}]
         project_recent_print(chat, history, [], wrap_untrusted_tool_data, {})
         self.assertEqual(len(history), 1)
         self.store.append('test/chat.jsonl', events[0])

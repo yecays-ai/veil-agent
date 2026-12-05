@@ -156,6 +156,12 @@ output_cny_per_million = "8"
         self.send({'text': '\n'.join(lines)})
         self.assertEqual(self.chat.sent_messages, lines)
 
+        self.chat.sent_messages.clear()
+        self.chat.autonomy_run_id = 'long-wake-lines'
+        long = [str(i) for i in range(12)]
+        self.send({'text': '\n'.join(long)})
+        self.assertEqual(self.chat.sent_messages, long[:9] + ['\n\n'.join(long[9:])])
+
     def test_card_and_text_use_the_same_split_as_plain_text(self):
         result = self.send({'transfer': {'amount': 1}, 'text': 'first\nsecond'})
         self.assertEqual(result[1], '成功')

@@ -236,7 +236,7 @@ class MessageDelivery:
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = None if self.autonomy_mode else 10 - self.send_message_count
+        room = 10 if self.autonomy_mode else 10 - self.send_message_count
         parts = split_bubbles(args.get('text'), limit=room)
         return parts if len(parts) > 1 else None
 
