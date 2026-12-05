@@ -138,6 +138,13 @@ def check_docker_available(timeout: float = 2.0) -> Tuple[bool, str, str]:
         return res
 
 
+class LabRunReport(str):
+    def __new__(cls, text, saved_files):
+        report = super().__new__(cls, text)
+        report.saved_files = tuple(path for path, _ in saved_files)
+        return report
+
+
 class LabPythonSandbox:
     """Manages isolated Python executions inside dedicated Docker containers."""
 
@@ -536,7 +543,8 @@ class LabPythonSandbox:
         if state in ("成功", "出错"):
             generated_files, write_back_errors = self._sync_output_files(temp_path, initial_hashes)
             if state == "成功" and write_back_errors:
-                status_desc, state = "Partial (Exit Code: 0; file save warnings)", "部分完成"
+                status_desc, state = ("Partial (Exit Code: 0; file save warnings)", "部分完成") if generated_files else (
+                    "Failed to save files (script exited with code 0)", "出错")
             elif state == "出错" and generated_files:
                 status_desc += "; partial files saved"
                 state = "部分完成"
@@ -553,7 +561,7 @@ class LabPythonSandbox:
             write_back_errors=write_back_errors,
         )
 
-        return report, state, summary
+        return LabRunReport(report, generated_files), state, summary
 
     def _terminate_container(self, container_name: str, proc: subprocess.Popen) -> None:
         try:

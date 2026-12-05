@@ -622,6 +622,13 @@ def model_tool_result(name, result, state):
 class InitialRequest:
     """The first request and the input-dependent blocks that can change mid-turn."""
 
+    def bind_recall_request(self, request_id):
+        request_id = str(request_id or '')
+        bind = getattr(self.chat.memory, 'bind_recall_request', None)
+        if callable(bind) and not self.skip_recall:
+            bind(request_id)
+        return request_id
+
     def __init__(self, chat, text, *, opening_turn, autonomy, memory_query, wake_context):
         self.chat = chat
         self.current_text = str(text)
@@ -1044,6 +1051,7 @@ class InitialRequest:
                 self.recalled_memories = chat.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
                     calibration=self.calibration)
+            self.bind_recall_request(chat._turn_recall_request_id)
             for message in self.recalled_memories:
                 self.labels[id(message)] = 'memory.recalled'
                 sent_messages.insert(len(sent_messages) - 1, message)

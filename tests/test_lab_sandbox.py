@@ -125,7 +125,17 @@ class LabSandboxExecutionTests(unittest.TestCase):
         self.assertIn("Status: Success (Exit Code: 0)", res)
         self.assertIn("Answer: 42", res)
 
-    def test_mock_error_run_returns_real_traceback_with_success_state(self):
+    def test_zero_exit_with_no_saved_outputs_is_not_partial(self):
+        sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
+        proc = Mock(returncode=0, poll=Mock(return_value=0), stdout=io.StringIO(), stderr=io.StringIO())
+        with patch("subprocess.Popen", return_value=proc), patch("subprocess.run"), \
+                patch.object(sandbox, "_sync_output_files", return_value=([], ["fixture write rejected"])):
+            result, state, _ = sandbox.invoke({"path": "good.py"})
+        self.assertEqual(state, "出错")
+        self.assertEqual(result.saved_files, ())
+        self.assertIn("Failed to save files", result)
+
+    def test_mock_error_run_returns_real_traceback_with_failure_state(self):
         sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
 
         def fake_popen(cmd, **kwargs):

@@ -268,6 +268,9 @@ max_result_bytes = 500
             retry_messages = model.call_args[0][0]
             self.assertEqual(sum('already completed' in str(row.get('content'))
                                  for row in retry_messages if row['role'] == 'tool'), 2)
+            rows = self.store.read('test/tools.jsonl')
+            partial = next(row for row in rows if row['state'] == '部分完成')
+            self.assertEqual(partial['lab_outputs'], ['lab/partial.txt'])
             chat.start_new_conversation()
             result = chat._execute_tool_call(
                 self.tool_call('search_chat_history', '{"tool":"run_lab_python"}'), 'later', 'history', False)

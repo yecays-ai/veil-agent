@@ -997,7 +997,6 @@ class Memory:
 
     def save_recall_debug(self, request_id):
         """Append one read-only diagnostics row for this turn; IDs and reasons only, never text."""
-        self.bind_recall_request(request_id)
         debug = getattr(self, 'last_recall_debug', None)
         if not isinstance(debug, dict):
             return

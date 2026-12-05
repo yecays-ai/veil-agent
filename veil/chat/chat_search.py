@@ -292,6 +292,18 @@ def _classify_tool_fact_row(row, *, orphaned=False):
     return '[confirmed]', 'failed'
 
 
+def lab_files_changed(tools, canonical_name):
+    direct = {'write_file', 'append_file', 'create_directory', 'move_lab_file', 'edit_file', 'delete_file'}
+    files = []
+    for item in tools:
+        name = canonical_name(item.get('tool'))
+        if name == 'run_lab_python' and item.get('state') in ('成功', '部分完成'):
+            files.extend(path for path in item.get('lab_outputs', ()) if isinstance(path, str))
+        elif name in direct and item.get('state') == '成功':
+            files.append(item['path'])
+    return list(dict.fromkeys(files))
+
+
 def tool_fact_rows(rows):
     """Pair start and outcome; keep pre-execution metadata when the outcome is absent."""
     calls = {}
