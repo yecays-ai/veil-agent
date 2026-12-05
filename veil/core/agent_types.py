@@ -99,3 +99,11 @@ class _ToolExecution:
     checkpoint_verified: bool = False
     activity_detail: str = None
     failure_detail: str = None
+
+
+class LifeNotice(str):
+    """Ticket 385: a grey notice about a shared calendar record; `life_id` lets the chat open it."""
+    def __new__(cls, text, life_id=None):
+        value = super().__new__(cls, text)
+        value.life_id = life_id if isinstance(life_id, str) else None
+        return value

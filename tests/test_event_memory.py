@@ -450,18 +450,11 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(restarted.events.stages(event_id)), 2)
         self.assertEqual(len(restarted.events.event_map()), 1)
 
-    def test_fact_check_rejects_a_number_extended_by_another_digit(self):
-        stages = [{'facts': {'numbers': ['100'], 'dates': [], 'files': []}}]
-        self.assertEqual(self.native.events._missing_facts(stages, 'The count was 1000.'), ['100'])
-        self.assertEqual(self.native.events._missing_facts(stages, 'The count was 100.'), [])
-        self.assertEqual(self.native.events._missing_facts(stages, 'The count was 100.5.'), ['100'])
-
-    def test_version_number_extraction_and_check_use_the_same_boundary(self):
-        from veil.brain.event_memory import _NUMBER
-        text = 'Version 1.2.3.'
-        self.assertEqual(_NUMBER.findall(text), [])
-        stages = [{'facts': {'numbers': _NUMBER.findall(text), 'dates': [], 'files': []}}]
-        self.assertEqual(self.native.events._missing_facts(stages, text), [])
+    def test_event_facts_do_not_treat_version_components_as_counts(self):
+        from veil.brain.event_memory import facts
+        self.assertEqual(facts('Version 1.2.3.')['numbers'], [])
+        self.assertEqual(facts('id 11-250')['dates'], [])
+        self.assertIn('11月25日', facts('11月25日一起喝了咖啡')['dates'])
 
     def test_duplicate_stage_can_add_a_new_interpretation(self):
         when = '2026-11-20T10:00:00+08:00'

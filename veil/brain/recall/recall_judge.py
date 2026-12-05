@@ -412,7 +412,7 @@ class RecallJudge:
                 messages, json_output=True, max_tokens=MAX_OUTPUT_TOKENS, thinking='disabled',
                 request_timeout=self.settings['timeout_seconds'], **extra)
         except Exception as exc:
-            from veil.core.veil_agent import RequestNotSent
+            from veil.core.agent_types import RequestNotSent
             if isinstance(exc, RequestNotSent) and callable(getattr(budget, 'release_not_sent', None)):
                 budget.release_not_sent(reservation)
             else:

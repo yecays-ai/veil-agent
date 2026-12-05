@@ -171,7 +171,7 @@ class ExperienceMemory:
         return cap
 
     def _daily_cap(self):
-        return self.settings['daily_budget_cny']
+        return Decimal(str(self.settings['daily_budget_cny']))
 
     # --- scheduling ---------------------------------------------------------------------------
     def start(self):
@@ -697,33 +697,8 @@ class ExperienceMemory:
                 return 'pending', {'reason': 'target locked during write'}
             if saved == 'closed':
                 return 'historical', {'reason': 'target event closed'}
-            if saved == 'fact_mismatch':
-                missing = self._missing_facts(memory_id, draft)
-                if missing and int(item.get('attempts') or 0) < 1:
-                    try:
-                        fixed = self._fix([{'ref': 'r0', 'title': '', 'text': draft,
-                                            'problem': 'keep these facts exactly: ' + ', '.join(missing[:10])}])
-                        repaired = str(fixed.get('r0') or '').strip()
-                        if repaired:
-                            saved = self._save_update({'id': memory_id, 'text': repaired}, seen,
-                                                      source_key=f'{source_key}:{memory_id}:repair')
-                            if saved is True:
-                                return 'recovered', {'memory_id': memory_id, 'repaired': True}
-                    except Exception as exc:
-                        return 'needs-review', {'reason': f'fact repair failed: {type(exc).__name__}',
-                                                'error': str(exc)}
-                return 'needs-review', {'reason': 'fact mismatch: ' + ', '.join(missing[:8])}
             return 'needs-review', {'reason': 'target changed or update not saved'}
         return 'needs-review', {'reason': 'unknown recovery kind'}
-
-    def _missing_facts(self, memory_id, text):
-        events = getattr(self, 'events', None)
-        if events is None or not callable(getattr(events, 'missing_facts', None)):
-            return []
-        try:
-            return list(events.missing_facts(memory_id, text) or [])
-        except Exception:
-            return []
 
     def _recover_pending(self, force=False):
         """Consume the durable pending queue with a bounded, per-item try/except. Never blocks tidying."""
@@ -991,7 +966,7 @@ class ExperienceMemory:
 
     def _request(self, messages, stage, thinking=None):
         """One model call: (text, finish_reason, completion_tokens)."""
-        if self.spent_today() + self._worst_for(messages) > Decimal(str(self.settings['daily_budget_cny'])):
+        if self.spent_today() + self._worst_for(messages) > self._daily_cap():
             raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
         request_cfg = self._request_cfg()
         try:
@@ -1014,7 +989,7 @@ class ExperienceMemory:
             output, prompt_tokens, completion_tokens, cached_tokens = result[:4]
             finish = result[4] if len(result) > 4 else None
         except Exception as exc:
-            from veil.core.veil_agent import RequestNotSent
+            from veil.core.agent_types import RequestNotSent
             if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
                 self.budget.release_not_sent(reservation)
             else:
@@ -1040,7 +1015,7 @@ class ExperienceMemory:
         provider = request_cfg.provider
         if provider.get('cny_per_call'):
             return provider['cny_per_call']
-        from veil.core.veil_agent import estimate_request_tokens, image_tokens_for_provider
+        from veil.chat.request_context import estimate_request_tokens, image_tokens_for_provider
         est_in = min(int(provider['max_input_tokens']),
                      max(0, estimate_request_tokens(messages, image_tokens=image_tokens_for_provider(provider))))
         return (est_in * Decimal(str(provider['input_cny_per_million']))
@@ -1091,7 +1066,7 @@ class ExperienceMemory:
             if not self._retried and self._format_retried < 1:
                 self._format_retried += 1
                 repaired = self._format_repair_messages(messages, output, expect)
-                if self.spent_today() + self._worst_for(repaired) > Decimal(str(self.settings['daily_budget_cny'])):
+                if self.spent_today() + self._worst_for(repaired) > self._daily_cap():
                     raise UserError('经历整理格式修复未执行：今天的花费上限不够；聊天记录不受影响。')
                 output, finish, used = self._request(repaired, stage, thinking='disabled')
                 if usable(output):
@@ -1101,7 +1076,7 @@ class ExperienceMemory:
                                      output=output if isinstance(output, str) else '')
                 raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
             return output
-        if self.spent_today() + self._worst_for(messages) > Decimal(str(self.settings['daily_budget_cny'])):
+        if self.spent_today() + self._worst_for(messages) > self._daily_cap():
             raise UserError('经历整理被截断：思考用完了字数，今天的花费上限不够再试一次；聊天记录不受影响。')
         self._retried += 1
         output, finish, used = self._request(messages, stage, thinking='disabled')
@@ -1226,23 +1201,6 @@ class ExperienceMemory:
                 if saved == 'locked':
                     # Still locked: finish nothing so a later run tries this key again.
                     continue
-                if saved == 'fact_mismatch':
-                    # P6-S2 review: this draft dropped a fact the experience already holds. Keep the
-                    # complete draft for review and finish the key; never record it as applied.
-                    self.store.append(self.path, {'kind': 'update-pending-review',
-                                                  'memory_id': memory_id,
-                                                  'deferred_key': key,
-                                                  'source_key': key,
-                                                  'seen': row.get('seen'),
-                                                  'message_ids': row.get('message_ids') or [],
-                                                  'covers': row.get('covers'),
-                                                  'draft': str(row.get('text') or ''),
-                                                  'time': self.budget.clock()})
-                    self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                                  'deferred_key': key,
-                                                  'reason': 'fact mismatch; draft kept for review',
-                                                  'time': self.budget.clock()})
-                    continue
                 if saved:
                     self.store.append(self.path, {'kind': 'deferred-applied', 'memory_id': memory_id,
                                                   'deferred_key': key, 'time': self.budget.clock()})
@@ -1357,8 +1315,8 @@ class ExperienceMemory:
                                           self.memory.title_for(memory_id) or 'Event',
                                           seen=previous, why='经历整理：按后来的变化重写'):
                     status = getattr(self.events, 'last_revise_status', '')
-                    if status in ('fact_mismatch', 'locked'):
-                        return status
+                    if status == 'locked':
+                        return 'locked'
                     if status == 'closed':
                         self._preserve_rejected_update(update, seen, source_key, 'event closed')
                         return 'closed'
@@ -1399,7 +1357,7 @@ class ExperienceMemory:
         events = self._events()
         last = batch[-1]
         candidates = self._candidates(events)
-        if Decimal(str(self.settings['daily_budget_cny'])) > self.spent_today():
+        if self._daily_cap() > self.spent_today():
             # Searching costs a little embedding money: not once the day's ceiling is reached.
             candidates += self._library(batch, {candidate['id'] for candidate in candidates})
         candidates = self._fit_candidates(candidates)
@@ -1436,7 +1394,7 @@ class ExperienceMemory:
         prompt = prompts.text('memory.experience.prompt').format(entry_chars=ENTRY_CHARS, update_chars=UPDATE_CHARS, max_entries=MAX_ENTRIES,
                                example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
         messages = build(candidates)
-        cap = Decimal(str(self.settings['daily_budget_cny']))
+        cap = self._daily_cap()
         worst = self._worst_for(messages)
         self._worst, self._retried, self._format_retried = worst, 0, 0
         if self.spent_today() + worst > cap:
@@ -1584,39 +1542,6 @@ class ExperienceMemory:
                     # Ticket 421 review: a closed experience is a terminal rejection, not a transient
                     # failure. The draft is preserved by _save_update; advance the cursor and keep going.
                     rejected.append({'memory_id': update['id'], 'reason': 'event closed'})
-                    continue
-                if saved == 'fact_mismatch':
-                    # P6-S2 review: this draft was rejected because it dropped facts the experience
-                    # already holds. Ticket 478: keep the complete draft, its source window and what it
-                    # was rewritten from, and let the recovery consumer try one fact-preserving repair.
-                    review = {
-                        'ref': f'update:{update["id"]}',
-                        'kind': 'update',
-                        'id': update['id'],
-                        'title': None,
-                        'continues': None,
-                        'seen': seen,
-                        'entry_index': 0,
-                        'problem': 'fact_mismatch',
-                        'draft': update['text'],
-                        'failure_time': self.budget.clock(),
-                        'model': str((self.cfg.provider or {}).get('model') or ''),
-                        'what': 'fact_mismatch',
-                    }
-                    self.store.append(self.path, {
-                        'kind': 'update-pending-review',
-                        'memory_id': update['id'],
-                        'source_key': update_key,
-                        'covers': span,
-                        'message_ids': message_ids,
-                        'source': source,
-                        'seen': seen,
-                        'ref': review['ref'],
-                        'items': [review],
-                        'draft': update['text'],
-                        'time': self.budget.clock(),
-                    })
-                    self._queue_recovery(review, update_key, span, message_ids, source)
                     continue
                 if saved == 'locked':
                     # Lan locked it between the check above and the write. Keep the draft once and let

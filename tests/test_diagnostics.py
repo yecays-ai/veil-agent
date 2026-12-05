@@ -354,7 +354,7 @@ class ReviewFixTests(Base):
         self.assertEqual([tool['tool'] for tool in chain['tools']], ['tool-a'])
 
     def test_redaction_covers_key_values_and_url_credentials(self):
-        text = diagnostics._redact(
+        text = diagnostics.redact_text(
             'api_key=abcd1234 password: "hunter2" https://user:pass@example.test/x '
             'sk-abcdefghijklmnop Bearer abcdefghijkl')
         for secret in ('abcd1234', 'hunter2', 'user:pass', 'sk-abcdefghijklmnop', 'abcdefghijkl'):

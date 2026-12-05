@@ -710,12 +710,14 @@ model = "sonnet"
 
     def test_cleanup_sync_failure_does_not_report_committed_save_as_failed(self):
         cfg = load_character(self.root, 'test')
-        original = cfg.models._sync_directory
+        from veil.paths import sync_directory
+
+        original = sync_directory
         def fail_cleanup(directory):
             if not cfg.models.journal.exists():
                 raise OSError('fictional cleanup sync failure')
             original(directory)
-        with patch.object(cfg.models, '_sync_directory', side_effect=fail_cleanup):
+        with patch('veil.core.model_settings.sync_directory', side_effect=fail_cleanup):
             view = cfg.models.save(RELAY)
         self.assertEqual(len(view['endpoints']), 1)
         self.assertEqual(len(load_character(self.root, 'test').models.public()['endpoints']), 1)
@@ -774,7 +776,9 @@ model = "sonnet"
         initial_env = (self.root / '.env').read_bytes()
         import base64
         record = {'state': 'prepared', 'env': base64.b64encode(initial_env).decode('ascii'), 'models': None}
-        cfg.models._atomic_bytes(cfg.models.journal, json.dumps(record).encode())
+        from veil.paths import atomic_write_bytes
+
+        atomic_write_bytes(cfg.models.journal, json.dumps(record).encode())
         (self.root / '.env').write_text('FAKE_KEY=half-new\n', encoding='utf-8')
         cfg.models.path.parent.mkdir(parents=True, exist_ok=True)
         cfg.models.path.write_text('{"use": {"peter": "mabcdef"}}', encoding='utf-8')

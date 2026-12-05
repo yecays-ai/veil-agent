@@ -17,8 +17,7 @@ Three separate things live here, deliberately not mixed:
   by more than one step); decreases and top-band changes stay pending for Lan. Every applied
   proposal writes a normal versions row and can be reverted from the memory UI.
 
-The module is the single interface P6-S3 (cognitive consolidation) uses: propose() accepts an
-externally evidenced suggestion without bypassing the same lock/bounds/versioning policy.
+Manual review uses stored evidence and the existing lock and version checks.
 """
 from __future__ import annotations
 
@@ -58,9 +57,7 @@ DEFAULTS = {
     # justify turning it on, so it stays off until the real-run comparison supports it.
     'ranking_enabled': False,
     'ranking_weight': 0.05,
-    # Ticket 481 P8 subtraction: automatic importance re-evaluation is off by default. Manual
-    # importance edits and the explicit memory-page re-evaluate action stay available.
-    'reeval_enabled': False,
+    # Explicit memory-page review can apply safe increases when enabled.
     'reeval_auto_apply': False,
     'reeval_cooldown_hours': 24,
     'reeval_rejected_cooldown_hours': 168,
@@ -69,8 +66,7 @@ DEFAULTS = {
     # Retained for older persisted files; automatic proposals are always one step (AUTO_STEP).
     'delivery_event_keep': 20000,
 }
-_BOOL_KEYS = ('activation_enabled', 'decay_enabled', 'ranking_enabled', 'reeval_enabled',
-              'reeval_auto_apply')
+_BOOL_KEYS = ('activation_enabled', 'decay_enabled', 'ranking_enabled', 'reeval_auto_apply')
 _INT_RANGES = {
     'decay_half_life_days': (7, 365),
     'reeval_cooldown_hours': (1, 720),
@@ -262,7 +258,6 @@ class MemoryWeights:
         self.brain_authority = brain_authority
         self._now = now_fn or _now
         self.review_inline = bool(review_inline)
-        self._review_thread = None
         self._retry_thread = None
         self.mutex = threading.RLock()
         self._settings = None
@@ -341,7 +336,7 @@ class MemoryWeights:
                 'never_decays': 'importance>=7 或 pinned',
                 'ranking_signal': bool(values['ranking_enabled']),
                 'ranking_weight': float(values['ranking_weight']),
-                'reevaluation': bool(values['reeval_enabled']),
+                'reevaluation': False,
                 'auto_apply': bool(values['reeval_auto_apply']),
                 'auto_upper_bound': int(values['reeval_max_auto_importance']),
             },
@@ -687,13 +682,11 @@ class MemoryWeights:
                             'SELECT 1 FROM memory_delivery_events WHERE memory_id=? AND session_key=? '
                             'AND counted=1 AND event_key<>? LIMIT 1',
                             (memory_id, session_key, event_key)).fetchone() is None
-                    pending_flag = 1 if values['reeval_enabled'] else 0
                     connection.execute(
                         'INSERT INTO memory_activation(memory_id,last_active,last_delivery_at,'
                         'first_delivery_at,last_request_id,delivery_count,distinct_days,'
-                        'distinct_sessions,activity_score,score_updated_at,updated_at,reeval_pending,'
-                        'last_delivered_day,activation_seq) '
-                        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(memory_id) DO UPDATE SET '
+                        'distinct_sessions,activity_score,score_updated_at,updated_at,last_delivered_day) '
+                        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(memory_id) DO UPDATE SET '
                         'last_active=excluded.last_active,last_delivery_at=excluded.last_delivery_at,'
                         'first_delivery_at=COALESCE(memory_activation.first_delivery_at,'
                         'excluded.first_delivery_at),'
@@ -703,13 +696,11 @@ class MemoryWeights:
                         'distinct_sessions=memory_activation.distinct_sessions + ?,'
                         'activity_score=excluded.activity_score,'
                         'score_updated_at=excluded.score_updated_at,updated_at=excluded.updated_at,'
-                        'reeval_pending=MAX(memory_activation.reeval_pending, ?),'
-                        'last_delivered_day=excluded.last_delivered_day,'
-                        'activation_seq=memory_activation.activation_seq+1',
+                        'last_delivered_day=excluded.last_delivered_day',
                         (memory_id, recency_stamp, last_delivery_stamp, stamp,
                          request_for_recency, 1, distinct_days,
-                         1 if session_key else 0, new_score, stamp, write_stamp, pending_flag,
-                         day, 1, 1 if session_new else 0, pending_flag))
+                         1 if session_key else 0, new_score, stamp, write_stamp,
+                         day, 1 if session_new else 0))
                     if prior_active is None or delivery_time is None or prior_active <= delivery_time:
                         connection.execute(
                             'UPDATE memories SET last_active=? WHERE id=?', (stamp, memory_id))
@@ -751,96 +742,6 @@ class MemoryWeights:
             'SELECT event_key FROM memory_delivery_events ORDER BY delivered_at, rowid LIMIT ?)',
             (extra,))
 
-    TERMINAL_REEVAL_REASONS = frozenset({
-        'no_change', 'cooldown', 'pending_exists', 'no_new_evidence', 'rejected_cooldown',
-        'no_evidence', 'memory_missing', 'reeval_disabled',
-    })
-
-    def _process_pending_reeval(self, limit=16):
-        """Finish reviews whose activation committed but whose proposal did not.
-
-        The marker is set inside the same transaction as the delivered event, so a crash, a lock
-        timeout or a process exit cannot leave a counted delivery permanently unreviewed.
-        """
-        try:
-            with self._read_connection() as connection:
-                rows = connection.execute(
-                    'SELECT memory_id, activation_seq FROM memory_activation '
-                    'WHERE reeval_pending=1 ORDER BY updated_at, memory_id LIMIT ?',
-                    (max(1, int(limit)),)).fetchall()
-        except (sqlite3.Error, FileNotFoundError):
-            return []
-        proposals = []
-        for row in rows:
-            memory_id = row['memory_id']
-            sequence = _as_int(row['activation_seq'])
-            try:
-                result = self._reevaluate(memory_id, trigger='delivery', force=False)
-            except Exception:
-                continue
-            proposal = result.get('proposal')
-            if proposal and all(item.get('proposal_id') != proposal.get('proposal_id')
-                                for item in proposals):
-                proposals.append(proposal)
-            if not (result.get('ok') or result.get('reason') in self.TERMINAL_REEVAL_REASONS):
-                continue
-            try:
-                with self._write_connection() as connection:
-                    connection.execute('BEGIN IMMEDIATE')
-                    # Only clear the marker observed for this evaluation. A delivery that arrived
-                    # while the review ran increments activation_seq and keeps its own marker.
-                    connection.execute(
-                        'UPDATE memory_activation SET reeval_pending=0 '
-                        'WHERE memory_id=? AND activation_seq=?',
-                        (memory_id, sequence))
-                    connection.commit()
-            except Exception:
-                pass
-        return proposals
-
-    def drain_pending_reeval(self, limit=8):
-        """Startup/lazy recovery entry; never raises into the chat path."""
-        try:
-            return self._process_pending_reeval(limit=limit)
-        except Exception:
-            return []
-
-    def schedule_pending_reeval(self):
-        """Review delivered memories off the send-completion path.
-
-        The activation transaction is durable before this returns; the worker only turns pending
-        markers into review proposals. A crash or an early exit leaves the marker for startup.
-        """
-        with self.mutex:
-            thread = self._review_thread
-            if thread is not None and thread.is_alive():
-                return
-            thread = threading.Thread(target=self._review_worker, name='s6-review', daemon=True)
-            self._review_thread = thread
-        thread.start()
-
-    def pending_reeval_count(self):
-        try:
-            with self._read_connection() as connection:
-                return connection.execute(
-                    'SELECT COUNT(*) FROM memory_activation WHERE reeval_pending=1').fetchone()[0]
-        except (sqlite3.Error, FileNotFoundError):
-            return 0
-
-    def _review_worker(self):
-        try:
-            # A delivery can set a marker after the worker's first read but while the worker is
-            # still alive; schedule() would then return early. Loop until the queue is empty.
-            for _ in range(4):
-                if self.pending_reeval_count() <= 0:
-                    break
-                self.drain_pending_reeval(limit=8)
-        except Exception:
-            pass
-        finally:
-            with self.mutex:
-                self._review_thread = None
-
     # ------------------------------------------------------------------ read helpers
     def activation_map(self, memory_ids, settings=None):
         """Per-memory activation view for the UI/API; projection only, never a write."""
@@ -877,7 +778,7 @@ class MemoryWeights:
                 # Persisted aggregate, not a COUNT over the prunable event ledger, so history does
                 # not shrink when old evidence rows are trimmed.
                 'distinct_sessions': _as_int(row['distinct_sessions']),
-                'reeval_pending': bool(row['reeval_pending']),
+                'reeval_pending': False,
                 'score': round(score, 4),
                 'display': display_activity(score),
                 'stored_score': round(float(row['activity_score'] or 0.0), 4),
@@ -893,12 +794,9 @@ class MemoryWeights:
         try:
             with self._read_connection() as connection:
                 tracked = pending = applied = rejected = 0
-                review_pending = 0
                 if self._has_table(connection, 'memory_activation'):
                     tracked = connection.execute(
                         'SELECT COUNT(*) FROM memory_activation').fetchone()[0]
-                    review_pending = connection.execute(
-                        'SELECT COUNT(*) FROM memory_activation WHERE reeval_pending=1').fetchone()[0]
                 if self._has_table(connection, 'memory_importance_proposals'):
                     for row in connection.execute(
                             'SELECT status, COUNT(*) AS n FROM memory_importance_proposals '
@@ -911,7 +809,7 @@ class MemoryWeights:
                             rejected = row['n']
                 return {'tracked_memories': tracked, 'proposals_pending': pending,
                         'proposals_applied': applied, 'proposals_rejected': rejected,
-                        'review_pending': review_pending}
+                        'review_pending': 0}
         except (sqlite3.Error, FileNotFoundError):
             return {'tracked_memories': 0, 'proposals_pending': 0,
                     'proposals_applied': 0, 'proposals_rejected': 0, 'review_pending': 0}
@@ -1158,61 +1056,6 @@ class MemoryWeights:
                 'importance': target, 'previous': current, 'version_seq': seq,
                 'proposal_id': proposal_id, 'auto_applied': by == 'auto'}
 
-    def _validated_external_evidence(self, connection, evidence, memory_id):
-        """Only real references tied to THIS memory can support an external (S6-3) suggestion."""
-        if not isinstance(evidence, (list, tuple)):
-            return []
-        relationship_index = self._relationship_index()
-        event_row = None
-        try:
-            event_row = connection.execute(
-                'SELECT event_id FROM events WHERE memory_id=? ORDER BY rowid DESC LIMIT 1',
-                (memory_id,)).fetchone()
-        except sqlite3.Error:
-            event_row = None
-        relationship_ids = set()
-        for key in ('memory:%s' % memory_id,
-                    'event:%s' % (event_row['event_id'] if event_row else '')):
-            for item in relationship_index.get(key) or []:
-                if item.get('id'):
-                    relationship_ids.add(item['id'])
-        cleaned = []
-        for item in list(evidence)[:12]:
-            if not isinstance(item, dict):
-                continue
-            kind = str(item.get('kind') or '').strip()
-            ref = str(item.get('ref') or '').strip()
-            if kind not in ('event', 'memory', 'relationship', 'delivery') or not ref:
-                continue
-            try:
-                if kind == 'event':
-                    exists = connection.execute(
-                        'SELECT 1 FROM events WHERE event_id=? AND memory_id=? LIMIT 1',
-                        (ref, memory_id)).fetchone()
-                elif kind == 'memory':
-                    if ref == memory_id:
-                        exists = connection.execute(
-                            'SELECT 1 FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0 '
-                            'LIMIT 1', (ref,)).fetchone()
-                    else:
-                        exists = connection.execute(
-                            'SELECT 1 FROM relations WHERE memory_id=? AND target_id=? LIMIT 1',
-                            (memory_id, ref)).fetchone()
-                elif kind == 'relationship':
-                    exists = ref in relationship_ids
-                else:
-                    exists = connection.execute(
-                        'SELECT 1 FROM memory_delivery_receipts WHERE memory_id=? '
-                        'AND (request_id=? OR event_key=?) LIMIT 1',
-                        (memory_id, ref, ref)).fetchone()
-            except sqlite3.Error:
-                continue
-            if not exists:
-                continue
-            cleaned.append({'kind': kind, 'ref': ref,
-                            'detail': _clip_text(item.get('detail') or '', 120)})
-        return cleaned
-
     @staticmethod
     def _same_evidence(plan, latest):
         """A manual force must not turn unchanged evidence into another +1."""
@@ -1230,12 +1073,8 @@ class MemoryWeights:
         new_codes = {(item.get('code'), item.get('ref')) for item in plan['reasons']}
         return old_codes == new_codes
 
-    def _reevaluate(self, memory_id, *, trigger='delivery', force=False, proposed=None,
-                    confidence=None, reasons=None, evidence=None, auto_apply=None, note=''):
-        """Evaluate (or accept an external suggestion for) one memory and persist one proposal."""
+    def _reevaluate(self, memory_id, *, force):
         values = self.settings()
-        if not values['reeval_enabled'] and trigger != 'manual':
-            return {'ok': False, 'reason': 'reeval_disabled'}
         with self._write_connection() as connection:
             try:
                 connection.execute('BEGIN IMMEDIATE')
@@ -1243,38 +1082,18 @@ class MemoryWeights:
                 if plan is None:
                     connection.rollback()
                     return {'ok': False, 'reason': 'memory_missing'}
-                external = proposed is not None
-                if external:
-                    cleaned = self._validated_external_evidence(connection, evidence, memory_id)
-                    if not cleaned:
-                        connection.rollback()
-                        return {'ok': False, 'reason': 'no_evidence'}
-                    target = max(1, min(10, _as_int(proposed, plan['current'])))
-                    plan['proposed'] = target
-                    plan['policy_note'] = note or '认知巩固建议'
-                    plan['reasons'] = list(reasons)[:12] if reasons else [{
-                        'code': 'external', 'label': REASON_LABELS['external'],
-                        'detail': '认知巩固接口提交的证据建议', 'weight': 0.0}]
-                    plan['evidence'] = cleaned
-                    plan['confidence'] = float(confidence if confidence is not None else 0.6)
-                    kinds = {item['kind'] for item in cleaned}
-                    plan['metrics']['external'] = True
-                    plan['metrics']['external_evidence_kinds'] = sorted(kinds)
-                    plan['metrics']['external_has_experience'] = bool(
-                        kinds & {'event', 'relationship', 'delivery'})
                 if plan['proposed'] == plan['current']:
                     connection.rollback()
                     return {'ok': False, 'reason': 'no_change',
                             'detail': plan['policy_note']}
-                if not external:
-                    latest = connection.execute(
-                        "SELECT metrics_json, reasons_json FROM memory_importance_proposals "
-                        "WHERE memory_id=? AND status IN ('applied','rejected','reverted') "
-                        'ORDER BY created_at DESC, rowid DESC LIMIT 1', (memory_id,)).fetchone()
-                    if latest is not None and self._same_evidence(plan, latest):
-                        connection.rollback()
-                        return {'ok': False, 'reason': 'no_change',
-                                'detail': '证据没有新增，跳过重复评估'}
+                latest = connection.execute(
+                    "SELECT metrics_json, reasons_json FROM memory_importance_proposals "
+                    "WHERE memory_id=? AND status IN ('applied','rejected','reverted') "
+                    'ORDER BY created_at DESC, rowid DESC LIMIT 1', (memory_id,)).fetchone()
+                if latest is not None and self._same_evidence(plan, latest):
+                    connection.rollback()
+                    return {'ok': False, 'reason': 'no_change',
+                            'detail': '证据没有新增，跳过重复评估'}
                 now = parse_time(self._now())
                 allow, reason_code = self._should_create(connection, plan, values, now, force=force)
                 if not allow:
@@ -1285,20 +1104,15 @@ class MemoryWeights:
                     plan['proposed'] = plan['current'] + AUTO_STEP
                 auto_upper = min(int(values['reeval_max_auto_importance']), AUTO_MAX_IMPORTANCE)
                 safe_auto = (
-                    # The global switch is a hard gate; a caller can only narrow it further.
                     bool(values['reeval_auto_apply'])
-                    and (auto_apply is None or bool(auto_apply))
                     and plan['proposed'] > plan['current']
                     and plan['proposed'] <= auto_upper
                     and plan['confidence'] >= float(values['reeval_min_confidence'])
                     and not plan['pinned'] and not plan['locked']
-                    # An external caller must supply at least one validated shared-experience
-                    # reference before its suggestion can be applied without Lan's review.
-                    and (not external or bool(plan['metrics'].get('external_has_experience')))
                 )
                 proposal_id = self._insert_proposal(
-                    connection, plan, trigger=trigger, confidence=plan['confidence'],
-                    status='pending', note=note or plan['policy_note'])
+                    connection, plan, trigger='manual', confidence=plan['confidence'],
+                    status='pending', note=plan['policy_note'])
                 if safe_auto:
                     applied = self._apply_proposal(connection, proposal_id, by='auto',
                                                    note=plan['policy_note'])
@@ -1313,25 +1127,10 @@ class MemoryWeights:
                 connection.rollback()
                 raise
 
-    def reevaluate(self, memory_id, trigger='manual', *, force=True):
-        """Local evidence-only re-evaluation entry (UI button and scheduled/local passes)."""
+    def reevaluate(self, memory_id, *, force=True):
+        """Evaluate one memory when the user requests a review."""
         try:
-            return self._reevaluate(memory_id, trigger=trigger, force=force)
-        except Exception as exc:
-            return {'ok': False, 'reason': type(exc).__name__}
-
-    def propose(self, memory_id, *, trigger='consolidation', proposed_importance=None,
-                confidence=None, reasons=None, evidence=None, auto_apply=False, note=''):
-        """Unified S6-3 interface: an externally evidenced importance suggestion.
-
-        The same policy applies as for local evidence: pinned/locked memories and decreases stay
-        pending, auto-application is bounded by reeval_max_auto_importance and a single step.
-        """
-        try:
-            return self._reevaluate(
-                memory_id, trigger=trigger, force=True, proposed=proposed_importance,
-                confidence=confidence, reasons=reasons, evidence=evidence,
-                auto_apply=auto_apply, note=note)
+            return self._reevaluate(memory_id, force=force)
         except Exception as exc:
             return {'ok': False, 'reason': type(exc).__name__}
 

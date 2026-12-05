@@ -2,8 +2,6 @@
 
 Coverage:
 1. commit_event_bundle atomic single-transaction + single versions row + rollback drill
-2. _missing_facts date normalization (11-25 ↔ 11月25日)
-3. fact_mismatch -> update-pending-review + continues fallback
 4. VERBATIM_RUN -> manual-review queue + event-review.jsonl
 5. _capture_evidence preserves chat user rows despite many tool rows + captures message_ids
 6. _merge_many passes existing story context
@@ -187,29 +185,6 @@ class TestCommitEventBundle(unittest.TestCase):
         self.assertEqual(_count(conn, 'versions'), versions_before)
         self.assertEqual(_count(conn, 'events'), events_before)
         conn.close()
-
-
-# ---------------------------------------------------------------------------
-# Test 2: _missing_facts date normalization
-# ---------------------------------------------------------------------------
-
-class TestMissingFactsDateNormalization(unittest.TestCase):
-    """Verify _missing_facts treats '11-25' and '11月25日' as equivalent."""
-
-    def test_date_equivalent_not_missing(self):
-        from veil.brain.event_memory import EventMemory
-        em = EventMemory.__new__(EventMemory)
-        # Test the _month_day_set helper
-        text = '11月25日 Peter和Lan一起喝了咖啡'
-        result = em._month_day_set(text)
-        self.assertIn((11, 25), result)
-
-    def test_date_format_cross_match(self):
-        from veil.brain.event_memory import EventMemory
-        em = EventMemory.__new__(EventMemory)
-        stages = [{'facts': {'dates': ['11-25'], 'numbers': ['11', '25']}}]
-        missing = em._missing_facts(stages, '11月25日的下午，Peter去看了电影')
-        self.assertEqual(missing, [])
 
 
 # ---------------------------------------------------------------------------

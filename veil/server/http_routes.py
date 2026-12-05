@@ -800,7 +800,7 @@ class ApiRoutes:
             values = self.hub.activity.set_budget_limits(body.get('limits'))
             self.hub.activity.bind(self.hub.chat)
             if self.hub.glance is not None:
-                self.hub.glance._budget_checked_at = 0.0
+                self.hub.glance.invalidate_budget_cache()
         except (UserError, OSError) as exc:
             self._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
             return
@@ -868,7 +868,7 @@ class ApiRoutes:
         failure = next((row for row in reversed(diagnostics._rows(
             diagnostics.provider_path(chat.store.root, chat.cfg.id), 400))
             if row.get('request_id') == request_id), None)
-        failure = (diagnostics._redact(str(failure.get('type') or '') + ' · ' +
+        failure = (diagnostics.redact_text(str(failure.get('type') or '') + ' · ' +
                    str(failure.get('status') or '') + ' · ' + str(failure.get('detail') or ''))
                    if failure else '')
         bundle = request_snapshots.for_request(chat.store.root, chat.cfg.id, request_id, include_unsent=True)

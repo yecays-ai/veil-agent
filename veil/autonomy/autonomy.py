@@ -440,7 +440,7 @@ class AutonomyController:
 
     @property
     def daily_budget(self):
-        return self.activity.autonomy_settings(self.chat.cfg)['daily_budget_cny']
+        return self.chat.budget.autonomy_daily
 
     def __init__(self, chat, hub):
         self.chat, self.hub = chat, hub
@@ -1525,10 +1525,6 @@ class AutonomyController:
 class GlanceController:
     """Short-lived, Windows-only check-ins while Lan is actively using the desktop."""
 
-    @property
-    def daily_budget(self):
-        return self.chat.budget.glance_daily
-
     def __init__(self, chat, hub, *, clock=None, rng=None):
         self.chat, self.hub = chat, hub
         self.activity = hub.activity
@@ -1617,13 +1613,16 @@ class GlanceController:
             self._last_lock_check = time.monotonic()
             return False
 
+    def invalidate_budget_cache(self):
+        self._budget_checked_at = 0.0
+
     def _budget_available(self):
         today = datetime.now().astimezone().date().isoformat()
         if today == self._budget_day and time.monotonic() - self._budget_checked_at < 30:
             return today, self._budget_available_cache
         spent, pending = self.chat.budget.category_totals(
             self.chat.cfg.id, category='glance')
-        if pending > 0 and spent + pending >= self.daily_budget:
+        if pending > 0 and spent + pending >= self.chat.budget.glance_daily:
             # Ticket 211: an old unsettled glance reservation must not keep the budget full.
             try:
                 settled = self.chat.budget.settle_stale_glance()
@@ -1634,7 +1633,7 @@ class GlanceController:
                     self.chat.cfg.id, category='glance')
         self._budget_day = today
         self._budget_checked_at = time.monotonic()
-        self._budget_available_cache = spent + pending < self.daily_budget
+        self._budget_available_cache = spent + pending < self.chat.budget.glance_daily
         return today, self._budget_available_cache
 
     def due(self):
@@ -1808,7 +1807,7 @@ class GlanceController:
                 row['tools'] = self.chat.last_tool_summaries
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
                 row['cost_cny'] = str(max(after - before, Decimal(0)))
-                self._budget_checked_at = 0.0
+                self.invalidate_budget_cache()
                 deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
                 if deferred:
                     row['deferred_thought'] = '；'.join(deferred)[:500]
