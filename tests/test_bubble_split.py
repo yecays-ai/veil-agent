@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
+from veil.chat.bubble_split import split_bubbles
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 
@@ -145,10 +145,22 @@ output_cny_per_million = "8"
         self.assertEqual(self.send({'text': text})[1], '已存在')
         self.assertEqual(len(self.shown), 2)
 
-    def test_tool_send_still_keeps_its_four_bubble_boundary(self):
-        self.send({'text': 'a\nb\nc\nd\ne\nf'})
-        self.assertEqual(self.chat.sent_messages, ['a', 'b', 'c', 'd\n\ne\n\nf'])
-        self.assertEqual(len(self.chat.sent_messages), MAX_TOOL_BUBBLES)
+    def test_chat_and_wake_tool_sends_keep_every_line(self):
+        lines = ['a', 'b', 'c', 'd', 'e', 'f']
+        self.send({'text': '\n'.join(lines)})
+        self.assertEqual(self.chat.sent_messages, lines)
+
+        self.chat.sent_messages.clear()
+        self.chat.autonomy_mode = True
+        self.chat.autonomy_run_id = 'wake-lines'
+        self.send({'text': '\n'.join(lines)})
+        self.assertEqual(self.chat.sent_messages, lines)
+
+    def test_card_and_text_use_the_same_split_as_plain_text(self):
+        result = self.send({'transfer': {'amount': 1}, 'text': 'first\nsecond'})
+        self.assertEqual(result[1], '成功')
+        self.assertEqual(self.chat.sent_messages[-2:], ['first', 'second'])
+        self.assertEqual(len(self.shown), 3)
 
     def test_split_fits_in_the_send_limit_left(self):
         self.chat.send_message_count = 8

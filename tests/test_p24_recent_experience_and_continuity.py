@@ -269,6 +269,17 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertEqual(row2['result'], '完成')
         self.assertEqual(row2['visual_status'], 'not_sent')
 
+    def test_shown_text_survives_from_chat_and_wake_when_a_new_glance_starts(self):
+        from veil.brain.recent_experiences import begin_glance, record_screen_message, recent_experience_context
+        stamp = '2026-12-05T12:00:00+08:00'
+        for i, run_id in enumerate((None, 'wake-1')):
+            record_screen_message(self.store, self.cfg, call_id=f'call-{i}', text=f'joke {i}',
+                                  style='popup', stamp=stamp, run_id=run_id)
+        begin_glance(self.store, self.cfg, stamp)
+        context = recent_experience_context(self.store, self.cfg, now_stamp=stamp)
+        self.assertIn('joke 0', context)
+        self.assertIn('joke 1', context)
+
     def test_glance_and_danmaku_keep_causal_link_in_recent_experiences(self):
         stamp = now()
         begin_glance(self.store, self.cfg, stamp)

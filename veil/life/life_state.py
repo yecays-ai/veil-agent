@@ -273,6 +273,13 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
                         if isinstance(slot, dict) and slot.get('emoji') and _time(slot.get('at')) is not None}
     todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active']
+    def todo_order(row):
+        if row.get('repeat') == 'daily':
+            return (2, '')
+        day = str(row.get('date') or '')
+        return (0 if day == today else 1 if day and day < today else 3, day)
+
+    todos.sort(key=todo_order)
     open_todos = [_item(r['title'], 'unchecked', r.get('date'),
                         **({'repeat': 'daily'} if r.get('repeat') == 'daily' else {}))
                   for r in todos[:MAX_OPEN_TODOS]]
@@ -371,8 +378,12 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
         lines.append(prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events}))
     todos = data.get('unchecked_todos') or []
     if todos:
-        titles = ', '.join((item.get('title') or '') + (' [daily]' if item.get('repeat') == 'daily' else '')
-                           for item in todos[:3])
+        titles = ', '.join(
+            item['title'] + (' [daily]' if item.get('repeat') == 'daily'
+                             else ' [today]' if item.get('date') == today
+                             else f" [overdue {item['date']}]" if item.get('date') and item['date'] < today
+                             else f" [upcoming {item['date']}]" if item.get('date') else '')
+            for item in todos[:3])
         extra = ', …' if len(todos) > 3 else ''
         lines.append(f"open to-dos ({data.get('unchecked_todo_count', len(todos))}): {titles}{extra}")
     done = data.get('recently_finished_history') or []

@@ -5,7 +5,7 @@ import json
 import signal
 import uuid
 
-from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
+from veil.chat.bubble_split import split_bubbles
 from veil.core.agent_types import BudgetExceeded, ChatOutput, UserError
 
 
@@ -61,10 +61,10 @@ class MessageDelivery:
                         'messages, so nothing was sent; its tool call remains in the conversation context.',
                         '被拒绝', 'send_message')
             first = self._commit_assistant_card(card, request_id, tool_call_id, done=False)
-            if first[1] in ('被拒绝', '出错'):
+            if first[1] not in ('成功', '已存在'):
                 return first
             return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
-                                     f'{tool_call_id}:text' if tool_call_id else tool_call_id, split=False)
+                                     f'{tool_call_id}:text' if tool_call_id else tool_call_id)
         if rest:
             if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
                 return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
@@ -228,12 +228,16 @@ class MessageDelivery:
     def _paragraph_bubbles(self, args):
         """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
         if (not (self.cfg.tools or {}).get('split_bubbles', True)
-                or not isinstance(args, dict) or not set(args) <= {'text', 'done'}
+                or not isinstance(args, dict)
+                or any(key not in ('text', 'done')
+                       and not (value is False and (key in self.away_channels
+                                                   or key == 'voice' and self.voice is not None))
+                       for key, value in args.items())
                 or not isinstance(args.get('done', True), bool)):
             return None
         # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = MAX_TOOL_BUBBLES if self.autonomy_mode else 10 - self.send_message_count
-        parts = split_bubbles(args.get('text'), limit=min(MAX_TOOL_BUBBLES, room))
+        room = None if self.autonomy_mode else 10 - self.send_message_count
+        parts = split_bubbles(args.get('text'), limit=room)
         return parts if len(parts) > 1 else None
 
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):
@@ -312,10 +316,10 @@ class MessageDelivery:
                             '被拒绝', 'send_message')
                 first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
                                           tool_call_id)
-                if first[1] in ('被拒绝', '出错'):
+                if first[1] not in ('成功', '已存在'):
                     return first
                 return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
-                                         f'{tool_call_id}:text' if tool_call_id else tool_call_id, split=False)
+                                         f'{tool_call_id}:text' if tool_call_id else tool_call_id)
             args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
             del args['sticker']
             arguments = json.dumps(args, ensure_ascii=False)

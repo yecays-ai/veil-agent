@@ -680,7 +680,7 @@ class InitialRequest:
         self.recalled_memory_refs = list(chat.turn_memory_refs)
 
     def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
-                 media, message_id, persist_user, reply_later_batch, user_events, transient_images):
+                 media, message_id, persist_user, user_events, transient_images):
         chat = self.chat
         # Order matters for the provider's prefix cache: everything that stays the same between requests
         # comes first, then the chat history, then what changes every request (recalled memories,
@@ -777,8 +777,6 @@ class InitialRequest:
         tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)
         if tool_facts:
             runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
-        if extra_context and not reply_later_batch:
-            runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
         from veil.windows.screen_pop import screen_pop_history_context
         screen_pop_context = screen_pop_history_context(chat.store, chat.cfg)
         if screen_pop_context:
@@ -831,7 +829,7 @@ class InitialRequest:
             if ongoing_message:
                 self.runtime_required.append({'role': 'system', 'content': ongoing_message})
                 self.labels[id(self.runtime_required[-1])] = 'memory.ongoing'
-        if reply_later_batch and extra_context:
+        if extra_context:
             self.runtime_required.append({'role': 'system', 'content': extra_context})
             self.labels[id(self.runtime_required[-1])] = 'extra'
         self.runtime_required.append({'role': 'system', 'content': changing})

@@ -144,8 +144,7 @@ class ScreenPopMixin:
                 return False
             # Persist the lifecycle event before changing the in-memory state
             # that acknowledges it to the desktop shell or waiting tool call.
-            if event == 'shown' and str(entry['autonomy_run_id'] or '').startswith('glance:'):
-                # Only a glance keeps message text; a chat-triggered display never reads the snapshot.
+            if event == 'shown':
                 from veil.brain.recent_experiences import record_screen_message
                 try:
                     record_screen_message(

@@ -229,6 +229,18 @@ max_result_bytes = 500
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_auto[0] if m.get('role') == 'system'))
 
+    def test_new_success_takes_precedence_without_deleting_a_previous_tool_failure(self):
+        for i, (target, state) in enumerate([('printer', '出错'), ('printer', '成功'), ('other', '出错')]):
+            self.store.append('test/tools.jsonl', {
+                'request_id': f'r{i}', 'call_id': f'c{i}', 'tool': 'print_note',
+                'path': target, 'state': state, 'time': f'2026-12-05T19:00:0{i}+08:00',
+            })
+        facts = recent_tool_facts_context(self.store, 'test')
+        self.assertIn('target: printer | status: succeeded', facts)
+        self.assertNotIn('target: printer | status: failed', facts)
+        self.assertIn('target: other | status: failed', facts)
+        self.assertEqual(len(self.store.read('test/tools.jsonl')), 3)
+
     def test_chat_can_query_old_tool_outcomes_without_using_the_tool_again(self):
         def saved(call, state, **extra):
             self.store.append('test/tools.jsonl', {

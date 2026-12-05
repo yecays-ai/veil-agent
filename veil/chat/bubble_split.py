@@ -9,9 +9,6 @@ send-count budget: extra bubbles merge into the last one so no text is dropped.
 
 import re
 
-MAX_TOOL_BUBBLES = 4
-
-
 def _line_bubbles(text):
     bubbles = []
     block = []

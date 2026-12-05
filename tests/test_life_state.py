@@ -235,6 +235,17 @@ class StateBriefTests(unittest.TestCase):
         self.assertIn('每天读一页书 [daily]', text)
         self.assertIn('done recently (1): 整理照片', text)
 
+    def test_today_and_overdue_to_dos_do_not_lose_to_old_daily_items(self):
+        rows = [dict(kind='note', title=title, date=date, repeat=repeat, state='active')
+                for title, date, repeat in [
+                    ('daily A', '2026-11-01', 'daily'), ('daily B', '2026-11-01', 'daily'),
+                    ('daily C', '2026-11-01', 'daily'), ('next week', '2026-12-12', 'none'),
+                    ('pick up paper', '2026-12-05', 'none'), ('return book', '2026-12-04', 'none'),
+                ]]
+        text = state_brief(life_rows=rows, today='2026-12-05')
+        self.assertIn('pick up paper [today], return book [overdue 2026-12-04], daily A [daily]', text)
+        self.assertNotIn('next week', text)
+
     def test_records_are_readable_lines_and_shorter_than_the_json_form(self):
         text = state_brief(None, (), LIFE, (), '2026-11-12')
         self.assertIn('now: nothing active', text)

@@ -42,7 +42,7 @@ from veil.chat.chat_search import (
 )
 from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
-from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
+from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
@@ -1952,7 +1952,7 @@ class Chat(MessageDelivery):
             autonomy, context.skip_recall, message_id, user_events)
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
-                         persist_user=persist_user, reply_later_batch=reply_later_batch,
+                         persist_user=persist_user,
                          user_events=user_events, transient_images=transient_images)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
