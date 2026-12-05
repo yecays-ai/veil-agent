@@ -2,11 +2,11 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import uuid
 
 from veil.core.agent_types import UserError, now
+from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
 from veil import prompts
 
@@ -70,16 +70,10 @@ class InvestigationCheckpoint:
             return self._read()
 
     def _save(self, value):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + '.tmp')
         try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                handle.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            atomic_write_bytes(self.path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
         except OSError as exc:
-            raise UserError('Investigation checkpoint could not be saved safely; the previous version was preserved.') from exc
+            raise UserError('Investigation checkpoint could not be saved safely.') from exc
 
     @staticmethod
     def resume_requested(text):

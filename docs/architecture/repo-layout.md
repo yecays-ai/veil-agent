@@ -102,7 +102,7 @@ P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码�
 其他整理项：
 - `github-token.cmd`、`workbench-switch.cmd`、`xiaohongshu-login.cmd`、`restore-persona.*`、`undo-voice-rules.*`、`打开-VEIL隔离预览.cmd` → `scripts/windows/`
 - `tools/workbench-verify/` → `scripts/workbench-verify/`
-- `experiments/`、`recall-lab/` → `research/experiments/`、`research/recall-lab/`
+- 已结案的实验、召回实验工具和结果保存在[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)，不再随主线发布。
 - `life-calendar-preview.png` → `docs/assets/life-calendar-preview.png`
 
 ## 独立离线回滚与重新打包流程

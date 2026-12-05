@@ -12,6 +12,7 @@ from pathlib import Path
 
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
+from veil.brain.storage.brain_read import connect_readonly
 
 
 class BrainStore:
@@ -33,7 +34,7 @@ class BrainStore:
 
     def _read_connect(self):
         """Reads never write schema: a locked/read-only brain.db must degrade, not stop the chat."""
-        return sqlite3.connect('file:%s?mode=ro' % self.db_path, uri=True, timeout=30)
+        return connect_readonly(self.db_path, timeout=30, row_factory=None)
 
     def append(self, path, row):
         from veil.brain.storage.brain_lock import write_lock

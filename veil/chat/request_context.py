@@ -734,8 +734,10 @@ class InitialRequest:
         self.background_message, self.background_details = background_context(
             chat.cfg.background, background_current, chat.history)
         self.recalled_memories = list(self.recalled)
-        recall_context_msg = {'role': 'system', 'content': chat.recall_context()} if (chat.current_request_tool_schemas() and chat.recall_context()) else None
-        card_context_msg = {'role': 'system', 'content': chat.virtual_card_context()} if (chat.current_request_tool_schemas() and chat.virtual_card_context()) else None
+        recall_context = chat.recall_context() if self.tool_schema else ''
+        card_context = chat.virtual_card_context() if self.tool_schema else ''
+        recall_context_msg = {'role': 'system', 'content': recall_context} if recall_context else None
+        card_context_msg = {'role': 'system', 'content': card_context} if card_context else None
 
         runtime_auxiliary = []
         work_context = None
