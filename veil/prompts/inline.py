@@ -14,7 +14,9 @@ from veil.paths import PROJECT_ROOT as ROOT
 
 PROMPT_MODULES = (
     'veil/core/veil_agent.py',
+    'veil/core/budget.py',
     'veil/chat/request_context.py',
+    'veil/chat/delivery.py',
     'veil/autonomy/autonomy.py',
     'veil/persona/background.py',
     'veil/life/calendar_agreements.py',
@@ -22,6 +24,7 @@ PROMPT_MODULES = (
     'veil/brain/experience_feedback.py',
     'veil/brain/experience_memory.py',
     'veil/brain/learned_context.py',
+    'veil/brain/learned_evidence.py',
     'veil/life/life_state.py',
     'veil/brain/memory_agent.py',
     'veil/brain/memory_native.py',
