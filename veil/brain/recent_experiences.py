@@ -10,7 +10,7 @@ from veil import prompts
 from veil.core.agent_types import UserError
 
 
-MAX_ITEMS = 5  # Last glance and its at most four screen-message tool actions.
+MAX_ITEMS = 5  # Bounded recent glance and confirmed desktop displays.
 MAX_CONTEXT_BYTES = 18000
 RECENT_AUTONOMY_LIMIT = 3
 RECENT_AUTONOMY_HOURS = 48
@@ -69,7 +69,8 @@ def record_screen_message(store, cfg, *, call_id, text, style, stamp, run_id=Non
     with store.mutex:
         items = _current_items(store, cfg)
         # A late callback from a previous glance cannot contaminate the new one.
-        if not any(item.get('kind') == 'glance' and item.get('id') == run_id for item in items):
+        if str(run_id or '').startswith('glance:') and not any(
+                item.get('kind') == 'glance' and item.get('id') == run_id for item in items):
             return
         record_experience(store, cfg, {
             'id': 'screen:' + call_id, 'kind': 'screen_message', 'time': stamp,
@@ -80,7 +81,7 @@ def record_screen_message(store, cfg, *, call_id, text, style, stamp, run_id=Non
 
 def begin_glance(store, cfg, started_at):
     # Replacement happens at START, including a glance which later fails or is interrupted.
-    # Keep only the most recent shown screen_message (text & time) so a failed/blocked follow-up
+    # Keep recent shown messages so a failed or blocked follow-up
     # glance never erases the danmaku/popup Peter just sent; old glance observations stay cleared.
     with store.mutex:
         previous = _current_items(store, cfg, tolerant=True)
@@ -90,7 +91,7 @@ def begin_glance(store, cfg, started_at):
             and item.get('display_result') == 'shown'
             and isinstance(item.get('text'), str) and item.get('text').strip()
         ]
-        kept = [sorted(shown_messages, key=lambda item: str(item.get('time') or ''))[-1]] if shown_messages else []
+        kept = sorted(shown_messages, key=lambda item: str(item.get('time') or ''))[-2:]
         store.replace(f'{cfg.id}/recent-experiences.json', {'items': [
             *kept,
             {

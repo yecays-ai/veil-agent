@@ -472,8 +472,8 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state):
 
 def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
-    facts = []
-    for row, orphaned in tool_fact_rows(store.read_tail(f'{character}/tools.jsonl', 400)):
+    facts, succeeded = [], set()
+    for row, orphaned in reversed(list(tool_fact_rows(store.read_tail(f'{character}/tools.jsonl', 400)))):
         action = str(row.get('canonical_name') or row.get('canonical_tool') or row.get('tool') or '')
         if not action or action in _TOOL_FACTS_ALWAYS_SKIP:
             continue
@@ -484,6 +484,11 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
         stamp = local_time_label(row.get('time'), include_seconds=True)
         clean = _without_link_credentials if action.startswith('mcp__') else str
         target = clean(str(row.get('tool_target') or row.get('path') or action)).strip()
+        key = action, target
+        if status == 'failed' and key in succeeded:
+            continue  # This is the recent view, not the complete audit log.
+        if status == 'succeeded':
+            succeeded.add(key)
         if len(target) > 90:
             target = target[:90] + '…'
         bits = [f'- {confirmed_tag} {stamp} | {action}']
@@ -505,7 +510,7 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
         return ''
     recent_lines = []
     total = 0
-    for line in reversed(facts[-limit:]):
+    for line in facts[:limit]:
         if recent_lines and total + len(line) + 1 > max_chars - 260:
             break
         recent_lines.append(line)

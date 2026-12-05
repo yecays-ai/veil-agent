@@ -42,7 +42,7 @@ from veil.chat.chat_search import (
 )
 from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
-from veil.chat.bubble_split import MAX_TOOL_BUBBLES, split_bubbles
+from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
@@ -3074,12 +3074,10 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     chat.life_records.complete_due_reminder(due)
                     continue
                 try:
-                    reply = chat.send('A calendar reminder became due.', persist_user=False, force_reply=True,
-                                      extra_context=(f"Calendar event: {due['title']}; date {due['date']}; "
-                                                     f"time {due['time']}; written by {due['created_by']}; "
-                                                     f"remind {due['remind_before']} minutes before; "
-                                                     f"late by {due['late_minutes']} minutes. "
-                                                     'Send Lan a natural reminder now.'))
+                    reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
+                                      persist_user=False, force_reply=True,
+                                      extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
+                                                     f"before; late by {due['late_minutes']} minutes."))
                     try:
                         current = chat.life_records.current_due_reminder(due)
                     except (OSError,ValueError,UnicodeError):
