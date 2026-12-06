@@ -258,25 +258,37 @@ class UserNoticeTests(NoticeFixture):
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
         self.assertEqual(self.chat._request_approval(extra)[1], '成功')
 
-    def test_ordinary_chat_sees_quota_and_only_model_can_issue_extra_wake_request(self):
-        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
+    def test_wake_status_is_pull_only_and_check_does_not_send_approval(self):
+        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
+        self.chat.tool_aliases = {'autonomy_history': 'what_did_i_do'}
         self.controller.rows = [{'started_at': self.controller._today() + 'T09:00:00'}] * 5
-        model_choices = iter([False, True, False])
-        args = json.dumps({'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'})
-        call = SimpleNamespace(id='ask-extra', function=SimpleNamespace(name='request_approval', arguments=args))
+        responses = iter([None, 'what_did_i_do', None, 'what_did_i_do', 'request_approval', None])
 
         def model(messages, **kwargs):
+            names = [row['function']['name'] for row in kwargs['tools']]
+            self.assertIn('what_did_i_do', names)
+            self.assertIn('request_approval', names)
+            self.assertNotIn('autonomy_history', names)
             if messages[-1]['role'] == 'user':
-                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', str(messages))
-                self.assertIn('request_approval', [row['function']['name'] for row in kwargs['tools']])
-            if next(model_choices):
-                return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
-                    'role': 'assistant', 'tool_calls': [{'id': call.id, 'type': 'function',
-                        'function': {'name': 'request_approval', 'arguments': args}}]}), 100, 20, 0
-            return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
+                self.assertNotIn('Autonomous wakes today:', str(messages))
+            response = next(responses)
+            if response is None:
+                return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
+            if response == 'request_approval':
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
+                args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'}
+            else:
+                args = {'view': 'wakes_today'}
+            arguments = json.dumps(args)
+            call = SimpleNamespace(id=response, function=SimpleNamespace(name=response, arguments=arguments))
+            return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
+                'role': 'assistant', 'tool_calls': [{'id': call.id, 'type': 'function',
+                    'function': {'name': response, 'arguments': arguments}}]}), 100, 20, 0
 
         self.model.side_effect = model
+        self.chat.send('I made tea.')
+        self.assertIsNone(self.chat.pending_approvals.pending_for('extra_wake'))
         self.chat.send('How is the note coming along?')
         self.assertIsNone(self.chat.pending_approvals.pending_for('extra_wake'))
         self.chat.send('The title looks good.')

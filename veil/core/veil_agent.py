@@ -2035,8 +2035,6 @@ class Chat(MessageDelivery):
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
         if not autonomy and not skip_recall:
-            if wake_quota := approval_requests.wake_quota_fact(self):
-                changing += '\n' + wake_quota
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
                 if isinstance(user_events, list) else []
@@ -2250,14 +2248,7 @@ class Chat(MessageDelivery):
                         call.function.name, args,
                         operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None)
             elif call.function.name == 'autonomy_history':
-                from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
-                args = json.loads(call.function.arguments or '{}')
-                count = args.get('count', 3) if isinstance(args, dict) else None
-                if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
-                    result, state = f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝'
-                else:
-                    result, state = activity_history(self.store, self.cfg, count), '成功'
-                summary = 'autonomy_history'
+                result, state, summary = approval_requests.read_activity(self, self.tool_arguments(call.function.arguments))
             elif call.function.name == 'search_chat_history':
                 from veil.chat.chat_search import saved_web_searches, search_chat, search_tool_history
                 args = json.loads(call.function.arguments or '{}')

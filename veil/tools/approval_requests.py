@@ -20,6 +20,19 @@ def wake_quota_fact(chat):
     return f'Autonomous wakes today: {used}/{limit} used ({max(0, limit - used)} left).'
 
 
+def read_activity(chat, args):
+    from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
+    name = 'autonomy_history'
+    if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'wakes_today'):
+        return 'Choose recent or wakes_today.', '被拒绝', name
+    if args.get('view') == 'wakes_today':
+        return wake_quota_fact(chat) or 'The wake count is unavailable here.', '成功', name
+    count = args.get('count', 3)
+    if type(count) is not int or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
+        return f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝', name
+    return activity_history(chat.store, chat.cfg, count), '成功', name
+
+
 def request(chat, args):
     approvals = chat.pending_approvals
     if not isinstance(args, dict):

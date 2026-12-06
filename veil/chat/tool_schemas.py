@@ -10,9 +10,10 @@ CAPABILITY_HISTORY = {'type': 'function', 'function': {
 
 AUTONOMY_HISTORY = {'type': 'function', 'function': {
     'name': 'autonomy_history',
-    'description': ('Look up what you did during your recent autonomous activity (when you were awake on your '
-                    'own), newest first. Read-only.'),
+    'description': ('See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.'),
     'parameters': {'type': 'object', 'properties': {
+        'view': {'type': 'string', 'enum': ['recent', 'wakes_today'],
+                 'description': 'Recent activities (default), or today’s wake count and remaining wakes.'},
         'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
                   'description': 'How many recent activities to return; default 3.'},
     }, 'additionalProperties': False},
@@ -39,7 +40,7 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
     'description': ('Ask the user to decide one thing you cannot do inside the current limits. Use kind "budget" '
-                    'with amount_cny for a one-off allowance, "extra_wake" if your wakes are used up and you want one more today, '
+                    'with amount_cny for a one-off allowance, "extra_wake" for one more wake today, '
                     '"enable" to ask to turn a setting back on until the user turns it off, or "action" '
                     'for one sensitive action. The request goes to the user’s pending decisions.'),
     'parameters': {'type': 'object', 'properties': {
@@ -58,8 +59,7 @@ REQUEST_APPROVAL = {'type': 'function', 'function': {
 # A background wake can request exactly one further wake, not other privileges.
 APPROVAL_EXTRA_WAKE = {'type': 'function', 'function': {
     'name': 'request_approval',
-    'description': ('This is your last available autonomous wake today. If you have something specific '
-                    'you want to return for today, ask Lan for one more wake. This only sends a request; '
+    'description': ('Ask Lan for one more wake today if there’s something you want to come back to. This only sends a request; '
                     'it does not change today’s budget or bypass quiet hours.'),
     'parameters': {'type': 'object', 'properties': {
         **{key: REQUEST_APPROVAL['function']['parameters']['properties'][key] for key in ('summary', 'reason')},
