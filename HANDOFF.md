@@ -2,6 +2,7 @@
 
 ## 当前交接 · 第五阶段
 
+- [#543](https://github.com/yecays-ai/veil-agent/pull/543) A3 退役 QQ/邮箱通道与 Codex 监视：draft 已开、CI 全绿、未合并未部署。基线 `6c400c4`，分支 `feat/retire-qq-email-codex`；`IdleClock` 已迁到 `veil/windows/desktop_access.py`，瞄一眼行为不变；`docs/ACCEPTANCE.md` 的 H-1/H-2 已标记退役。下一单：B1 双向交互闭环。
 - 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
 - [#536](https://github.com/yecays-ai/veil-agent/pull/536) 已合入，未部署。G3 后续暂停；已结案的离线研究及运行说明见[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。
 - [#539](https://github.com/yecays-ai/veil-agent/pull/539) 打印跟进：原功能修复的 9 个审查线程已结案；剩余两条 opengrep 告警来自同一子进程调用。固定脚本通过 `-EncodedCommand` 运行，模型数据仅走 JSON stdin，OS 继承的 `SystemRoot` 不接受工具参数覆盖；新增离线测试验证命令不随恶意内容改变、预览提交原件一致和同一 proof 不重打。只标记该调用点的两条误报，未改打印行为、权限或全局安全规则。54 项定向离线回归通过；最终 CI／复审结果见 PR。不合并、不部署、不真实出纸。
