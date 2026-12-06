@@ -31,6 +31,7 @@ from pathlib import Path
 from openai import APITimeoutError
 
 from veil import prompts
+from veil.chat.chat_search import autonomy_tool_refs
 from veil.brain.experience_feedback import (
     ExperienceFeedbackLedger,
     VALID_EVIDENCE_REF_RE,
@@ -49,7 +50,6 @@ from veil.brain.consolidation_state import (
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import BudgetExceeded, UserError, format_cny
-
 COST_CATEGORY = 'cognitive_consolidation'
 COST_ACCOUNTING = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
@@ -850,11 +850,11 @@ class CognitiveConsolidator:
             result = str(row.get('result') or '').strip()
             focus = str(row.get('current_focus') or '').strip()
             next_step = str(row.get('next_step') or '').strip()
-            tools = [
-                {'tool': str(t.get('tool') or ''), 'path': str(t.get('path') or '')[:80], 'state': str(t.get('state') or '')}
-                for t in (row.get('tools') or [])[:6] if isinstance(t, dict)
+            ok_tools = [
+                {'tool': str(t.get('tool') or ''), 'path': str(t.get('path') or '')[:80], 'state': str(t.get('state') or ''),
+                 **autonomy_tool_refs(t)}
+                for t in (row.get('tools') or [])[:6] if isinstance(t, dict) and t.get('state') == '成功'
             ]
-            ok_tools = [t for t in tools if t['state'] == '成功']
             lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
             if not (ok_tools or lab_changed or decision or focus):
                 stats['excluded_unaudited'] += 1

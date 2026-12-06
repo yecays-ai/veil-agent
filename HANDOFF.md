@@ -2,6 +2,7 @@
 
 ## 当前交接 · 第五阶段
 
+- B3：按 [待验收清单](docs/ACCEPTANCE.md) 核对两条闭环；进度与部署见 [STATUS](STATUS.md)。
 - A3 见 [#543](https://github.com/yecays-ai/veil-agent/pull/543)。B2 [#544](https://github.com/yecays-ai/veil-agent/pull/544) 已合入 main、未部署；B1 [#545](https://github.com/yecays-ai/veil-agent/pull/545) 已合并；Lan 开始真机验收。续修 [#547](https://github.com/yecays-ai/veil-agent/pull/547)：通知、审批、弹幕与打印回执连续性；最后一次醒来可申请加一次。体验项见 ACCEPTANCE，未部署。
 - 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
 - [#536](https://github.com/yecays-ai/veil-agent/pull/536) 已合入，未部署。G3 后续暂停；已结案的离线研究及运行说明见[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。

@@ -471,6 +471,27 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state):
     return metadata
 
 
+_AUTONOMY_ID_FIELD = re.compile(
+    r'(?:thread_id|reply_id|bottle_id|post_id|note_id|id|floor|capture_floor|reply_to)=[0-9]{1,20}')
+
+
+def autonomy_tool_refs(row):
+    """Keep leading numeric locators only; stop before any free text in the ledger."""
+    refs = {}
+    canonical = row.get('canonical_tool')
+    if isinstance(canonical, str) and re.fullmatch(r'mcp__[a-zA-Z0-9_-]{1,110}', canonical):
+        refs['canonical_tool'] = canonical
+    for key in ('tool_target', 'result_id'):
+        fields = []
+        for field in str(row.get(key) or '').split(', '):
+            if not _AUTONOMY_ID_FIELD.fullmatch(field):
+                break
+            fields.append(field)
+        if fields:
+            refs[key] = ', '.join(fields)
+    return refs
+
+
 def visible_tool_timeline(rows, after):
     """Only confirmed user-facing output, not internal tool traces."""
     events = {}

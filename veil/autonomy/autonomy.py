@@ -11,7 +11,7 @@ import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import lab_files_changed
+from veil.chat.chat_search import autonomy_tool_refs, lab_files_changed
 from veil.autonomy import wake_context
 from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
@@ -776,7 +776,7 @@ class AutonomyController:
             if key not in projected_tools:
                 projected_tools[key] = {'tool': row['tool'], 'path': row['path'], 'state': '结果未确认'}
             item = projected_tools[key]
-            item.update({field: row[field] for field in ('tool', 'path', 'state')})
+            item.update({field: row[field] for field in ('tool', 'path', 'state')}, **autonomy_tool_refs(row))
             if row.get('result_state') in ('结果过长', '已截断'):
                 item['result_state'] = row['result_state']
             if isinstance(row.get('lab_outputs'), list):
