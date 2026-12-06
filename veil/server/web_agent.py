@@ -556,7 +556,7 @@ class Hub(ScreenPopMixin):
             if self.stopping or self.stopped:
                 raise UserError('服务正在退出。')
             item = self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row))
-            self.inbox.put(ChatAction('system_notice', item))
+            settings_notices.approval_decided(self, item, ChatAction)
         return item
 
     def instructions_page(self):
@@ -1946,20 +1946,19 @@ class Hub(ScreenPopMixin):
     def claim_steer(self):
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
-        if (not isinstance(first, ChatAction) and not self._is_command(first)
-                and self.is_user_composing()):
+        if isinstance(first, ChatAction) or self._is_command(first):
+            return None
+        if self.is_user_composing():
             self._wait_for_complete_expression(interruptible=True)
             if self.chat is not None and self.chat.user_stop.is_set():
                 return None
         with self.inbox.mutex:
             if not self.inbox.queue:
                 return None
-            if self._is_command(self.inbox.queue[0]):
+            if isinstance(self.inbox.queue[0], ChatAction) or self._is_command(self.inbox.queue[0]):
                 return None
             first = self.inbox.queue.popleft()
             self.inbox.not_full.notify()
-        if isinstance(first, ChatAction):
-            return first
         return self._chat_batch(first)
 
     def claim_prepared_input(self):
@@ -2073,7 +2072,7 @@ def serve_chat(chat, hub, acceptance=False):
                 hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
             except (OSError, UserError):
                 pass
-    chat.message_removed = publish_removed
+    settings_notices.connect_approval_timeline(hub, chat, publish_removed)
     for message in chat.history_events:
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)
@@ -2093,7 +2092,7 @@ def serve_chat(chat, hub, acceptance=False):
     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
     latest = processing[-1] if processing else {}
     if (latest.get('state') == 'failed' and latest.get('request_id')
-            and chat.history_events and chat.history_events[-1].get('request_id') == latest['request_id']):
+            and settings_notices.latest_chat_request(chat.history_events) == latest['request_id']):
         hub.output(ChatOutput(latest.get('reason') or '上一轮未完成回复。',
                               request_id=latest['request_id'], is_error=True))
     # The UI history is a bounded window; replay decisions must use the durable

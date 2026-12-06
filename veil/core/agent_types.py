@@ -1,6 +1,6 @@
 """Shared types and errors used across the Agent's core modules."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 
@@ -41,6 +41,15 @@ def not_asked(*_):
 def now():
     """Return the local ISO timestamp format used by existing Agent ledgers."""
     return datetime.now().astimezone().isoformat()
+
+
+def timeline_time(value):
+    """Compare ledger timestamps by instant, with undated legacy rows first."""
+    try:
+        stamp = datetime.fromisoformat(value or '')
+    except (ValueError, TypeError):
+        return float('-inf')
+    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def format_cny(value):

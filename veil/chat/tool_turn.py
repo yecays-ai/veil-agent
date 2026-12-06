@@ -11,7 +11,7 @@ from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
-    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata,
+    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
@@ -96,13 +96,16 @@ class ToolTurn:
         chat = self.chat
         observe_runtime = metadata.pop('_observe_runtime', True)
         path = path if isinstance(path, str) else name
-        record_tool_activity(
+        row = record_tool_activity(
             chat.store, chat.cfg.id, self.request_id, name, path, state,
             canonical_name=chat._resolve_tool_name(name, self.offered) or name,
             retry_of_request_id=self.retry_of_request_id if not self.autonomy else None,
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
+        if row['canonical_name'] == 'mcp__printer__print_note' and (publish := getattr(chat, 'publish_timeline', None)):
+            for receipt in visible_tool_timeline([row], ''):
+                publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
             monitor_name = chat._resolve_tool_name(name, self.offered) or name
             chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, **metadata)
