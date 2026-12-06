@@ -1,4 +1,4 @@
-"""B1 2.1: a real setting change reaches Peter once, by one ordinary autonomy wake."""
+"""B1 2.1: a real setting change reaches Peter once, by one system turn."""
 import json
 import tempfile
 import unittest
@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
+from veil.server import settings_notices
 from veil.tools.user_notices import UserNotices
 
 
@@ -68,31 +69,34 @@ class NoticeFixture(unittest.TestCase):
         return item
 
     def wake_once(self):
-        self.assertTrue(self.controller.due())
-        self.assertTrue(self.controller.claim_due())
-        self.controller.run()
+        action = self.hub._input_fn()
+        self.assertEqual(action.action, 'system_notice')
+        settings_notices.deliver(self.chat, action.payload, Mock())
 
 
 class UserNoticeTests(NoticeFixture):
-    def test_three_changes_merge_into_one_notice_and_one_wake(self):
-        self.chat.user_notices.add('用户刚刚关闭了「瞄一眼」。')
-        self.chat.user_notices.add('用户刚刚开启了「自主活动」。')
-        item = self.chat.user_notices.add('用户把自主活动日预算从 ¥2.00 改成 ¥1.00。')
-        pending = self.chat.user_notices.pending()
-        self.assertEqual(len(pending), 1)
-        self.assertIn('瞄一眼', pending[0]['text'])
-        self.assertIn('自主活动日预算', pending[0]['text'])
-        self.assertEqual(item['id'], pending[0]['id'])
-        self.backdate()
+    def test_three_changes_wake_once_as_system_even_when_autonomy_is_off(self):
+        self.activity.set(False)
+        for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
+            self.chat.user_notices.add(text)
+        self.backdate(31)
         self.wake_once()
         self.assertEqual(self.model.call_count, 1)
+        messages = self.model.call_args.args[0]
+        self.assertEqual(messages[-1]['role'], 'system')
+        for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
+            self.assertIn(text, messages[-1]['content'])
+        self.assertFalse(self.chat.glance_mode)
         self.assertEqual(self.chat.user_notices.pending(), [])
+        self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
 
-    def test_same_pending_fact_is_not_recorded_twice(self):
-        first = self.chat.user_notices.add('用户刚刚关闭了「瞄一眼」。')
-        again = self.chat.user_notices.add('用户刚刚关闭了「瞄一眼」。')
-        self.assertEqual(first['id'], again['id'])
-        self.assertEqual(len(self.chat.user_notices.pending()), 1)
+    def test_printer_toggle_and_same_value(self):
+        before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
+        after = {'enabled': True, 'services': [{'id': 'printer', 'enabled': False, 'command': 'private'}]}
+        settings_notices.mcp_changes(self.hub, before, after)
+        settings_notices.mcp_changes(self.hub, after, after)
+        self.assertEqual([x['text'] for x in self.chat.user_notices.pending()],
+                         ['用户刚刚关闭了 MCP 服务「printer」。'])
 
     def test_setting_toggle_records_a_neutral_fact_only_on_change(self):
         glance = SimpleNamespace(state=False,
@@ -118,36 +122,6 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(len(pending), 1)
         self.assertIn('自主活动日预算', pending[0]['text'])
 
-    def test_chat_fallback_delivers_a_blocked_notice_exactly_once(self):
-        self.add_notice()
-        self.activity.set(False)  # blocked by Lan's pause: no wake
-        self.assertFalse(self.controller.due())
-        seen = []
-        self.chat.model = Mock(side_effect=lambda messages, **kwargs: (
-            seen.append(json.dumps(messages, ensure_ascii=False)) or ('reply', 100, 20, 0)))
-        self.chat.send('hello')
-        self.assertEqual(self.chat.user_notices.pending(), [])
-        self.chat.send('again')
-        self.assertIn('USER ACTION NOTICES', seen[0])
-        self.assertNotIn('USER ACTION NOTICES', seen[1])
-
-    def test_wake_kind_is_user_notice_and_does_not_look_at_the_screen(self):
-        self.add_notice()
-        observed = {}
-        original = self.controller._wake_situation
-
-        def observe(wake_reason=None):
-            observed['kind'] = self.controller._wake_kind_for_run
-            observed['glance'] = bool(self.chat.glance_mode)
-            return original(wake_reason)
-
-        self.controller._wake_situation = observe
-        self.wake_once()
-        self.assertEqual(observed['kind'], 'user_notice')
-        self.assertFalse(observed['glance'])
-        self.controller._wake_kind_for_run = 'user_notice'
-        self.assertEqual(self.controller._wake_situation('用户刚刚改了设置：x')['wake_kind'], 'user_notice')
-
     def test_notice_wake_does_not_touch_scheduled_alarms(self):
         alarm = {'alarm_id': 'alarm-1', 'at': (datetime.now().astimezone() + timedelta(hours=2)).isoformat(),
                  'reason': '继续整理实验', 'state': 'pending'}
@@ -160,16 +134,14 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(len(self.chat.user_notices.pending()), 0)
 
     def test_unsent_wake_request_keeps_the_notice_for_chat(self):
-        self.budget.daily = Decimal('0.002')
+        self.budget.daily = Decimal('0.000001')
         self.add_notice()
-        self.assertTrue(self.controller.due())
-        self.assertTrue(self.controller.claim_due())
-        self.controller.run()
-        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.wake_once()
+        self.assertEqual(self.model.call_count, 0)
         pending = self.chat.user_notices.pending()
         self.assertEqual(len(pending), 1)
         self.assertTrue(pending[0]['wake_attempted'])
-        self.assertFalse(self.controller.due())
+        self.assertEqual(self.chat.user_notices.claim_wake(), ("", ()))
         self.budget.daily = Decimal('10')
         chats = []
         self.chat.model = Mock(side_effect=lambda messages, **kwargs: (
@@ -185,15 +157,23 @@ class UserNoticesUnitTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.notices = UserNotices(Path(self.temp.name), 'test')
 
-    def test_merge_window_and_bounded_pending(self):
-        for index in range(8):
-            self.notices.add(f'第 {index} 项设置变了。')
-        pending = self.notices.pending()
-        self.assertLessEqual(len(pending), 5)
-        self.assertIn('第 7 项设置变了。', pending[-1]['text'])
+    def test_window_is_fixed_and_next_batch_cannot_leak(self):
+        start = datetime.now().astimezone()
+        with patch('veil.tools.user_notices._now', side_effect=[
+                start + timedelta(seconds=n) for n in (0, 10, 29, 31)]):
+            for label in ('first', 'second', 'third', 'next batch'):
+                self.notices.add(label)
+        self.assertEqual(self.notices.claim_wake(start + timedelta(seconds=29)), ('', ()))
+        text, ids = self.notices.claim_wake(start + timedelta(seconds=32))
+        self.assertEqual(len(ids), 3)
+        self.assertNotIn('next batch', text)
+        self.notices.mark_wake_delivered(ids)
+        self.assertEqual(self.notices.claim_wake(start + timedelta(seconds=60)), ('', ()))
+        self.assertIn('next batch', self.notices.claim_wake(start + timedelta(seconds=61))[0])
 
     def test_delivery_requires_the_request_to_carry_the_block(self):
-        self.notices.add('用户刚刚关闭了「瞄一眼」。')
+        item = self.notices.add('用户刚刚关闭了「瞄一眼」。')
+        self.notices.mark_wake_failed((item['id'],))
         block = self.notices.chat_context()
         self.assertIn('USER ACTION NOTICES', block)
         self.notices.confirm_delivery([{'role': 'user', 'content': 'unrelated'}])

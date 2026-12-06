@@ -802,9 +802,12 @@ class ApiRoutes:
                 if not isinstance(body.get('revision'), int) or isinstance(body.get('revision'), bool):
                     self._send(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
                     return
-                view = self.hub.chat.mcp_services.save(body, expected_revision=body['revision'])
-                self.hub.chat.mcp_services.schemas()
-                self._send(200, self.hub.chat.mcp_services.view())
+                services = self.hub.chat.mcp_services
+                before = services.view()
+                saved = services.save(body, expected_revision=body['revision'])
+                settings_notices.mcp_changes(self.hub, before, saved)
+                services.schemas()
+                self._send(200, services.view())
             except MCPConflict as exc:
                 self._send(409, {'error': str(exc)})
             except MCPConfigError as exc:

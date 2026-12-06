@@ -61,8 +61,7 @@ def situation(controller, wake_reason=None):
     except Exception:
         life_preview = ''
     return {
-        'wake_kind': ('user_notice' if getattr(controller, '_wake_kind_for_run', None) == 'user_notice'
-                      else 'scheduled' if wake_reason else 'autonomy'),
+        'wake_kind': 'scheduled' if wake_reason else 'autonomy',
         'scheduled_reason': wake_reason or '',
         'has_active_long_task': bool(active_task),
         'long_task_status': str((active_task or {}).get('status') or ''),
@@ -119,11 +118,6 @@ def reads_text(controller):
 def capture_approval(controller, prompt):
     """Autonomy never asks Lan live; keep one deferred action she can decide later."""
     approvals = getattr(controller.chat, 'pending_approvals', None)
-    try:
-        if approvals is not None and approvals.use_action_grant(prompt):
-            return 'y'  # Lan approved exactly this deferred action once.
-    except UserError:
-        pass
     try:
         if approvals is not None:
             approvals.add(prompt, controller.chat.autonomy_run_id, kind='action')

@@ -91,13 +91,13 @@ def permitted_tools(server_tools):
 
 def tool_policy(name):
     if name in DESKTOP_FILE_READ_TOOL_NAMES:
-        return 'desktop_read'
+        return 'desktop_file_read'
     if name in WINDOWS_OBSERVATION_TOOL_NAMES or name in ('windows_discover_apps', 'desktop_icons_read'):
         return 'desktop_read'
     if name in WINDOWS_INTERACTION_TOOL_NAMES:
         return 'desktop_control'
     if name in DESKTOP_FILE_TOOL_NAMES:
-        return 'desktop_control'
+        return 'desktop_create'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
     if name in OWN_WORK:

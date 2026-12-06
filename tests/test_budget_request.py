@@ -52,23 +52,14 @@ class ApprovalBindingTests(unittest.TestCase):
         item = self.approvals.add('预算申请 A', kind='budget', amount_cny='1.00',
                                   target={'activity': 'autonomy'})
         self.approvals.decide(item['id'], 'approved')
-        self.assertIsNone(self.approvals.take_budget_grant('glance'))
-        self.assertEqual(self.approvals.take_budget_grant('autonomy'), Decimal('1.00'))
-        self.assertIsNone(self.approvals.take_budget_grant('autonomy'))
-
-    def test_action_grant_only_covers_the_approved_deferred_prompt(self):
-        approved = self.approvals.add('Peter 想把内容写到 A（新文件）。同意吗？y/N ', kind='action')
-        other = self.approvals.add('Peter 想把内容写到 B（新文件）。同意吗？y/N ', kind='action')
-        self.approvals.decide(approved['id'], 'approved')
-        self.assertTrue(self.approvals.use_action_grant('Peter 想把内容写到 A（新文件）。同意吗？y/N '))
-        self.assertFalse(self.approvals.use_action_grant('Peter 想把内容写到 A（新文件）。同意吗？y/N '))
-        self.assertFalse(self.approvals.use_action_grant('Peter 想把内容写到 B（新文件）。同意吗？y/N '))
+        self.assertIsNone(self.approvals.take_budget_grant('other-id'))
+        self.assertEqual(self.approvals.take_budget_grant(item['id']), Decimal('1.00'))
+        self.assertIsNone(self.approvals.take_budget_grant('no-approval'))
 
     def test_denied_or_legacy_items_grant_nothing(self):
         legacy = self.approvals.add('旧条目')
         self.approvals.decide(legacy['id'], 'denied')
-        self.assertFalse(self.approvals.use_action_grant('旧条目'))
-        self.assertIsNone(self.approvals.take_budget_grant('autonomy'))
+        self.assertIsNone(self.approvals.take_budget_grant('no-approval'))
         self.assertEqual(self.approvals.list()['pending'], 0)
 
     def test_same_open_gap_is_asked_once_but_a_new_gap_can_ask_again(self):
@@ -78,7 +69,7 @@ class ApprovalBindingTests(unittest.TestCase):
                                    target={'activity': 'autonomy'}, dedupe_key='gap-1.00')
         self.assertEqual(first['id'], again['id'])
         self.approvals.decide(first['id'], 'approved')
-        self.approvals.take_budget_grant('autonomy')
+        self.approvals.take_budget_grant(first['id'])
         fresh = self.approvals.add('自主活动预算不足 ¥1.00', kind='budget', amount_cny='1.00',
                                    target={'activity': 'autonomy'}, dedupe_key='gap-1.00')
         self.assertNotEqual(first['id'], fresh['id'])
@@ -134,26 +125,28 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.controller._request_budget_approval()
         self.assertEqual(len([item for item in self.chat.pending_approvals.list()['items']
                               if item['status'] == 'pending']), 1)
-        self.chat.pending_approvals.decide(pending[0]['id'], 'approved')
+        from veil.server.settings_notices import deliver
+        decision = self.hub.decide_pending({'id': pending[0]['id'], 'decision': 'approved'})
+        self.assertIsNotNone(decision)
         calls_before = self.model.call_count
-        self.controller.run()
+        action = self.hub._input_fn()
+        deliver(self.chat, action.payload, Mock())
         self.assertGreater(self.model.call_count, calls_before)
-        self.assertNotEqual(self.controller.rows[-1]['result'], '失败')
-        self.assertIsNone(self.chat.pending_approvals.take_budget_grant('autonomy'))
+        self.assertEqual(self.model.call_args.args[0][-1]['role'], 'system')
+        self.assertIn('approved', self.model.call_args.args[0][-1]['content'])
+        self.assertIsNone(self.chat.pending_approvals.take_budget_grant(pending[0]['id']))
         # The long-term setting and activity state are unchanged.
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
         self.assertNotIn('autonomy', self.activity.snapshot())
 
-    def test_approved_action_is_allowed_once_and_other_actions_still_ask(self):
-        approvals = self.chat.pending_approvals
-        item = approvals.add('Peter 想把内容写到 A（新文件）。同意吗？y/N ', kind='action')
-        approvals.decide(item['id'], 'approved')
-        self.assertEqual(self.controller._capture_approval(
-            'Peter 想把内容写到 A（新文件）。同意吗？y/N '), 'y')
-        self.assertNotEqual(self.controller._capture_approval(
-            'Peter 想把内容写到 A（新文件）。同意吗？y/N '), 'y')
-        self.assertNotEqual(self.controller._capture_approval(
-            'Peter 想把内容写到 B（新文件）。同意吗？y/N '), 'y')
+    def test_denial_receipt_is_system_event_and_never_grants(self):
+        from veil.server.settings_notices import deliver
+        item = self.chat.pending_approvals.add('预算 B', kind='budget', amount_cny='1')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
+        action = self.hub._input_fn()
+        deliver(self.chat, action.payload, Mock())
+        self.assertIn('denied', self.model.call_args.args[0][-1]['content'])
+        self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id']))
 
     def test_request_approval_tool_records_budget_and_action_requests(self):
         budget_state = self.chat._request_approval({
@@ -175,16 +168,14 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
 
 class PermissionMergeTests(unittest.TestCase):
     def test_old_desktop_buckets_are_merged_without_opening_anything(self):
-        self.assertEqual(tool_policy('desktop_read_text_file'), 'desktop_read')
-        self.assertEqual(tool_policy('desktop_read_image'), 'desktop_read')
-        self.assertEqual(tool_policy('desktop_create_file'), 'desktop_control')
+        self.assertEqual(tool_policy('desktop_read_text_file'), 'desktop_file_read')
+        self.assertEqual(tool_policy('desktop_read_image'), 'desktop_file_read')
+        self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
         # Permission semantics that are not a desktop bucket stay exactly as before.
         self.assertEqual(tool_policy('write_file'), 'ask')
         self.assertEqual(tool_policy('edit_file'), 'workspace')
         self.assertEqual(tool_policy('run_lab_python'), 'lab')
-        for name in ('desktop_read_text_file', 'desktop_create_file', 'windows_launch'):
-            self.assertNotIn(tool_policy(name), {'desktop_file_read', 'desktop_create'})
         self.assertIn('request_approval', AUTONOMY_DIRECT)
         self.assertIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])
 

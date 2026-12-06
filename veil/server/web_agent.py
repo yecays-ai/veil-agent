@@ -552,7 +552,11 @@ class Hub(ScreenPopMixin):
         item_id, decision = body.get('id'), body.get('decision')
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少请求 id。')
-        return self.chat.pending_approvals.decide(item_id, decision)
+        item = self.chat.pending_approvals.decide(item_id, decision)
+        with self.cond:
+            if not self.stopping and not self.stopped:
+                self.inbox.put(ChatAction('system_notice', item))
+        return item
 
     def instructions_page(self):
         """Ticket 400: every registered instruction with the text that would reach the model."""
@@ -1434,6 +1438,17 @@ class Hub(ScreenPopMixin):
                     with self.cond:
                         self.busy = True
                     return ChatAction('reply_later_due', due)
+            with self.cond:
+                if (self.chat is not None and self.inbox.empty() and not self.submission_pending
+                        and not self.is_user_composing()):
+                    notices = getattr(self.chat, 'user_notices', None)
+                    try:
+                        notice, ids = notices.claim_wake() if notices is not None else ('', ())
+                    except UserError:
+                        ids = ()
+                    if ids:
+                        self.busy = True
+                        return ChatAction('system_notice', (notice, ids))
             if self.glance is not None and not self.is_user_composing() and self.glance.due():
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.inbox.empty()

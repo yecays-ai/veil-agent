@@ -134,10 +134,9 @@ class PendingApprovals:
                 return row
             return None
 
-    def take_budget_grant(self, activity):
-        """Consume one approved, unused budget grant bound to this activity (today only)."""
-        activity = str(activity or '')
-        if not activity:
+    def take_budget_grant(self, item_id):
+        """Consume an approved grant for this exact request ID (today only)."""
+        if not item_id:
             return None
         with self.lock:
             data = self._read()
@@ -147,7 +146,7 @@ class PendingApprovals:
                          if row.get('status') == 'approved' and row.get('kind') == 'budget'
                          and not row.get('grant_used_at')
                          and str(row.get('decided_at', ''))[:10] == today
-                         and str((row.get('target') or {}).get('activity') or '') == activity), None)
+                         and row.get('id') == item_id), None)
             if item is None:
                 return None
             try:
@@ -159,26 +158,6 @@ class PendingApprovals:
             item['grant_used_at'] = _now().isoformat(timespec='seconds')
             self._write(data)
             return amount
-
-    def use_action_grant(self, prompt):
-        """Consume one approved action grant only for the exact deferred request it approved."""
-        text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
-        if not text:
-            return False
-        with self.lock:
-            data = self._read()
-            self._expire(data)
-            today = _now().date().isoformat()
-            item = next((row for row in data['items']
-                         if row.get('status') == 'approved' and row.get('kind') == 'action'
-                         and not row.get('grant_used_at')
-                         and str(row.get('decided_at', ''))[:10] == today
-                         and row.get('prompt') == text), None)
-            if item is None:
-                return False
-            item['grant_used_at'] = _now().isoformat(timespec='seconds')
-            self._write(data)
-            return True
 
     def list(self, include_decided=True):
         with self.lock:

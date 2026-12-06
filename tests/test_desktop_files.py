@@ -26,7 +26,7 @@ class DesktopFileToolTests(unittest.TestCase):
         self.assertEqual(summary, 'desktop/raccoon/plan.md')
         result, state, _ = self.create('art.svg', '<svg/>', folder='pictures')
         self.assertEqual(state, '成功', result)
-        self.assertEqual(tool_policy('desktop_create_file'), 'desktop_control')
+        self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
 
     def test_never_overwrites_an_existing_file(self):
         mine = self.root / 'Documents' / 'diary.txt'

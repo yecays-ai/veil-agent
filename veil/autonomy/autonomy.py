@@ -424,9 +424,6 @@ class AutonomyController:
         self.deadline = None
         self.claimed_wake_reason = None
         self.claimed_wake_kind = None
-        self._claimed_notices = ()
-        self._wake_kind_for_run = None
-        self.user_notices = getattr(chat, 'user_notices', None)
         self.missed_shown = set()
 
     def _validate_rows(self):
@@ -902,15 +899,6 @@ class AutonomyController:
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
         return False
 
-    def _notice_wake_ready(self, current_time):
-        """A user setting change waits for the merge window, then wakes once."""
-        if self.user_notices is None:
-            return False
-        try:
-            return bool(self.user_notices.due_wake(current_time))
-        except UserError:
-            return False
-
     def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
         if not state['enabled']:
@@ -920,8 +908,6 @@ class AutonomyController:
         if self._blocked_by_lan(current_time, due_alarms):
             return False
         if due_alarms:
-            return True
-        if self._notice_wake_ready(current_time):
             return True
         if not allow_periodic:
             return False
@@ -945,13 +931,6 @@ class AutonomyController:
             self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             self.claimed_wake_kind = 'scheduled'
             return True
-        if self._notice_wake_ready(current_time):
-            reason, ids = self.user_notices.claim_wake(current_time)
-            if ids:
-                self.claimed_wake_reason = '用户刚刚改了设置：' + reason
-                self.claimed_wake_kind = 'user_notice'
-                self._claimed_notices = ids
-                return True
         if not allow_periodic:
             return False
         next_at = self.next_wake()
@@ -1216,12 +1195,8 @@ class AutonomyController:
     def run(self):
         wake_reason = self.claimed_wake_reason
         wake_kind = self.claimed_wake_kind
-        notice_ids = self._claimed_notices
         self.claimed_wake_reason = None
         self.claimed_wake_kind = None
-        self._claimed_notices = ()
-        self._wake_kind_for_run = wake_kind
-        sent = False
         started_at = now()
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
@@ -1273,7 +1248,6 @@ class AutonomyController:
                 except (TypeError, ValueError):
                     pass
                 answer = self.chat.send(self._context(wake_reason), **send_kwargs)
-                sent = True
                 self._mark_missed_reported()
                 self.chat.apply_pending_recall()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
@@ -1323,20 +1297,12 @@ class AutonomyController:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             record['decision'] = '本次自主请求未完成。'
-            sent = isinstance(exc, RequestFailed)
         except UserError as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             raise
         finally:
             try:
-                if notice_ids and self.user_notices is not None:
-                    if sent:
-                        self.user_notices.mark_wake_delivered(notice_ids)
-                    else:
-                        # The wake request never went out: keep the facts for the next ordinary chat.
-                        self.user_notices.mark_wake_failed(notice_ids)
-                self._wake_kind_for_run = None
                 # Never replace this run's own snapshot with Chat's shared live list: a concurrent
                 # chat turn may have moved on. Only pop from _autonomy_snapshots if the try-block
                 if 'run_snap' not in locals() or run_snap is None:

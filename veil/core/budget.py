@@ -299,7 +299,8 @@ class Budget:
     def _enforce_category_budget(self, category, character, amount):
         if category not in ('autonomy', 'glance'):
             return
-        cap = self.glance_daily if category == 'glance' else self.autonomy_daily
+        cap = (self.glance_daily if category == 'glance' else self.autonomy_daily) + getattr(
+            self.local, 'grant', Decimal(0))
         used, pending = self.category_totals(character, category=category)
         if category == 'glance' and pending > 0 and self.settle_stale_glance():
             used, pending = self.category_totals(character, category=category)

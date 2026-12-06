@@ -36,6 +36,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_pat
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
+from veil.server.settings_notices import deliver as deliver_system_notice
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now)
@@ -699,10 +700,13 @@ class Chat(MessageDelivery):
             if policy == 'allow':
                 label = 'Direct use'
             elif policy == 'desktop_read':
-                label = ('Direct read-only view: Windows observation and reading visible Desktop files')
+                label = 'Direct read-only Windows observation'
+            elif policy == 'desktop_file_read':
+                label = "Direct read-only access to Lan's visible Desktop files"
             elif policy == 'desktop_control':
-                label = ('Operating the computer inside the program allowlist (Desktop files included); '
-                         'saving, sending, rewriting or trashing asks Lan')
+                label = 'Windows actions inside the program allowlist; saving, sending or overwriting asks Lan'
+            elif policy == 'desktop_create':
+                label = 'Create files in Lan\'s Windows folders; rewrite or trash only your own'
             elif policy == 'ask':
                 label = "Needs Lan's approval where policy requires it"
             elif policy == 'workspace':
@@ -1785,17 +1789,6 @@ class Chat(MessageDelivery):
         while len(snaps) > 8:
             snaps.pop(next(iter(snaps)))
 
-    def _take_budget_grant(self, activity):
-        """One Lan-approved allowance, consumed by exactly this activity once."""
-        approvals = getattr(self, 'pending_approvals', None)
-        budget = getattr(self, 'budget', None)
-        if approvals is None or budget is None or not callable(getattr(budget, 'granted', None)):
-            return None
-        try:
-            return approvals.take_budget_grant(activity)
-        except UserError:
-            return None
-
     def _request_approval(self, args):
         return approval_requests.request(self, args)
 
@@ -1805,11 +1798,8 @@ class Chat(MessageDelivery):
         # concurrent send cannot clobber this turn. This outer finally only covers a
         # replaced _send_under_model_lock; it does not finalize a second time.
         self._recall_delivery_finalized = False
-        grant = self._take_budget_grant(
-            'glance' if self.glance_mode else 'autonomy' if autonomy else 'chat')
         try:
-            with self.budget.granted(grant) if grant else nullcontext():
-                return self._send_under_model_lock(text, autonomy=autonomy, **kwargs)
+            return self._send_under_model_lock(text, autonomy=autonomy, **kwargs)
         finally:
             if not self._recall_delivery_finalized:
                 self._finalize_recall_delivery(autonomy)
@@ -1899,7 +1889,8 @@ class Chat(MessageDelivery):
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
-              transient_images=None, on_input_committed=None, retry_of_request_id=None):
+              transient_images=None, on_input_committed=None, retry_of_request_id=None,
+              system_event=False):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
         if self.memory and opening_turn and self.opening_refresh_needed:
@@ -1912,7 +1903,7 @@ class Chat(MessageDelivery):
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
-                         user_events=user_events, transient_images=transient_images)
+                         user_events=user_events, transient_images=transient_images, system_event=system_event)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
         self._turn_recall_request_id = context.bind_recall_request(request_id)
@@ -3022,6 +3013,9 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                             'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(ChatOutput(str(exc), is_error=True))
+                continue
+            if action == 'system_notice':
+                deliver_system_notice(chat, raw_text.payload, output)
                 continue
             if action == 'reply_later_due':
                 due = raw_text.payload

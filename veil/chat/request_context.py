@@ -679,7 +679,8 @@ class InitialRequest:
         self.recalled_memory_refs = list(chat.turn_memory_refs)
 
     def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
-                 media, message_id, persist_user, reply_later_batch, user_events, transient_images):
+                 media, message_id, persist_user, reply_later_batch, user_events, transient_images,
+                 system_event=False):
         chat = self.chat
         # Order matters for the provider's prefix cache: everything that stays the same between requests
         # comes first, then the chat history, then what changes every request (recalled memories,
@@ -851,7 +852,7 @@ class InitialRequest:
                     {'type': 'text', 'text': str(user_content or '')},
                     *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient],
                 ]
-        self.user = {'role': 'user', 'content': user_content}
+        self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)
         self.image_tokens = image_tokens_for_provider(chat.cfg.provider)

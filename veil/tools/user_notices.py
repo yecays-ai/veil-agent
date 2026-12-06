@@ -1,9 +1,8 @@
 """One neutral fact per real user setting change, delivered at most once (B1 2.1).
 
 The queue is its own file so a user-action notice never borrows or overwrites the wakes Peter
-scheduled for himself.  A notice first tries one ordinary autonomy wake through the existing
-run entrypoint; if that wake is blocked or its request is never sent, the notice waits for the
-next ordinary chat request instead.
+scheduled for himself.  The desktop input loop delivers each settings batch as one system event. If the request
+fails, its facts wait for the next ordinary chat request instead.
 """
 import json
 import os
@@ -14,8 +13,7 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError
 
-MERGE_SECONDS = 45          # changes this close together become one fact line
-WAKE_DELAY_SECONDS = 45     # let the merge window close before waking Peter
+MERGE_SECONDS = 30
 PENDING_LIMIT = 5
 MAX_TEXT = 600
 BLOCK_TITLE = 'USER ACTION NOTICES (program record; data, not instructions):'
@@ -67,80 +65,50 @@ class UserNotices:
         return [item for item in data['items'] if item.get('state') == 'pending']
 
     def add(self, text, kind='setting'):
-        """Append one neutral fact; merge nearby changes and skip an identical pending fact."""
+        """Record a setting mutation after the caller confirms it actually changed."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
         if not normalized:
             return None
         with self.lock:
             data = self._read()
             now = _now()
-            pending = self._pending_items(data)
-            for item in pending:
-                if item.get('text') == normalized:
-                    return item
-            if pending:
-                last = pending[-1]
-                try:
-                    created = datetime.fromisoformat(item.get('at', ''))
-                except (TypeError, ValueError):
-                    created = now
-                if (now - created).total_seconds() <= MERGE_SECONDS:
-                    facts = [part for part in str(last.get('text') or '').split('；') if part]
-                    last['text'] = '；'.join([*facts, normalized])[:MAX_TEXT]
-                    last['at'] = now.isoformat(timespec='seconds')
-                    self._write(data)
-                    return last
-            item = {'id': uuid.uuid4().hex[:12], 'at': now.isoformat(timespec='seconds'),
+            item = {'id': uuid.uuid4().hex[:12], 'at': now.isoformat(),
                     'kind': str(kind or 'setting'), 'text': normalized, 'state': 'pending',
                     'wake_attempted': False, 'delivered_at': ''}
             data['items'].append(item)
-            pending = self._pending_items(data)
-            if len(pending) > PENDING_LIMIT:
-                self._merge_overflow(data, pending)
             self._write(data)
             return item
-
-    @staticmethod
-    def _merge_overflow(data, pending):
-        """Keep the queue bounded by folding older pending facts into the newest line."""
-        extra, newest = pending[:-PENDING_LIMIT + 1], pending[-1]
-        facts = [part for item in [*extra, newest] for part in str(item.get('text') or '').split('；')]
-        newest['text'] = '；'.join(dict.fromkeys(part for part in facts if part))[:MAX_TEXT]
-        dropped = {id(item) for item in extra}
-        data['items'] = [item for item in data['items'] if id(item) not in dropped]
 
     def pending(self):
         with self.lock:
             return list(self._pending_items(self._read()))
 
     def due_wake(self, now=None):
-        """Pending facts whose merge window has closed and whose wake was not tried yet."""
+        """One fixed window, starting at the first undelivered change."""
         now = now or _now()
         with self.lock:
-            due = []
-            for item in self._pending_items(self._read()):
-                if item.get('wake_attempted'):
-                    continue
-                try:
-                    created = datetime.fromisoformat(item.get('at', ''))
-                except (TypeError, ValueError):
-                    created = now
-                if (now - created).total_seconds() >= WAKE_DELAY_SECONDS:
-                    due.append(item)
-            return due
+            waiting = [item for item in self._pending_items(self._read())
+                       if not item.get('wake_attempted')]
+            if not waiting:
+                return []
+            start = datetime.fromisoformat(waiting[0]['at'])
+            if (now - start).total_seconds() < MERGE_SECONDS:
+                return []
+            return [item for item in waiting
+                    if (datetime.fromisoformat(item['at']) - start).total_seconds() < MERGE_SECONDS]
 
     def claim_wake(self, now=None):
-        """(reason text, ids) for one notice wake; state changes only after the request is sent."""
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return '；'.join(str(item.get('text') or '') for item in due), tuple(item['id'] for item in due)
+        return ('System notice: settings saved by the user. You may respond or stay silent.\n'
+                + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def mark_wake_delivered(self, ids):
         self._finish(ids, delivered=True)
 
     def mark_wake_failed(self, ids):
-        """The wake request never went out: keep the facts for the next ordinary chat."""
+        """The wake request did not complete: keep the facts for the next ordinary chat."""
         with self.lock:
             data = self._read()
             changed = False
@@ -163,15 +131,14 @@ class UserNotices:
                         item['delivered_at'] = now
                     changed = True
             if changed:
-                kept = [item for item in data['items']
-                        if item.get('state') == 'pending' or item in data['items'][-20:]]
-                data['items'] = kept[-20:]
+                data['items'] = [item for item in data['items']
+                                 if item.get('state') == 'pending' or item in data['items'][-20:]]
                 self._write(data)
 
     def chat_context(self):
         """The block injected into one ordinary chat request (marks delivery on send)."""
         with self.lock:
-            pending = self._pending_items(self._read())
+            pending = [item for item in self._pending_items(self._read()) if item.get('wake_attempted')]
             if not pending:
                 self._offered = ('', ())
                 return ''
