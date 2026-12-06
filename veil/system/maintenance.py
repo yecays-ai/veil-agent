@@ -1528,7 +1528,7 @@ class MaintenanceManager:
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': 'maintenance',
     'description': (
-        identity_text('Maintain VEIL itself and deliver the change through GitHub. Use this when {user_name} asks you to change your '
+        ('Maintain VEIL itself and deliver the change through GitHub. Use this when {user_name} asks you to change your '
         'own code and submit a pull request. Workflow: action=begin with a title, goal and 1-3 user-visible '
         'acceptance steps; then call workbench with the returned task_id to edit and test the isolated worktree; '
         'action=deliver commits, pushes and creates or updates the PR; action=checks reads real CI and review '
@@ -1536,19 +1536,19 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'action=merge merges only after the program verifies acceptance, CI, review and a fresh authorisation. '
         'action=status or resume reads the persisted task and verifies the real worktree, commit and PR. '
         'OpenCode never receives the GitHub credential and must not commit or push; VEIL does that. '
-        'Never treat a created PR or green CI as user acceptance.', None)),
+        'Never treat a created PR or green CI as user acceptance.')),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['begin', 'status', 'resume', 'deliver', 'checks',
                                               'accept', 'merge', 'stop', 'cleanup']},
         'task_id': {'type': 'string', 'description': 'Task ID returned by begin or status; required for task actions.'},
         'title': {'type': 'string', 'description': 'Short feature title for begin.'},
-        'goal': {'type': 'string', 'description': identity_text('What {user_name} can do after this change, for begin.', None)},
-        'acceptance': {'type': 'string', 'description': identity_text('1-3 steps {user_name} will perform in the test instance, for begin.', None)},
+        'goal': {'type': 'string', 'description': ('What {user_name} can do after this change, for begin.')},
+        'acceptance': {'type': 'string', 'description': ('1-3 steps {user_name} will perform in the test instance, for begin.')},
         'ticket': {'type': 'integer', 'description': 'Optional ticket number; otherwise the next one is used.'},
         'verification': {'type': 'string', 'description': 'For deliver: what the workbench actually ran and the result.'},
         'result': {'type': 'string', 'enum': ['passed', 'failed'],
-                   'description': identity_text('For accept: whether {user_name} actually used and accepted the feature.', None)},
-        'note': {'type': 'string', 'description': identity_text('For accept: {user_name}\'s actual experience or problem.', None)},
-        'retry': {'type': 'boolean', 'description': identity_text('For merge: ask {user_name} again after an earlier refusal.', None)},
+                   'description': ('For accept: whether {user_name} actually used and accepted the feature.')},
+        'note': {'type': 'string', 'description': ('For accept: {user_name}\'s actual experience or problem.')},
+        'retry': {'type': 'boolean', 'description': ('For merge: ask {user_name} again after an earlier refusal.')},
     }, 'required': ['action'], 'additionalProperties': False},
 }}

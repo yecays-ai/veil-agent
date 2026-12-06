@@ -3,7 +3,6 @@
 Modelled on Letta's core memory "human" block: one small text the model edits itself
 with append/replace, capped in size, sent right after the persona.
 """
-from veil.core.character_config import identity_text
 import json
 import os
 import threading
@@ -13,8 +12,8 @@ from pathlib import Path
 
 PROFILE_APPEND = {'type': 'function', 'function': {
     'name': 'profile_append',
-    'description': (identity_text('Add a passage to your own notes about {user_name}. These notes are shown to you at the start of '
-                    'every chat and every autonomous wake, right after your persona. Direct use; no approval.', None)),
+    'description': (('Add a passage to your own notes about {user_name}. These notes are shown to you at the start of '
+                    'every chat and every autonomous wake, right after your persona. Direct use; no approval.')),
     'parameters': {'type': 'object', 'properties': {
         'text': {'type': 'string', 'minLength': 1}},
         'required': ['text'], 'additionalProperties': False},
@@ -22,8 +21,8 @@ PROFILE_APPEND = {'type': 'function', 'function': {
 
 PROFILE_REPLACE = {'type': 'function', 'function': {
     'name': 'profile_replace',
-    'description': (identity_text('Replace one passage of your notes about {user_name} with new text, or remove it with an empty '
-                    'new_text. old_text must appear exactly once in the notes. Direct use; no approval.', None)),
+    'description': (('Replace one passage of your notes about {user_name} with new text, or remove it with an empty '
+                    'new_text. old_text must appear exactly once in the notes. Direct use; no approval.')),
     'parameters': {'type': 'object', 'properties': {
         'old_text': {'type': 'string', 'minLength': 1},
         'new_text': {'type': 'string'}},

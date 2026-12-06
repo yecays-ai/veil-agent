@@ -322,6 +322,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:800,y:400})'),true,'chat should detach');
   let detachedChat;
   await wait(()=>{detachedChat=BrowserWindow.getAllWindows().find(w=>w!==pet&&w!==chat&&w.webContents.getURL().includes('view=chat'));return detachedChat?.isVisible()},'detached chat window missing');
+  await wait(()=>detachedChat.webContents.executeJavaScript('document.querySelector("#detached-title").textContent === "Ghost · 聊天"'),'detached chat title did not update to the configured identity');
   detachedChat.setSize(360,460);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.body.classList.contains("detached-window") && document.querySelector("#voice-hold").getBoundingClientRect().width>0'),'narrow detached chat did not finish rendering');
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.right<=shell.right&&send.right<=composer.right&&getComputedStyle(document.querySelector("#voice-hold")).position==="absolute"})()'),true,'narrow detached composer must keep the voice control inside its input');

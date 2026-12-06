@@ -31,7 +31,7 @@ from veil.persona import persona_versions
 from veil import prompts
 from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
                                    AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
-                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL)
+                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
@@ -337,7 +337,7 @@ class Chat(MessageDelivery):
         from veil.autonomy.work_checkpoint import WorkCheckpoint
         self.work_checkpoint = WorkCheckpoint(store, cfg.id, self.investigation, self.long_tasks)
         from veil.life.life_records import LifeRecords
-        self.life_records = LifeRecords(store, cfg.id)
+        self.life_records = LifeRecords(store, cfg.id, cfg)
         # Ticket 385: Peter may edit what Lan wrote in the shared calendar; she is told in the chat (a notice line that
         # never enters his history), and the record keeps every earlier version.
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
@@ -600,7 +600,7 @@ class Chat(MessageDelivery):
                 if (isinstance(name, str) and name not in prompts.registry.TEXT_TOOL_IDS
                         and name in overrides):
                     schemas[index] = {**schema, 'function': {**function, 'description': overrides[name]}}
-        return schemas
+        return [render_tool_identity(schema, self.cfg) for schema in schemas]
 
     def _delegate_cost_guidance(self, provider_name, provider, schemas):
         from veil.autonomy.delegate_agent import READ_ONLY_TOOLS
@@ -2023,7 +2023,7 @@ class Chat(MessageDelivery):
                               and r.get('role') == 'user' and _time(r.get('time'))
                               and _time(r['time']) >= _time(window[1])]
                 from veil.life.life_state import gap_text
-                return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids])
+                return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids], cfg=self.cfg)
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
                                       self.maintenance.active_summary() if self.maintenance else '')

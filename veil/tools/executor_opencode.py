@@ -49,7 +49,7 @@ _WINDOWS = os.name == 'nt'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': (
-        identity_text('Hand a job that needs a shell, editing files, running programs, installing packages or downloading '
+        ('Hand a job that needs a shell, editing files, running programs, installing packages or downloading '
         'things to your workbench. The program finds the project the job is about (or uses your own workspace '
         'for new work, the same folder your file tools use), keeps a way back before changing an existing project, '
         'and returns a report. '
@@ -60,7 +60,7 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
         'public HTTPS pages, follow links, scroll, fill a public search box and submit public GET searches in one '
         'run, without login, upload, download or private-network access. For several-step public research, hand it '
         'over once and ask for a report. It cannot see or operate Windows apps; do Windows software work yourself '
-        'with your desktop tools. You decide what to do with the result.', None)),
+        'with your desktop tools. You decide what to do with the result.')),
     'parameters': {'type': 'object', 'properties': {
         'task': {'type': 'string', 'minLength': 1, 'maxLength': 4000,
                  'description': 'What to do and what to report back.'},
@@ -68,9 +68,9 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
                     'description': 'Optional project name when you know which existing project the job is about. '
                                    'The program finds it; nobody needs to give a path.'},
         'budget_cny': {'type': 'number', 'exclusiveMinimum': 0,
-                       'description': identity_text('Optional. Cost limit in yuan for this one job. Leave it out normally; the '
+                       'description': ('Optional. Cost limit in yuan for this one job. Leave it out normally; the '
                                       'default is enough for most jobs. For a clearly bigger job, ask for more: {user_name} '
-                                      'is asked to approve and the job does not run if she says no.', None)},
+                                      'is asked to approve and the job does not run if she says no.')},
         'task_id': {'type': 'string', 'description': 'Optional VEIL maintenance task ID; works only in that task\'s '
                                                      'isolated worktree. The program checks it.'}},
         'required': ['task'], 'additionalProperties': False},

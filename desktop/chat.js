@@ -467,8 +467,8 @@ function updateFavoriteBadge(node,favorite){
 }
 function cardRelation(card){
   const name=characterName();
-  if(card.type==='transfer')return card.sender==='user'?`转给 ${name}`:`${name} 转来`;
-  return card.sender==='user'?`送给 ${name}`:`${name} 送来`;
+  if(card.type==='transfer')return ['user','Lan','lan'].includes(card.sender)?`转给 ${name}`:`${name} 转来`;
+  return ['user','Lan','lan'].includes(card.sender)?`送给 ${name}`:`${name} 送来`;
 }
 function cardStatusText(card){
   const transfer={pending:'待接收',received:'已接收',declined:'已拒绝',returned:'已退回'};
@@ -476,7 +476,7 @@ function cardStatusText(card){
   return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
 }
 function virtualCardActions(card){
-  if(card.recipient!=='user')return [];
+  if(!['user','Lan','lan'].includes(card.recipient))return [];
   if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
   if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
   return [];
@@ -2291,7 +2291,7 @@ window.veilDesktop.onShowView(view=>{setPage(view);if(view==='life')loadLife()})
 window.veilDesktop.onShowSettings(()=>setPage('more'));
 if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more'].includes(detachedView)){
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
-  $('detached-title').textContent=(characterName()+' · ')+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]);setPage(detachedView);
+  $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]));setPage(detachedView);
 }else{setPage('chat');box.focus()}
 setBusy(true);poll();
 

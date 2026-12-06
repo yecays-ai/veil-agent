@@ -103,8 +103,8 @@ def _ok_date(value):
 class LifeRecords:
     """Ticket 385: one shared calendar. Lan and Peter see every record; who wrote it is `created_by`.
     Peter may edit Lan's records (on_lan_record_changed tells her) but never delete them."""
-    def __init__(self, store, character_id):
-        self.store=store
+    def __init__(self, store, character_id, cfg=None):
+        self.store,self.cfg=store,cfg
         self.path=Path(store.root)/character_id/'life-records.json'
         self.checks_path=self.path.with_name('life-daily-checks.jsonl')
         self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
@@ -241,7 +241,7 @@ class LifeRecords:
             if not row: raise ValueError('record not found')
             if row.get('kind') not in ('event','note'): raise ValueError('record cannot be deleted')
             if actor=='character' and row.get('created_by')=='user':
-                raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', None))
+                raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with self.path.with_name('life-records-deleted.jsonl').open('a',encoding='utf-8') as handle:
                 handle.write(json.dumps({'deleted_at':now(),'deleted_by':actor,'record':row},ensure_ascii=False)+'\n')

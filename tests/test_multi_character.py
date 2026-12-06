@@ -45,7 +45,7 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertEqual(load_character(self.root, 'ghost').user_name, '用户')
 
     def test_legacy_life_moods_permissions_and_new_writes(self):
-        records = LifeRecords(self.store, 'ghost')
+        records = LifeRecords(self.store, 'ghost', replace(self.cfg, user_name='Mira'))
         records.path.parent.mkdir(parents=True, exist_ok=True)
         old = {'id': 'old', 'kind': 'note', 'title': 'Lan said Peter should rest', 'content': '',
                'owner': 'Lan', 'created_by': 'Lan', 'updated_by': 'Peter',
@@ -60,7 +60,7 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertEqual(records.read()[0]['title'], old['title'])
         self.assertEqual(set(records.moods()['2026-01-01']), {'user', 'character'})
         self.assertEqual(original, (records.path.read_bytes(), records.moods_path.read_bytes()))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'Mira wrote this record'):
             records.delete('old', 'character')
         self.assertEqual(original[0], records.path.read_bytes())
         new = records.write({'kind': 'event', 'title': 'Ghost appointment', 'date': '2026-01-02'}, 'character')
@@ -70,6 +70,26 @@ class MultiCharacterTests(unittest.TestCase):
         saved = json.loads(records.moods_path.read_text(encoding='utf-8'))['days']
         self.assertEqual(saved['2026-01-01'], moods['days']['2026-01-01'])
         self.assertIn('character', saved['2026-01-02'])
+        records.set_mood('2026-01-02', 'character', '')
+        self.assertEqual(records.moods(), {'2026-01-01': {
+            'user': {'emoji': '🙂'}, 'character': {'emoji': '👻'}}})
+        self.assertEqual(json.loads(records.moods_path.read_text(encoding='utf-8')), moods)
+
+    def test_tools_use_each_roles_configured_name(self):
+        from veil.chat.tool_schemas import REQUEST_APPROVAL, render_tool_identity
+        from veil.tools.executor_opencode import TOOL_SCHEMA
+        for user in ('Mira', 'Lan'):
+            cfg = replace(self.cfg, user_name=user)
+            chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=lambda _: None)
+            chat.tool_groups = True
+            approval = next(s['function'] for s in chat.tool_schemas(full=True)
+                            if s['function']['name'] == 'request_approval')
+            self.assertIn(f'decision card to {user}', approval['description'])
+            workbench = render_tool_identity(TOOL_SCHEMA, cfg)['function']
+            self.assertIn(f'asked of {user}', workbench['description'])
+            self.assertIn(f'{user} is asked', workbench['parameters']['properties']['budget_cny']['description'])
+        self.assertIn('{user_name}', REQUEST_APPROVAL['function']['description'])
+        self.assertIn('{user_name}', TOOL_SCHEMA['function']['description'])
 
     def test_ghost_status_and_named_default_prompts(self):
         from veil import prompts
