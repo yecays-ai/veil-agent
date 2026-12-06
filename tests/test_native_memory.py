@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock
 
@@ -12,7 +13,7 @@ from veil.brain.memory_native import HOLD, NativeMemoryTools, ToolSet
 from veil.autonomy.long_tasks import LongTaskStore
 from test_memory import Backend
 from veil.tools.tools_agent import permitted_tools
-from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, build_self_description, memory_mode
+from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, build_self_description, memory_mode, pending_deletion_context
 
 
 class MergingBackend(Backend):
@@ -563,6 +564,21 @@ class OmbreToolGuardTests(unittest.TestCase):
                          [{'bucket_id': 'mem001', 'delete': True}])
         self.assertEqual(self.store.read('fake/delete-requests.jsonl')[-1]['status'], 'approved')
 
+    def test_stop_during_pending_deletion_keeps_request_and_memory(self):
+        self.tools.set_autonomy(True)
+        self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'synthetic'})
+        self.backend.calls.clear()
+        stop = Event()
+
+        def approve_then_stop(_):
+            stop.set()
+            return 'y'
+
+        chat = SimpleNamespace(tools=self.tools, approval=approve_then_stop, user_stop=stop)
+        self.assertIsNone(pending_deletion_context(chat))
+        self.assertEqual(self.backend.calls, [])
+        self.assertEqual(self.store.read('fake/delete-requests.jsonl')[-1]['status'], 'pending')
+
     def test_autonomous_delete_is_queued_and_refusal_closes_request(self):
         self.tools.set_autonomy(True)
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
@@ -993,10 +1009,11 @@ class PendingDeletionChatTests(unittest.TestCase):
         store = Store(Path(tempfile.mkdtemp()))
         native = SimpleNamespace(process_pending_deletions=Mock(return_value=[
             'The deletion request for memory a1 was approved and executed.']))
-        chat = SimpleNamespace(tools=SimpleNamespace(native=native), approval=lambda _: 'y',
+        stop = Event()
+        chat = SimpleNamespace(tools=SimpleNamespace(native=native), approval=lambda _: 'y', user_stop=stop,
                                store=store, cfg=SimpleNamespace(id='peter', name='Peter'))
         context = pending_deletion_context(chat)
-        native.process_pending_deletions.assert_called_once_with(chat.approval)
+        native.process_pending_deletions.assert_called_once_with(chat.approval, should_stop=stop.is_set)
         self.assertIn('The user has processed deletion requests', context)
         self.assertNotRegex(context, r'[\u3400-\u9fff]')
         native.process_pending_deletions.return_value = []

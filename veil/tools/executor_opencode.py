@@ -32,6 +32,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError
+from veil.tools import approvals as unified_approvals
 from veil.tools.workbench_scope import safe_permission_display as _safe_display
 from typing import NamedTuple
 from veil.windows.windows_process import hidden_subprocess_kwargs
@@ -209,7 +210,6 @@ def _approval_scope(permission, patterns, metadata):
     return _approval_key(permission, patterns, metadata)
 
 
-
 _INSTALL_FAMILY = {'pip': 'pip', 'pip3': 'pip', 'npm': 'npm', 'pnpm': 'npm', 'yarn': 'npm', 'bun': 'npm',
                    'apt': 'apt', 'apt-get': 'apt', 'cargo': 'cargo', 'go': 'go'}
 
@@ -238,19 +238,19 @@ def _approval_key(permission, patterns, metadata):
     return permission, tuple(str(item) for item in patterns), command if isinstance(command, str) else ''
 
 
-def _ask_lan(prompt, operation, key, ask, grants, approvals, denied=None):
+def _ask_lan(prompt, operation, key, ask, grants, approvals, denied=None, should_stop=None):
     if denied is not None and key in denied:
-        if approvals is not None:
-            approvals.append({'operation': operation, 'waiting': False, 'decision': 'user_denied_reused'})
+        if approvals is not None: approvals.append({'operation': operation, 'waiting': False, 'decision': 'user_denied_reused'})
         return 'reject', 'user_denied'
     if grants is not None and key in grants:
-        if approvals is not None:
-            approvals.append({'operation': operation, 'waiting': False, 'decision': 'approved_reused'})
+        if approvals is not None: approvals.append({'operation': operation, 'waiting': False, 'decision': 'approved_reused'})
         return 'once', 'approved_reused'
-    answer = ask(prompt)
-    normalized = answer.strip().casefold() if isinstance(answer, str) else ''
-    decision = ('approved' if normalized == 'y' else 'cancelled' if normalized in {'cancel', 'cancelled'} else
-                'timed_out' if normalized in {'timeout', 'timed_out'} else 'user_denied')
+    scope = {'op': 'workbench_permission', 'operation': operation, 'key': repr(key)}
+    try:
+        unified_approvals.authorize_now(ask, kind='action', summary=operation, scope=scope, prompt=prompt, should_stop=should_stop)
+        decision = 'approved'
+    except unified_approvals.ApprovalDenied as exc:
+        decision = 'cancelled' if exc.reason in ('cancelled', 'stopped', 'revoked') else 'timed_out' if exc.reason == 'timed_out' else 'user_denied'
     if decision == 'approved' and grants is not None:
         grants.add(key)
     if decision == 'user_denied' and denied is not None:
@@ -358,10 +358,8 @@ def _ephemeral_container_path(pattern):
             text == '/var/tmp' or text.startswith('/var/tmp/'))
 
 
-
-
 def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=None, task_scope=None,
-           allow_network=None, isolated_tests=False, reveal=None, defer_approval=None):
+           allow_network=None, isolated_tests=False, reveal=None, defer_approval=None, should_stop=None):
     """VEIL's answer to an OpenCode permission request: (reply, reason). OpenCode only raises what the config
     marks "ask" (a push, an install, a download, a path outside the project, a secret file), so each request is
     one card for Lan. A wake may record an intent to ask later, but still refuses the operation."""
@@ -389,7 +387,7 @@ def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=
                           _operation_summary(permission, patterns, metadata),
                           _approval_scope(permission, patterns, metadata), ask,
                           task_scope.grants if task_scope is not None else None, approvals,
-                          task_scope.denied if task_scope is not None else None)
+                          task_scope.denied if task_scope is not None else None, should_stop=should_stop)
     if reply == 'once' and reveal is not None and permission == 'read':
         reveal(patterns)  # Lan approved reading this secret file: show its real content for this task only
     if reply == 'once' and allow_network is not None and permission in {'bash', 'webfetch'}:
@@ -1330,7 +1328,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                                         request.get('metadata'), workdir, autonomy=autonomy, ask=ask,
                                         approvals=approvals, task_scope=task_scope,
                                         allow_network=allow_network, isolated_tests=bool(container),
-                                        reveal=reveal if container else None, defer_approval=defer_approval)
+                                        reveal=reveal if container else None, defer_approval=defer_approval, should_stop=stopped)
                     if stopped():
                         stop = identity_text('stopped by {user_name}', None)
                         break

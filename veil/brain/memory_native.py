@@ -14,6 +14,7 @@ from sqlite3 import Error as SQLiteError
 import uuid
 
 from veil.core.agent_types import identity_text, UserError
+from veil.tools import approvals
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
 from veil.brain.event_memory import is_retired
@@ -321,22 +322,12 @@ class NativeMemoryTools:
             return self.memory.title_for(target_id) or target_id
         return str(title)[:40] if isinstance(title, str) and title else name
 
-    def invoke(self, name, args, approval=None):
+    def invoke(self, name, args, approval=None, *, should_stop=None):
         try:
-            if name == 'hold':
-                return self._hold(args)
-            if name == 'breath_search':
-                return self._search(args)
-            if name == 'memory_catalog':
-                return self._catalog(args)
-            if name == 'memory_read':
-                return self._read(args)
-            if name == 'memory_history':
-                return self._history(args)
-            if name == 'memory_timeline':
-                return self._timeline(args)
-            if name == 'trace':
-                return self._trace(args, approval)
+            handlers = {'hold': self._hold, 'breath_search': self._search, 'memory_catalog': self._catalog,
+                        'memory_read': self._read, 'memory_history': self._history, 'memory_timeline': self._timeline}
+            if name in handlers: return handlers[name](args)
+            if name == 'trace': return self._trace(args, approval, should_stop=should_stop)
             return ('This tool is not authorized for the current role. Choose an available tool; '
                     'permissions cannot be bypassed.'), '被拒绝', self.preview_summary(name, args)
         except MemoryToolError as exc:
@@ -766,7 +757,7 @@ class NativeMemoryTools:
             return result
         return raw[:self.max_result_bytes].decode('utf-8', errors='ignore') + '\n[truncated]'
 
-    def _trace(self, args, approval, *, by_lan=False):
+    def _trace(self, args, approval, *, by_lan=False, should_stop=None):
         memory_id = args.get('bucket_id')
         summary = self.memory.title_for(memory_id) if isinstance(memory_id, str) else None
         banned = ('hard_delete', 'deletion_request_id', 'deletion_decision')
@@ -828,12 +819,14 @@ class NativeMemoryTools:
                         '(trace pinned=0 with importance 1-10) before pinning another.'), '被拒绝', summary
         if delete and self.autonomy_mode:
             return self._queue_delete(memory_id, summary, args, old)
-        if delete and (approval is None or approval(
-                f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N ").strip().casefold() != 'y'):
-            return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
         if delete:
-            if not self._save_version(memory_id, args, old):
-                return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
+            delete_scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
+            prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
+            try: approvals.authorize_now(approval, kind='action', summary=summary, scope=delete_scope, prompt=prompt, should_stop=should_stop)
+            except approvals.ApprovalDenied: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
+            if not self._save_version(memory_id, args, old): return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
+            if callable(should_stop) and should_stop():
+                return 'Stopped before deletion; the memory remains.', '被拒绝', summary
             failure = self._delete(memory_id, summary)
             if failure:
                 return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
@@ -934,7 +927,7 @@ class NativeMemoryTools:
         self.memory.messages.put(f'待处理的删除申请：记忆 #{memory_id}「{summary}」，理由：{reason or "未提供"}。')
         return identity_text('The memory was placed in pending deletion for {user_name} to review.', self.memory.cfg), '成功', summary
 
-    def process_pending_deletions(self, approval):
+    def process_pending_deletions(self, approval, *, should_stop=None):
         path = f'{self.memory.cfg.id}/delete-requests.jsonl'
         latest = {}
         try:
@@ -946,6 +939,8 @@ class NativeMemoryTools:
             latest[row.get('request_id')] = row
         notes = []
         for row in latest.values():
+            if callable(should_stop) and should_stop():
+                break
             if row.get('status') != 'pending':
                 continue
             memory_id, title = row.get('memory_id'), row.get('title')
@@ -967,16 +962,23 @@ class NativeMemoryTools:
                 self.memory.store.append(path, {**row, 'status': 'rejected',
                                                 'decision_reason': '目标记忆已归档'})
                 continue
-            prompt = (f"{self.memory.cfg.name} 的自主删除申请：记忆 #{memory_id}「{title}」\n"
-                      f"理由：{row.get('reason') or '未提供'}。同意删除吗？y/N ")
-            accepted = approval is not None and approval(prompt).strip().casefold() == 'y'
+            prompt = f"{self.memory.cfg.name} 的自主删除申请：记忆 #{memory_id}「{title}」\n理由：{row.get('reason') or '未提供'}。同意删除吗？y/N "
+            del_scope = {'op': 'memory_pending_delete', 'request_id': str(row.get('request_id') or ''), 'memory_id': str(memory_id)}
+            grant = approvals.ask_now(approval, kind='action', summary=str(title or memory_id), scope=del_scope, prompt=prompt, should_stop=should_stop)
+            if grant.reason in ('stopped', 'cancelled') or (callable(should_stop) and should_stop()):
+                break
+            accepted = grant.status == approvals.STATUS_APPROVED
+            if accepted:
+                try: approvals.consume(grant, expected_kind='action', expected_scope=del_scope, should_stop=should_stop)
+                except approvals.ApprovalDenied: continue
             old = self.memory.raw_content_for(memory_id)
             decision_reason = f'自主删除申请：{"同意" if accepted else "拒绝"}'
-            if old is None or not self._save_version(
-                    memory_id, {'delete': accepted}, old, operation_reason=decision_reason):
+            if old is None or not self._save_version(memory_id, {'delete': accepted}, old, operation_reason=decision_reason):
                 self.memory.messages.put(f'删除申请 #{memory_id} 未处理：旧版本无法安全留档。')
                 continue
             if accepted:
+                if callable(should_stop) and should_stop():
+                    break
                 failure = self._delete(memory_id, title)
                 if failure:
                     self.memory.messages.put(f'Deletion request #{memory_id} was not completed; check its state before retrying.')
@@ -1486,10 +1488,8 @@ class ToolSet:
 
     def invoke(self, name, args, approval=input, *, should_stop=None):
         if self.native.handles(name):
-            return self.native.invoke(name, args, approval)
-        if should_stop is None:
-            return self.files.invoke(name, args, approval)
-        return self.files.invoke(name, args, approval, should_stop=should_stop)
+            return self.native.invoke(name, args, approval) if should_stop is None else self.native.invoke(name, args, approval, should_stop=should_stop)
+        return self.files.invoke(name, args, approval) if should_stop is None else self.files.invoke(name, args, approval, should_stop=should_stop)
 
     def preview_summary(self, name, args):
         if self.native.handles(name):

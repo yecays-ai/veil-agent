@@ -1,10 +1,8 @@
-"""Wake facts and deferred-approval flow, kept out of the autonomy timer core (B1 2.2)."""
+"""Wake facts kept out of the autonomy timer core (B1 2.2)."""
 from datetime import datetime
-from decimal import Decimal
 import os
 
-from veil.core.agent_types import UserError, not_asked
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST
+from veil.core.agent_types import UserError
 
 
 def situation(controller, wake_reason=None):
@@ -113,42 +111,3 @@ def reads_text(controller):
     if not lines:
         return ''
     return (prompts.text('autonomy.reads.frame') + '\n' + '\n'.join(lines) + '\n')
-
-
-def capture_approval(controller, prompt):
-    """Autonomy never asks Lan live; keep one deferred action she can decide later."""
-    approvals = getattr(controller.chat, 'pending_approvals', None)
-    try:
-        if approvals is not None:
-            approvals.add(prompt, controller.chat.autonomy_run_id, kind='action')
-    except UserError:
-        pass
-    return not_asked(prompt)
-
-
-def request_budget_approval(controller):
-    """One concrete budget request for the next matching activity; the same gap asks once."""
-    approvals = getattr(controller.chat, 'pending_approvals', None)
-    if approvals is None:
-        return
-    try:
-        if approvals.pending_for('budget', 'autonomy') is not None:
-            return
-        budget = controller.activity.wake_budget(controller.chat.cfg, controller.chat.budget)
-        activity_left = Decimal(str(budget['remaining_cny']))
-        day_left, month_left = controller.chat.budget.headroom()
-        allocated = Decimal(str(getattr(controller.chat, 'autonomy_run_budget', 0) or 0))
-        needed = max(allocated, Decimal('0.01'))
-        available = min(activity_left, day_left, month_left)
-        gap = max(needed - available, Decimal('0.01')).quantize(Decimal('0.01'))
-        if gap > MAX_RUN_BUDGET_REQUEST:
-            gap = MAX_RUN_BUDGET_REQUEST
-        amount = str(gap)
-        prompt = (f'自主活动预算不足：这次活动约需 ¥{needed.quantize(Decimal("0.01"))}，'
-                  f'现在可用 ¥{available.quantize(Decimal("0.01"))}。'
-                  f'同意给下一次自主活动一次性 ¥{amount} 的额度吗？')
-        approvals.add(prompt, controller.chat.autonomy_run_id, kind='budget',
-                      amount_cny=amount, target={'activity': 'autonomy'},
-                      dedupe_key=f'autonomy-budget-{datetime.now().astimezone().date().isoformat()}-{amount}')
-    except (UserError, ArithmeticError, ValueError):
-        pass

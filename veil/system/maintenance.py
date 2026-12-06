@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.core.agent_types import identity_text, character_name, UserError
+from veil.tools import approvals
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 DEFAULT_GITHUB_REPO = 'yecays-ai/veil-agent'
@@ -1515,14 +1516,12 @@ class MaintenanceManager:
         return (f"Active VEIL maintenance task {task['task_id']} (ticket {task['ticket']}, {task['stage']}): "
                 f"{task['next_step']} Use the maintenance tool with action=resume before unrelated work.")
 
-    def _ask(self, prompt):
-        if self.approval is None:
-            return False
+    def _ask(self, prompt, *, action='maintenance', target=''):
         try:
-            answer = self.approval(prompt)
-        except Exception:
+            approvals.authorize_now(self.approval, kind='action', summary=action, scope={'op': 'maintenance', 'action': action, 'target': target or prompt[:80]}, prompt=prompt, should_stop=self.stopped)
+            return True
+        except approvals.ApprovalDenied:
             return False
-        return isinstance(answer, str) and answer.strip().casefold() == 'y'
 
 
 TOOL_SCHEMA = {'type': 'function', 'function': {

@@ -53,8 +53,16 @@ class ApprovalBindingTests(unittest.TestCase):
                                   target={'activity': 'autonomy'})
         self.approvals.decide(item['id'], 'approved')
         self.assertIsNone(self.approvals.take_budget_grant('other-id'))
-        self.assertEqual(self.approvals.take_budget_grant(item['id']), Decimal('1.00'))
+        self.assertIsNone(self.approvals.take_budget_grant(item['id']))
+        self.assertEqual(self.approvals.take_budget_grant(item['id'], activity='autonomy'), Decimal('1.00'))
         self.assertIsNone(self.approvals.take_budget_grant('no-approval'))
+
+    def test_invalid_budget_amount_does_not_consume_approval(self):
+        item = self.approvals.add('invalid budget', kind='budget', amount_cny='NaN',
+                                  target={'activity': 'autonomy'})
+        self.approvals.decide(item['id'], 'approved')
+        self.assertIsNone(self.approvals.take_budget_grant(item['id'], activity='autonomy'))
+        self.assertEqual(self.approvals._read()['items'][0]['uses_left'], 1)
 
     def test_denied_or_legacy_items_grant_nothing(self):
         legacy = self.approvals.add('旧条目')
@@ -69,7 +77,7 @@ class ApprovalBindingTests(unittest.TestCase):
                                    target={'activity': 'autonomy'}, dedupe_key='gap-1.00')
         self.assertEqual(first['id'], again['id'])
         self.approvals.decide(first['id'], 'approved')
-        self.approvals.take_budget_grant(first['id'])
+        self.approvals.take_budget_grant(first['id'], activity='autonomy')
         fresh = self.approvals.add('自主活动预算不足 ¥1.00', kind='budget', amount_cny='1.00',
                                    target={'activity': 'autonomy'}, dedupe_key='gap-1.00')
         self.assertNotEqual(first['id'], fresh['id'])

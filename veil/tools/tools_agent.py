@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
-from veil.core.agent_types import identity_text, NOT_ASKED, NOT_ASKED_TEXT, UserError
+from veil.core.agent_types import identity_text, UserError
+from veil.tools import approvals
 from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
@@ -710,7 +711,7 @@ class FilesystemTools:
             summary = ', '.join(paths)
             if name == 'grant_append':
                 own = self._checked_own_path(args['path'])
-                return self._invoke_append(name, own, summary, args, approval)
+                return self._invoke_append(name, own, summary, args, approval, should_stop=should_stop)
             if name in ('write_file', 'append_file', 'create_directory', 'edit_file', 'delete_file'):
                 own = self._checked_own_path(args['path'])  # relative, no '..', no links
                 if not self._is_journal(own):
@@ -718,26 +719,23 @@ class FilesystemTools:
                 if name != 'write_file' and name != 'append_file':
                     return 'The growth journal can only be appended to (with its own grant).', '被拒绝', summary
             if name in ('append_file', 'grant_append'):
-                return self._invoke_append(name, own or next(iter(resolved.values())), summary, args, approval)
+                return self._invoke_append(name, own or next(iter(resolved.values())), summary, args, approval, should_stop=should_stop)
             if policy == 'ask':
                 target = own or next(iter(resolved.values()))
-                exists = target.exists()
-                if exists:
+                if target.exists():
                     return 'The target already exists and overwriting is not allowed. Choose a new filename or use an authorized append operation.', '被拒绝', summary
-                action = approval(identity_text(f'{{character_name}} 想把内容写到 {summary}（新文件）。同意吗？y/N ', self.cfg))
-                if action == NOT_ASKED:
-                    return NOT_ASKED_TEXT, '被拒绝', summary
-                if action.strip().casefold() != 'y':
-                    return identity_text('{user_name} did not approve this write, so the file was not changed. Ask for approval if it is still needed.', self.cfg), '被拒绝', summary
-                # Check again after the user has had time to answer.
+                denied_msg = '{user_name} did not approve this write, so the file was not changed. Ask for approval if it is still needed.'
+                grant = approvals.ask_now(approval, kind='action', summary=summary, scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop, prompt=identity_text(f'{{character_name}} 想把内容写到 {summary}（新文件）。同意吗？y/N ', self.cfg))
+                if grant.status != approvals.STATUS_APPROVED:
+                    return approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
                 target = checked_path(self.workspace, str(target))
                 if target.exists():
                     return 'The target already exists and overwriting is not allowed. Choose a new filename or use an authorized append operation.', '被拒绝', summary
                 content = args.get('content')
                 if not isinstance(content, str):
                     return 'New file content must be text.', '被拒绝', summary
-                # Exclusive creation closes the final exists/open race: the OS
-                # refuses the operation if another file appeared meanwhile.
+                try: approvals.consume(grant, expected_kind='action', expected_scope={'op': 'write_file', 'path': str(target)}, should_stop=should_stop)
+                except approvals.ApprovalDenied as exc: return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
                 with target.open('x', encoding='utf-8', newline='') as handle:
                     handle.write(content)
                 return 'The new file was created.', '成功', summary
@@ -1152,22 +1150,25 @@ class FilesystemTools:
         return (f'Rewrote the lab file ({len(data)} bytes, checked with SHA-256); the program kept the previous '
                 f'version ({len(old)} bytes).', '成功', summary)
 
-    def _invoke_append(self, name, target, summary, args, approval):
+    def _invoke_append(self, name, target, summary, args, approval, *, should_stop=None):
         if not target.is_file():
             return 'The append target must be an existing regular file.', '被拒绝', summary
         identity = _file_identity(target.stat())
         if name == 'grant_append':
             allowed = self.cfg.tools.get('persistent_append_file')
-            if (not allowed or _path_key(target).casefold() !=
-                    _path_key(checked_path(self.workspace, allowed)).casefold()):
+            if not allowed or _path_key(target).casefold() != _path_key(checked_path(self.workspace, allowed)).casefold():
                 return 'Persistent append authorization is limited to the configured growth journal. Use one-time approval for other files.', '被拒绝', summary
-            answer = approval(identity_text(f'允许 {{character_name}} 今后持续追加到 {summary} 吗？本次输入 y 后重启仍有效。y/N ', self.cfg))
-            if answer == NOT_ASKED:
-                return NOT_ASKED_TEXT, '被拒绝', summary
-            if answer.strip().casefold() != 'y':
-                return identity_text('{user_name} did not approve persistent append access. Request authorization before using it.', self.cfg), '被拒绝', summary
+            denied_msg = '{user_name} did not approve persistent append access. Request authorization before using it.'
+            scope = {'op': 'grant_append', 'path': str(target), 'identity': list(identity)}
+            grant = approvals.ask_now(approval, kind='permission', summary=summary, scope=scope, should_stop=should_stop, prompt=identity_text(f'允许 {{character_name}} 今后持续追加到 {summary} 吗？本次输入 y 后重启仍有效。y/N ', self.cfg))
+            if grant.status != approvals.STATUS_APPROVED:
+                return approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
             if _file_identity(target.stat()) != identity:
                 return 'The target file changed while authorization was being confirmed. Request authorization again for the current file.', '被拒绝', summary
+            try:
+                approvals.consume(grant, expected_kind='permission', expected_scope=scope, should_stop=should_stop)
+            except approvals.ApprovalDenied as exc:
+                return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
             try:
                 self._save_append_grant(summary, identity)
             except OSError:
@@ -1177,35 +1178,33 @@ class FilesystemTools:
         if not isinstance(content, str) or not content:
             return 'Append content must be non-empty text.', '被拒绝', summary
         try:
-            grant = (json.loads(self.grant_path.read_text(encoding='utf-8'))
-                     if self.grant_path.exists() else None)
+            grant = (json.loads(self.grant_path.read_text(encoding='utf-8')) if self.grant_path.exists() else None)
         except (OSError, ValueError, UnicodeError):
             return 'The persistent append authorization record could not be read. Check the character data folder.', '被拒绝', summary
         allowed = self.cfg.tools.get('persistent_append_file')
         granted_path = grant.get('path') if isinstance(grant, dict) else None
         granted = (bool(allowed) and isinstance(grant, dict) and grant.get('version') == 1
-                   and isinstance(granted_path, str)
-                   and granted_path.replace('\\', '/').casefold() == summary.replace('\\', '/').casefold()
-                   and grant.get('device') == identity[0]
-                   and grant.get('inode') == identity[1]
-                   and grant.get('ctime_ns') == identity[2]
-                   and grant.get('size') == identity[3]
-                   and _path_key(target).casefold() ==
-                   _path_key(checked_path(self.workspace, allowed)).casefold())
-        answer = None if granted else approval(identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
-        if answer == NOT_ASKED:
-            return NOT_ASKED_TEXT, '被拒绝', summary
-        if not granted and answer.strip().casefold() != 'y':
-            return identity_text('{user_name} did not approve this append, so no content was added. Ask for approval if it is still needed.', self.cfg), '被拒绝', summary
+                   and isinstance(granted_path, str) and granted_path.replace('\\', '/').casefold() == summary.replace('\\', '/').casefold()
+                   and grant.get('device') == identity[0] and grant.get('inode') == identity[1]
+                   and grant.get('ctime_ns') == identity[2] and grant.get('size') == identity[3]
+                   and _path_key(target).casefold() == _path_key(checked_path(self.workspace, allowed)).casefold())
+        denied_msg = '{user_name} did not approve this append, so no content was added. Ask for approval if it is still needed.'
+        append_scope = {'op': 'append_file', 'path': str(target), 'identity': list(identity)}
+        one_off = None if granted else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop, prompt=identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
+        if one_off is not None and one_off.status != approvals.STATUS_APPROVED:
+            return approvals.refusal_text(one_off.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
         try:
             # O_APPEND never seeks into old content; omitting O_CREAT refuses missing files.
             fd = os.open(target, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0))
             with os.fdopen(fd, 'ab', buffering=0) as handle:
                 opened = os.fstat(handle.fileno())
-                if ((opened.st_dev, opened.st_ino, opened.st_size) !=
-                    (identity[0], identity[1], identity[3]) or
-                    _file_identity(target.stat()) != identity):
+                if ((opened.st_dev, opened.st_ino, opened.st_size) != (identity[0], identity[1], identity[3]) or _file_identity(target.stat()) != identity):
                     return 'The target file changed after confirmation, so nothing was appended. Re-read it and request approval again.', '被拒绝', summary
+                if one_off is not None:
+                    try:
+                        approvals.consume(one_off, expected_kind='action', expected_scope=append_scope, should_stop=should_stop)
+                    except approvals.ApprovalDenied as exc:
+                        return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
                 data = content.encode('utf-8')
                 if handle.write(data) != len(data):
                     return 'The append did not complete. Read the file before deciding whether to retry.', '出错', summary
