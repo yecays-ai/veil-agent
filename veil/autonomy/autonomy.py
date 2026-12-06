@@ -12,7 +12,9 @@ import uuid
 
 from veil import prompts
 from veil.chat.chat_search import lab_files_changed
+from veil.autonomy import wake_context
 from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
 
 MAX_RUNTIME_SECONDS = 15 * 60
@@ -421,6 +423,10 @@ class AutonomyController:
         self.active = False
         self.deadline = None
         self.claimed_wake_reason = None
+        self.claimed_wake_kind = None
+        self._claimed_notices = ()
+        self._wake_kind_for_run = None
+        self.user_notices = getattr(chat, 'user_notices', None)
         self.missed_shown = set()
 
     def _validate_rows(self):
@@ -896,6 +902,15 @@ class AutonomyController:
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
         return False
 
+    def _notice_wake_ready(self, current_time):
+        """A user setting change waits for the merge window, then wakes once."""
+        if self.user_notices is None:
+            return False
+        try:
+            return bool(self.user_notices.due_wake(current_time))
+        except UserError:
+            return False
+
     def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
         if not state['enabled']:
@@ -905,6 +920,8 @@ class AutonomyController:
         if self._blocked_by_lan(current_time, due_alarms):
             return False
         if due_alarms:
+            return True
+        if self._notice_wake_ready(current_time):
             return True
         if not allow_periodic:
             return False
@@ -926,13 +943,22 @@ class AutonomyController:
             self._transition_alarms({alarm['alarm_id'] for alarm in due_alarms}, 'consumed')
             notes = [alarm['reason'] for alarm in due_alarms]
             self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
+            self.claimed_wake_kind = 'scheduled'
             return True
+        if self._notice_wake_ready(current_time):
+            reason, ids = self.user_notices.claim_wake(current_time)
+            if ids:
+                self.claimed_wake_reason = '用户刚刚改了设置：' + reason
+                self.claimed_wake_kind = 'user_notice'
+                self._claimed_notices = ids
+                return True
         if not allow_periodic:
             return False
         next_at = self.next_wake()
         if next_at is None or current_time < next_at:
             return False
         self.claimed_wake_reason = None
+        self.claimed_wake_kind = 'autonomy'
         return True
 
     def status(self):
@@ -1023,112 +1049,19 @@ class AutonomyController:
                 f'Previous wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:600]
 
     def _wake_situation(self, wake_reason=None):
-        """Structured, program-maintained wake state for leisure gating and association (P6-S6-2)."""
-        stamp = datetime.now().astimezone()
-        task = self.chat.long_tasks.read()
-        active_task = (task if task and task.get('status') != 'completed'
-                       and not self._task_is_stale(task, stamp) else None)
-        previous = activity_view(self.rows[-1]) if self.rows else None
-        prev_unconfirmed = (
-            sum(1 for item in (previous.get('tools') or [])
-                if isinstance(item, dict) and item.get('state') == '结果未确认')
-            if previous else 0
-        )
-        work_cp = getattr(self.chat, 'work_checkpoint', None)
-        inv_cp = getattr(self.chat, 'investigation', None)
-        has_work_cp = False
-        has_inv_cp = False
-        checkpoint_probe_failed = False
-        try:
-            if work_cp is not None and hasattr(work_cp, 'read'):
-                cp_data = work_cp.read()
-                has_work_cp = bool(isinstance(cp_data, dict) and cp_data.get('status') in ('open', 'active'))
-        except Exception:
-            # Fail closed: unknown checkpoint state must never be treated as idle leisure.
-            has_work_cp = True
-            checkpoint_probe_failed = True
-        try:
-            if inv_cp is not None and hasattr(inv_cp, 'read'):
-                inv_data = inv_cp.read()
-                has_inv_cp = bool(isinstance(inv_data, dict)
-                                  and inv_data.get('status') in ('active', 'interrupted', 'open'))
-        except Exception:
-            has_inv_cp = True
-            checkpoint_probe_failed = True
-        thoughts = getattr(self.chat, 'thoughts', None)
-        thought_preview = ''
-        if thoughts is not None:
-            try:
-                rows = thoughts._read()
-                active_thoughts = [item.get('text', '') for item in rows
-                                   if isinstance(item, dict) and item.get('state') in ('kept', 'passing')
-                                   and item.get('text')]
-                thought_preview = ' ; '.join(active_thoughts[-3:])[:240]
-            except Exception:
-                thought_preview = ''
-        life_preview = ''
-        try:
-            from veil.life.life_state import state_text
-            life_preview = (state_text(life_rows=self.chat.life_records.read(),
-                                       today=stamp.date().isoformat(),
-                                       moods=self.chat.life_records.moods()) or '')[:240]
-        except Exception:
-            life_preview = ''
-        return {
-            'wake_kind': 'scheduled' if wake_reason else 'autonomy',
-            'scheduled_reason': wake_reason or '',
-            'has_active_long_task': bool(active_task),
-            'long_task_status': str((active_task or {}).get('status') or ''),
-            'long_task_title': str((active_task or {}).get('title') or '')[:120],
-            'has_pending_action': bool((active_task or {}).get('pending_action')),
-            'has_work_checkpoint': has_work_cp,
-            'has_investigation_checkpoint': has_inv_cp,
-            'checkpoint_probe_failed': checkpoint_probe_failed,
-            'previous_result': str((previous or {}).get('result') or ''),
-            'previous_unconfirmed_tools': prev_unconfirmed,
-            'previous_focus': _short_context_value((previous or {}).get('current_focus'), 120) if previous else '',
-            'previous_next_step': _short_context_value((previous or {}).get('next_step'), 120) if previous else '',
-            'has_thoughts': bool(thought_preview),
-            'thought_preview': thought_preview,
-            'has_life_state': bool(life_preview),
-            'life_preview': life_preview,
-        }
+        return wake_context.situation(self, wake_reason)
 
     def _threads_text(self):
-        """Ticket 389: what actually happened across several wakes; facts only, never a request to continue."""
-        if not self.chat.cfg.autonomy.get('threads', True) or len(self.rows) < 2:
-            return ''
-        lines, omitted = thread_lines(self.rows)
-        if not lines:
-            return ''
-        more = f'\n({omitted} more thread(s) are in autonomy_history.)' if omitted else ''
-        return (prompts.text('autonomy.threads.frame') + '\n'
-                + '\n'.join(lines) + more + '\n')
+        return wake_context.threads_text(self)
 
     def _reads_text(self):
-        """Ticket 389: files already read that have not changed; live state still needs checking."""
-        if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
-            return ''
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        workspace = getattr(files, 'workspace', None)
-        if not isinstance(workspace, (str, os.PathLike)):
-            return ''
-        try:
-            tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
-        except (OSError, UserError, ValueError):
-            tool_rows = []
-        lines = unchanged_read_lines(self.rows, tool_rows, workspace, self.chat.canonical_tool_name)
-        if not lines:
-            return ''
-        return (prompts.text('autonomy.reads.frame') + '\n' + '\n'.join(lines) + '\n')
+        return wake_context.reads_text(self)
 
     def _capture_approval(self, prompt):
-        """Autonomy never asks Lan live; keep the request so she can decide later."""
-        try:
-            self.chat.pending_approvals.add(prompt, self.chat.autonomy_run_id)
-        except UserError:
-            pass
-        return not_asked(prompt)
+        return wake_context.capture_approval(self, prompt)
+
+    def _request_budget_approval(self):
+        return wake_context.request_budget_approval(self)
 
     def _context(self, wake_reason=None):
         stamp = datetime.now().astimezone()
@@ -1282,7 +1215,13 @@ class AutonomyController:
 
     def run(self):
         wake_reason = self.claimed_wake_reason
+        wake_kind = self.claimed_wake_kind
+        notice_ids = self._claimed_notices
         self.claimed_wake_reason = None
+        self.claimed_wake_kind = None
+        self._claimed_notices = ()
+        self._wake_kind_for_run = wake_kind
+        sent = False
         started_at = now()
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
@@ -1334,6 +1273,7 @@ class AutonomyController:
                 except (TypeError, ValueError):
                     pass
                 answer = self.chat.send(self._context(wake_reason), **send_kwargs)
+                sent = True
                 self._mark_missed_reported()
                 self.chat.apply_pending_recall()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
@@ -1378,16 +1318,25 @@ class AutonomyController:
             record['result'] = '搁置'
             record['result_reason'] = str(exc)
             record['decision'] = '后台预算不足，本次没有继续调用。'
+            self._request_budget_approval()
         except (RequestFailed, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             record['decision'] = '本次自主请求未完成。'
+            sent = isinstance(exc, RequestFailed)
         except UserError as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             raise
         finally:
             try:
+                if notice_ids and self.user_notices is not None:
+                    if sent:
+                        self.user_notices.mark_wake_delivered(notice_ids)
+                    else:
+                        # The wake request never went out: keep the facts for the next ordinary chat.
+                        self.user_notices.mark_wake_failed(notice_ids)
+                self._wake_kind_for_run = None
                 # Never replace this run's own snapshot with Chat's shared live list: a concurrent
                 # chat turn may have moved on. Only pop from _autonomy_snapshots if the try-block
                 if 'run_snap' not in locals() or run_snap is None:

@@ -45,5 +45,8 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   onDetachedViews: callback => ipcRenderer.on('view:states', (_event, views) => callback(views)),
   onShowActivity: callback => ipcRenderer.on('desktop:show-activity', () => callback()),
   onShowView: callback => ipcRenderer.on('desktop:show-view', (_event, view) => callback(view)),
-  onShowSettings: callback => ipcRenderer.on('desktop:show-settings', () => callback())
+  onShowSettings: callback => ipcRenderer.on('desktop:show-settings', () => callback()),
+  openApprovals: () => ipcRenderer.invoke('approval:open'),
+  notifyApproval: item => ipcRenderer.invoke('approval:notify', item),
+  onOpenApprovals: callback => ipcRenderer.on('desktop:open-approvals', () => callback())
 });

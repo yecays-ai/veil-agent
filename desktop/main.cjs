@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, shell, clipboard, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
@@ -214,6 +214,21 @@ async function showActivity() {
   if (restored && !restored.isDestroyed()) { restored.show(); restored.focus(); return; }
   if (chat && !chat.isDestroyed() && !chat.isVisible()) { chat.show(); chat.focus(); }
   if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:show-activity');
+}
+async function openApprovals() {
+  showActivity();
+  if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:open-approvals');
+}
+function notifyApproval(item) {
+  // Only when the user is not already looking at this window: never steal her current window.
+  if (!chat || chat.isDestroyed() || chat.isFocused() || !Notification.isSupported()) return false;
+  const body = item && item.amount_cny
+    ? '预算申请 ¥' + String(item.amount_cny)
+    : String((item && item.prompt) || 'Peter 想请你决定一件事');
+  const note = new Notification({ title: 'Peter 想请你决定', body: body.slice(0, 160), silent: true });
+  note.on('click', openApprovals);
+  note.show();
+  return true;
 }
 async function showAppearance() {
   const detached = detachedWindows.get('more');
@@ -930,6 +945,12 @@ ipcMain.handle('view:detach', async (event, view, point) => {
   return createDetachedWindow(view, point);
 });
 ipcMain.handle('view:merge', (event, view) => detachedViewFromEvent(event) === view ? mergeDetachedWindow(view) : false);
+ipcMain.handle('approval:open', event => {
+  if (!fromChatPage(event)) return false;
+  openApprovals();
+  return true;
+});
+ipcMain.handle('approval:notify', (event, item) => fromChatPage(event) ? notifyApproval(item) : false);
 ipcMain.handle('view:focus', (event, view) => {
   const win = detachedWindows.get(view);
   if (!fromChatPage(event) || !VIEW_NAMES.has(view) || !win || win.isDestroyed()) return false;

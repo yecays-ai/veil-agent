@@ -293,7 +293,7 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             self.assertIn('mcp__github__github_read',
                           {row['function']['name'] for row in chat.tool_schemas()})
             self.assertIn('callable tools', chat.current_capability_snapshot())
-            self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
+            self.assertEqual(tool_policy('desktop_create_file'), 'desktop_control')
             # Existing file protection remains active, including on repeated wakes.
             self.assertEqual(manager.invoke('desktop_create_file', requests[-1][1])[1], '被拒绝')
             disabled = replace(cfg, tools={**cfg.tools, 'enabled': False})

@@ -1,0 +1,108 @@
+"""Setting-change side effects: record one neutral notice, then let the timer deliver it."""
+from decimal import Decimal
+
+from veil.core.agent_types import UserError, format_cny
+
+
+def notify_user_action(hub, text):
+    """Record one neutral setting fact; a notice failure never undoes the setting."""
+    notices = getattr(getattr(hub, 'chat', None), 'user_notices', None)
+    if notices is None:
+        return
+    try:
+        notices.add(text)
+    except Exception:
+        pass
+
+
+def set_activity(hub, enabled):
+    with hub.cond:
+        if hub.stopping or hub.stopped:
+            return False
+        previous = hub.activity.enabled()
+        if previous == enabled:
+            return True
+        hub.activity_transition(enabled)
+        notify_user_action(hub, '用户刚刚开启了「自主活动」。' if enabled else '用户刚刚关闭了「自主活动」。')
+        return True
+
+
+def set_glance(hub, enabled):
+    with hub.cond:
+        if hub.stopping or hub.stopped or hub.glance is None:
+            return False
+        previous = hub.glance.enabled()
+        after = hub.glance.set_enabled(enabled)
+        if after != previous:
+            state = 'on' if after else 'off'
+            recorder = getattr(hub.chat, 'record_capability_change', None)
+            if callable(recorder):
+                try:
+                    recorder(f'Glance is now {state}.')
+                except Exception:
+                    hub.glance.set_enabled(previous)
+                    raise
+            notify_user_action(hub, '用户刚刚开启了「瞄一眼」。' if after else '用户刚刚关闭了「瞄一眼」。')
+        return True
+
+
+def set_quiet_hours(hub, enabled):
+    with hub.cond:
+        if hub.stopping or hub.stopped or hub.autonomy is None:
+            return False
+        previous = hub.autonomy.quiet_enabled()
+        result = hub.autonomy.set_quiet_enabled(enabled)
+        after = hub.autonomy.quiet_enabled()
+        if after != previous:
+            bounds = hub.autonomy.quiet_text() or ''
+            if after:
+                notify_user_action(hub, f'用户刚刚开启了夜间静音（{bounds}）。')
+            else:
+                notify_user_action(hub, '用户刚刚关闭了夜间静音。')
+        return result
+
+
+def budget_changes(chat, before, values):
+    """Tell Peter once when a saved budget value really changed."""
+    notices = getattr(chat, 'user_notices', None)
+    if notices is None:
+        return
+    for key, new in values.items():
+        old_raw = before.get(key)
+        try:
+            old = Decimal(str(old_raw)) if old_raw is not None else None
+        except (ArithmeticError, ValueError):
+            old = None
+        if old is not None and old == Decimal(str(new)):
+            continue
+        try:
+            if key == 'daily_max_runs':
+                text = (f'用户把每日唤醒次数设为 {int(new)} 次。' if old is None
+                        else f'用户把每日唤醒次数从 {int(old)} 次改成 {int(new)} 次。')
+            else:
+                label = '自主活动日预算' if key == 'autonomy' else '瞄一眼日预算'
+                text = (f'用户把{label}设为 ¥{format_cny(new)}。' if old is None
+                        else f'用户把{label}从 ¥{format_cny(old)} 改成 ¥{format_cny(new)}。')
+            notices.add(text)
+        except (ArithmeticError, ValueError, UserError):
+            continue
+
+
+def post_category_budget(routes, body):
+    """Save budget limits, then record one neutral fact per real change."""
+    hub = routes.hub
+    with hub.cond:
+        if hub.stopping or hub.stopped or hub.chat is None:
+            routes._send(409, {'error': '服务正在退出。'})
+            return
+    try:
+        before = hub.activity.snapshot()
+        values = hub.activity.set_budget_limits(body.get('limits'))
+        hub.activity.bind(hub.chat)
+        if hub.glance is not None:
+            hub.glance.invalidate_budget_cache()
+    except (UserError, OSError) as exc:
+        routes._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
+        return
+    budget_changes(hub.chat, before, values)
+    routes._send(200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})

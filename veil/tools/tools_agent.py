@@ -53,7 +53,7 @@ LAB_ONLY = {'preview_lab_page', 'open_lab_game', 'run_lab_python'}
 # Ticket 427: letters, plan, pulse, I, anchor and release are gone from Ombre's toolbox.
 NATIVE = {'hold', 'breath_search', 'trace',
           'memory_history', 'memory_catalog', 'memory_read', 'memory_timeline'}
-AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm'}
+AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm', 'request_approval'}
 
 
 # Ticket 145: the filesystem server's own descriptions are long and generic; these say the same briefly.
@@ -91,13 +91,13 @@ def permitted_tools(server_tools):
 
 def tool_policy(name):
     if name in DESKTOP_FILE_READ_TOOL_NAMES:
-        return 'desktop_file_read'
+        return 'desktop_read'
     if name in WINDOWS_OBSERVATION_TOOL_NAMES or name in ('windows_discover_apps', 'desktop_icons_read'):
         return 'desktop_read'
     if name in WINDOWS_INTERACTION_TOOL_NAMES:
         return 'desktop_control'
     if name in DESKTOP_FILE_TOOL_NAMES:
-        return 'desktop_create'
+        return 'desktop_control'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
     if name in OWN_WORK:

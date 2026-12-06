@@ -97,7 +97,7 @@ class DesktopFileReadTests(unittest.TestCase):
         disabled = DesktopFileReadTools(False, folder_for=lambda _name: self.root, platform_enabled=True)
         self.assertEqual(disabled.tools, [])
         self.assertEqual(disabled.invoke('desktop_read_text_file', {'path': 'x.txt'})[1], '被拒绝')
-        self.assertEqual(tool_policy('desktop_read_text_file'), 'desktop_file_read')
+        self.assertEqual(tool_policy('desktop_read_text_file'), 'desktop_read')
 
     def test_reads_selected_png_through_existing_vision_message(self):
         raw = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=')
@@ -106,7 +106,7 @@ class DesktopFileReadTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         message = observation_image_message(result)
         self.assertEqual(message['content'][1]['image_url']['url'], result.image_data_uri)
-        self.assertEqual(tool_policy('desktop_read_image'), 'desktop_file_read')
+        self.assertEqual(tool_policy('desktop_read_image'), 'desktop_read')
 
     def test_image_rejects_escape_sensitive_link_and_invalid_pixels(self):
         (self.root / 'password.png').write_bytes(b'private')

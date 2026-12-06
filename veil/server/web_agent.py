@@ -37,6 +37,7 @@ from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
 from veil.paths import PROJECT_ROOT as ROOT
+from veil.server import settings_notices
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil.autonomy.autonomy import AutonomyController, GlanceController
@@ -1495,38 +1496,17 @@ class Hub(ScreenPopMixin):
             self.autonomy_interrupted.set()
             self.cond.notify_all()
 
+    def _notify_user_action(self, text):
+        return settings_notices.notify_user_action(self, text)
+
     def set_activity(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped:
-                return False
-            previous = self.activity.enabled()
-            if previous == enabled:
-                return True
-            self.activity_transition(enabled)
-            return True
+        return settings_notices.set_activity(self, enabled)
 
     def set_glance(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped or self.glance is None:
-                return False
-            previous = self.glance.enabled()
-            after = self.glance.set_enabled(enabled)
-            if after != previous:
-                state = 'on' if after else 'off'
-                recorder = getattr(self.chat, 'record_capability_change', None)
-                if callable(recorder):
-                    try:
-                        recorder(f'Glance is now {state}.')
-                    except Exception:
-                        self.glance.set_enabled(previous)
-                        raise
-            return True
+        return settings_notices.set_glance(self, enabled)
 
     def set_quiet_hours(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped or self.autonomy is None:
-                return False
-            return self.autonomy.set_quiet_enabled(enabled)
+        return settings_notices.set_quiet_hours(self, enabled)
 
     def _sync_chat_model(self, before):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)

@@ -6,6 +6,7 @@ import os
 import threading
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from veil.core.agent_types import UserError
@@ -70,7 +71,7 @@ class PendingApprovals:
                     item['status'] = 'expired'
                     item['decided_at'] = now.isoformat(timespec='seconds')
 
-    def add(self, prompt, run_id=''):
+    def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key=''):
         text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
         if not text:
             return None
@@ -78,6 +79,12 @@ class PendingApprovals:
             data = self._read()
             self._expire(data)
             for item in data['items']:
+                decided_today = str(item.get('decided_at', ''))[:10] == _now().date().isoformat()
+                if (dedupe_key and item.get('dedupe_key') == dedupe_key
+                        and (item.get('status') == 'pending'
+                             or (decided_today and (item.get('status') == 'denied'
+                                                    or not item.get('grant_used_at'))))):
+                    return item  # The same open gap asks the user only once.
                 if item.get('status') == 'pending' and item.get('prompt') == text:
                     return item
             if len(data['items']) >= MAX_ITEMS:
@@ -90,7 +97,10 @@ class PendingApprovals:
             item = {'id': uuid.uuid4().hex[:12], 'prompt': text, 'run_id': str(run_id or ''),
                     'status': 'pending', 'created_at': now.isoformat(timespec='seconds'),
                     'expires_at': (now + self.ttl).isoformat(timespec='seconds'),
-                    'decided_at': ''}
+                    'decided_at': '', 'kind': str(kind or ''),
+                    'amount_cny': str(amount_cny or ''),
+                    'target': dict(target or {}), 'dedupe_key': str(dedupe_key or ''),
+                    'grant_used_at': ''}
             data['items'].append(item)
             self._write(data)
             return item
@@ -110,6 +120,65 @@ class PendingApprovals:
             item['decided_at'] = _now().isoformat(timespec='seconds')
             self._write(data)
             return item
+
+    def pending_for(self, kind, activity=''):
+        """An open request of this kind (and activity, for budget); never asks the same gap twice."""
+        with self.lock:
+            data = self._read()
+            self._expire(data)
+            for row in data['items']:
+                if row.get('status') != 'pending' or row.get('kind') != kind:
+                    continue
+                if activity and str((row.get('target') or {}).get('activity') or '') != activity:
+                    continue
+                return row
+            return None
+
+    def take_budget_grant(self, activity):
+        """Consume one approved, unused budget grant bound to this activity (today only)."""
+        activity = str(activity or '')
+        if not activity:
+            return None
+        with self.lock:
+            data = self._read()
+            self._expire(data)
+            today = _now().date().isoformat()
+            item = next((row for row in data['items']
+                         if row.get('status') == 'approved' and row.get('kind') == 'budget'
+                         and not row.get('grant_used_at')
+                         and str(row.get('decided_at', ''))[:10] == today
+                         and str((row.get('target') or {}).get('activity') or '') == activity), None)
+            if item is None:
+                return None
+            try:
+                amount = Decimal(str(item.get('amount_cny') or '0'))
+            except (ArithmeticError, ValueError):
+                return None
+            if not amount.is_finite() or amount <= 0:
+                return None
+            item['grant_used_at'] = _now().isoformat(timespec='seconds')
+            self._write(data)
+            return amount
+
+    def use_action_grant(self, prompt):
+        """Consume one approved action grant only for the exact deferred request it approved."""
+        text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
+        if not text:
+            return False
+        with self.lock:
+            data = self._read()
+            self._expire(data)
+            today = _now().date().isoformat()
+            item = next((row for row in data['items']
+                         if row.get('status') == 'approved' and row.get('kind') == 'action'
+                         and not row.get('grant_used_at')
+                         and str(row.get('decided_at', ''))[:10] == today
+                         and row.get('prompt') == text), None)
+            if item is None:
+                return False
+            item['grant_used_at'] = _now().isoformat(timespec='seconds')
+            self._write(data)
+            return True
 
     def list(self, include_decided=True):
         with self.lock:

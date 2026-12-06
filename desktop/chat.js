@@ -1311,7 +1311,7 @@ function contextRow(parts){
   for(const [cls,text] of parts.lines){if(!text)continue;const el=document.createElement('div');el.className=cls;el.textContent=text;row.appendChild(el)}
   return row;
 }
-const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'操控桌面',memory_admin:'整理记忆',build:'干活',desktop_files:'桌面文件',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
+const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',desktop_files:'工具写文件',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
 function kb(bytes){return (bytes/1024).toFixed(1)+'KB'}
 function toolGroupLabel(group){return group?(TOOL_GROUP_LABELS[group]||group.replace(/^mcp_/,'服务 ')):'一直带着'}
 function renderToolInventory(inv){
@@ -1498,27 +1498,7 @@ async function loadPendingApprovals(force=false){
     syncDesktopRail();
   }catch(e){}
 }
-function renderPendingApprovals(){
-  const block=$('pending-approvals-block'),list=$('pending-approvals-list');
-  if(!block||!list)return;
-  const pending=pendingApprovalItems.filter(x=>x.status==='pending');
-  block.hidden=!pending.length;
-  $('pending-approvals-count').textContent=pending.length?pending.length+' 件待处理':'';
-  list.replaceChildren();
-  for(const item of pending){
-    const row=document.createElement('article');row.className='pending-approval';
-    const text=document.createElement('p');text.textContent=item.prompt;row.appendChild(text);
-    const meta=document.createElement('div');meta.className='pending-meta';
-    meta.textContent='请求于 '+String(item.created_at||'').replace('T',' ').slice(0,16)+' · 过期 '+String(item.expires_at||'').replace('T',' ').slice(0,16);
-    row.appendChild(meta);
-    const actions=document.createElement('div');actions.className='tool-row';
-    const yes=document.createElement('button');yes.type='button';yes.className='yes';yes.textContent='同意一次';
-    const no=document.createElement('button');no.type='button';no.textContent='拒绝';
-    yes.onclick=()=>decidePending(item.id,'approved',yes,no);
-    no.onclick=()=>decidePending(item.id,'denied',yes,no);
-    actions.append(yes,no);row.appendChild(actions);list.appendChild(row);
-  }
-}
+function renderPendingApprovals(){window.veilApprovalsNotify?.render(pendingApprovalItems)}
 async function decidePending(id,decision,yes,no){
   yes.disabled=no.disabled=true;
   try{

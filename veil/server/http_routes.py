@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from veil.autonomy.autonomy import MAX_RUNTIME_SECONDS
 from veil.core.agent_types import UserError, format_cny
+from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
 from veil.system import diagnostics
 
@@ -790,21 +791,7 @@ class ApiRoutes:
             self._send(409, {'error': 'stopping'})
 
     def _post_category_budget(self, body):
-        if not self._guard(self.headers.get('X-Token')):
-            return
-        with self.hub.cond:
-            if self.hub.stopping or self.hub.stopped or self.hub.chat is None:
-                self._send(409, {'error': '服务正在退出。'})
-                return
-        try:
-            values = self.hub.activity.set_budget_limits(body.get('limits'))
-            self.hub.activity.bind(self.hub.chat)
-            if self.hub.glance is not None:
-                self.hub.glance.invalidate_budget_cache()
-        except (UserError, OSError) as exc:
-            self._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
-            return
-        self._send(200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})
+        return settings_notices.post_category_budget(self, body)
 
     def _post_mcp(self, body):
         from veil.integrations.mcp_services import MCPConfigError, MCPConflict

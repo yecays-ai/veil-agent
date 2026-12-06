@@ -192,8 +192,18 @@ class Budget:
             return Decimal(0)  # nothing approved: leave the clock alone
         return self._raise[1] if self._raise[0] == self.clock()[:10] else Decimal(0)
 
+    @contextmanager
+    def granted(self, amount):
+        """One Lan-approved activity allowance: active only inside this run, never persisted."""
+        previous = getattr(self.local, 'grant', Decimal(0))
+        self.local.grant = previous + Decimal(str(amount))
+        try:
+            yield
+        finally:
+            self.local.grant = previous
+
     def daily_limit(self):
-        return self.daily + self._raised()
+        return self.daily + self._raised() + getattr(self.local, 'grant', Decimal(0))
 
     def monthly_limit(self):
         return self.monthly + self._raised()
