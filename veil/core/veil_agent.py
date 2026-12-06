@@ -28,11 +28,15 @@ from veil.chat.request_context import (
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil import prompts
+from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
+                                   CAPABILITY_HISTORY, REQUEST_APPROVAL)
+from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
+from veil.server.settings_notices import deliver as deliver_system_notice
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now)
@@ -46,7 +50,7 @@ from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
-from veil.core.budget import ActivityState, Budget, MILLION
+from veil.core.budget import ActivityState, Budget, MAX_RUN_BUDGET_REQUEST, MILLION
 from veil.core.character_config import (
     Character, load_character, parse_quiet_hours, positive_int, price,
     toml_provider, workbench_local_path, workbench_local_settings,
@@ -156,58 +160,6 @@ RECALL_MESSAGE = {'type': 'function', 'function': {
         'required': ['message_id'], 'additionalProperties': False},
 }}
 
-
-CAPABILITY_HISTORY = {'type': 'function', 'function': {
-    'name': 'capability_history',
-    'description': ('Look up the dated record of when your abilities were added or changed. '
-                    'Read-only; it grants nothing.'),
-    'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
-}}
-
-AUTONOMY_HISTORY = {'type': 'function', 'function': {
-    'name': 'autonomy_history',
-    'description': ('Look up what you did during your recent autonomous activity (when you were awake on your '
-                    'own), newest first. Read-only.'),
-    'parameters': {'type': 'object', 'properties': {
-        'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
-                  'description': 'How many recent activities to return; default 3.'},
-    }, 'additionalProperties': False},
-}}
-
-AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
-    'name': 'set_next_wake',
-    'description': ('Set an alarm to wake yourself at an exact local time, with a short note to your future self '
-                    'about why (what you want to continue, or that you want to come back to the user). You can keep '
-                    'several alarms; each rings once. It must be at least 15 minutes from now and no more than '
-                    '7 days away. Alarms ring even when your natural rhythm is quiet or off, but count toward '
-                    "the daily wake limit and never ring in the user's night quiet hours. To cancel, pass an empty at "
-                    'and cancel set to the alarm id, or "all". Saved across restarts.'),
-    'parameters': {'type': 'object', 'properties': {
-        'at': {'type': 'string', 'maxLength': 64,
-               'description': 'Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'},
-        'reason': {'type': 'string', 'maxLength': 300,
-                   'description': 'One short note to your future self: why you want to wake then.'},
-        'cancel': {'type': 'string', 'maxLength': 32,
-                   'description': 'Only with an empty at: the alarm id to cancel, or "all".'},
-    }, 'required': ['at', 'reason'], 'additionalProperties': False},
-}}
-
-AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
-    'name': 'set_wake_rhythm',
-    'description': ('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer '
-                    'natural wakes. silent: no natural wakes at all (alarms you set still ring). custom: about '
-                    'every interval_minutes. The choice lasts minutes, then goes back to normal by itself; '
-                    'mode normal ends it early. Setting it again replaces the current choice.'),
-    'parameters': {'type': 'object', 'properties': {
-        'mode': {'type': 'string', 'enum': ['normal', 'quieter', 'silent', 'custom']},
-        'minutes': {'type': 'integer', 'minimum': 15, 'maximum': 4320,
-                    'description': 'How long the choice lasts (not needed for normal).'},
-        'interval_minutes': {'type': 'integer', 'minimum': 30, 'maximum': 360,
-                             'description': 'Only for custom: average minutes between natural wakes.'},
-        'reason': {'type': 'string', 'maxLength': 300,
-                   'description': 'One short sentence on why, for your future self.'},
-    }, 'required': ['mode'], 'additionalProperties': False},
-}}
 
 
 class MessageNotFound(UserError):
@@ -431,6 +383,8 @@ class Chat(MessageDelivery):
         self.persona_lock = threading.RLock()
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id)
+        from veil.tools.user_notices import UserNotices
+        self.user_notices = UserNotices(store.root, cfg.id)
         self.sent_messages = []
         self.send_message_count = 0
         self.reply_displayed = False
@@ -550,6 +504,8 @@ class Chat(MessageDelivery):
         from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
         history = [CAPABILITY_HISTORY, AUTONOMY_HISTORY, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
         wake_tools = [AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if self.autonomy_controller is not None else []
+        approval_tools = ([REQUEST_APPROVAL] if self.pending_approvals is not None
+                          and not self.autonomy_mode and self.tool_groups else [])
         profile = []
         if self.profile and history:
             if (self.cfg.profile or {}).get('learned'):
@@ -562,10 +518,10 @@ class Chat(MessageDelivery):
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
         mcp_tools = self.mcp_services.schemas() if (self.cfg.tools or {}).get('enabled', True) else []
-        if mcp_tools or (self.cfg.tools or {}).get('enabled', True) and self.mcp_services.has_stateful_services() is True:
+        if mcp_tools or (self.cfg.tools or {}).get('enabled', True) and self.mcp_services.has_stateful_services(include_disabled=True) is True:
             from veil.integrations.mcp_services import STATUS_TOOL_SCHEMA
             mcp_tools = [*mcp_tools, STATUS_TOOL_SCHEMA]
-        schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
+        schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         models = getattr(self.cfg, 'models', None)
         delegate_choice = None
@@ -619,6 +575,7 @@ class Chat(MessageDelivery):
             'send_message', 'recall_message', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
             'capability_history', 'autonomy_history', 'search_chat_history', 'profile_append', 'profile_replace',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
+            'request_approval',
             'expand_capability', 'stickers', 'maintenance', 'mcp_status',
             'delegate',
             # Retired P7 calls must not become aliases for live tools.
@@ -1633,7 +1590,7 @@ class Chat(MessageDelivery):
         if self.autonomy_mode:
             response = self.model(*args, **kwargs)
             if self.autonomy_run_id and not self.glance_mode:
-                self.pending_approvals.confirm_delivery(args[0] if args else kwargs.get('messages', ()))
+                self._confirm_turn_receipts(args, kwargs)
             return response
         fn = getattr(self.model, '__dict__', {}).get('raw') or self.model
         if fn is not self.model:
@@ -1654,7 +1611,19 @@ class Chat(MessageDelivery):
                 raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
         if 'error' in box:
             raise box['error']
+        self._confirm_turn_receipts(args, kwargs)
         return box['result']
+
+    def _confirm_turn_receipts(self, args, kwargs):
+        """Mark one-shot context blocks told only after this request actually went out."""
+        messages = args[0] if args else kwargs.get('messages', ())
+        self.pending_approvals.confirm_delivery(messages)
+        notices = getattr(self, 'user_notices', None)
+        if notices is not None:
+            try:
+                notices.confirm_delivery(messages)
+            except UserError:
+                pass
 
     def _request_failed(self, exc, request_id='', autonomy=False):
         """Ticket 135: say which kind of provider failure it was and keep the provider's own words
@@ -1820,6 +1789,9 @@ class Chat(MessageDelivery):
         while len(snaps) > 8:
             snaps.pop(next(iter(snaps)))
 
+    def _request_approval(self, args):
+        return approval_requests.request(self, args)
+
     def send(self, text, *, autonomy=False, **kwargs):
         # Ticket 379: a turn that delivers nothing gives recall marks back.
         # The inner path finalizes while it still holds the model lock (P6-S6-2), so a
@@ -1917,7 +1889,8 @@ class Chat(MessageDelivery):
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
-              transient_images=None, on_input_committed=None, retry_of_request_id=None):
+              transient_images=None, on_input_committed=None, retry_of_request_id=None,
+              system_event=False):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
         if self.memory and opening_turn and self.opening_refresh_needed:
@@ -1930,7 +1903,7 @@ class Chat(MessageDelivery):
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
-                         user_events=user_events, transient_images=transient_images)
+                         user_events=user_events, transient_images=transient_images, system_event=system_event)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
         self._turn_recall_request_id = context.bind_recall_request(request_id)
@@ -2095,6 +2068,21 @@ class Chat(MessageDelivery):
             life_note = self.life_state_context([message_id, self.regeneration_parent_message_id, *current_ids], stamp)
             if life_note:
                 changing += '\n' + life_note
+            notice_text = ''
+            notices = getattr(self, 'user_notices', None)
+            if notices is not None:
+                try:
+                    notice_text = notices.chat_context()
+                except UserError:
+                    notice_text = ''
+            if notice_text:
+                changing += '\n' + notice_text
+            try:
+                approvals_text = self.pending_approvals.context()
+            except UserError:
+                approvals_text = ''
+            if approvals_text:
+                changing += '\n' + approvals_text
             if return_gap and 'Time since Lan last wrote' not in life_note:
                 changing += '\nEarlier in this conversation, when she returned: ' + return_gap
             from veil.life.life_state import time_separator
@@ -2335,6 +2323,9 @@ class Chat(MessageDelivery):
                     result, state, summary = 'Scheduled wakes are unavailable in this session.', '被拒绝', 'set_next_wake'
                 else:
                     result, state, summary = self.autonomy_controller.set_next_wake(args)
+            elif call.function.name == 'request_approval':
+                args = json.loads(call.function.arguments or '{}')
+                result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
                 result, state, summary = self.thoughts.invoke(json.loads(call.function.arguments or '{}'))
             elif call.function.name == 'set_wake_rhythm':
@@ -2606,7 +2597,7 @@ class Chat(MessageDelivery):
                 outcome = ex.run(task, command=command, workdir=Path(workdir), home=role / 'workbench-home',
                                  provider=provider, key=key, limits=limits, autonomy=autonomy, ask=self.approval,
                                  stopped=stopped, record_cost=record_cost, container=container, protect=protect,
-                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id))
+                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id, kind='action'))
                                                  if autonomy and self.autonomy_run_id
                                                  and not self.glance_mode
                                                  and not maintenance else None),
@@ -3022,6 +3013,9 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                             'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(ChatOutput(str(exc), is_error=True))
+                continue
+            if action == 'system_notice':
+                deliver_system_notice(chat, raw_text.payload, output)
                 continue
             if action == 'reply_later_due':
                 due = raw_text.payload

@@ -577,6 +577,23 @@ class MCPServices:
                     self.retiring.pop(key, None)
         return self.view()
 
+    def can_enable(self, service_id):
+        with self.lock:
+            return self.config['enabled'] and any(
+                row['id'] == service_id and not row['enabled'] and not row.get('managed')
+                for row in self.config['services'])
+
+    def enable_service(self, service_id):
+        with self.lock:
+            if not self.config['enabled']:
+                raise MCPConfigError('MCP 总开关已关闭；没有更改任何设置。')
+            rows = self.config['services']
+            if not any(row['id'] == service_id and not row.get('managed') for row in rows):
+                raise MCPConfigError('这项 MCP 服务已不存在或需专门授权。')
+            if self.can_enable(service_id):
+                self.save({**self.config, 'services': [
+                    {**row, 'enabled': True} if row['id'] == service_id else row for row in rows]})
+
     def register_adapter(self, service_id, adapter):
         if service_id not in {'github', 'xiaohongshu'}:
             raise ValueError('Unknown built-in MCP adapter.')
@@ -809,9 +826,10 @@ class MCPServices:
             except Exception:
                 pass
 
-    def has_stateful_services(self):
+    def has_stateful_services(self, *, include_disabled=False):
         with self.lock:
-            return bool(self._stateful_services())
+            return (any(not row.get('builtin') for row in self.config['services'])
+                    if include_disabled else bool(self._stateful_services()))
 
     def problem_note(self):
         """One short line for Peter, only while something is down or just recovered; otherwise None."""
@@ -870,13 +888,19 @@ class MCPServices:
                     time.sleep(0.3)
         with self.lock:
             self._sync_heal()
-        rows = self.view()['services']
+        view = self.view()
+        rows = view['services']
         now = time.monotonic()
         out = []
         for row in rows:
             if row.get('builtin'):
                 continue
-            line = f"{row['id']}: {row['status']}"
+            if not view['enabled'] or not row['enabled']:
+                reason = 'MCP master switch is off' if not view['enabled'] else 'service switch is off'
+                out.append(f"{row['id']}: off ({reason})")
+                continue
+            status = 'not connected (switch is on)' if row['status'] == 'off' else row['status']
+            line = f"{row['id']}: {status}"
             if row['status'] == 'connecting':
                 line += ' (still starting up, usually under a minute; check again shortly, tools appear once connected)'
             if row['status'] == 'connected':

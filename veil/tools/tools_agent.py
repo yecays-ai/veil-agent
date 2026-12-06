@@ -53,7 +53,7 @@ LAB_ONLY = {'preview_lab_page', 'open_lab_game', 'run_lab_python'}
 # Ticket 427: letters, plan, pulse, I, anchor and release are gone from Ombre's toolbox.
 NATIVE = {'hold', 'breath_search', 'trace',
           'memory_history', 'memory_catalog', 'memory_read', 'memory_timeline'}
-AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm'}
+AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm', 'request_approval'}
 
 
 # Ticket 145: the filesystem server's own descriptions are long and generic; these say the same briefly.

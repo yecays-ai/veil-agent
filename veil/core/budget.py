@@ -122,18 +122,27 @@ class ActivityState:
                     settings[key] = value
             return settings
 
+    def wake_limit(self, cfg, day):
+        approvals = getattr(self, 'wake_approvals', None)
+        try:
+            extra = approvals.extra_wakes(day) if approvals is not None else 0
+        except UserError:
+            extra = 0
+        return self.autonomy_settings(cfg)['daily_max_runs'] + extra
+
     def wake_budget(self, cfg, budget):
         settings = self.autonomy_settings(cfg)
         day = budget.clock()[:10]
         used = sum(1 for row in budget.store.read(f'{cfg.id}/autonomy.jsonl')
                    if str(row.get('started_at', '')).startswith(day))
-        remaining_runs = max(settings['daily_max_runs'] - used, 0)
+        remaining_runs = max(self.wake_limit(cfg, day) - used, 0)
         spent, pending = budget.category_totals(cfg.id)
         remaining = max(settings['daily_budget_cny'] - spent - pending, Decimal(0))
         return {'remaining_runs': remaining_runs, 'remaining_cny': remaining,
                 'next_run_budget_cny': remaining / remaining_runs if remaining_runs else Decimal(0)}
 
     def bind(self, chat):
+        self.wake_approvals = getattr(chat, 'pending_approvals', None)
         chat.activity_settings = self
         chat.budget.activity_settings = self
 
@@ -192,8 +201,18 @@ class Budget:
             return Decimal(0)  # nothing approved: leave the clock alone
         return self._raise[1] if self._raise[0] == self.clock()[:10] else Decimal(0)
 
+    @contextmanager
+    def granted(self, amount):
+        """One Lan-approved activity allowance: active only inside this run, never persisted."""
+        previous = getattr(self.local, 'grant', Decimal(0))
+        self.local.grant = previous + Decimal(str(amount))
+        try:
+            yield
+        finally:
+            self.local.grant = previous
+
     def daily_limit(self):
-        return self.daily + self._raised()
+        return self.daily + self._raised() + getattr(self.local, 'grant', Decimal(0))
 
     def monthly_limit(self):
         return self.monthly + self._raised()
@@ -289,7 +308,8 @@ class Budget:
     def _enforce_category_budget(self, category, character, amount):
         if category not in ('autonomy', 'glance'):
             return
-        cap = self.glance_daily if category == 'glance' else self.autonomy_daily
+        cap = (self.glance_daily if category == 'glance' else self.autonomy_daily) + getattr(
+            self.local, 'grant', Decimal(0))
         used, pending = self.category_totals(character, category=category)
         if category == 'glance' and pending > 0 and self.settle_stale_glance():
             used, pending = self.category_totals(character, category=category)

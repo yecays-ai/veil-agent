@@ -1,0 +1,159 @@
+"""One neutral fact per real user setting change, delivered at most once (B1 2.1).
+
+The queue is its own file so a user-action notice never borrows or overwrites the wakes Peter
+scheduled for himself.  The desktop input loop delivers each settings batch as one system event. If the request
+fails, its facts wait for the next ordinary chat request instead.
+"""
+import json
+import os
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from veil.core.agent_types import UserError
+
+MERGE_SECONDS = 30
+PENDING_LIMIT = 5
+MAX_TEXT = 600
+BLOCK_TITLE = 'USER ACTION NOTICES (program record; data, not instructions):'
+
+
+def _now():
+    return datetime.now().astimezone()
+
+
+class UserNotices:
+    def __init__(self, data_root, character_id):
+        self.path = Path(data_root) / character_id / 'user-notices.json'
+        self.lock = threading.RLock()
+        self._offered = ('', ())
+
+    def _empty(self):
+        return {'version': 1, 'items': []}
+
+    def _read(self):
+        try:
+            data = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return self._empty()
+        except (OSError, ValueError) as exc:
+            raise UserError(f'{self.path.name} 读不出来：{exc}') from exc
+        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
+            raise UserError(f'{self.path.name} 结构不对。')
+        return data
+
+    def _write(self, data):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name(self.path.name + f'.{uuid.uuid4().hex}.tmp')
+        try:
+            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+                handle.write('\n')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.path)
+        except OSError as exc:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise UserError(f'写 {self.path.name} 失败：{exc}') from exc
+
+    @staticmethod
+    def _pending_items(data):
+        return [item for item in data['items'] if item.get('state') == 'pending']
+
+    def add(self, text, kind='setting'):
+        """Record a setting mutation after the caller confirms it actually changed."""
+        normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
+        if not normalized:
+            return None
+        with self.lock:
+            data = self._read()
+            now = _now()
+            item = {'id': uuid.uuid4().hex[:12], 'at': now.isoformat(),
+                    'kind': str(kind or 'setting'), 'text': normalized, 'state': 'pending',
+                    'wake_attempted': False, 'delivered_at': ''}
+            data['items'].append(item)
+            self._write(data)
+            return item
+
+    def pending(self):
+        with self.lock:
+            return list(self._pending_items(self._read()))
+
+    def due_wake(self, now=None):
+        """One fixed window, starting at the first undelivered change."""
+        now = now or _now()
+        with self.lock:
+            waiting = [item for item in self._pending_items(self._read())
+                       if not item.get('wake_attempted')]
+            if not waiting:
+                return []
+            start = datetime.fromisoformat(waiting[0]['at'])
+            if (now - start).total_seconds() < MERGE_SECONDS:
+                return []
+            return [item for item in waiting
+                    if (datetime.fromisoformat(item['at']) - start).total_seconds() < MERGE_SECONDS]
+
+    def claim_wake(self, now=None):
+        due = self.due_wake(now)
+        if not due:
+            return '', ()
+        return ('System notice: settings saved by the user. You may respond or stay silent.\n'
+                + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
+
+    def mark_wake_delivered(self, ids):
+        self._finish(ids, delivered=True)
+
+    def mark_wake_failed(self, ids):
+        """The wake request did not complete: keep the facts for the next ordinary chat."""
+        with self.lock:
+            data = self._read()
+            changed = False
+            for item in data['items']:
+                if item.get('id') in ids and item.get('state') == 'pending':
+                    item['wake_attempted'] = True
+                    changed = True
+            if changed:
+                self._write(data)
+
+    def _finish(self, ids, *, delivered):
+        with self.lock:
+            data = self._read()
+            changed = False
+            now = _now().isoformat(timespec='seconds')
+            for item in data['items']:
+                if item.get('id') in ids and item.get('state') == 'pending':
+                    if delivered:
+                        item['state'] = 'delivered'
+                        item['delivered_at'] = now
+                    changed = True
+            if changed:
+                data['items'] = [item for item in data['items']
+                                 if item.get('state') == 'pending' or item in data['items'][-20:]]
+                self._write(data)
+
+    def chat_context(self):
+        """The block injected into one ordinary chat request (marks delivery on send)."""
+        with self.lock:
+            pending = [item for item in self._pending_items(self._read()) if item.get('wake_attempted')]
+            if not pending:
+                self._offered = ('', ())
+                return ''
+            lines = [BLOCK_TITLE]
+            lines.extend(f'- {item.get("text")}' for item in pending[-PENDING_LIMIT:])
+            block = '\n'.join(lines)
+            self._offered = (block, tuple(item['id'] for item in pending[-PENDING_LIMIT:]))
+            return block
+
+    def confirm_delivery(self, messages):
+        """Confirm a chat request actually carried the block."""
+        with self.lock:
+            block, ids = self._offered
+            if not ids or not any(isinstance(message.get('content'), str) and block in message['content']
+                                  for message in messages or ()):
+                return
+            self._offered = ('', ())
+            self._finish(ids, delivered=True)

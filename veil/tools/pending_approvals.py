@@ -6,6 +6,7 @@ import os
 import threading
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from veil.core.agent_types import UserError
@@ -66,11 +67,12 @@ class PendingApprovals:
                     expiry = datetime.fromisoformat(item.get('expires_at', ''))
                 except ValueError:
                     expiry = now
-                if expiry <= now:
+                if (expiry <= now or (item.get('kind') == 'extra_wake'
+                                     and str(item.get('created_at', ''))[:10] != now.date().isoformat())):
                     item['status'] = 'expired'
                     item['decided_at'] = now.isoformat(timespec='seconds')
 
-    def add(self, prompt, run_id=''):
+    def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key=''):
         text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
         if not text:
             return None
@@ -78,11 +80,19 @@ class PendingApprovals:
             data = self._read()
             self._expire(data)
             for item in data['items']:
+                decided_today = str(item.get('decided_at', ''))[:10] == _now().date().isoformat()
+                if (dedupe_key and item.get('dedupe_key') == dedupe_key
+                        and (item.get('status') == 'pending'
+                             or (decided_today and (item.get('status') == 'denied'
+                                                    or not item.get('grant_used_at'))))):
+                    return item  # The same open gap asks the user only once.
                 if item.get('status') == 'pending' and item.get('prompt') == text:
                     return item
             if len(data['items']) >= MAX_ITEMS:
+                today = _now().date().isoformat()
                 completed = next((idx for idx, row in enumerate(data['items'])
-                                  if row.get('status') == 'expired' or row.get('told_at')), None)
+                                  if (row.get('status') == 'expired' or row.get('told_at'))
+                                  and not self._extra_wake_today(row, today)), None)
                 if completed is None:
                     raise UserError('待审批记录已满，请先处理旧请求。')
                 data['items'].pop(completed)
@@ -90,12 +100,15 @@ class PendingApprovals:
             item = {'id': uuid.uuid4().hex[:12], 'prompt': text, 'run_id': str(run_id or ''),
                     'status': 'pending', 'created_at': now.isoformat(timespec='seconds'),
                     'expires_at': (now + self.ttl).isoformat(timespec='seconds'),
-                    'decided_at': ''}
+                    'decided_at': '', 'kind': str(kind or ''),
+                    'amount_cny': str(amount_cny or ''),
+                    'target': dict(target or {}), 'dedupe_key': str(dedupe_key or ''),
+                    'grant_used_at': ''}
             data['items'].append(item)
             self._write(data)
             return item
 
-    def decide(self, item_id, decision):
+    def decide(self, item_id, decision, *, apply=None):
         if decision not in ('approved', 'denied'):
             raise UserError('只能同意或拒绝。')
         with self.lock:
@@ -106,10 +119,62 @@ class PendingApprovals:
                 raise UserError('这条请求已经不在了。')
             if item.get('status') != 'pending':
                 raise UserError('这条请求已经处理过或过期了。')
+            if (decision == 'approved' and item.get('kind') == 'extra_wake'
+                    and str(item.get('created_at', ''))[:10] != _now().date().isoformat()):
+                raise UserError('这条加醒申请只在提出当天有效。')
+            if decision == 'approved' and apply is not None:
+                apply(item)
             item['status'] = decision
             item['decided_at'] = _now().isoformat(timespec='seconds')
             self._write(data)
             return item
+
+    @staticmethod
+    def _extra_wake_today(item, day):
+        return (item.get('kind') == 'extra_wake' and item.get('status') == 'approved'
+                and str(item.get('created_at', ''))[:10] == str(item.get('decided_at', ''))[:10] == day)
+
+    def extra_wakes(self, day):
+        with self.lock:
+            return sum(self._extra_wake_today(item, day) for item in self._read()['items'])
+
+    def pending_for(self, kind, activity=''):
+        """An open request of this kind (and activity, for budget); never asks the same gap twice."""
+        with self.lock:
+            data = self._read()
+            self._expire(data)
+            for row in data['items']:
+                if row.get('status') != 'pending' or row.get('kind') != kind:
+                    continue
+                if activity and str((row.get('target') or {}).get('activity') or '') != activity:
+                    continue
+                return row
+            return None
+
+    def take_budget_grant(self, item_id):
+        """Consume an approved grant for this exact request ID (today only)."""
+        if not item_id:
+            return None
+        with self.lock:
+            data = self._read()
+            self._expire(data)
+            today = _now().date().isoformat()
+            item = next((row for row in data['items']
+                         if row.get('status') == 'approved' and row.get('kind') == 'budget'
+                         and not row.get('grant_used_at')
+                         and str(row.get('decided_at', ''))[:10] == today
+                         and row.get('id') == item_id), None)
+            if item is None:
+                return None
+            try:
+                amount = Decimal(str(item.get('amount_cny') or '0'))
+            except (ArithmeticError, ValueError):
+                return None
+            if not amount.is_finite() or amount <= 0:
+                return None
+            item['grant_used_at'] = _now().isoformat(timespec='seconds')
+            self._write(data)
+            return amount
 
     def list(self, include_decided=True):
         with self.lock:

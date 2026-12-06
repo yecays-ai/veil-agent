@@ -625,7 +625,7 @@ max_result_bytes = 500
                 'parameters': {'type': 'object', 'properties': {'thread_id': {'type': 'integer'}}},
             }}],
             permission_for=lambda _: 'allow',
-            has_stateful_services=lambda: False,
+            has_stateful_services=lambda **_: False,
             needs_checkpoint=lambda _: False,
             invoke=Mock(return_value=(captured_result, '成功', 'mcp__galatea_garden__get_thread')),
             problem_note=lambda: None,
@@ -694,7 +694,7 @@ max_result_bytes = 500
         chat.mcp_services = SimpleNamespace(
             schemas=lambda: [{'type': 'function', 'function': {'name': 'mcp__galatea_garden__get_thread', 'description': 'r', 'parameters': {'type': 'object', 'properties': {}}}}],
             permission_for=lambda _: 'allow',
-            has_stateful_services=lambda: False,
+            has_stateful_services=lambda **_: False,
             needs_checkpoint=lambda _: False,
             invoke=Mock(return_value=(captured_result, '成功', 'mcp__galatea_garden__get_thread')),
             problem_note=lambda: None,

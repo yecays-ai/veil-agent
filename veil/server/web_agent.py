@@ -37,6 +37,7 @@ from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
 from veil.paths import PROJECT_ROOT as ROOT
+from veil.server import settings_notices
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil.autonomy.autonomy import AutonomyController, GlanceController
@@ -551,7 +552,12 @@ class Hub(ScreenPopMixin):
         item_id, decision = body.get('id'), body.get('decision')
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少请求 id。')
-        return self.chat.pending_approvals.decide(item_id, decision)
+        with self.cond:
+            if self.stopping or self.stopped:
+                raise UserError('服务正在退出。')
+            item = self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row))
+            self.inbox.put(ChatAction('system_notice', item))
+        return item
 
     def instructions_page(self):
         """Ticket 400: every registered instruction with the text that would reach the model."""
@@ -1433,6 +1439,17 @@ class Hub(ScreenPopMixin):
                     with self.cond:
                         self.busy = True
                     return ChatAction('reply_later_due', due)
+            with self.cond:
+                if (self.chat is not None and self.inbox.empty() and not self.submission_pending
+                        and not self.is_user_composing()):
+                    notices = getattr(self.chat, 'user_notices', None)
+                    try:
+                        notice, ids = notices.claim_wake() if notices is not None else ('', ())
+                    except UserError:
+                        ids = ()
+                    if ids:
+                        self.busy = True
+                        return ChatAction('system_notice', (notice, ids))
             if self.glance is not None and not self.is_user_composing() and self.glance.due():
                 with self.cond:
                     if (not self.stopping and not self.stopped and self.inbox.empty()
@@ -1495,38 +1512,17 @@ class Hub(ScreenPopMixin):
             self.autonomy_interrupted.set()
             self.cond.notify_all()
 
+    def _notify_user_action(self, text):
+        return settings_notices.notify_user_action(self, text)
+
     def set_activity(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped:
-                return False
-            previous = self.activity.enabled()
-            if previous == enabled:
-                return True
-            self.activity_transition(enabled)
-            return True
+        return settings_notices.set_activity(self, enabled)
 
     def set_glance(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped or self.glance is None:
-                return False
-            previous = self.glance.enabled()
-            after = self.glance.set_enabled(enabled)
-            if after != previous:
-                state = 'on' if after else 'off'
-                recorder = getattr(self.chat, 'record_capability_change', None)
-                if callable(recorder):
-                    try:
-                        recorder(f'Glance is now {state}.')
-                    except Exception:
-                        self.glance.set_enabled(previous)
-                        raise
-            return True
+        return settings_notices.set_glance(self, enabled)
 
     def set_quiet_hours(self, enabled):
-        with self.cond:
-            if self.stopping or self.stopped or self.autonomy is None:
-                return False
-            return self.autonomy.set_quiet_enabled(enabled)
+        return settings_notices.set_quiet_hours(self, enabled)
 
     def _sync_chat_model(self, before):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
