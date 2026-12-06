@@ -119,6 +119,7 @@ max_result_bytes = 500
             chat.send('Print something.')
         self.assertNotIn(private_text, str(record.call_args_list))
         self.assertNotIn(private_text, str(self.store.read('test/tools.jsonl')))
+        self.assertNotIn(private_text, str(chat.last_tool_summaries))
         self.assertNotIn(private_text, str(outputs))
         rows = self.store.read('test/chat.jsonl')
         notices = [row for row in rows if row.get('print_receipt')]
@@ -215,6 +216,63 @@ max_result_bytes = 500
             self.assertIn('https://example.invalid/report', output)
             self.assertNotIn('?fixture=', output)
             self.assertNotIn('#fragment', output)
+
+    def test_autonomous_tool_target_and_result_reach_the_dream_request(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.veil_agent import ActivityState
+
+        tool = 'mcp__galatea_garden__read_thread'
+        private = 'PRIVATE_PAGE_SCREENSHOT_OR_PRINT_BODY'
+        model = Mock(side_effect=[
+            (self.message([self.tool_call(tool, json.dumps({
+                'thread_id': 42, 'url': 'https://example.invalid/post?token=private#secret',
+                'body': private, 'token': 'sk-1234567890abcdef',
+            }), 'read-ok'), self.tool_call(tool, '{"thread_id":99}', 'read-failed')]), 100, 20, 0),
+            (self.message(content='Finished this activity.'), 100, 20, 0),
+        ])
+        chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
+        chat.mcp_services = Mock()
+        chat.mcp_services.config = {'services': []}
+        chat.mcp_services.schemas.return_value = [{
+            'type': 'function', 'function': {'name': tool, 'description': 'garden',
+                                           'parameters': {'type': 'object'}},
+        }]
+        chat.mcp_services.needs_checkpoint.return_value = False
+        chat.mcp_services.invoke.side_effect = [
+            (json.dumps({'data': {'thread_id': 42, 'id': 88, 'floor': 7, 'body': private,
+                                 'token': 'sk-1234567890abcdef'}}), '成功', tool),
+            ('Failed to read thread 99.', '出错', tool),
+        ]
+        activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        controller = AutonomyController(chat, Hub('Test', activity))
+        controller.run()
+        row = self.store.read('test/autonomy.jsonl')[-1]
+        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(len(row['tools']), 2)
+        succeeded, failed = row['tools']
+        self.assertIn('thread_id=42', succeeded['tool_target'])
+        self.assertIn('id=88', succeeded['result_id'])
+        self.assertEqual(failed['state'], '出错')
+        self.assertNotIn('result_id', failed)
+        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret'):
+            self.assertNotIn(forbidden, json.dumps(row['tools']))
+
+        dream = Mock(return_value=('{"cognition_updates":[]}', 100, 20, 0, 'stop'))
+        cons = chat.consolidation
+        cons.model = dream
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        result = cons.run_once(trigger='manual')
+        self.assertEqual(result['status'], 'completed', result)
+        dream.assert_called_once()
+        payload = json.loads(dream.call_args.args[0][-1]['content'])
+        tools = payload['autonomous_experiences'][0]['ok_tools']
+        self.assertEqual(len(tools), 1)
+        self.assertEqual(tools[0]['tool'], tool)
+        self.assertEqual(tools[0]['tool_target'], succeeded['tool_target'])
+        self.assertEqual(tools[0]['result_id'], succeeded['result_id'])
+        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret', 'thread_id=99'):
+            self.assertNotIn(forbidden, json.dumps(payload))
 
     def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):
         # Sanitized MCP metadata never preserves secrets/bodies.

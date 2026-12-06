@@ -2,6 +2,7 @@
 
 ## 当前交接 · 第五阶段
 
+- B3 在 `fix/b3-event-dream`：两处断点一起修，假数据已验证自主正文采证与工具目标抵达 Dream 实际请求。#547 尚未合入；提交 PR 前必须拉取合入后的 main、保留 #547 改动并重跑相关回归。未合并、未部署；不补历史、不接正式账号，不恢复 Codex 监视或 QQ／邮箱推送。
 - A3 见 [#543](https://github.com/yecays-ai/veil-agent/pull/543)。B2 [#544](https://github.com/yecays-ai/veil-agent/pull/544) 已合入 main、未部署；B1 [#545](https://github.com/yecays-ai/veil-agent/pull/545) 是以 main 为基底的草稿，体验验收见 ACCEPTANCE，未合并、未部署。
 - 当前进度以 [STATUS.md](STATUS.md) 为准；[ACCEPTANCE.md](docs/ACCEPTANCE.md) 单独记录体验验收。合入主线不代表已部署或通过真机验收。
 - [#536](https://github.com/yecays-ai/veil-agent/pull/536) 已合入，未部署。G3 后续暂停；已结案的离线研究及运行说明见[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。

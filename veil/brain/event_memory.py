@@ -1536,26 +1536,26 @@ class EventMemory(EventStory):
         now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
         cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
-        for kind, path in (('chat', f'{self.cfg.id}/chat.jsonl'),
-                           ('tool', f'{self.cfg.id}/tools.jsonl'),
-                           ('autonomy', f'{self.cfg.id}/autonomy.jsonl')):
+        for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
             try:
-                rows = self.store.read_tail(path, 40)
+                rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', 40)
             except Exception:
                 continue
             for row in rows:
-                stamp = _when(row.get('time'))
-                # P6-S2 review: nothing that happened after the stage can be its evidence. Keep the
-                # earlier cutoff and also refuse a row newer than the stage's own time.
+                # Autonomy notes and outcomes are produced at completion, not at the start.
+                stamp = _when(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
                 if stamp is None or stamp < cutoff or stamp > now:
                     continue
                 text = row.get('content') if kind == 'chat' else (
                     row.get('detail') or row.get('path') or row.get('text') or row.get('summary'))
+                if kind == 'autonomy':
+                    text = '\n'.join(dict.fromkeys(row[k] for k in ('note', 'decision', 'result', 'result_reason')
+                                                 if isinstance(row.get(k), str) and row[k].strip()))
                 if not isinstance(text, str) or not text.strip():
                     continue
                 item = {'kind': kind, 'at': stamp.isoformat(),
                         'saved_at': datetime.now().astimezone().isoformat(),
-                        'message_id': row.get('message_id') or row.get('call_id') or row.get('id'),
+                        'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
                         'text': ' '.join(text.split())[:self.settings['evidence_chars']]}
                 if kind == 'chat' and isinstance(row.get('role'), str):
                     item['role'] = row['role']
@@ -1565,7 +1565,6 @@ class EventMemory(EventStory):
         limit = max(1, self.settings['evidence_items'])
         user_chat = [item for item in by_kind['chat'] if item.get('role') == 'user']
         chat_pick = (user_chat[-3:] if user_chat else by_kind['chat'][-3:])
-        # Deduplicate while preserving order
         seen_keys = set()
         picked = []
         for pool in (chat_pick, by_kind['tool'][-2:], by_kind['autonomy'][-1:]):

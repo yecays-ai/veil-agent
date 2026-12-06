@@ -140,6 +140,46 @@ class TestEventWriteGuards(unittest.TestCase):
 
 
 class TestEvidenceTimeBoundary(unittest.TestCase):
+    def test_autonomy_evidence_uses_completion_time_and_real_body_fields(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = Store(Path(temp) / 'data')
+            em = EventMemory.__new__(EventMemory)
+            em.store, em.cfg = store, SimpleNamespace(id='fake')
+            em.evidence_path = 'fake/stage-evidence.jsonl'
+            em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 100}
+            stage = {'stage_id': 'st-auto', 'event_id': 'evt-auto', 'at': '2026-11-25T10:00:00+08:00'}
+            for field in ('note', 'decision', 'result_reason'):
+                with self.subTest(field=field):
+                    (store.root / 'fake').mkdir(exist_ok=True)
+                    (store.root / 'fake' / 'autonomy.jsonl').write_text('', encoding='utf-8')
+                    for started, finished, text in (
+                        ('09:00', '09:10', 'earlier activity body'),
+                        ('09:20', '10:10', 'future outcome'),
+                        ('09:30', None, 'unfinished outcome'),
+                        ('06:00', '07:00', 'outside time window'),
+                        ('06:30', '09:40', 'long-running activity body'),
+                    ):
+                        store.append('fake/autonomy.jsonl', {
+                            'started_at': f'2026-11-25T{started}:00+08:00',
+                            'finished_at': f'2026-11-25T{finished}:00+08:00' if finished else None,
+                            field: text, 'result': '失败',
+                        })
+                    before = store.read('fake/autonomy.jsonl')
+                    evidence = em._capture_evidence(stage, persist=False)
+                    self.assertEqual([item['message_id'] for item in evidence], [
+                        '2026-11-25T09:00:00+08:00', '2026-11-25T06:30:00+08:00'])
+                    self.assertEqual([item['at'][11:16] for item in evidence], ['09:10', '09:40'])
+                    self.assertTrue(all(item['kind'] == 'autonomy' and 'body' in item['text']
+                                        and '失败' in item['text'] for item in evidence))
+                    self.assertEqual(store.read('fake/autonomy.jsonl'), before)
+                    em.settings.update(evidence_items=1, evidence_chars=12)
+                    limited = em._capture_evidence(stage)
+                    self.assertEqual(len(limited), 1)
+                    self.assertLessEqual(len(limited[0]['text']), 12)
+                    saved = store.read(em.evidence_path)[-1]
+                    self.assertEqual((saved['event_id'], saved['stage_id']), ('evt-auto', 'st-auto'))
+                    em.settings.update(evidence_items=8, evidence_chars=100)
+
     def test_nothing_after_the_stage_is_evidence(self):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)

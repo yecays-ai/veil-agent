@@ -850,11 +850,11 @@ class CognitiveConsolidator:
             result = str(row.get('result') or '').strip()
             focus = str(row.get('current_focus') or '').strip()
             next_step = str(row.get('next_step') or '').strip()
-            tools = [
-                {'tool': str(t.get('tool') or ''), 'path': str(t.get('path') or '')[:80], 'state': str(t.get('state') or '')}
-                for t in (row.get('tools') or [])[:6] if isinstance(t, dict)
+            ok_tools = [
+                {'tool': str(t.get('tool') or ''), 'path': str(t.get('path') or '')[:80], 'state': str(t.get('state') or ''),
+                 **{k: str(t[k])[:140] for k in ('canonical_tool', 'tool_target', 'result_id') if k in t}}
+                for t in (row.get('tools') or [])[:6] if isinstance(t, dict) and t.get('state') == '成功'
             ]
-            ok_tools = [t for t in tools if t['state'] == '成功']
             lab_changed = [str(p)[:100] for p in (row.get('lab_files_changed') or [])[:6]]
             if not (ok_tools or lab_changed or decision or focus):
                 stats['excluded_unaudited'] += 1

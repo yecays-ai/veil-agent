@@ -977,8 +977,8 @@ class ToolTurn:
                                               arguments_hash=tool_arguments_hash(call.function.arguments),
                                               result_hash=result_hash,
                                               **dedup_metadata, **metadata, **activity_metadata))
-            if 'lab_outputs' in activity_metadata:
-                self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
+            self.summaries[-1].update({k: v for k, v in activity_metadata.items()
+                                      if k in ('canonical_tool', 'tool_target', 'result_id', 'lab_outputs')})
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
