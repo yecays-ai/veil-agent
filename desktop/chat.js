@@ -602,7 +602,8 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     for(const [label,ans,cls,iconName] of [['同意','y','yes','check'],['拒绝','n','','x']]){
       const b=document.createElement('button');b.type='button';b.dataset.answer=ans;b.innerHTML=window.veilIcon(iconName,14)+' '+label;b.className=cls;d.appendChild(b);
     }
-  } else {d.className=kind==='error'?'error':'notice';d.textContent=text}
+  } else if(kind==='error'){d.className='error';d.textContent=text}
+  else{window.veilApprovalsNotify.renderTimeline(d,kind,text,time)}
   if(kind==='assistant'){
     if(!d.classList.contains('grouped')){
       const head=document.createElement('div');head.className='msg-assistant-head';
@@ -620,7 +621,6 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   if(kind==='error')recentErrors.set(text,{at:Date.now(),count:1,node:d});
   return d;
 }
-// Ticket 226: tool calls and the model's reasoning text sit in one folded block above the reply.
 function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
   for(let node=col.lastElementChild;node;node=node.previousElementSibling){
@@ -1505,7 +1505,7 @@ async function decidePending(id,decision,yes,no){
     const r=await api('/api/pending-approvals',{id,decision});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||'处理失败');
-    notify(decision==='approved'?'已同意，下一次醒来他会看到。':'已拒绝。','success');
+    notify(decision==='approved'?'已同意。':'已拒绝。','success');
     await loadPendingApprovals(true);
   }catch(e){
     notify(e.message||'处理失败','error');
@@ -2185,11 +2185,11 @@ function syncDesktopRail(){
   $('rail-approval').hidden=!approval&&!pending.length;
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
   const setRailText=(el,value)=>{if(el&&el.textContent!==value)el.textContent=value};
-  if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'打开活动页处理');}
+  if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'在聊天里处理');}
   else {setRailText(railB,'Peter 想运行一个操作');setRailText(railSmall,'回聊天里确认');}
 }
 new MutationObserver(syncDesktopRail).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
-$('rail-approval-open').onclick=()=>{if(pendingApprovalItems.filter(x=>x.status==='pending').length){setPage('activity');return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
+$('rail-approval-open').onclick=()=>{if(pendingApprovalItems.some(x=>x.status==='pending')){window.veilApprovalsNotify.openChat();return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
 loadPendingApprovals(true);
 syncDesktopRail();
 let railDateTimer;

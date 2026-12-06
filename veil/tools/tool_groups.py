@@ -27,7 +27,7 @@ ALWAYS_ON = frozenset({
     # looking at the screen (read-only) and finding apps
     'windows_foreground', 'windows_list',
     # wakes and long tasks: a running long task must always be able to report progress
-    'set_next_wake', 'long_task_status', 'long_task_update',
+    'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
     'expand_capability', 'mcp_status',
 })
@@ -44,7 +44,7 @@ GROUP_TOOL_NAMES = {
     'lab': frozenset({'run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'request_approval'}),
+    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history'}),
     'desktop_files': frozenset({'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'desktop_read_image',
                                 'desktop_create_file', 'desktop_move_to_trash', 'desktop_icons_read'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -77,8 +77,7 @@ GROUP_SUMMARIES = {
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'your lab and workspace files: running Python, previewing pages and games you made, '
            'browsing, moving and inspecting files',
-    'self': 'your own rhythm and records: how often you wake on your own, virtual cards sent to you, '
-            'the dated record of your abilities',
+    'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu')

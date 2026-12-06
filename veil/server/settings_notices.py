@@ -143,6 +143,21 @@ def approve_setting(hub, item):
     raise UserError('当前无法开启这项设置。')
 
 
+def connect_approval_timeline(hub, chat, publish_removed=None):
+    if publish_removed is not None:
+        chat.message_removed = publish_removed
+    chat.publish_timeline = chat.pending_approvals.on_request = lambda row: _push_receipt(hub, row)
+
+
+def _push_receipt(hub, row):
+    hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
+
+
+def approval_decided(hub, item, action):
+    _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
+    hub.inbox.put(action('system_notice', item))
+
+
 def deliver(chat, payload, output):
     """Run one program-originated turn for a saved batch or a decided request."""
     receipt = isinstance(payload, dict)
@@ -160,6 +175,8 @@ def deliver(chat, payload, output):
     else:
         notice, ids = payload
     try:
+        if ids and (entry := chat.user_notices.publish_batch(ids)):
+            output(ChatOutput(entry['content']))
         if receipt and payload.get('kind') == 'budget' and verdict == 'approved':
             grant = chat.pending_approvals.take_budget_grant(item_id)
         scope = (payload.get('target') or {}).get('activity') if grant else None
@@ -177,3 +194,24 @@ def deliver(chat, payload, output):
         if receipt:
             chat.pending_approvals.mark_told((item_id,))
         chat.emit_reply_bubbles(output, reply)
+    finally:
+        if ids:
+            chat.history, chat.rounds = chat.recent()
+
+
+def daily_due(chat, due, output):
+    try:
+        reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
+                          extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
+                                         + '; '.join(due['pending']) + '. '
+                                         + f"Diary for that day is diary/{due['day']}.md. "
+                                         + 'Complete these for that date, even after midnight. '
+                                         + 'You may decide whether to send Lan a message.'))
+        if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
+            if entry := chat.user_notices.record_timeline(
+                    f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。", kind='interrupted_wake'):
+                output(ChatOutput(entry['content']))
+        elif reply:
+            chat.emit_reply_bubbles(output, reply)
+    except (TooLong, RequestFailed, UserError) as exc:
+        output(str(exc))

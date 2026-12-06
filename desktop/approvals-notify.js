@@ -16,30 +16,59 @@
     if(!block||!list)return;
     const pending=(Array.isArray(items)?items:[]).filter(item=>item.status==='pending');
     notifyNewApprovals(pending);
+    const inline=document.getElementById('chat-pending-approvals');
+    if(inline){inline.hidden=!pending.length;inline.replaceChildren(...pending.map(item=>card(item,true)));}
     block.hidden=!pending.length;
     document.getElementById('pending-approvals-count').textContent=pending.length?pending.length+' 件待处理':'';
-    list.replaceChildren();
-    for(const item of pending){
+    list.replaceChildren(...pending.map(item=>card(item,false)));
+  }
+  function card(item, compact){
       const row=document.createElement('article');row.className='pending-approval';
-      const text=document.createElement('p');text.textContent=item.prompt;row.appendChild(text);
+      const body=document.createElement('div');body.className='pending-approval-body';
+      if(compact){
+        const badge=document.createElement('span');badge.className='pending-badge';
+        badge.textContent=item.kind==='enable'?'申请开启':item.kind==='extra_wake'?'多醒一次':item.kind==='budget'?'预算申请':'待你决定';
+        body.appendChild(badge);
+      }
+      const text=document.createElement('p');text.textContent=item.prompt;body.appendChild(text);
+      row.appendChild(body);
       const meta=document.createElement('div');meta.className='pending-meta';
       const kindText=item.kind==='budget'?'预算申请 ¥'+String(item.amount_cny||'')
         :item.kind==='action'?'动作申请':'';
       meta.textContent=(kindText?kindText+' · ':'')+'请求于 '
         +String(item.created_at||'').replace('T',' ').slice(0,16)
         +' · 过期 '+String(item.expires_at||'').replace('T',' ').slice(0,16);
-      row.appendChild(meta);
+      if(!compact)row.appendChild(meta);
       const actions=document.createElement('div');actions.className='tool-row';
-      const yes=document.createElement('button');yes.type='button';yes.className='yes';yes.textContent='同意一次';
+      const yes=document.createElement('button');yes.type='button';yes.className='yes';yes.textContent=item.kind==='enable'?'同意开启':'同意一次';
       const no=document.createElement('button');no.type='button';no.textContent='拒绝';
       yes.onclick=()=>window.decidePending(item.id,'approved',yes,no);
       no.onclick=()=>window.decidePending(item.id,'denied',yes,no);
-      actions.append(yes,no);row.appendChild(actions);list.appendChild(row);
-    }
+      actions.append(yes,no);row.appendChild(actions);return row;
   }
-  window.veilApprovalsNotify={render};
-  window.veilDesktop.onOpenApprovals(()=>{
-    window.setPage('activity');
-    setTimeout(()=>{document.getElementById('pending-approvals-block')?.scrollIntoView({behavior:'smooth',block:'center'});},80);
-  });
+  function openChat(){
+    window.setPage('chat');
+    document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});
+  }
+  function renderTimeline(d,kind,text,time){
+
+    d.className='notice';
+    const match=String(text||'').match(/^(瞄一眼 · 弹幕已显示|弹幕已显示|弹窗已显示|Peter 申请|你已同意|你已拒绝|系统通知)[:：]\s*(.*)$/s);
+    if(match){
+      const tags={'瞄一眼 · 弹幕已显示':['瞄一眼 · 弹幕','danmu'],'弹窗已显示':['弹窗','sys'],'弹幕已显示':['弹幕','danmu'],'Peter 申请':['申请','ask'],'你已同意':['已同意','approved'],'你已拒绝':['已拒绝','denied'],'系统通知':['系统','sys']};
+      const [label,tone]=tags[match[1]]||[match[1],'sys'];
+      d.className='notice timeline-pill timeline-'+tone;
+      const badge=document.createElement('span');badge.className='timeline-badge';badge.textContent=label;
+      const body=document.createElement('span');body.className='timeline-body';body.textContent=match[2];
+      d.append(badge,body);
+      if(time){
+        const stamp=document.createElement('span');stamp.className='timeline-time';
+        stamp.textContent=new Date(time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+        d.appendChild(stamp);
+      }
+    }else{d.textContent=kind==='system'&&time?`${new Date(time).toLocaleTimeString()} · ${text}`:text}
+
+  }
+  window.veilApprovalsNotify={render,openChat,renderTimeline};
+  window.veilDesktop.onOpenApprovals(openChat);
 })();
