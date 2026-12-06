@@ -1413,9 +1413,10 @@ def trace(root, role, request_id='', run_id='', call_id=''):
                               'result_reason', 'current_focus', 'next_step', 'cost_cny')}
         for key in ('decision', 'reason', 'result_reason', 'current_focus', 'next_step'):
             chain['autonomy'][key] = redact_text(chain['autonomy'].get(key))
+    # Old traces stay readable even though those channels no longer write requests.
     chain['model_calls'] = [row for row in chain['context']
                             if row.get('kind') in ('tool_step_context', 'chat', 'autonomy',
-                                                   'glance')]
+                                                   'glance', 'qq', 'codex')]
     return chain
 
 

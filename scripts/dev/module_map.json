@@ -35,10 +35,7 @@
         "github_token_setup",
         "xiaohongshu_tools",
         "xiaohongshu_setup",
-        "setup_fetch",
-        "qq_channel",
-        "email_channel",
-        "away_bridge"
+        "setup_fetch"
       ]
     },
     "B3": {
@@ -86,8 +83,7 @@
         "long_tasks",
         "work_checkpoint",
         "investigation_checkpoint",
-        "delegate_agent",
-        "codex_watch"
+        "delegate_agent"
       ],
       "veil/life": [
         "life_state",

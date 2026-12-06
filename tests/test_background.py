@@ -167,6 +167,13 @@ class InjectionTests(unittest.TestCase):
         self.assertIn('OPENING_MEMORY', self.contents(self.sent[-1]))
         memory.refresh_opening.assert_called_once()
 
+    def test_old_channel_prefix_does_not_trigger_background_recall(self):
+        self.library.write_text('Lan made a drawing.\nKeywords: Lan', encoding='utf-8')
+        old = '[Lan sent this on QQ; she is away from the computer.]\nhello'
+        history = [{'role': 'user', 'content': old}]
+        _, details = background_context(self.library, 'hi', history)
+        self.assertFalse(details['paragraphs'])
+
     def test_glance_does_not_recall_long_term_memory(self):
         memory = Mock()
         memory.last_context_refs = ['m1']
