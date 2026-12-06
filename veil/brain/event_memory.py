@@ -968,23 +968,28 @@ class EventMemory(EventStory):
                     return True
         return False
 
-    def _evidence_preview(self, now):
+    def _evidence_rows(self, kind, filename, limit, now):
         cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
-        out = []
-        for path in (f'{self.cfg.id}/chat.jsonl', f'{self.cfg.id}/autonomy.jsonl',
-                     f'{self.cfg.id}/tools.jsonl'):
-            try:
-                rows = self.store.read_tail(path, 20)
-            except Exception:
+        try:
+            rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', limit)
+        except Exception as exc:
+            if kind == 'autonomy':
+                logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
+            return
+        for row in rows:
+            stamp = _when(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
+            if stamp is None or not cutoff <= stamp <= now:
                 continue
-            for row in rows:
-                stamp = _when(row.get('time'))
-                if stamp is None or stamp < cutoff:
-                    continue
-                text = row.get('content') or row.get('detail') or row.get('path') or row.get('text')
-                if isinstance(text, str) and text.strip():
-                    out.append(' '.join(text.split())[:300])
-        return out[-self.settings['evidence_items']:]
+            keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
+                ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
+            texts = tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip()))
+            if texts:
+                yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
+
+    def _evidence_preview(self, now):
+        out = [(stamp, text[:300]) for kind, filename in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))
+               for _, stamp, text in self._evidence_rows(kind, filename, 20, now)]
+        return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
 
     def _reserve_model(self, request_cfg, accounting, *, messages=None):
         if self.budget is None or not callable(getattr(self.budget, 'reserve', None)):
@@ -1534,29 +1539,13 @@ class EventMemory(EventStory):
 
     def _capture_evidence(self, stage, *, persist=True):
         now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
-        cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
         for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
-            try:
-                rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', 40)
-            except Exception:
-                continue
-            for row in rows:
-                # Autonomy notes and outcomes are produced at completion, not at the start.
-                stamp = _when(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
-                if stamp is None or stamp < cutoff or stamp > now:
-                    continue
-                text = row.get('content') if kind == 'chat' else (
-                    row.get('detail') or row.get('path') or row.get('text') or row.get('summary'))
-                if kind == 'autonomy':
-                    text = '\n'.join(dict.fromkeys(row[k] for k in ('note', 'decision', 'result', 'result_reason')
-                                                 if isinstance(row.get(k), str) and row[k].strip()))
-                if not isinstance(text, str) or not text.strip():
-                    continue
+            for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
                 item = {'kind': kind, 'at': stamp.isoformat(),
                         'saved_at': datetime.now().astimezone().isoformat(),
                         'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
-                        'text': ' '.join(text.split())[:self.settings['evidence_chars']]}
+                        'text': text[:self.settings['evidence_chars']]}
                 if kind == 'chat' and isinstance(row.get('role'), str):
                     item['role'] = row['role']
                 by_kind[kind].append(item)

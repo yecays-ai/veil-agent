@@ -11,7 +11,7 @@ from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
-    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline,
+    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
@@ -980,8 +980,9 @@ class ToolTurn:
                                               arguments_hash=tool_arguments_hash(call.function.arguments),
                                               result_hash=result_hash,
                                               **dedup_metadata, **metadata, **activity_metadata))
-            self.summaries[-1].update({k: v for k, v in activity_metadata.items()
-                                      if k in ('canonical_tool', 'tool_target', 'result_id', 'lab_outputs')})
+            self.summaries[-1].update(autonomy_tool_refs(activity_metadata))
+            if 'lab_outputs' in activity_metadata:
+                self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():

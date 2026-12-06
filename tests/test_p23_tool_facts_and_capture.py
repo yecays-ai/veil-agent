@@ -226,7 +226,8 @@ max_result_bytes = 500
         private = 'PRIVATE_PAGE_SCREENSHOT_OR_PRINT_BODY'
         model = Mock(side_effect=[
             (self.message([self.tool_call(tool, json.dumps({
-                'thread_id': 42, 'url': 'https://example.invalid/post?token=private#secret',
+                'thread_id': 42, 'url': 'https://example.invalid/PRIVATE_URL_PATH?token=private#secret',
+                'query': 'PRIVATE_SEARCH, id=991122',
                 'body': private, 'token': 'sk-1234567890abcdef',
             }), 'read-ok'), self.tool_call(tool, '{"thread_id":99}', 'read-failed')]), 100, 20, 0),
             (self.message(content='Finished this activity.'), 100, 20, 0),
@@ -240,7 +241,7 @@ max_result_bytes = 500
         }]
         chat.mcp_services.needs_checkpoint.return_value = False
         chat.mcp_services.invoke.side_effect = [
-            (json.dumps({'data': {'thread_id': 42, 'id': 88, 'floor': 7, 'body': private,
+            (json.dumps({'data': {'thread_id': 42, 'id': 88, 'floor': 7, 'body': private, 'title': 'PRIVATE_RESULT_TITLE',
                                  'token': 'sk-1234567890abcdef'}}), '成功', tool),
             ('Failed to read thread 99.', '出错', tool),
         ]
@@ -252,8 +253,8 @@ max_result_bytes = 500
         self.assertEqual(row['result'], '部分完成')
         self.assertEqual(len(row['tools']), 2)
         succeeded, failed = row['tools']
-        self.assertIn('thread_id=42', succeeded['tool_target'])
-        self.assertIn('id=88', succeeded['result_id'])
+        self.assertEqual(succeeded['tool_target'], 'thread_id=42')
+        self.assertEqual(succeeded['result_id'], 'id=88, thread_id=42, floor=7')
         self.assertEqual(failed['state'], '出错')
         self.assertNotIn('result_id', failed)
         for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret'):
@@ -272,7 +273,8 @@ max_result_bytes = 500
         self.assertEqual(tools[0]['tool'], tool)
         self.assertEqual(tools[0]['tool_target'], succeeded['tool_target'])
         self.assertEqual(tools[0]['result_id'], succeeded['result_id'])
-        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret', 'thread_id=99'):
+        for forbidden in (private, 'sk-1234567890abcdef', '?token=', '#secret', 'thread_id=99',
+                          'PRIVATE_SEARCH', '991122', 'PRIVATE_RESULT_TITLE', 'PRIVATE_URL_PATH'):
             self.assertNotIn(forbidden, json.dumps(payload))
 
     def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):

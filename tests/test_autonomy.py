@@ -1060,12 +1060,20 @@ daily_budget_cny = "2"
             'autonomy_run_id': run_id, 'tool': 'read_text_file', 'path': 'lab/notes.md', 'state': '成功'})
         self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:1:write',
             'autonomy_run_id': run_id, 'tool': 'write_file', 'path': 'lab/confirmed.md', 'state': '成功'})
+        self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:mcp',
+            'autonomy_run_id': run_id, 'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
+            'canonical_tool': 'mcp__galatea_garden__read_thread',
+            'tool_target': 'thread_id=42, query=PRIVATE, id=991122', 'result_id': 'id=88, title=PRIVATE'})
         self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:0:append',
             'autonomy_run_id': run_id, 'tool': 'append_file', 'path': 'lab/progress.md', 'state': '进行中'})
 
         recovered = AutonomyController(self.chat, self.hub)
         row = recovered.rows[-1]
         self.assertEqual(row['tools'][-1], {'tool': 'append_file', 'path': 'lab/progress.md', 'state': '结果未确认'})
+        self.assertEqual(row['tools'][-2], {
+            'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
+            'canonical_tool': 'mcp__galatea_garden__read_thread',
+            'tool_target': 'thread_id=42', 'result_id': 'id=88'})
         self.assertEqual(row['lab_files_changed'], ['lab/confirmed.md'])
         self.assertEqual(row['result'], '部分完成')
         self.assertIn('先核实所有“结果未确认”', row['next_step'])
