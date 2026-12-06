@@ -6,7 +6,7 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 """
 from __future__ import annotations
 
-from datetime import datetime
+from pathlib import Path
 import hashlib
 import json
 import sqlite3
@@ -74,10 +74,12 @@ def _rolled_back(connection, exc):
     The write tools mark a failure as "not sent" only when this proof is present; an
     unknown result keeps the existing no-replay protection.
     """
+    if not connection.in_transaction:
+        return
     try:
         connection.rollback()
     except sqlite3.Error:
-        pass
+        return
     try:
         exc.not_sent = True
     except (AttributeError, TypeError):
@@ -337,7 +339,8 @@ def _prepare_memory_vector(body, vector, embedder):
     return _vector({'body': body}, vector, embedder)
 
 
-def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model=''):
+def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model='',
+                        operation_id=None):
     """Insert a memory inside an already-open transaction (no commit/digest)."""
     body = record.get('body') or ''
     if not body.strip():
@@ -378,6 +381,8 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
     detail = {'body_sha256': _sha(body), 'vector_state': state}
     if rejected:
         detail['vector_rejected'] = rejected
+    if operation_id:
+        detail['operation_id'] = operation_id
     _journal(connection, 'create', memory_id, detail, state)
     return {'status': 'saved' if state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id, 'vector_state': state, 'vector_rejected': rejected}
@@ -385,7 +390,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None,
                         operation_reason='', why_remembered='', archive_raw=False,
-                        embedder_model=''):
+                        embedder_model='', operation_id=None):
     """Update a memory + archive single version inside an already-open transaction."""
     row = connection.execute('SELECT body,raw_markdown,file_rel,vector_state FROM memories WHERE id=? AND '
                              'is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
@@ -442,13 +447,15 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     detail = {'body_sha256': _sha(body), 'vector_state': eff_state}
     if rejected:
         detail['vector_rejected'] = rejected
+    if operation_id:
+        detail['operation_id'] = operation_id
     _journal(connection, 'update', memory_id, detail, eff_state)
     return {'status': 'saved' if eff_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id, 'vector_state': eff_state, 'changed': True,
             'vector_rejected': rejected}
 
 
-def create_memory(connection, record, *, vector=None, embedder=None):
+def create_memory(connection, record, *, vector=None, embedder=None, operation_id=None):
     """Insert one memory. Returns saved or saved_index_pending; raises on a DB failure."""
     ensure_schema(connection)
     body = record.get('body') or ''
@@ -459,7 +466,7 @@ def create_memory(connection, record, *, vector=None, embedder=None):
     try:
         connection.execute('BEGIN IMMEDIATE')
         result = apply_create_memory(connection, record, vector=vector, state=state,
-                                     embedder_model=model)
+                                     embedder_model=model, operation_id=operation_id)
         apply_digest(connection)
         connection.commit()
     except Exception as exc:
@@ -475,7 +482,7 @@ def _vector_blob(values):
 
 def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
                   operation_reason='', why_remembered='', archive_raw=False,
-                  expected_sha256=''):
+                  expected_sha256='', operation_id=None):
     """Rewrite a memory, archiving the old version first, in one transaction.
 
     When ``expected_sha256`` is given, it is compared inside the same BEGIN IMMEDIATE
@@ -506,7 +513,7 @@ def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
         result = apply_update_memory(
             connection, memory_id, changes, vector=vector, state=state,
             operation_reason=operation_reason, why_remembered=why_remembered,
-            archive_raw=archive_raw, embedder_model=model)
+            archive_raw=archive_raw, embedder_model=model, operation_id=operation_id)
         apply_digest(connection)
         connection.commit()
     except Exception as exc:
@@ -549,10 +556,10 @@ def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None
                                                    'archived': archived, 'deleted': deleted,
                                                    'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
-        refresh_digest(connection)
     except Exception as exc:
         _rolled_back(connection, exc)
         raise
+    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id}
 
 
@@ -627,10 +634,10 @@ def hard_delete(connection, memory_id, reason=''):
                            'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
-        refresh_digest(connection)
     except Exception as exc:
         _rolled_back(connection, exc)
         raise
+    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 
@@ -836,57 +843,15 @@ def link(connection, memory_id, target_id):
     refresh_digest(connection)
 
 
-def claim_fields(args, kind):
-    """Journal-safe claim metadata: a body hash lets startup prove a committed write."""
-    content = args.get('content')
-    return {'tool': kind if kind in {'hold', 'trace'} else '',
-            'body_sha256': (hashlib.sha256(content.encode('utf-8')).hexdigest()
-                            if isinstance(content, str) and content else ''),
-            'time': now()}
-
-
-def _claim_time(value):
-    if not isinstance(value, str) or not value:
-        return None
+def committed_write_claim(db_path, operation_id):
+    """Only the exact operation's transaction can prove this write."""
     try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def committed_write_claim(db_path, claim):
-    """Prove a claimed write from Brain's committed write journal, or return False.
-
-    A Brain write and its journal row commit together, so a matching committed journal row is
-    evidence that the claim's body was actually stored.  Anything that cannot be matched exactly
-    (no hash, no time) stays unconfirmed and is never replayed.
-    """
-    body_sha = claim.get('body_sha256')
-    kind = claim.get('tool')
-    claimed_at = _claim_time(claim.get('time'))
-    if not body_sha or kind not in {'hold', 'trace'} or claimed_at is None:
-        return False
-    operation = 'create' if kind == 'hold' else 'update'
-    connection = None
-    try:
-        connection = sqlite3.connect(str(db_path), timeout=5)
-        rows = connection.execute(
-            'SELECT detail_json, time FROM write_journal WHERE operation=? ORDER BY seq DESC',
-            (operation,)).fetchall()
+        from contextlib import closing
+        uri = Path(db_path).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
+            return connection.execute(
+                "SELECT 1 FROM write_journal WHERE operation IN ('create', 'update') "
+                "AND json_extract(detail_json, '$.operation_id') = ? LIMIT 1",
+                (operation_id,)).fetchone() is not None
     except (sqlite3.Error, OSError):
         return False
-    finally:
-        if connection is not None:
-            connection.close()
-    claimed_second = claimed_at.replace(microsecond=0)
-    for detail_json, committed_at in rows:
-        committed = _claim_time(committed_at)
-        if committed is None or committed.replace(microsecond=0) < claimed_second:
-            continue
-        try:
-            detail = json.loads(detail_json or '{}')
-        except (TypeError, ValueError):
-            continue
-        if isinstance(detail, dict) and detail.get('body_sha256') == body_sha:
-            return True
-    return False

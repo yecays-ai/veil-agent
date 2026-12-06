@@ -67,12 +67,12 @@ class BrainAuthority:
         method = getattr(embedder, 'embed', None)
         return method if callable(method) else embedder
 
-    def call(self, name, args, embedder=None):
+    def call(self, name, args, embedder=None, *, operation_id=None):
         if name in ('hold', 'trace'):
             with write_lock(self.store, self.cfg.id):
                 if self.freeze_path.exists():
                     raise LocalWriteNotSent('memory writes are frozen for cutover')
-                return self._write(name, args, embedder)
+                return self._write(name, args, embedder, operation_id)
         if name == 'breath':
             return self.breath()
         if name == 'dream':
@@ -84,15 +84,15 @@ class BrainAuthority:
                                       date_to=str(args.get('date_to') or ''))
         raise ValueError('unsupported authority tool: %s' % name)
 
-    def _write(self, name, args, embedder):
+    def _write(self, name, args, embedder, operation_id):
         embed = self._embed_callable(embedder)
         with self.mutex:
             connection = self._connect()
             try:
                 if name == 'hold':
-                    result = self._hold(connection, args, embed)
+                    result = self._hold(connection, args, embed, operation_id)
                 elif name == 'trace':
-                    result = self._trace(connection, args, embed)
+                    result = self._trace(connection, args, embed, operation_id)
                 else:
                     raise ValueError('unsupported authority tool: %s' % name)
             finally:
@@ -137,21 +137,27 @@ class BrainAuthority:
             if connection is not None:
                 connection.close()
 
-    def _hold(self, connection, args, embedder):
+    def _hold(self, connection, args, embedder, operation_id):
         content = args.get('content') or ''
         target_id = args.get('target_id')
+        link_to = args.get('link_to')
+        if args.get('merge_ids') or link_to:
+            operation_id = None  # The body transaction cannot prove a later merge/link.
         status = 'saved'
         if not isinstance(content, str) or not content.strip():
-            raise ValueError('empty memory content')
+            raise LocalWriteNotSent('empty memory content')
         if target_id:
             result = brain_writer.update_memory(
                 connection, target_id, {'body': content, 'title': args.get('title')},
-                embedder=embedder, operation_reason='hold target_id')
+                embedder=embedder, operation_reason='hold target_id', operation_id=operation_id)
             status = result['status']
             memory_id = result['memory_id']
             for merged in args.get('merge_ids') or []:
                 if isinstance(merged, str) and merged != memory_id:
-                    brain_writer.merge_into(connection, merged, memory_id, 'hold merge')
+                    try:
+                        brain_writer.merge_into(connection, merged, memory_id, 'hold merge')
+                    except Exception as exc:
+                        raise RuntimeError('memory saved, but merge did not complete') from exc
         else:
             # P2-C: Brain is the write authority; free tags are not generated here.
             # domain/tags from callers are silently dropped so that Brain never accumulates
@@ -165,10 +171,9 @@ class BrainAuthority:
                       'meaning': args.get('meaning') or '',
                       'domain': [],
                       'tags': []}
-            result = brain_writer.create_memory(connection, record, embedder=embedder)
+            result = brain_writer.create_memory(connection, record, embedder=embedder, operation_id=operation_id)
             status = result['status']
             memory_id = result['memory_id']
-        link_to = args.get('link_to')
         if isinstance(link_to, str) and link_to and link_to != memory_id:
             brain_writer.link(connection, memory_id, link_to)
         prefix = '新建' if not target_id else '合并'
@@ -179,10 +184,10 @@ class BrainAuthority:
         """P2-A three-state feedback: never call a memory fully saved when its index is pending."""
         return '（正文已保存，检索索引待重试）' if status == 'saved_index_pending' else ''
 
-    def _trace(self, connection, args, embedder):
+    def _trace(self, connection, args, embedder, operation_id):
         memory_id = args.get('bucket_id')
         if not isinstance(memory_id, str) or not memory_id:
-            raise ValueError('missing bucket_id')
+            raise LocalWriteNotSent('missing bucket_id')
         status = 'saved'
         merge_into = args.get('merge_into')
         if isinstance(merge_into, str) and merge_into:
@@ -198,7 +203,7 @@ class BrainAuthority:
         if isinstance(old_str, str) and isinstance(new_str, str) and old_str:
             current = connection.execute('SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()
             if current is None:
-                raise KeyError(memory_id)
+                raise LocalWriteNotSent('missing memory: %s' % memory_id)
             body = current[0].replace(old_str, new_str, 1)
         changes = {}
         if isinstance(body, str) and body:
@@ -213,17 +218,25 @@ class BrainAuthority:
             changes['pinned'] = args['pinned']
             if args['pinned']:
                 changes['importance'] = 10
+        if args.get('archive') or args.get('restore'):
+            operation_id = None  # The edit transaction cannot prove a later state change.
         if changes:
             result = brain_writer.update_memory(connection, memory_id, changes, embedder=embedder,
                                                 operation_reason=args.get('edit_reason') or 'trace',
                                                 why_remembered=args.get('why_remembered') or '',
                                                 archive_raw=bool(args.get('archive_raw')),
-                                                expected_sha256=str(args.get('expected_sha256') or ''))
+                                                expected_sha256=str(args.get('expected_sha256') or ''),
+                                                operation_id=operation_id)
             status = result['status']
-        if args.get('archive') in (1, True):
-            brain_writer.set_state(connection, memory_id, archived=True)
-        if args.get('restore') in (1, True):
-            brain_writer.set_state(connection, memory_id, archived=False, deleted=False)
+        try:
+            if args.get('archive') in (1, True):
+                brain_writer.set_state(connection, memory_id, archived=True)
+            if args.get('restore') in (1, True):
+                brain_writer.set_state(connection, memory_id, archived=False, deleted=False)
+        except Exception as exc:
+            if changes or (args.get('archive') and args.get('restore')):
+                raise RuntimeError('memory operation may have partially completed') from exc
+            raise
         return '已更新→%s%s' % (memory_id, self._pending_notice(status))
 
 

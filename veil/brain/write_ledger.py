@@ -3,7 +3,7 @@
 A claim is made durable before the request can reach the store.  A claim with no submitted
 event therefore proves that no request was sent and may be discarded after a restart.  A
 submitted claim is treated as unknown unless Brain's own committed write journal proves its
-body was stored; unknown results are intentionally never replayed.
+exact operation committed; unknown results are intentionally never replayed.
 """
 from veil.brain.storage import brain_writer
 
@@ -17,16 +17,13 @@ def reconcile(memory):
         operation_id = row.get('operation_id')
         if row.get('status') == 'submitted' and isinstance(row.get('fingerprint'), str):
             pending[operation_id] = {'operation_id': operation_id,
-                                     'fingerprint': row['fingerprint'], 'submitted': True,
-                                     'tool': row.get('tool'),
-                                     'body_sha256': row.get('body_sha256'),
-                                     'time': row.get('time')}
+                                     'fingerprint': row['fingerprint'], 'submitted': True}
         elif row.get('status') in {'confirmed', 'not_submitted'}:
             pending.pop(operation_id, None)
     db_path = getattr(getattr(memory, 'brain_authority', None), 'db_path', None)
     verified = []
-    for operation_id, row in list(pending.items()):
-        if db_path is None or not brain_writer.committed_write_claim(db_path, row):
+    for operation_id in list(pending):
+        if db_path is None or not brain_writer.committed_write_claim(db_path, operation_id):
             continue
         try:
             memory.finish_write(operation_id, 'confirmed')

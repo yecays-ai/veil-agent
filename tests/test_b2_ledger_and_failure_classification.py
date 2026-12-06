@@ -14,7 +14,7 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage import brain_authority, brain_writer, veil_brain
@@ -100,7 +100,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
     def test_local_rejection_is_not_sent_and_keeps_autonomy(self):
         args = {'content': 'rejected body', 'title': 'Rejected'}
-        operation, duplicate = self.memory.begin_write(args, kind='hold')
+        operation, duplicate = self.memory.begin_write(args)
         self.assertIsNone(duplicate)
         original = self.memory.brain_authority.call
         self.memory.brain_authority.call = Mock(
@@ -122,7 +122,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
     def test_unknown_remote_failure_keeps_no_replay_and_pauses(self):
         args = {'content': 'lost reply body', 'title': 'Lost'}
-        operation, _ = self.memory.begin_write(args, kind='hold')
+        operation, _ = self.memory.begin_write(args)
         original = self.memory.brain_authority.call
         self.memory.brain_authority.call = Mock(side_effect=RuntimeError('timeout after send'))
         self.addCleanup(setattr, self.memory.brain_authority, 'call', original)
@@ -133,14 +133,33 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertEqual([row['operation_id'] for row in self.memory.pending_writes],
                          [operation])
 
+    def test_failed_transaction_leaves_no_write_and_does_not_pause(self):
+        args = {'content': 'transaction rolls back', 'title': 'Rolled back'}
+        operation, _ = self.memory.begin_write(args)
+        with patch.object(brain_writer, 'apply_digest', side_effect=sqlite3.OperationalError('write failed')):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.memory.call('hold', args, write_operation=operation)
+        self.assertFalse(brain_writer.committed_write_claim(self.memory.brain_authority.db_path, operation))
+        self.assertEqual(self.memory.pending_writes, [])
+        self.assertTrue(self.activity.enabled())
+
+    def test_failed_rollback_has_no_proof_of_no_write(self):
+        connection = Mock(in_transaction=True)
+        connection.rollback.side_effect = sqlite3.OperationalError('rollback failed')
+        error = sqlite3.OperationalError('write failed')
+        brain_writer._rolled_back(connection, error)
+        self.assertFalse(getattr(error, 'not_sent', False))
+
     def test_committed_claim_is_verified_by_the_local_write_journal(self):
         args = {'content': 'provable body', 'title': 'Provable'}
-        operation, _ = self.memory.begin_write(args, kind='hold')
+        operation, _ = self.memory.begin_write(args)
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
-            brain_writer.create_memory(connection,
-                                       {'body': args['content'], 'title': args['title']},
-                                       embedder=None)
+            other = {'body': args['content'], 'title': 'Another operation'}
+            brain_writer.create_memory(connection, other, operation_id='unrelated')
+            self.assertFalse(brain_writer.committed_write_claim(
+                self.memory.brain_authority.db_path, operation))
+            self.memory.brain_authority.call('hold', args, operation_id=operation)
         finally:
             connection.close()
         self.memory.__exit__(None, None, None)

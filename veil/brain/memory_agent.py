@@ -21,7 +21,6 @@ from veil.core.agent_types import UserError
 from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings, search_text as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain import vector_billing, write_ledger
-from veil.brain.storage import brain_writer
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -274,12 +273,8 @@ class Memory(RecallDelivery):
     def _reconcile_pending_writes(self):
         write_ledger.reconcile(self)
 
-    def begin_write(self, args, *, kind=None):
-        """Durably claim one local write attempt before it reaches the store.
-
-        The claim records the tool and a body hash so startup reconciliation can prove a
-        committed write from Brain's own journal.
-        """
+    def begin_write(self, args):
+        """Durably claim one local write before it reaches the store."""
         fingerprint = self.write_fingerprint(args)
         with self.mutex:
             prior = next((row for row in self.pending_writes
@@ -293,8 +288,7 @@ class Memory(RecallDelivery):
             # If the process dies before it, the false claim is safe to clear
             # on restart; if it dies after it, fail closed as unconfirmed.
             self.store.append(self.write_reconciliation, {
-                'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted',
-                **brain_writer.claim_fields(args, kind)})
+                'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted'})
             self.pending_writes[-1]['submitted'] = True
         return operation_id, None
 
@@ -322,8 +316,7 @@ class Memory(RecallDelivery):
         # A proven local rollback or preflight rejection never committed anything; these two MCP
         # codes mean a request did not enter its operation queue.  Every other transport/service
         # failure can be after the store committed the write.
-        proven_local = bool(getattr(exc, 'not_sent', False)
-                            or isinstance(exc, (ValueError, KeyError)))
+        proven_local = getattr(exc, 'not_sent', False) is True
         status = ('not_submitted' if proven_local or getattr(exc, 'code', None) in {'closed', 'connection'}
                   else 'unconfirmed')
         self.finish_write(operation_id, status, error=exc)
@@ -346,7 +339,8 @@ class Memory(RecallDelivery):
             raise
         try:
             if authority is not None and not legacy and name in ('hold', 'trace', 'breath', 'breath_search', 'dream'):
-                result = authority.call(name, args, embedder=call_embedder)
+                result = authority.call(name, args, embedder=call_embedder,
+                                        operation_id=write_operation)
             else:
                 if self.backend is None:
                     raise MemoryToolError('no memory backend')
@@ -361,7 +355,7 @@ class Memory(RecallDelivery):
                         facts = {'code': 'memory_operation_not_sent', 'tool': name}
                     else:
                         facts = {'code': 'memory_operation_failed', 'tool': name,
-                                 'error_code': 'known' if isinstance(exc, (ValueError, KeyError)) else 'unknown'}
+                                 'error_code': 'known' if getattr(exc, 'code', None) in {'closed', 'connection'} else 'unknown'}
                     self.runtime_monitor.observe_memory(facts)
                 except Exception:
                     pass
