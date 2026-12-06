@@ -12,6 +12,14 @@ def last_wake_slot(chat):
                 and controller._eligible_count() + int(chat.autonomy_mode) >= controller.daily_max_runs)
 
 
+def wake_quota_fact(chat):
+    controller = chat.autonomy_controller
+    if controller is None:
+        return ''
+    used, limit = controller._eligible_count(), controller.daily_max_runs
+    return f'Autonomous wakes today: {used}/{limit} used ({max(0, limit - used)} left).'
+
+
 def request(chat, args):
     approvals = chat.pending_approvals
     if not isinstance(args, dict):

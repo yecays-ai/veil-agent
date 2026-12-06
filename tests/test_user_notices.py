@@ -258,6 +258,31 @@ class UserNoticeTests(NoticeFixture):
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
         self.assertEqual(self.chat._request_approval(extra)[1], '成功')
 
+    def test_ordinary_chat_sees_quota_and_only_model_can_issue_extra_wake_request(self):
+        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
+        self.controller.rows = [{'started_at': self.controller._today() + 'T09:00:00'}] * 5
+        model_choices = iter([False, True, False])
+        args = json.dumps({'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'})
+        call = SimpleNamespace(id='ask-extra', function=SimpleNamespace(name='request_approval', arguments=args))
+
+        def model(messages, **kwargs):
+            if messages[-1]['role'] == 'user':
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', str(messages))
+                self.assertIn('request_approval', [row['function']['name'] for row in kwargs['tools']])
+            if next(model_choices):
+                return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
+                    'role': 'assistant', 'tool_calls': [{'id': call.id, 'type': 'function',
+                        'function': {'name': 'request_approval', 'arguments': args}}]}), 100, 20, 0
+            return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
+
+        self.model.side_effect = model
+        self.chat.send('How is the note coming along?')
+        self.assertIsNone(self.chat.pending_approvals.pending_for('extra_wake'))
+        self.chat.send('The title looks good.')
+        self.assertEqual(self.chat.pending_approvals.pending_for('extra_wake')['status'], 'pending')
+        self.assertEqual(self.controller.daily_max_runs, 5)
+
     def test_unchanged_budget_values_do_not_notify(self):
         from veil.server.settings_notices import budget_changes
         before = {'autonomy': '2', 'glance': '1', 'daily_max_runs': 3}

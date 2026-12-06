@@ -39,7 +39,7 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
     'description': ('Ask the user to decide one thing you cannot do inside the current limits. Use kind "budget" '
-                    'with amount_cny for a one-off allowance, "extra_wake" for one more wake today, '
+                    'with amount_cny for a one-off allowance, "extra_wake" if your wakes are used up and you want one more today, '
                     '"enable" to ask to turn a setting back on until the user turns it off, or "action" '
                     'for one sensitive action. The request goes to the user’s pending decisions.'),
     'parameters': {'type': 'object', 'properties': {

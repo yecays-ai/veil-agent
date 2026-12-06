@@ -562,7 +562,7 @@ class Chat(MessageDelivery):
             from veil.tools.tool_groups import effective_group, expand_schema
             # Ticket 357: a tool with work in progress stays offered even when its group is closed.
             pinned = {'maintenance'} if self.maintenance is not None and self.maintenance.active_summary() else set()
-            if last_wake:
+            if approval_tools:
                 pinned.add('request_approval')
             kept, hidden = [], []
             for schema in schemas:
@@ -2034,8 +2034,9 @@ class Chat(MessageDelivery):
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
-        # Phase 2: the wake-count ledger belongs to autonomous activity; ordinary chat no longer reads it.
         if not autonomy and not skip_recall:
+            if wake_quota := approval_requests.wake_quota_fact(self):
+                changing += '\n' + wake_quota
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
                 if isinstance(user_events, list) else []
