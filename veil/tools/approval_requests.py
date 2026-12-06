@@ -7,14 +7,13 @@ from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
 def request(chat, args):
     approvals = chat.pending_approvals
-    run_id = getattr(chat, 'autonomy_run_id', '') or ''
     if not isinstance(args, dict):
         return 'Give kind, summary and reason.', '被拒绝', 'request_approval'
     kind = args.get('kind')
     summary = ' '.join(str(args.get('summary') or '').split())[:200]
     reason = ' '.join(str(args.get('reason') or '').split())[:200]
-    if kind not in ('budget', 'action') or not summary or not reason:
-        return ('kind must be "budget" or "action"; summary and reason are required.', '被拒绝', 'request_approval')
+    if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
+        return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'request_approval'
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
         return 'activity must be autonomy, glance or chat.', '被拒绝', 'request_approval'
@@ -31,6 +30,18 @@ def request(chat, args):
             item = approvals.add(
                 f'预算申请：{summary}（¥{format_cny(amount)}，放行给{labels[activity]}）。理由：{reason}',
                 run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})
+        elif kind == 'enable':
+            setting = args.get('setting')
+            label = {'glance': '瞄一眼', 'autonomy': '自主活动'}.get(setting) if isinstance(setting, str) else None
+            if isinstance(setting, str) and setting.startswith('mcp:'):
+                service_id = setting.removeprefix('mcp:')
+                label = f'MCP 服务「{service_id}」' if chat.mcp_services.can_enable(service_id) else None
+            if not label:
+                return 'Choose glance, autonomy, or an available disabled MCP service.', '被拒绝', 'request_approval'
+            item = approvals.add(f'开启「{label}」并保持开启。理由：{reason}', run_id, kind=kind,
+                                 target={'setting': setting})
+        elif kind == 'extra_wake':
+            item = approvals.add(f'今天多醒一次。理由：{reason}', run_id, kind=kind, dedupe_key=kind)
         else:
             item = approvals.add(
                 f'动作申请：{summary}。理由：{reason}', run_id, kind='action')
@@ -38,5 +49,6 @@ def request(chat, args):
         return f'The request could not be recorded: {exc}', '出错', 'request_approval'
     if item is None:
         return 'The request could not be recorded.', '出错', 'request_approval'
-    return ('Approval request submitted to the user. It is waiting in the existing pending-decisions card; '
-            'one approval only covers this submitted matter, once.', '成功', summary)
+    if item['status'] != 'pending':
+        return f'Today’s extra wake request was already {item["status"]}.', '成功', summary
+    return 'Request submitted to the user’s pending decisions.', '成功', summary

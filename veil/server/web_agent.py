@@ -552,10 +552,11 @@ class Hub(ScreenPopMixin):
         item_id, decision = body.get('id'), body.get('decision')
         if not isinstance(item_id, str) or not item_id:
             raise UserError('缺少请求 id。')
-        item = self.chat.pending_approvals.decide(item_id, decision)
         with self.cond:
-            if not self.stopping and not self.stopped:
-                self.inbox.put(ChatAction('system_notice', item))
+            if self.stopping or self.stopped:
+                raise UserError('服务正在退出。')
+            item = self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row))
+            self.inbox.put(ChatAction('system_notice', item))
         return item
 
     def instructions_page(self):

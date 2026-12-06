@@ -112,6 +112,46 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('开启了「瞄一眼」', pending[0]['text'])
         self.assertNotIn('Lan', pending[0]['text'])
 
+    def test_printer_reenable_requires_approval_and_changes_only_its_switch(self):
+        mcp = self.chat.mcp_services
+        services = [{'id': name, 'enabled': False, 'command': 'fictional', 'permission': 'ask'}
+                    for name in ('printer', 'other')]
+        mcp.save({'enabled': True, 'services': services})
+        self.assertIn('printer: off', mcp.status_tool('{}')[0])
+        args = {'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'}
+        for decision in ('denied', 'approved'):
+            self.assertEqual(self.chat._request_approval(args)[1], '成功')
+            item = self.chat.pending_approvals.pending_for('enable')
+            self.assertFalse(mcp.can_enable('missing'))
+            self.assertTrue(mcp.can_enable('printer'))
+            self.hub.decide_pending({'id': item['id'], 'decision': decision})
+            self.assertEqual(self.hub.inbox.get_nowait().payload['status'], decision)
+            self.assertEqual(mcp.can_enable('printer'), decision == 'denied')
+        saved = {row['id']: row for row in json.loads(mcp.path.read_text(encoding='utf-8'))['services']}
+        self.assertTrue(saved['printer']['enabled'])
+        self.assertEqual(saved['printer']['permission'], 'ask')
+        self.assertFalse(saved['other']['enabled'])
+        self.assertEqual(self.chat.user_notices.pending(), [])
+
+    def test_approved_extra_wake_extends_only_todays_count_not_budget(self):
+        args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
+        today = self.controller._today()
+        rows = [{'started_at': today + 'T09:00:00'}] * 5
+        self.controller.rows = rows
+        for row in rows:
+            self.store.append('test/autonomy.jsonl', row)
+        self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+        before = self.activity.autonomy_settings(self.cfg)
+        self.assertEqual(self.chat._request_approval(args)[1], '成功')
+        item = self.chat.pending_approvals.pending_for('extra_wake')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertEqual(self.controller.daily_max_runs, 6)
+        self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 1)
+        self.assertEqual(self.activity.autonomy_settings(self.cfg), before)
+        self.assertEqual(self.activity.wake_limit(self.cfg, '2000-01-01'), 5)
+        self.store.append('test/autonomy.jsonl', rows[0])
+        self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
     def test_unchanged_budget_values_do_not_notify(self):
         from veil.server.settings_notices import budget_changes
         before = {'autonomy': '2', 'glance': '1', 'daily_max_runs': 3}

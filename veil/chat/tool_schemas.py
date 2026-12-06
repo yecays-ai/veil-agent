@@ -39,13 +39,14 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
     'description': ('Ask the user to decide one thing you cannot do inside the current limits. Use kind "budget" '
-                    'with amount_cny when one paid activity needs a one-off allowance; use kind "action" for one '
-                    'specific sensitive action. The request lands in the existing pending-decisions card; one '
-                    'approval only covers exactly this submitted matter, once, and never changes long-term settings.'),
+                    'with amount_cny for a one-off allowance, "extra_wake" for one more wake today, '
+                    '"enable" to ask to turn a setting back on until the user turns it off, or "action" '
+                    'for one sensitive action. The request goes to the user’s pending decisions.'),
     'parameters': {'type': 'object', 'properties': {
-        'kind': {'type': 'string', 'enum': ['budget', 'action']},
+        'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
         'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50,
                        'description': 'budget 必填：这次活动需要的金额（元），最多 50。'},
+        'setting': {'type': 'string', 'description': 'For enable: glance, autonomy, or mcp:<service id>.'},
         'summary': {'type': 'string', 'maxLength': 200,
                     'description': 'One sentence: exactly what you want to do.'},
         'reason': {'type': 'string', 'maxLength': 200,

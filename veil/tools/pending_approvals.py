@@ -67,7 +67,8 @@ class PendingApprovals:
                     expiry = datetime.fromisoformat(item.get('expires_at', ''))
                 except ValueError:
                     expiry = now
-                if expiry <= now:
+                if (expiry <= now or (item.get('kind') == 'extra_wake'
+                                     and str(item.get('created_at', ''))[:10] != now.date().isoformat())):
                     item['status'] = 'expired'
                     item['decided_at'] = now.isoformat(timespec='seconds')
 
@@ -88,8 +89,10 @@ class PendingApprovals:
                 if item.get('status') == 'pending' and item.get('prompt') == text:
                     return item
             if len(data['items']) >= MAX_ITEMS:
+                today = _now().date().isoformat()
                 completed = next((idx for idx, row in enumerate(data['items'])
-                                  if row.get('status') == 'expired' or row.get('told_at')), None)
+                                  if (row.get('status') == 'expired' or row.get('told_at'))
+                                  and not self._extra_wake_today(row, today)), None)
                 if completed is None:
                     raise UserError('待审批记录已满，请先处理旧请求。')
                 data['items'].pop(completed)
@@ -105,7 +108,7 @@ class PendingApprovals:
             self._write(data)
             return item
 
-    def decide(self, item_id, decision):
+    def decide(self, item_id, decision, *, apply=None):
         if decision not in ('approved', 'denied'):
             raise UserError('只能同意或拒绝。')
         with self.lock:
@@ -116,10 +119,24 @@ class PendingApprovals:
                 raise UserError('这条请求已经不在了。')
             if item.get('status') != 'pending':
                 raise UserError('这条请求已经处理过或过期了。')
+            if (decision == 'approved' and item.get('kind') == 'extra_wake'
+                    and str(item.get('created_at', ''))[:10] != _now().date().isoformat()):
+                raise UserError('这条加醒申请只在提出当天有效。')
+            if decision == 'approved' and apply is not None:
+                apply(item)
             item['status'] = decision
             item['decided_at'] = _now().isoformat(timespec='seconds')
             self._write(data)
             return item
+
+    @staticmethod
+    def _extra_wake_today(item, day):
+        return (item.get('kind') == 'extra_wake' and item.get('status') == 'approved'
+                and str(item.get('created_at', ''))[:10] == str(item.get('decided_at', ''))[:10] == day)
+
+    def extra_wakes(self, day):
+        with self.lock:
+            return sum(self._extra_wake_today(item, day) for item in self._read()['items'])
 
     def pending_for(self, kind, activity=''):
         """An open request of this kind (and activity, for budget); never asks the same gap twice."""

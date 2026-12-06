@@ -122,18 +122,27 @@ class ActivityState:
                     settings[key] = value
             return settings
 
+    def wake_limit(self, cfg, day):
+        approvals = getattr(self, 'wake_approvals', None)
+        try:
+            extra = approvals.extra_wakes(day) if approvals is not None else 0
+        except UserError:
+            extra = 0
+        return self.autonomy_settings(cfg)['daily_max_runs'] + extra
+
     def wake_budget(self, cfg, budget):
         settings = self.autonomy_settings(cfg)
         day = budget.clock()[:10]
         used = sum(1 for row in budget.store.read(f'{cfg.id}/autonomy.jsonl')
                    if str(row.get('started_at', '')).startswith(day))
-        remaining_runs = max(settings['daily_max_runs'] - used, 0)
+        remaining_runs = max(self.wake_limit(cfg, day) - used, 0)
         spent, pending = budget.category_totals(cfg.id)
         remaining = max(settings['daily_budget_cny'] - spent - pending, Decimal(0))
         return {'remaining_runs': remaining_runs, 'remaining_cny': remaining,
                 'next_run_budget_cny': remaining / remaining_runs if remaining_runs else Decimal(0)}
 
     def bind(self, chat):
+        self.wake_approvals = getattr(chat, 'pending_approvals', None)
         chat.activity_settings = self
         chat.budget.activity_settings = self
 

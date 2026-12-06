@@ -393,7 +393,7 @@ def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name
 class AutonomyController:
     @property
     def daily_max_runs(self):
-        return self.activity.autonomy_settings(self.chat.cfg)['daily_max_runs']
+        return self.activity.wake_limit(self.chat.cfg, self._today())
 
     @property
     def daily_budget(self):
@@ -577,12 +577,14 @@ class AutonomyController:
             self._save_alarms(alarms + [alarm])
         except OSError:
             return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_next_wake'
-        used = self._eligible_count(scheduled.date().isoformat())
-        if used >= self.daily_max_runs:
-            note = (f' All {self.daily_max_runs} wakes for that day are already used, so it will not happen; '
+        day = self._today(scheduled)
+        used = self._eligible_count(day)
+        day_limit = self.activity.wake_limit(self.chat.cfg, day)
+        if used >= day_limit:
+            note = (f' All {day_limit} wakes for that day are already used, so it will not happen; '
                     'choose a later day.')
         else:
-            note = (f' That day has {self.daily_max_runs - used} of {self.daily_max_runs} wakes left so far; '
+            note = (f' That day has {day_limit - used} of {day_limit} wakes left so far; '
                     'regular wakes use them too.')
         moved_note = (' The requested time was too soon; it was moved to the earliest allowed time.'
                       if moved else '')

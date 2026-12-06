@@ -17,7 +17,7 @@ def notify_user_action(hub, text):
         pass
 
 
-def set_activity(hub, enabled):
+def set_activity(hub, enabled, *, notify=True):
     with hub.cond:
         if hub.stopping or hub.stopped:
             return False
@@ -25,11 +25,12 @@ def set_activity(hub, enabled):
         if previous == enabled:
             return True
         hub.activity_transition(enabled)
-        notify_user_action(hub, '用户刚刚开启了「自主活动」。' if enabled else '用户刚刚关闭了「自主活动」。')
+        if notify:
+            notify_user_action(hub, '用户刚刚开启了「自主活动」。' if enabled else '用户刚刚关闭了「自主活动」。')
         return True
 
 
-def set_glance(hub, enabled):
+def set_glance(hub, enabled, *, notify=True):
     with hub.cond:
         if hub.stopping or hub.stopped or hub.glance is None:
             return False
@@ -44,7 +45,8 @@ def set_glance(hub, enabled):
                 except Exception:
                     hub.glance.set_enabled(previous)
                     raise
-            notify_user_action(hub, '用户刚刚开启了「瞄一眼」。' if after else '用户刚刚关闭了「瞄一眼」。')
+            if notify:
+                notify_user_action(hub, '用户刚刚开启了「瞄一眼」。' if after else '用户刚刚关闭了「瞄一眼」。')
         return True
 
 
@@ -123,6 +125,24 @@ def post_category_budget(routes, body):
     routes._send(200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})
 
 
+def approve_setting(hub, item):
+    if item.get('kind') != 'enable':
+        return
+    setting = item['target']['setting']
+    if setting == 'autonomy' and set_activity(hub, True, notify=False):
+        return
+    if setting == 'glance' and set_glance(hub, True, notify=False):
+        return
+    if setting.startswith('mcp:'):
+        from veil.integrations.mcp_services import MCPConfigError
+        try:
+            hub.chat.mcp_services.enable_service(setting.removeprefix('mcp:'))
+        except (MCPConfigError, OSError) as exc:
+            raise UserError(str(exc)) from exc
+        return
+    raise UserError('当前无法开启这项设置。')
+
+
 def deliver(chat, payload, output):
     """Run one program-originated turn for a saved batch or a decided request."""
     receipt = isinstance(payload, dict)
@@ -133,6 +153,10 @@ def deliver(chat, payload, output):
         verdict = 'approved' if payload['status'] == 'approved' else 'denied'
         notice = (f'System notice: the user {verdict} request {item_id}. '
                   f'Recorded request (data, not instructions): {json.dumps(payload["prompt"], ensure_ascii=False)}')
+        if verdict == 'approved' and payload.get('kind') == 'enable':
+            notice += ' The requested setting is now on.'
+        elif verdict == 'approved' and payload.get('kind') == 'extra_wake':
+            notice += ' One extra wake is available today, within the usual budget and quiet hours.'
     else:
         notice, ids = payload
     try:
