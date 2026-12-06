@@ -17,29 +17,31 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
+from veil.chat.chat_search import visible_tool_timeline
 from veil.chat.request_context import (
     DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
     MIN_TOKEN_CALIBRATION_BYTES, CacheUsage, InitialRequest, copy_reasoning,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
-    model_tool_result, parse_cache_usage, reasoning_field_for,
+    model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
     request_byte_size, schema_top, usage_status_for, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil import prompts
-from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
-                                   CAPABILITY_HISTORY, REQUEST_APPROVAL)
+from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
+                                   AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
+                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server.settings_notices import deliver as deliver_system_notice
+from veil.server import settings_notices
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
-                         TooLong, UserError, _ToolExecution, format_cny, now)
+                         TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
 from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
     safe_tool_activity_detail,
@@ -290,6 +292,10 @@ class Chat(MessageDelivery):
         self.model_lock = threading.Lock()
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
+        from veil.tools.user_notices import UserNotices
+        self.user_notices = UserNotices(store.root, cfg.id)
+        from veil.tools.pending_approvals import PendingApprovals
+        self.pending_approvals = PendingApprovals(store.root, cfg.id)
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
@@ -381,10 +387,6 @@ class Chat(MessageDelivery):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona)
         self.persona_lock = threading.RLock()
-        from veil.tools.pending_approvals import PendingApprovals
-        self.pending_approvals = PendingApprovals(store.root, cfg.id)
-        from veil.tools.user_notices import UserNotices
-        self.user_notices = UserNotices(store.root, cfg.id)
         self.sent_messages = []
         self.send_message_count = 0
         self.reply_displayed = False
@@ -502,10 +504,12 @@ class Chat(MessageDelivery):
             from veil.chat import stickers
             messaging.append(stickers.tool_schema(self.sticker_library))
         from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
-        history = [CAPABILITY_HISTORY, AUTONOMY_HISTORY, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
+        activity_tool = AUTONOMY_HISTORY_WITH_STATUS if self.autonomy_controller else AUTONOMY_HISTORY
+        history = [CAPABILITY_HISTORY, activity_tool, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
         wake_tools = [AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if self.autonomy_controller is not None else []
-        approval_tools = ([REQUEST_APPROVAL] if self.pending_approvals is not None
-                          and not self.autonomy_mode and self.tool_groups else [])
+        last_wake = approval_requests.last_wake_slot(self)
+        approval_tools = ([REQUEST_APPROVAL] if not self.autonomy_mode and self.tool_groups else
+                          [APPROVAL_EXTRA_WAKE] if last_wake and self.autonomy_mode else [])
         profile = []
         if self.profile and history:
             if (self.cfg.profile or {}).get('learned'):
@@ -911,7 +915,7 @@ class Chat(MessageDelivery):
         tmp = path.with_suffix('.tmp')
         try:
             with tmp.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump({'start': start}, handle)
+                json.dump({'start': start, 'started_at': now()}, handle)
                 handle.write('\n')
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -1044,9 +1048,7 @@ class Chat(MessageDelivery):
                 role, content = event['role'], event['content']
                 if role not in ('user', 'assistant') or not isinstance(content, str):
                     raise ValueError('invalid chat record')
-                # A user starts a history group. Every following assistant event
-                # stays in that group until the next user; leading assistant-only
-                # events remain as standalone context for legacy proactive replies.
+                # A user message starts a group; a leading proactive reply can stand alone.
                 if role == 'user':
                     groups.append([])
                 if not groups:
@@ -1064,44 +1066,15 @@ class Chat(MessageDelivery):
         self.history_window = {'total_rounds': total_groups, 'kept_rounds': keep,
                                'dropped_rounds': len(dropped), 'dropped_messages': sum(len(g) for g in dropped),
                                'dropped_since': oldest}
-        self.history_events = [{**m, 'message_id': self._message_id(m),
-                                'origin': m.get('origin', 'reply')}
-                               for group in groups for m in group]
-        from veil.life.life_state import local_time_label
-        model_history = []
-        for message in self.history_events:
-            content = message['content']
-            if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
-                    and message['media'].get('mime') == 'audio/mpeg'):
-                content = '[voice message] ' + content
-            if message['role'] == 'user' and isinstance(message.get('media'), dict):
-                if message['media'].get('kind') == 'voice':
-                    voice_content = ('[Message recalled]' if message.get('recalled')
-                                     else self._format_voice_text(content, message['media']))
-                    model_history.append({'role': message['role'], 'content': voice_content})
-                    continue
-                fallback = PHOTO_PLACEHOLDER + (('\n' + content) if content != '[图片]' else '')
-                try:
-                    content = self._photo_content(content, message['media'])
-                except UserError:
-                    # A missing historical file must not make the whole
-                    # conversation (including text-only turns) unusable.
-                    content = fallback
-            if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
-                capture_source = message['capture_source']
-                parts = [str(capture_source.get(key) or '').strip() for key in ('summary', 'source')]
-                parts = [part for part in parts if part]
-                if parts:
-                    marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
-                    content = (content + '\n' + marker) if content.strip() else marker
-            if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
-                # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
-                origin = message.get('autonomy_origin')
-                place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-                sent_at = local_time_label(message.get('time'))
-                content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
-            model_history.append({'role': message['role'], 'content':
-                                  '[Message recalled]' if message.get('recalled') else content})
+        cutoff = groups[0][0].get('time', '') if dropped else state.get('started_at') or (events[start - 1].get('time', '') if start else '')
+        self.history_events = self.user_notices.with_history([
+            {**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
+            for group in groups for m in group], after=cutoff)
+        self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(cutoff),
+            *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
+            key=lambda row: timeline_time(row.get('time')))
+        self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
+        model_history = model_history_messages(self, self.model_history_events, PHOTO_PLACEHOLDER)
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     @staticmethod
@@ -1462,7 +1435,7 @@ class Chat(MessageDelivery):
         # Keep the old reply durable until the new reply commits. Exclude the
         # current user turn and its assistant output from this request's context.
         expression_ids = {row['message_id'] for row in user['user_events']}
-        last_user = next((index for index, row in enumerate(self.history_events)
+        last_user = next((index for index, row in enumerate(self.model_history_events)
                           if row.get('message_id') in expression_ids), None)
         if last_user is None:
             raise UserError('找不到这轮回复对应的上下文。')
@@ -1997,9 +1970,10 @@ class Chat(MessageDelivery):
             # Accepted messages are already durable. Exclude those trailing rows from history for this
             # request because they are represented once as the current batched user input below.
             self.history, self.rounds = self.recent()
-            trailing = [row.get('message_id') for row in self.history_events[-len(persisted_ids):]]
-            if trailing == persisted_ids:
-                self.history = self.history[:-len(persisted_ids)]
+            kept = [(row, message) for row, message in zip(self.model_history_events, self.history)
+                    if row.get('message_id') not in persisted_ids]
+            self.model_history_events = [row for row, _ in kept]
+            self.history = [message for _, message in kept]
         if not autonomy:
             self.user_stop.clear()
         self.autonomy_mode = autonomy
@@ -2060,7 +2034,8 @@ class Chat(MessageDelivery):
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
-        # Phase 2: the wake-count ledger belongs to autonomous activity; ordinary chat no longer reads it.
+        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
+            changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
@@ -2275,14 +2250,7 @@ class Chat(MessageDelivery):
                         call.function.name, args,
                         operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None)
             elif call.function.name == 'autonomy_history':
-                from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
-                args = json.loads(call.function.arguments or '{}')
-                count = args.get('count', 3) if isinstance(args, dict) else None
-                if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= AUTONOMY_HISTORY_LIMIT:
-                    result, state = f'count must be an integer from 1 to {AUTONOMY_HISTORY_LIMIT}.', '被拒绝'
-                else:
-                    result, state = activity_history(self.store, self.cfg, count), '成功'
-                summary = 'autonomy_history'
+                result, state, summary = approval_requests.read_activity(self, self.tool_arguments(call.function.arguments))
             elif call.function.name == 'search_chat_history':
                 from veil.chat.chat_search import saved_web_searches, search_chat, search_tool_history
                 args = json.loads(call.function.arguments or '{}')
@@ -2994,7 +2962,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 try:
                     pending_later = chat.pending_reply_later_context(cancel=True)
                     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
-                    current_request = chat.history_events[-1].get('request_id') if chat.history_events else None
+                    current_request = settings_notices.latest_chat_request(chat.history_events)
                     failed_batch = (processing[-1] if processing and current_request
                                     and processing[-1].get('state') == 'failed'
                                     and processing[-1].get('request_id') == current_request else None)
@@ -3015,75 +2983,16 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     output(ChatOutput(str(exc), is_error=True))
                 continue
             if action == 'system_notice':
-                deliver_system_notice(chat, raw_text.payload, output)
+                settings_notices.deliver(chat, raw_text.payload, output)
                 continue
             if action == 'reply_later_due':
-                due = raw_text.payload
-                try:
-                    later = chat.pending_reply_later_context()
-                    reply = chat.send(
-                        'A reply_later reminder became due.', persist_user=False,
-                        reply_later_batch=due.get('batch_id'),
-                        extra_context=(f"Your reply_later reminder is due now. Your note: {due.get('note')}\n"
-                                       + (later or '')))
-                    chat.emit_reply_bubbles(output, reply)
-                except (TooLong, RequestFailed, UserError) as exc:
-                    output(str(exc))
+                settings_notices.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_reminder_due':
-                due = raw_text.payload
-                try:
-                    due = chat.life_records.current_due_reminder(due)
-                    if due is None:
-                        continue
-                except (OSError,ValueError,UnicodeError):
-                    continue
-                label = f"{due['time']} {due['title']}"
-                if due['outcome'] == 'missed':
-                    output(LifeNotice('错过的提醒：' + label, due['id']))
-                    chat.life_records.complete_due_reminder(due)
-                    continue
-                try:
-                    reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
-                                      persist_user=False, force_reply=True,
-                                      extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
-                                                     f"before; late by {due['late_minutes']} minutes."))
-                    try:
-                        current = chat.life_records.current_due_reminder(due)
-                    except (OSError,ValueError,UnicodeError):
-                        current = None
-                    if current is None:
-                        continue
-                    due = current
-                    label = f"{due['time']} {due['title']}"
-                    if not reply or not str(reply).strip():
-                        output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
-                    else:
-                        chat.emit_reply_bubbles(output, reply)
-                    chat.life_records.complete_due_reminder(due)
-                except (TooLong, RequestFailed, UserError):
-                    try:
-                        current = chat.life_records.current_due_reminder(due)
-                    except (OSError,ValueError,UnicodeError):
-                        current = None
-                    if current is None:
-                        continue
-                    output(LifeNotice('⏰ ' + f"{current['time']} {current['title']}" + '（日历提醒）', current['id']))
-                    chat.life_records.complete_due_reminder(current)
+                settings_notices.calendar_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_daily_due':
-                due = raw_text.payload
-                try:
-                    reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
-                                      extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
-                                                     + '; '.join(due['pending']) + '. '
-                                                     + f"Diary for that day is diary/{due['day']}.md. "
-                                                     + 'Complete these for that date, even after midnight. '
-                                                     + 'You may decide whether to send Lan a message.'))
-                    if reply:
-                        chat.emit_reply_bubbles(output, reply)
-                except (TooLong, RequestFailed, UserError) as exc:
-                    output(str(exc))
+                settings_notices.daily_due(chat, raw_text.payload, output)
                 continue
             if action == 'regenerate':
                 user = raw_text.payload['user']

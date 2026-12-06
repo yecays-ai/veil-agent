@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, timeline_time
 
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
@@ -79,6 +79,29 @@ class UserNotices:
             self._write(data)
             return item
 
+    def record_timeline(self, text, kind='timeline', *, event_id=None):
+        """Append one already-delivered timeline note for both the chat UI and next model turn."""
+        normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
+        if not normalized:
+            return None
+        with self.lock:
+            data = self._read()
+            now = _now()
+            item_id = event_id or uuid.uuid4().hex[:12]
+            if event_id and any(item['id'] == event_id for item in data['items']):
+                return None
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
+                     'time': now.isoformat(), 'content': normalized}
+            data['items'].append({
+                'id': item_id, 'at': now.isoformat(), 'kind': str(kind or 'timeline'),
+                'text': normalized, 'state': 'delivered', 'wake_attempted': True,
+                'delivered_at': now.isoformat(timespec='seconds'), 'timeline': entry,
+            })
+            data['items'] = [item for item in data['items']
+                             if item.get('state') == 'pending' or item in data['items'][-20:]]
+            self._write(data)
+            return entry
+
     def pending(self):
         with self.lock:
             return list(self._pending_items(self._read()))
@@ -101,8 +124,34 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return ('System notice: settings saved by the user. You may respond or stay silent.\n'
+        return ('System notice: settings saved by Lan.\n'
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
+
+    def publish_batch(self, ids):
+        """Record the visible timeline entry once, independently of provider success."""
+        with self.lock:
+            data = self._read()
+            batch = [item for item in data['items'] if item.get('id') in ids]
+            if not batch or batch[-1].get('timeline'):
+                return None
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
+                     'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
+            batch[-1]['timeline'] = entry
+            self._write(data)
+            return entry
+
+    def with_history(self, history, *, after=''):
+        """Project the notice ledger into the chat window without writing a new chat row."""
+        try:
+            with self.lock:
+                rows = self._read()['items']
+        except UserError:
+            return history
+        cutoff = timeline_time(after)
+        return [*history, *({**item['timeline'], 'notice_kind': item.get('kind'),
+                            'notice_pending': item.get('state') != 'delivered'}
+                           for item in rows if item.get('timeline')
+                           and timeline_time(item['timeline']['time']) > cutoff)]
 
     def mark_wake_delivered(self, ids):
         self._finish(ids, delivered=True)

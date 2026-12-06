@@ -148,6 +148,7 @@ max_result_bytes = 500
         reader = Mock(return_value={'mime': 'text/plain', 'data': original.encode()})
         chat = SimpleNamespace(mcp_services=SimpleNamespace(config=config),
                                attachment_reader=reader, tools=SimpleNamespace(lab=lab))
+        config['enabled'] = config['services'][0]['enabled'] = False
         history, labels = [{'role': 'assistant', 'content': 'Submitted.'}], {}
         project_recent_print(chat, history, events, wrap_untrusted_tool_data, labels)
         self.assertIn(original, str(history[0]))

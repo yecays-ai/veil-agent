@@ -177,7 +177,8 @@ class PermissionMergeTests(unittest.TestCase):
         self.assertEqual(tool_policy('edit_file'), 'workspace')
         self.assertEqual(tool_policy('run_lab_python'), 'lab')
         self.assertIn('request_approval', AUTONOMY_DIRECT)
-        self.assertIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])
+        self.assertIn('request_approval', tool_groups.ALWAYS_ON)
+        self.assertNotIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])
 
 
 if __name__ == '__main__':

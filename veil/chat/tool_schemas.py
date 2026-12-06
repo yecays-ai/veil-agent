@@ -18,6 +18,17 @@ AUTONOMY_HISTORY = {'type': 'function', 'function': {
     }, 'additionalProperties': False},
 }}
 
+AUTONOMY_HISTORY_WITH_STATUS = {'type': 'function', 'function': {
+    'name': 'autonomy_history',
+    'description': ('See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.'),
+    'parameters': {'type': 'object', 'properties': {
+        'view': {'type': 'string', 'enum': ['recent', 'wakes_today'],
+                 'description': 'Recent activities (default), or today’s wake count and remaining wakes.'},
+        'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
+                  'description': 'How many recent activities to return; default 3.'},
+    }, 'additionalProperties': False},
+}}
+
 AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
     'name': 'set_next_wake',
     'description': ('Set an alarm to wake yourself at an exact local time, with a short note to your future self '
@@ -38,10 +49,11 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
-    'description': ('Ask the user to decide one thing you cannot do inside the current limits. Use kind "budget" '
-                    'with amount_cny for a one-off allowance, "extra_wake" for one more wake today, '
-                    '"enable" to ask to turn a setting back on until the user turns it off, or "action" '
-                    'for one sensitive action. The request goes to the user’s pending decisions.'),
+    'description': ('Send an interactive decision card to Lan in chat (instead of asking her to toggle things '
+                    'manually). Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a '
+                    'disabled tool or feature back on; "extra_wake" when today’s autonomous wakes are used up or '
+                    'low and you want to come back; "budget" with amount_cny for a one-off allowance; or "action" '
+                    'for one sensitive action.'),
     'parameters': {'type': 'object', 'properties': {
         'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
         'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50,
@@ -55,6 +67,17 @@ REQUEST_APPROVAL = {'type': 'function', 'function': {
                      'description': 'budget 放行给哪类活动；默认 autonomy。'},
     }, 'required': ['kind', 'summary', 'reason'], 'additionalProperties': False},
 }}
+# A background wake can request exactly one further wake, not other privileges.
+APPROVAL_EXTRA_WAKE = {'type': 'function', 'function': {
+    'name': 'request_approval',
+    'description': ('Ask Lan for one more wake today if there’s something you want to come back to. This only sends a request; '
+                    'it does not change today’s budget or bypass quiet hours.'),
+    'parameters': {'type': 'object', 'properties': {
+        **{key: REQUEST_APPROVAL['function']['parameters']['properties'][key] for key in ('summary', 'reason')},
+        'kind': {'type': 'string', 'enum': ['extra_wake']},
+    }, 'required': ['kind', 'summary', 'reason'], 'additionalProperties': False},
+}}
+
 AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
     'name': 'set_wake_rhythm',
     'description': ('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer '

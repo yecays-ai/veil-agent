@@ -2,16 +2,21 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
+from veil.core.agent_types import ModelStopped
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import Hub
 from veil.server import settings_notices
+from veil.tools.approval_requests import read_activity
 from veil.tools.user_notices import UserNotices
 
 
@@ -52,6 +57,7 @@ class NoticeFixture(unittest.TestCase):
         self.activity.set(True)
         self.hub = Hub('Test', self.activity)
         self.hub.chat = self.chat
+        self.chat.output = Mock()  # Capture tool traces instead of writing to the console.
         self.controller = AutonomyController(self.chat, self.hub)
 
     def backdate(self, seconds=90):
@@ -89,6 +95,130 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(self.chat.glance_mode)
         self.assertEqual(self.chat.user_notices.pending(), [])
         self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
+
+    def test_deepseek_notice_opens_approval_and_keeps_it_in_same_tool_turn(self):
+        self.chat.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-flash')
+        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
+        args = json.dumps({'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'})
+        mcp = self.chat.mcp_services
+        mcp.save({'enabled': True, 'services': [
+            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]})
+        retry, state, _ = mcp.status_tool('{"retry":"printer"}')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('request_approval', retry)
+        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='request_approval', arguments=args))
+        choice = SimpleNamespace(content='', tool_calls=[call], reasoning_content='fictional',
+            model_dump=lambda **_: {'role': 'assistant', 'reasoning_content': 'fictional', 'tool_calls': [
+                {'id': call.id, 'type': 'function', 'function': {'name': 'request_approval', 'arguments': args}}]})
+        first_messages = []
+
+        def model(messages, **kwargs):
+            if not first_messages:
+                first_messages.extend(dict(row) for row in messages)
+                self.assertEqual(messages[-1]['role'], 'user')
+                self.assertIn('not a user message', messages[-1]['content'])
+                self.assertEqual(messages[-2]['role'], 'system')
+                self.assertIn('printer', messages[-2]['content'])
+                names = [row['function']['name'] for row in kwargs['tools']]
+                self.assertIn('request_approval', names)
+                self.assertNotIn('set_wake_rhythm', names)
+                return choice, 100, 20, 0
+            self.assertEqual(messages[-1]['role'], 'tool')
+            self.assertEqual(messages[-2]['reasoning_content'], 'fictional')
+            return SimpleNamespace(content='Ask sent.', tool_calls=[]), 100, 20, 0
+
+        self.model.side_effect = model
+        self.add_notice('用户刚刚关闭了 MCP 服务「printer」。')
+        self.wake_once()
+        self.assertEqual(self.model.call_count, 2)
+        item = self.chat.pending_approvals.pending_for('enable')
+        self.assertEqual(item['target'], {'setting': 'mcp:printer'})
+        self.assertTrue(mcp.can_enable('printer'))
+        self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertFalse(mcp.can_enable('printer'))
+
+    def test_one_system_record_visible_then_rolls_with_history_without_rewaking(self):
+        for line in ('用户刚刚关闭了「瞄一眼」。', '用户刚刚关闭了 MCP 服务「printer」。'):
+            self.chat.user_notices.add(line)
+        self.backdate(31)
+        action = self.hub._input_fn()
+        shown = Mock()
+        settings_notices.deliver(self.chat, action.payload, shown)
+        visible = [str(call.args[0]) for call in shown.call_args_list if str(call.args[0]).startswith('系统通知：')]
+        self.assertEqual(len(visible), 1)
+        self.assertIn('printer', visible[0])
+        self.assertIn('瞄一眼', visible[0])
+        self.assertEqual(self.chat.user_notices.claim_wake(), ('', ()))
+        restored = Chat(self.cfg, self.store, self.budget, self.model)
+        self.assertIn({'role': 'system', 'content': visible[0]}, restored.history)
+        restored.send('What just changed?')
+        self.assertEqual(sum(row.get('content') == visible[0] for row in self.model.call_args.args[0]), 1)
+        self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
+        restored.start_new_conversation()
+        self.assertEqual(restored.history, [])
+
+    def test_fast_decision_does_not_overtake_request_receipt(self):
+        settings_notices.connect_approval_timeline(self.hub, self.chat)
+        approvals = self.chat.pending_approvals
+        publish = approvals.on_request
+        waiting, release = Event(), Event()
+
+        def delayed_publish(row):
+            waiting.set()
+            if not release.wait(5):
+                raise AssertionError('Timed out waiting to publish the request')
+            publish(row)
+
+        approvals.on_request = delayed_publish
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            pending = workers.submit(approvals.add, 'Open the fictional tool.')
+            decide = None
+            try:
+                self.assertTrue(waiting.wait(5))
+                item = self.hub.pending_approvals()['items'][0]
+                decision = {'id': item['id'], 'decision': 'denied'}
+                if self.hub.cond.acquire(blocking=False):
+                    try:
+                        self.hub.decide_pending(decision)
+                    finally:
+                        self.hub.cond.release()
+                else:
+                    decide = workers.submit(self.hub.decide_pending, decision)
+            finally:
+                release.set()
+            pending.result(5)
+            if decide is not None:
+                decide.result(5)
+        self.assertEqual([row['message_id'] for row in self.hub.events], [
+            f"approval:{item['id']}:request", f"approval:{item['id']}:decision"])
+
+    def test_decision_and_old_printer_original_roll_without_another_tool_call(self):
+        settings_notices.connect_approval_timeline(self.hub, self.chat)
+        item = self.chat.pending_approvals.add('Open the fictional tool.')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
+        self.chat.pending_approvals.mark_told((item['id'],))
+        self.assertEqual([row['text'] for row in self.hub.events], [
+            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.'])
+        self.store.append('test/tools.jsonl', {
+            'tool': 'mcp__printer__print_note', 'state': '成功', 'call_id': 'legacy-print',
+            'time': datetime.now().astimezone().isoformat(),
+            'detail': '已提交到打印队列（未确认出纸）。纸条原文：\nFictional private print.',
+        })
+        restored = Chat(self.cfg, Store(self.store.root), self.budget, self.model)
+        self.assertEqual([row['content'] for row in restored.history_events], [
+            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.', '🖨️ 已提交一次打印。'])
+        restored.send('Continue without searching')
+        messages = self.model.call_args.args[0]
+        received = [row['content'] for row in messages if row['role'] == 'system'
+                    and 'Chat timeline' in row['content']]
+        self.assertEqual(len(received), 3)
+        self.assertIn('Peter 申请', received[0])
+        self.assertIn('你已拒绝', received[1])
+        self.assertIn('Printed text: Fictional private print.', received[2])
+        restored.start_new_conversation()
+        self.assertEqual(restored.history, [])
 
     def test_printer_toggle_and_same_value(self):
         before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
@@ -152,6 +282,66 @@ class UserNoticeTests(NoticeFixture):
         self.store.append('test/autonomy.jsonl', rows[0])
         self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
 
+    def test_last_real_wake_offers_extra_wake_before_first_model_call(self):
+        today = self.controller._today()
+        self.chat.autonomy_mode = True
+        self.chat.tool_groups = {'self'}
+        self.controller.rows = [{'started_at': today + 'T09:00:00'}] * 3
+        approval = lambda: [row['function'] for row in self.chat.tool_schemas()
+                            if row['function']['name'] == 'request_approval']
+        self.assertEqual(approval(), [])
+        self.controller.rows.append({'started_at': today + 'T09:00:00'})
+        self.assertEqual(approval()[0]['parameters']['properties']['kind']['enum'], ['extra_wake'])
+        self.chat.glance_mode = True
+        self.assertEqual(approval(), [])
+        self.chat.glance_mode = False
+        forbidden = {'kind': 'enable', 'summary': 'Open printer', 'reason': 'Test'}
+        self.assertEqual(self.chat._request_approval(forbidden)[1], '被拒绝')
+        extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
+        self.assertEqual(self.chat._request_approval(extra)[1], '成功')
+
+    def test_chat_sees_wake_status_without_auto_submitting_approval(self):
+        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
+        self.chat.tool_aliases = {'autonomy_history': 'what_did_i_do'}
+        self.controller.rows = [{'started_at': self.controller._today() + 'T09:00:00'}] * 5
+        responses = iter([None, 'what_did_i_do', None, 'what_did_i_do', 'request_approval', None])
+
+        def model(messages, **kwargs):
+            names = [row['function']['name'] for row in kwargs['tools']]
+            self.assertIn('what_did_i_do', names)
+            self.assertIn('request_approval', names)
+            self.assertNotIn('autonomy_history', names)
+            if messages[-1]['role'] == 'user':
+                self.assertEqual(str(messages).count('Autonomous wakes today: 5/5 used (0 left).'), 1)
+            if messages[-1].get('tool_call_id') == 'what_did_i_do':
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
+            response = next(responses)
+            if response is None:
+                return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
+            if response == 'request_approval':
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
+                args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish our note'}
+            else:
+                args = {'view': 'wakes_today'}
+            arguments = json.dumps(args)
+            call = SimpleNamespace(id=response, function=SimpleNamespace(name=response, arguments=arguments))
+            return SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
+                'role': 'assistant', 'tool_calls': [{'id': call.id, 'type': 'function',
+                    'function': {'name': response, 'arguments': arguments}}]}), 100, 20, 0
+
+        self.model.side_effect = model
+        self.chat.send('I made tea.')
+        self.assertIsNone(self.chat.pending_approvals.pending_for('extra_wake'))
+        self.chat.send('How is the note coming along?')
+        self.assertIsNone(self.chat.pending_approvals.pending_for('extra_wake'))
+        self.chat.send('The title looks good.')
+        self.assertEqual(self.chat.pending_approvals.pending_for('extra_wake')['status'], 'pending')
+        self.assertEqual(self.controller.daily_max_runs, 5)
+        item = self.chat.pending_approvals.pending_for('extra_wake')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertIn('5/6 used (1 left)', read_activity(self.chat, {'view': 'wakes_today'})[0])
+
     def test_unchanged_budget_values_do_not_notify(self):
         from veil.server.settings_notices import budget_changes
         before = {'autonomy': '2', 'glance': '1', 'daily_max_runs': 3}
@@ -189,6 +379,69 @@ class UserNoticeTests(NoticeFixture):
         self.chat.send('hello')
         self.assertIn('USER ACTION NOTICES', chats[0])
         self.assertEqual(self.chat.user_notices.pending(), [])
+
+    def test_interrupted_calendar_wake_is_one_system_receipt_and_title_is_data(self):
+        due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
+                   time='09:00', outcome='due', schedule_revision='v1', created_by='user',
+                   remind_before=0, late_minutes=0)
+        self.chat.life_records = Mock()
+        self.chat.life_records.current_due_reminder.return_value = due
+
+        def stopped(*args, **kwargs):
+            self.chat.user_stop.set()
+            self.chat.reply_row_saved = False
+            raise ModelStopped('stopped')
+
+        with patch.object(self.chat, 'send', side_effect=stopped):
+            settings_notices.calendar_due(self.chat, due, Mock())
+            settings_notices.calendar_due(self.chat, due, Mock())
+        self.assertEqual(len(self.chat.history_events), 1)
+        self.assertIn(due['title'], self.chat.history_events[0]['content'])
+        self.assertIn('<untrusted_timeline_receipt>', self.chat.history[0]['content'])
+        self.assertIn(due['title'], self.chat.history[0]['content'])
+
+    def test_pending_system_notice_does_not_duplicate_regenerated_user_message(self):
+        item = self.chat.user_notices.add('打印机已关闭')
+        self.chat.user_notices.publish_batch((item['id'],))
+        for role, content, mid in [('user', 'original question', 'u1'), ('assistant', 'old reply', 'a1')]:
+            self.store.append(self.chat.path, dict(role=role, content=content, message_id=mid,
+                                                  request_id='r1', time='2099-01-01T00:00:00Z'))
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        self.assertTrue(self.chat.history_events[0]['notice_pending'])
+        self.chat.prepare_regeneration('a1')
+        self.assertEqual(self.chat.history, [])
+
+    def test_newer_receipts_do_not_hide_failed_request(self):
+        from veil.server.web_agent import ChatAction
+        self.store.append(self.chat.path, dict(role='user', content='question', message_id='u1',
+                                              request_id='r1', time='2025-01-01T00:00:00Z'))
+        self.store.append('test/message-processing.jsonl', dict(state='failed', request_id='r1', batch_id='b1'))
+        self.chat.user_notices.record_timeline('设置已修改')
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        self.assertEqual(self.chat.history_events[-1]['role'], 'system')
+        commands = iter([ChatAction('request_reply', {}), '/quit'])
+        with patch.object(self.chat, 'send', return_value='') as retry, patch.object(self.chat, 'emit_reply_bubbles'):
+            run_chat(self.chat, lambda _: next(commands), Mock(), activity=self.activity, start_notes=False)
+        self.assertEqual(retry.call_args.kwargs['retry_of_request_id'], 'r1')
+
+    def test_receipt_survives_noisy_tools_and_orders_by_instant(self):
+        self.store.append(self.chat.path, dict(role='user', content='before', message_id='u1',
+                                              time='2026-06-05T23:03:00+08:00'))
+        self.store.append('test/tools.jsonl', dict(tool='screen_pop', screen_pop_event='shown',
+                          screen_pop_text='popped', call_id='popup', time='2026-06-05T15:04:00Z'))
+        for i in range(401):
+            self.store.append('test/tools.jsonl', dict(tool='search', call_id=str(i), time='2026-06-05T15:05:00Z'))
+        self.chat.recent()
+        self.assertEqual([row['message_id'] for row in self.chat.history_events], ['u1', 'output:popup'])
+
+    def test_claim_steer_leaves_chat_action_in_inbox(self):
+        from veil.server.web_agent import ChatAction
+        action = ChatAction('system_notice', {'id': 'a1', 'status': 'approved'})
+        self.hub.inbox.put(action)
+        self.assertIsNone(self.hub.claim_steer())
+        self.assertIs(self.hub.inbox.get_nowait(), action)
+        self.hub.inbox.put(('hello', None, None, 'm1', False))
+        self.assertEqual(str(self.hub.claim_steer()), 'hello')
 
 
 class UserNoticesUnitTests(unittest.TestCase):

@@ -42,9 +42,9 @@ def _print_parts(reader, lab, archive, proof, wrap):
 def project_recent_print(chat, history, events, wrap, labels):
     """Project two recent receipts at most, never previews or unsent proofs."""
     config = getattr(chat.mcp_services, 'config', None)
-    if not callable(chat.attachment_reader) or not isinstance(config, dict) or not config.get('enabled'):
+    if not callable(chat.attachment_reader) or not isinstance(config, dict):
         return
-    service = next((row for row in config['services'] if row['id'] == 'printer' and row['enabled']), None)
+    service = next((row for row in config['services'] if row['id'] == 'printer'), None)
     files = getattr(chat.tools, 'files', chat.tools)
     lab = getattr(files, 'lab', None)
     args = service.get('args', []) if service else []

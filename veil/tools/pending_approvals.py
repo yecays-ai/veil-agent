@@ -5,11 +5,12 @@ import logging
 import os
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, timeline_time
 
 KEEP_DAYS = 7
 TTL_HOURS = 24
@@ -27,6 +28,8 @@ class PendingApprovals:
         self.lock = threading.RLock()
         self.ttl = timedelta(hours=ttl_hours)
         self._offered = ('', ())
+        self.on_request = None
+        self.request_guard = nullcontext()
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -73,6 +76,11 @@ class PendingApprovals:
                     item['decided_at'] = now.isoformat(timespec='seconds')
 
     def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key=''):
+        # The desktop shares this guard with decisions. Take it before the store lock.
+        with self.request_guard:
+            return self._add(prompt, run_id, kind, amount_cny, target, dedupe_key)
+
+    def _add(self, prompt, run_id, kind, amount_cny, target, dedupe_key):
         text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
         if not text:
             return None
@@ -98,7 +106,7 @@ class PendingApprovals:
                 data['items'].pop(completed)
             now = _now()
             item = {'id': uuid.uuid4().hex[:12], 'prompt': text, 'run_id': str(run_id or ''),
-                    'status': 'pending', 'created_at': now.isoformat(timespec='seconds'),
+                    'status': 'pending', 'created_at': now.isoformat(),
                     'expires_at': (now + self.ttl).isoformat(timespec='seconds'),
                     'decided_at': '', 'kind': str(kind or ''),
                     'amount_cny': str(amount_cny or ''),
@@ -106,7 +114,9 @@ class PendingApprovals:
                     'grant_used_at': ''}
             data['items'].append(item)
             self._write(data)
-            return item
+        if self.on_request:
+            self.on_request(self.timeline_row(item))
+        return item
 
     def decide(self, item_id, decision, *, apply=None):
         if decision not in ('approved', 'denied'):
@@ -125,7 +135,7 @@ class PendingApprovals:
             if decision == 'approved' and apply is not None:
                 apply(item)
             item['status'] = decision
-            item['decided_at'] = _now().isoformat(timespec='seconds')
+            item['decided_at'] = _now().isoformat()
             self._write(data)
             return item
 
@@ -186,6 +196,28 @@ class PendingApprovals:
             if not include_decided:
                 items = list(reversed(pending))
             return {'items': items, 'pending': len(pending)}
+
+    @staticmethod
+    def timeline_row(item, *, decision=False):
+        stamp = item.get('decided_at' if decision else 'created_at')
+        label = ({'approved': '你已同意', 'denied': '你已拒绝'}[item['status']]
+                 if decision else 'Peter 申请')
+        return {'role': 'system', 'origin': 'approval_receipt', 'time': stamp,
+                'message_id': 'approval:' + item['id'] + (':decision' if decision else ':request'),
+                'content': f"{label}：{item['prompt']}"}
+
+    def timeline(self, after):
+        try:
+            with self.lock:
+                items = self._read()['items']
+        except UserError:
+            return []
+        cutoff = timeline_time(after)
+        return [row for item in items for row in (
+            self.timeline_row(item),
+            *([self.timeline_row(item, decision=True)]
+              if item.get('status') in ('approved', 'denied') else ()))
+                if timeline_time(row['time']) > cutoff]
 
     def wake_offer(self):
         """Facts for the next wake; approved/denied are told once."""

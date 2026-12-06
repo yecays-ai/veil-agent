@@ -93,8 +93,8 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
                       self.controller._context())
         self.chat.send('hi')
         sent = self.model.call_args.args[0]
-        # 第二阶段：普通聊天不再每轮朗读唤醒账本（它仍出现在自主活动的上下文里）。
-        self.assertNotIn('Autonomous wakes today', sent[-2]['content'])
+        self.assertEqual(sent[-2]['role'], 'system')
+        self.assertIn('Autonomous wakes today: 1/3 used (2 left).', sent[-2]['content'])
         self.assertNotIn('quiet hours 01:00-06:00 are on', sent[-2]['content'])
 
     def test_quiet_window_detection_and_switch(self):
