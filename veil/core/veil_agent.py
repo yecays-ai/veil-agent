@@ -2034,6 +2034,8 @@ class Chat(MessageDelivery):
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
+        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
+            changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \

@@ -260,7 +260,7 @@ class UserNoticeTests(NoticeFixture):
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
         self.assertEqual(self.chat._request_approval(extra)[1], '成功')
 
-    def test_wake_status_is_pull_only_and_check_does_not_send_approval(self):
+    def test_chat_sees_wake_status_without_auto_submitting_approval(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
         self.chat.tool_aliases = {'autonomy_history': 'what_did_i_do'}
@@ -273,7 +273,7 @@ class UserNoticeTests(NoticeFixture):
             self.assertIn('request_approval', names)
             self.assertNotIn('autonomy_history', names)
             if messages[-1]['role'] == 'user':
-                self.assertNotIn('Autonomous wakes today:', str(messages))
+                self.assertEqual(str(messages).count('Autonomous wakes today: 5/5 used (0 left).'), 1)
             response = next(responses)
             if response is None:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
