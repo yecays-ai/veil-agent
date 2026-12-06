@@ -77,8 +77,8 @@ GROUP_SUMMARIES = {
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'your lab and workspace files: running Python, previewing pages and games you made, '
            'browsing, moving and inspecting files',
-    'self': 'your own rhythm and records: how often you wake on your own, virtual cards sent to you, '
-            'the dated record of your abilities',
+    'self': 'your own rhythm and records: wake timing, virtual cards, ability history, '
+            'and requests for user approval',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
 SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu')

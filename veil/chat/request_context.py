@@ -4,6 +4,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from veil import prompts
 from veil.chat.chat_search import recent_tool_facts_context
@@ -729,6 +730,9 @@ class InitialRequest:
                               if getattr(chat, 'experience', None) and not self.skip_recall else None)
         if experience_message:
             self.labels[id(experience_message)] = 'memory.experience'
+        if system_event and 'self' in chat.tool_groups:
+            # ToolTurn ages this group once before sending its first step.
+            chat.expanded_groups['self'] = max(2, chat.expanded_groups.get('self', 0))
         self.tool_schema = chat.current_request_tool_schemas()
         chat._active_capability_schemas = self.tool_schema
         # Tool definitions already tell the model what it can use; Peter reads the dated
@@ -853,6 +857,13 @@ class InitialRequest:
                     *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient],
                 ]
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
+        if system_event:
+            self.labels[id(self.user)] = 'system_notice'
+            if urlsplit(chat.cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com':
+                # Mark a fresh generation after historical replies. The event itself stays system.
+                self.runtime_required.append(self.user)
+                self.user = {'role': 'user', 'content': '[VEIL runtime wake; not a user message.]'}
+                self.labels[id(self.user)] = 'runtime_wake'
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)
         self.image_tokens = image_tokens_for_provider(chat.cfg.provider)
@@ -1009,7 +1020,7 @@ class InitialRequest:
             content = message.get('content')
             opening = isinstance(content, str) and content.startswith(prompts.text('memory.opening.head'))
             self.labels[id(message)] = 'memory.opening' if opening else 'memory.recalled'
-        self.labels[id(self.user)] = 'user'
+        self.labels.setdefault(id(self.user), 'user')
         tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # Ticket 403: the source label of every block, for the request snapshot.

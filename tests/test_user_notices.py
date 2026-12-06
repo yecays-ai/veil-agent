@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -89,6 +90,47 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(self.chat.glance_mode)
         self.assertEqual(self.chat.user_notices.pending(), [])
         self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
+
+    def test_deepseek_notice_opens_approval_and_keeps_it_in_same_tool_turn(self):
+        self.chat.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-flash')
+        self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
+        self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
+        args = json.dumps({'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'})
+        mcp = self.chat.mcp_services
+        mcp.save({'enabled': True, 'services': [
+            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]})
+        retry, state, _ = mcp.status_tool('{"retry":"printer"}')
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('request_approval', retry)
+        call = SimpleNamespace(id='ask-1', function=SimpleNamespace(name='request_approval', arguments=args))
+        choice = SimpleNamespace(content='', tool_calls=[call], reasoning_content='fictional',
+            model_dump=lambda **_: {'role': 'assistant', 'reasoning_content': 'fictional', 'tool_calls': [
+                {'id': call.id, 'type': 'function', 'function': {'name': 'request_approval', 'arguments': args}}]})
+        first_messages = []
+
+        def model(messages, **kwargs):
+            if not first_messages:
+                first_messages.extend(dict(row) for row in messages)
+                self.assertEqual(messages[-1]['role'], 'user')
+                self.assertIn('not a user message', messages[-1]['content'])
+                self.assertEqual(messages[-2]['role'], 'system')
+                self.assertIn('printer', messages[-2]['content'])
+                self.assertIn('request_approval', [row['function']['name'] for row in kwargs['tools']])
+                return choice, 100, 20, 0
+            self.assertEqual(messages[-1]['role'], 'tool')
+            self.assertEqual(messages[-2]['reasoning_content'], 'fictional')
+            return SimpleNamespace(content='Ask sent.', tool_calls=[]), 100, 20, 0
+
+        self.model.side_effect = model
+        self.add_notice('用户刚刚关闭了 MCP 服务「printer」。')
+        self.wake_once()
+        self.assertEqual(self.model.call_count, 2)
+        item = self.chat.pending_approvals.pending_for('enable')
+        self.assertEqual(item['target'], {'setting': 'mcp:printer'})
+        self.assertTrue(mcp.can_enable('printer'))
+        self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertFalse(mcp.can_enable('printer'))
 
     def test_printer_toggle_and_same_value(self):
         before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
