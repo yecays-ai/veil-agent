@@ -603,23 +603,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       const b=document.createElement('button');b.type='button';b.dataset.answer=ans;b.innerHTML=window.veilIcon(iconName,14)+' '+label;b.className=cls;d.appendChild(b);
     }
   } else if(kind==='error'){d.className='error';d.textContent=text}
-  else{
-    d.className='notice';
-    const match=String(text||'').match(/^(弹幕已显示|Peter 申请|你已同意|你已拒绝|系统通知)[:：]\s*(.*)$/s);
-    if(match){
-      const tags={'弹幕已显示':['弹幕','danmu'],'Peter 申请':['申请','ask'],'你已同意':['已同意','approved'],'你已拒绝':['已拒绝','denied'],'系统通知':['系统','sys']};
-      const [label,tone]=tags[match[1]]||[match[1],'sys'];
-      d.className='notice timeline-pill timeline-'+tone;
-      const badge=document.createElement('span');badge.className='timeline-badge';badge.textContent=label;
-      const body=document.createElement('span');body.className='timeline-body';body.textContent=match[2];
-      d.append(badge,body);
-      if(time){
-        const stamp=document.createElement('span');stamp.className='timeline-time';
-        stamp.textContent=new Date(time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
-        d.appendChild(stamp);
-      }
-    }else{d.textContent=kind==='system'&&time?`${new Date(time).toLocaleTimeString()} · ${text}`:text}
-  }
+  else{window.veilApprovalsNotify.renderTimeline(d,kind,text,time)}
   if(kind==='assistant'){
     if(!d.classList.contains('grouped')){
       const head=document.createElement('div');head.className='msg-assistant-head';
@@ -637,7 +621,6 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   if(kind==='error')recentErrors.set(text,{at:Date.now(),count:1,node:d});
   return d;
 }
-// Ticket 226: tool calls and the model's reasoning text sit in one folded block above the reply.
 function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
   for(let node=col.lastElementChild;node;node=node.previousElementSibling){

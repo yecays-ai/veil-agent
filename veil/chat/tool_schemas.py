@@ -10,6 +10,16 @@ CAPABILITY_HISTORY = {'type': 'function', 'function': {
 
 AUTONOMY_HISTORY = {'type': 'function', 'function': {
     'name': 'autonomy_history',
+    'description': ('Look up what you did during your recent autonomous activity (when you were awake on your '
+                    'own), newest first. Read-only.'),
+    'parameters': {'type': 'object', 'properties': {
+        'count': {'type': 'integer', 'minimum': 1, 'maximum': 10,
+                  'description': 'How many recent activities to return; default 3.'},
+    }, 'additionalProperties': False},
+}}
+
+AUTONOMY_HISTORY_WITH_STATUS = {'type': 'function', 'function': {
+    'name': 'autonomy_history',
     'description': ('See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.'),
     'parameters': {'type': 'object', 'properties': {
         'view': {'type': 'string', 'enum': ['recent', 'wakes_today'],

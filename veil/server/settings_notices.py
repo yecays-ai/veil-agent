@@ -197,3 +197,21 @@ def deliver(chat, payload, output):
     finally:
         if ids:
             chat.history, chat.rounds = chat.recent()
+
+
+def daily_due(chat, due, output):
+    try:
+        reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
+                          extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
+                                         + '; '.join(due['pending']) + '. '
+                                         + f"Diary for that day is diary/{due['day']}.md. "
+                                         + 'Complete these for that date, even after midnight. '
+                                         + 'You may decide whether to send Lan a message.'))
+        if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
+            if entry := chat.user_notices.record_timeline(
+                    f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。", kind='interrupted_wake'):
+                output(ChatOutput(entry['content']))
+        elif reply:
+            chat.emit_reply_bubbles(output, reply)
+    except (TooLong, RequestFailed, UserError) as exc:
+        output(str(exc))

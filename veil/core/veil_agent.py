@@ -29,7 +29,8 @@ from veil.chat.request_context import (
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil import prompts
-from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
+from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
+                                   AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
                                    APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
@@ -37,7 +38,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_pat
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server.settings_notices import deliver as deliver_system_notice
+from veil.server.settings_notices import daily_due as deliver_daily_due, deliver as deliver_system_notice
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now)
@@ -503,7 +504,8 @@ class Chat(MessageDelivery):
             from veil.chat import stickers
             messaging.append(stickers.tool_schema(self.sticker_library))
         from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
-        history = [CAPABILITY_HISTORY, AUTONOMY_HISTORY, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
+        activity_tool = AUTONOMY_HISTORY_WITH_STATUS if self.autonomy_controller else AUTONOMY_HISTORY
+        history = [CAPABILITY_HISTORY, activity_tool, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
         wake_tools = [AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if self.autonomy_controller is not None else []
         last_wake = approval_requests.last_wake_slot(self)
         approval_tools = ([REQUEST_APPROVAL] if not self.autonomy_mode and self.tool_groups else
@@ -562,8 +564,6 @@ class Chat(MessageDelivery):
             from veil.tools.tool_groups import effective_group, expand_schema
             # Ticket 357: a tool with work in progress stays offered even when its group is closed.
             pinned = {'maintenance'} if self.maintenance is not None and self.maintenance.active_summary() else set()
-            if approval_tools:
-                pinned.add('request_approval')
             kept, hidden = [], []
             for schema in schemas:
                 name = schema['function']['name']
@@ -2034,8 +2034,6 @@ class Chat(MessageDelivery):
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
-        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
-            changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
@@ -3049,22 +3047,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     chat.life_records.complete_due_reminder(current)
                 continue
             if action == 'calendar_daily_due':
-                due = raw_text.payload
-                try:
-                    reply = chat.send('The calendar daily to-do reminder became due.', persist_user=False,
-                                      extra_context=(f"The unfinished daily to-dos belong to {due['day']}: "
-                                                     + '; '.join(due['pending']) + '. '
-                                                     + f"Diary for that day is diary/{due['day']}.md. "
-                                                     + 'Complete these for that date, even after midnight. '
-                                                     + 'You may decide whether to send Lan a message.'))
-                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
-                        if entry := chat.user_notices.record_timeline(
-                                f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。", kind='interrupted_wake'):
-                            output(ChatOutput(entry['content']))
-                    elif reply:
-                        chat.emit_reply_bubbles(output, reply)
-                except (TooLong, RequestFailed, UserError) as exc:
-                    output(str(exc))
+                deliver_daily_due(chat, raw_text.payload, output)
                 continue
             if action == 'regenerate':
                 user = raw_text.payload['user']

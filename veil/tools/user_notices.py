@@ -122,8 +122,7 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return ('System notice: settings saved by the user. You may respond, use request_approval (kind="enable") '
-                'if you want a disabled feature back on, or stay silent.\n'
+        return ('System notice: settings saved by Lan.\n'
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):

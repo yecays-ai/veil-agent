@@ -775,9 +775,6 @@ class InitialRequest:
                               if getattr(chat, 'experience', None) and not self.skip_recall else None)
         if experience_message:
             self.labels[id(experience_message)] = 'memory.experience'
-        if system_event and 'self' in chat.tool_groups:
-            # ToolTurn ages this group once before sending its first step.
-            chat.expanded_groups['self'] = max(2, chat.expanded_groups.get('self', 0))
         self.tool_schema = chat.current_request_tool_schemas()
         chat._active_capability_schemas = self.tool_schema
         # Tool definitions already tell the model what it can use; Peter reads the dated

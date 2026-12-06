@@ -157,10 +157,11 @@ def expand_schema(hidden):
     listing = '; '.join(f'{group} ({summary_of(group)})' for group in hidden)
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
-        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '
-                        'on your next step. Open a group proactively whenever you feel like acting instead of only '
-                        'talking—e.g. printing a note, visiting Nowhere/Garden/Xiaohongshu, building in Lab, or '
-                        'checking the desktop. Permissions and approvals stay the same.'),
+        'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools can be used '
+                        'from your next step. Open a group when you choose an action that needs it. '
+                        'When a useful action needs an ability that is not currently listed, '
+                        'check these groups before saying you cannot act. '
+                        'Permissions and approvals stay the same.'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
