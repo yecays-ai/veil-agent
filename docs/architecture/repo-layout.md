@@ -36,11 +36,11 @@ veil-agent/
 │  ├─ brain/                  Brain 记忆语义、事件、经历、巡检与 P4/P5 API
 │  │  ├─ storage/             brain.db 底层存储、写入锁、权威适配、备份导出
 │  │  └─ recall/              检索、判官、召回预算、相关度、轮换、自然联想
-│  ├─ autonomy/               自主唤醒、想法、长任务、检查点、委派研究、Codex 观察
+│  ├─ autonomy/               自主唤醒、想法、长任务、检查点、委派研究
 │  ├─ life/                   生活状态、记录、日历约定、转账礼物、Lab、Nowhere
 │  ├─ chat/                   气泡拆分、聊天检索、附件校验、表情包、语音输出
 │  ├─ tools/                  工具注册与权限、分组、别名、审批、桌面文件、工作台
-│  ├─ integrations/           网页、浏览器、MCP、GitHub、小红书、QQ、邮件
+│  ├─ integrations/           网页、浏览器、MCP、GitHub、小红书
 │  ├─ windows/                Windows 进程、窗口发现、界面交互、观察、桌面图标、弹屏
 │  └─ system/                 维护、诊断、冷备份恢复、数据修复、账本恢复、请求快照
 ├─ desktop/                   Electron 桌面壳与前端测试
@@ -91,11 +91,11 @@ veil-agent/
 | `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
 
 P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码拆成 `background_tick`、`json_response`、`content_safety`；短期便签、关系二次语义核验和独立自然/闲暇联想分类器已删除，不再是运行路径。
-| `veil/autonomy/`（7） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint`, `delegate_agent`, `codex_watch` |
+| `veil/autonomy/`（6） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint`, `delegate_agent` |
 | `veil/life/`（8） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `lab_sandbox`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
 | `veil/tools/`（11） | `tools_agent`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `learned_tools`, `pending_approvals`, `desktop_files`, `executor_opencode`, `workbench_scope`, `workbench_switch` |
-| `veil/integrations/`（12） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `github_token_setup`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch`, `qq_channel`, `email_channel`, `away_bridge` |
+| `veil/integrations/`（9） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `github_token_setup`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
 | `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
 | `veil/system/`（7） | `maintenance`, `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |
 

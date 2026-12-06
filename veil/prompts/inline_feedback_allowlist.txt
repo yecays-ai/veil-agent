@@ -23,23 +23,21 @@ b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:1286 target_id must be
 d4cca9895e89 feedback:runtime veil/brain/memory_native.py:1317 . If what happened then still matters, put it back. If leaving it out is right,
 e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:1341 The rewrite could not be verified. Check this memory before continuing; its prev
 a545e3fc81d4 feedback:runtime veil/brain/recall/recall_judge.py:289 , EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.sta
-8db5e44e5398 feedback:runtime veil/chat/delivery.py:60 You may send at most 10 messages since Lan last wrote. A card with words is two
-e7a01d0863ad feedback:runtime veil/chat/delivery.py:79 You may send at most 10 messages since Lan last wrote. This card was not sent; i
-c9f252a65a62 feedback:runtime veil/chat/delivery.py:92 Lan is composing a message right now, so this message was held instead of interr
-e8597b445fe9 feedback:runtime veil/chat/delivery.py:134  That was your 10th message since Lan last wrote, so your turn ends here. Anythi
+8db5e44e5398 feedback:runtime veil/chat/delivery.py:59 You may send at most 10 messages since Lan last wrote. A card with words is two
+e7a01d0863ad feedback:runtime veil/chat/delivery.py:78 You may send at most 10 messages since Lan last wrote. This card was not sent; i
+c9f252a65a62 feedback:runtime veil/chat/delivery.py:91 Lan is composing a message right now, so this message was held instead of interr
+e8597b445fe9 feedback:runtime veil/chat/delivery.py:133  That was your 10th message since Lan last wrote, so your turn ends here. Anythi
 9203788a7818 feedback:runtime veil/chat/delivery.py:310 You may send at most 10 messages since Lan last wrote. A sticker with words is t
-c19f750bf1ac feedback:runtime veil/chat/delivery.py:353 This email reply already has three attachments. This file was not sent; continue
-ba353725e8b9 feedback:runtime veil/chat/delivery.py:362 You may send at most 10 messages since Lan last wrote. This message was not sent
-92403f59f44d feedback:runtime veil/chat/delivery.py:395 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
+ba353725e8b9 feedback:runtime veil/chat/delivery.py:355 You may send at most 10 messages since Lan last wrote. This message was not sent
+92403f59f44d feedback:runtime veil/chat/delivery.py:388 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
 a9bd2e73b885 feedback:runtime veil/chat/request_context.py:356 VEIL runtime fact: the selected model rejected visual image input. Peter has not
 182c2bc0ba9a feedback:runtime veil/chat/tool_turn.py:477 Your last response hit the output token limit. NONE of the tool calls in that re
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:509 Your reply reached the output limit. Continue from the exact end of your previou
 ada6008cc8f6 feedback:runtime veil/chat/tool_turn.py:543 Lan pressed Request Reply. This one request must produce actual message text. re
 b34be3ac1986 feedback:runtime veil/chat/tool_turn.py:1129 Runtime fact: the selected model does not support image input. Earlier photos or
-f1e9aa7880b9 feedback:runtime veil/core/veil_agent.py:111 true also sends this message to the user by email, for when they are away from t
-1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:694 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
-f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1323 Internal recall candidates for your recall_message tool only. Never show these I
-46f9d438331d feedback:runtime veil/core/veil_agent.py:2565 ; VEIL will commit, push and create/update the PR after your report. Do not run
-eaff14068bdb feedback:runtime veil/core/veil_agent.py:2567 . Host Git metadata is intentionally hidden; the container has a disposable snap
+1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:672 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
+f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1301 Internal recall candidates for your recall_message tool only. Never show these I
+46f9d438331d feedback:runtime veil/core/veil_agent.py:2541 ; VEIL will commit, push and create/update the PR after your report. Do not run
+eaff14068bdb feedback:runtime veil/core/veil_agent.py:2543 . Host Git metadata is intentionally hidden; the container has a disposable snap
 41590b0a0670 feedback:runtime veil/tools/executor_opencode.py:1062 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
 2bd781f4790b feedback:runtime veil/tools/executor_opencode.py:1161 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr

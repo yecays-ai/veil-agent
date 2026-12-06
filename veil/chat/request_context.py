@@ -640,10 +640,9 @@ class InitialRequest:
         self.chat = chat
         self.current_text = str(text)
         self.opening_turn = opening_turn
-        # Ticket 130: a Codex reminder is a short notice; it does not need long-term memories.
         # Ticket 194: a glance's request text is a fixed sentence (the screen is in extra_context), so
         # recalling with it returned the same few memories every time. Peter can still search himself.
-        self.skip_recall = chat.codex_watch_mode or chat.glance_mode
+        self.skip_recall = chat.glance_mode
         # Ticket 388: autonomous recall uses recent chat, active task and previous wake context.
         if chat.memory and chat.regeneration_parent_message_id:
             # Ticket 379: regenerating redoes a turn; what that turn was given counts as not shown yet.
@@ -749,7 +748,7 @@ class InitialRequest:
         runtime_auxiliary = []
         work_context = None
         offered = ''
-        if not autonomy and not chat.glance_mode and not chat.codex_watch_mode \
+        if not autonomy and not chat.glance_mode \
                 and (chat.cfg.context or {}).get('work_checkpoint', True):
             try:
                 chat.work_checkpoint.capture()
@@ -771,7 +770,7 @@ class InitialRequest:
         from veil.brain.recent_experiences import recent_experience_context
         experiences = recent_experience_context(
             chat.store, chat.cfg, now_stamp=stamp,
-            for_autonomy=autonomy and not chat.glance_mode and not chat.codex_watch_mode)
+            for_autonomy=autonomy and not chat.glance_mode)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)

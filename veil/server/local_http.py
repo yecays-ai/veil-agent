@@ -743,19 +743,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             except OSError as exc:
                 self._send(500, {'error': str(exc)})
 
-    def _post_codex_watch(self, body):
-        enabled = body.get('enabled')
-        if not isinstance(enabled, bool):
-            self._send(400, {'error': 'enabled'})
-        else:
-            try:
-                if not self.hub.set_codex_watch(enabled):
-                    self._send(409, {'error': 'unavailable'})
-                else:
-                    self._send(200, {'ok': True, 'enabled': self.hub.codex_watch.enabled()})
-            except UserError as exc:
-                self._send(500, {'error': str(exc)})
-
     def _post_exit(self):
         state = self.hub.request_stop()
         if state == 'accepted':

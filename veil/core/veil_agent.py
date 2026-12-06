@@ -33,7 +33,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_pat
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, CODEX_WATCH_WAKE, EmptyReplyError,
+from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now)
 from veil.chat.chat_search import (
@@ -107,15 +107,7 @@ REPLY_LATER = {'type': 'function', 'function': {
 }}
 
 
-AWAY_CHANNEL_PARAMETERS = {
-    'email': ('true also sends this message to the user by email, for when they are away from the computer. '
-              'Messages in the same turn are sent together as one email.'),
-    'qq': ('true also sends this message to the user on QQ from your own QQ account, for when they are '
-           'away from the computer; it goes out once they have not used the computer for a little while.'),
-}
-
-
-def send_message_schema(voice=False, channels=(), files=False, stickers=False, captures=False):
+def send_message_schema(voice=False, files=False, stickers=False, captures=False):
     schema = json.loads(json.dumps(SEND_MESSAGE))
     schema['function']['description'] = prompts.text('chat.send_message')
     properties = schema['function']['parameters']['properties']
@@ -137,16 +129,12 @@ def send_message_schema(voice=False, channels=(), files=False, stickers=False, c
                            'A sticker always shows as its own bubble; any text sent with it appears as a '
                            'separate bubble right after. You may reply with just a sticker.'}
         schema['function']['parameters']['required'] = []
-    for name in channels:
-        schema['function']['parameters']['properties'][name] = {
-            'type': 'boolean', 'description': AWAY_CHANNEL_PARAMETERS[name]}
     if files:
         schema['function']['parameters']['properties']['file'] = {
             'type': 'string', 'minLength': 1, 'maxLength': 240,
             'description': ('Optional path to one ordinary file inside your own workspace, e.g. '
                             '"lab/game.html". The program rejects paths outside it, links, unsupported '
-                            'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot. '
-                            'If replying to email, attach at most three files in the whole response.')}
+                            'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot.')}
     if captures:
         schema['function']['parameters']['properties']['capture_ref'] = {
             'type': 'string', 'minLength': 1, 'maxLength': 80,
@@ -236,10 +224,7 @@ def memory_mode(memory):
     return 'native' if memory else False
 
 
-CHANNEL_NAMES = {'qq': 'QQ', 'email': 'email'}
-
-
-def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, channels=(), maintenance=''):
+def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, maintenance=''):
     """(stable, changing): the stable part is identical every request so the provider can cache it;
     the changing part (time, spending ledger) is sent after the chat history."""
     stamp = budget.clock()
@@ -261,14 +246,11 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, channe
                   if voice and capabilities else 'You have no voice. ')
     capability_line = ('Your callable tools are the ones defined for this request; capability_history has the dated '
                        'record of changes. ' if capabilities else '')
-    channels_line = (', and also on ' + ' and '.join(CHANNEL_NAMES.get(name, name) for name in channels)
-                     + ' when she is away; those messages start with a source marker') if channels else ''
     # Ticket 400: the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
     stable = fill(prompts.text('system.facts'), {
         'name': json.dumps(cfg.name, ensure_ascii=False),
         'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
         'model': json.dumps(cfg.provider['model'], ensure_ascii=False),
-        'channels': channels_line,
         'rounds': str(cfg.history_rounds),
         'memory': memory_line,
         'tools': tools_line,
@@ -472,7 +454,6 @@ class Chat(MessageDelivery):
         self.steer_pending = None
         self.autonomy_run_id = None
         self.glance_mode = False
-        self.codex_watch_mode = False
         self.glance_tool_limit = 4
         self.screen_pop_handler = None
         self.autonomy_message_output = None
@@ -493,9 +474,6 @@ class Chat(MessageDelivery):
         self.sticker_library = None  # ticket 222
         self.attachment_saver = None
         self.attachment_discarder = None
-        self.email_attachment_admission = None
-        # Tickets 098/102: channel name -> callable(text), set by the desktop service for configured channels.
-        self.away_channels = {}
         # Ticket 354: the program's fallback memory of what Peter and Lan went through, written by the
         # chat model itself from the visible chat only. Present only when [memory.experience] is configured.
         self.experience = None
@@ -552,7 +530,7 @@ class Chat(MessageDelivery):
                                       if tool.get('function', {}).get('name') != 'run_lab_python']
             except Exception:
                 pass
-        messaging = [send_message_schema(self.voice is not None, tuple(self.away_channels),
+        messaging = [send_message_schema(self.voice is not None,
                                          files=callable(self.attachment_reader)
                                          and callable(self.attachment_saver),
                                          stickers=self.sticker_library is not None,
@@ -1071,7 +1049,7 @@ class Chat(MessageDelivery):
 
     def _capture_work_checkpoint(self, autonomy=False):
         """Ordinary chat only; autonomous work keeps its own activity record."""
-        if autonomy or self.glance_mode or self.codex_watch_mode:
+        if autonomy or self.glance_mode:
             return
         if not (self.cfg.context or {}).get('work_checkpoint', True):
             return
@@ -1654,7 +1632,7 @@ class Chat(MessageDelivery):
                                   'autonomy' if self.autonomy_mode else 'peter')
         if self.autonomy_mode:
             response = self.model(*args, **kwargs)
-            if self.autonomy_run_id and not self.glance_mode and not self.codex_watch_mode:
+            if self.autonomy_run_id and not self.glance_mode:
                 self.pending_approvals.confirm_delivery(args[0] if args else kwargs.get('messages', ()))
             return response
         fn = getattr(self.model, '__dict__', {}).get('raw') or self.model
@@ -1701,7 +1679,6 @@ class Chat(MessageDelivery):
         detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
         run_id = str(getattr(self, 'autonomy_run_id', '') or '') if autonomy else ''
         source = ('glance' if run_id.startswith('glance:') else
-                  'codex' if autonomy and getattr(self, 'codex_watch_mode', False) else
                   'autonomy' if run_id else 'chat')
         try:
             self.store.append(f'{self.cfg.id}/provider-errors.jsonl', {
@@ -1942,7 +1919,7 @@ class Chat(MessageDelivery):
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
-        opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode and not self.codex_watch_mode)
+        opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
@@ -2107,7 +2084,6 @@ class Chat(MessageDelivery):
                 return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids])
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
-                                      tuple(sorted(self.away_channels)),
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
@@ -2632,7 +2608,7 @@ class Chat(MessageDelivery):
                                  stopped=stopped, record_cost=record_cost, container=container, protect=protect,
                                  defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id))
                                                  if autonomy and self.autonomy_run_id
-                                                 and not self.glance_mode and not self.codex_watch_mode
+                                                 and not self.glance_mode
                                                  and not maintenance else None),
                                  diagnostic=record_permission_diagnostic, maintenance=maintenance,
                                  approval_data=(maintenance_task['authorization'].get('workbench')
@@ -2803,7 +2779,7 @@ class Chat(MessageDelivery):
         self.autonomy_run_spend_start = run_spend_start
         # Keep one final model turn after the last autonomous tool so Peter can
         # leave the four-line handoff without sacrificing a usable tool step.
-        max_steps = (1 if self.codex_watch_mode else configured_steps + 1 if autonomy else configured_steps)
+        max_steps = configured_steps + 1 if autonomy else configured_steps
         return run_cap, autonomy_tool_limit, run_spend_start, max_steps
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
@@ -3144,9 +3120,6 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 continue
             if raw_text is GLANCE_WAKE and getattr(autonomy, 'glance', None) is not None:
                 autonomy.glance.run()
-                continue
-            if raw_text is CODEX_WATCH_WAKE and getattr(autonomy, 'codex_watch', None) is not None:
-                autonomy.codex_watch.run_claimed()
                 continue
             text = raw_text.strip()
             if text == '/quit':

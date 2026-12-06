@@ -105,7 +105,7 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
             'Do one action (invoke, select, toggle, expand, collapse, set_text) on a control_id from a fresh '
             'windows_observe of that window, only when that app allows it. Clicks, navigation, selection '
             'and typing run directly. Saving, sending, submitting, publishing or overwriting asks the user '
-            'first (in VEIL or QQ); delete, install, purchase and administrator actions are refused. '
+            'first (in VEIL); delete, install, purchase and administrator actions are refused. '
             'It stops if the user is using the computer. Observe again before the next action.'
         ),
         inputSchema={'type': 'object', 'properties': {
@@ -247,7 +247,7 @@ _BLOCKED_CONTROL = re.compile(
     re.IGNORECASE,
 )
 # Ticket 114: ordinary clicks, navigation and text edits run without asking. Only an action on a
-# control that saves, sends, submits, publishes or overwrites asks Lan first (in VEIL or on QQ).
+# control that saves, sends, submits, publishes or overwrites asks Lan first (in VEIL).
 _RISKY_CONTROL = re.compile(
     r'(?<![a-z0-9])(?:save|send|submit|post|publish|overwrite|'
     r'保存|另存为|发送|提交|发布|发表|覆盖)(?![a-z0-9])',

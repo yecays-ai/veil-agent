@@ -1,4 +1,4 @@
-"""Validation shared by Lab attachments, chat rendering, and email delivery."""
+"""Validation shared by Lab attachments and chat rendering."""
 import base64
 from dataclasses import dataclass
 import html

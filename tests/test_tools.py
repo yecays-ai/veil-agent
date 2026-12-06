@@ -1482,7 +1482,7 @@ class MultiMessageTests(unittest.TestCase):
         self.assertEqual([m['role'] for m in model.call_args.args[0][-2:]], ['tool', 'tool'])
 
     def test_text_written_right_after_messages_is_not_repeated(self):
-        # Lan saw every QQ reply followed by a restatement of the same bubbles.
+        # Lan saw every reply followed by a restatement of the same bubbles.
         model = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"found it."}', 'one'),
                            self.tool_call('send_message', '{"text":"go to sleep."}', 'two')]), 100, 20, 0),

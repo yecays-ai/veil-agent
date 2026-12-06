@@ -167,22 +167,6 @@ max_bytes = 4000
 file = "lan.md"
 max_bytes = 4000
 
-[email]
-# Ticket 098: Peter and Lan talk by email (QQ Mail IMAP/SMTP). Inert until the three
-# PETER_EMAIL_ADDRESS / PETER_EMAIL_AUTH_CODE / LAN_EMAIL_ADDRESS values are in .env.
-enabled = true
-poll_seconds = 60
-daily_max_sent = 20
-
-[qq]
-# Ticket 102: Peter and Lan talk on QQ by operating his logged-in QQ window (Windows UI Automation,
-# no injection). Inert until QQ_LAN_CONTACT (Lan's name as shown in his QQ chat) is in .env.
-enabled = true
-poll_seconds = 20
-# QQ is read and written only after the keyboard and mouse have been untouched this long.
-idle_seconds = 120
-daily_max_sent = 100
-
 [web]
 # Dedicated human login required. Only reads; external actions have no executable entry point.
 xiaohongshu_readonly = true

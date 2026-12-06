@@ -353,6 +353,14 @@ class ReviewFixTests(Base):
         self.assertEqual(len(chain['messages']), 1)
         self.assertEqual([tool['tool'] for tool in chain['tools']], ['tool-a'])
 
+    def test_retired_channel_model_calls_remain_visible_in_old_traces(self):
+        for kind in ('qq', 'codex'):
+            with self.subTest(kind=kind):
+                write_rows(diagnostics.context_path(self.root, self.role), [
+                    {'time': iso(29), 'request_id': 'req-old', 'kind': kind, 'sent': True}])
+                chain = diagnostics.trace(self.root, self.role, request_id='req-old')
+                self.assertEqual([row['kind'] for row in chain['model_calls']], [kind])
+
     def test_redaction_covers_key_values_and_url_credentials(self):
         text = diagnostics.redact_text(
             'api_key=abcd1234 password: "hunter2" https://user:pass@example.test/x '
@@ -478,7 +486,6 @@ class S2MaintenanceClosureTests(Base):
             activity=SimpleNamespace(enabled=lambda: True),
             autonomy=SimpleNamespace(status=lambda: {}),
             glance=SimpleNamespace(status=lambda: {'glance_enabled': True}),
-            codex_watch=SimpleNamespace(status=lambda: {'codex_watch_enabled': False}),
             chat=SimpleNamespace(
                 cfg=SimpleNamespace(id=self.role, autonomy={}, provider=None),
                 mcp_services=fake_mcp,
