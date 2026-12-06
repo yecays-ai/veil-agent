@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
@@ -179,6 +179,12 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
             'kind': 'enable', 'setting': 'mcp:printer', 'summary': '打开打印机', 'reason': '需要打印'})
         self.assertEqual(res[1], '成功')
         item = chat.pending_approvals.pending_for('enable')
+        with patch.object(chat.pending_approvals, '_write', side_effect=UserError('save failed')), \
+                patch.object(mcp, 'enable_service', wraps=mcp.enable_service) as enable:
+            with self.assertRaisesRegex(UserError, 'save failed'):
+                hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+            enable.assert_not_called()
+        self.assertEqual(chat.pending_approvals.pending_for('enable')['id'], item['id'])
         decided = hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertTrue(decided['grant_used_at'])
         self.assertEqual(decided['uses_left'], 0)

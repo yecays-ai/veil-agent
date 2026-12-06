@@ -215,20 +215,21 @@ class PendingApprovals:
             if (decision == approvals.STATUS_APPROVED and item.get('kind') == 'extra_wake'
                     and str(item.get('created_at', ''))[:10] != now.date().isoformat()):
                 raise UserError('这条加醒申请只在提出当天有效。')
-            if decision == approvals.STATUS_APPROVED and apply is not None:
-                apply(item)
             item['status'] = decision
             item['decided_at'] = now.isoformat()
-            if decision == approvals.STATUS_APPROVED:
-                if item.get('kind') == 'enable' and apply is not None:
-                    # Turning a switch on consumes the one-time enable approval; the switch stays on until Lan turns it off.
-                    item['grant_used_at'] = now.isoformat(timespec='seconds')
-                    item['uses_left'] = 0
-                else:
-                    item['uses_left'] = 1
-            else:
-                item['uses_left'] = 0
+            approved = decision == approvals.STATUS_APPROVED
+            item['uses_left'] = int(approved)
+            if approved and item.get('kind') == 'enable' and apply is not None:
+                grant = approvals.consume(
+                    _grant_from_item(item), expected_kind='enable',
+                    expected_scope=_derive_scope('enable', item.get('target'), item.get('prompt')),
+                    now_fn=lambda: now,
+                )
+                _sync_item_from_grant(item, grant)
             self._write(data)
+            if approved and apply is not None:
+                # Never change the setting if the approval was not durably consumed.
+                apply(item)
             return item
 
     def revoke(self, item_id, *, reason='revoked'):
