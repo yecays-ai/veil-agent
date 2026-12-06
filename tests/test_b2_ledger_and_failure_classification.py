@@ -246,9 +246,12 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
 
     def test_pending_vector_retry_stops_before_going_past_its_reservation(self):
-        with sqlite3.connect(str(self.memory.brain_authority.db_path)) as connection:
+        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
+        try:
             for i in range(15):
                 brain_writer.create_memory(connection, {'body': f'pending body {i}'})
+        finally:
+            connection.close()
         embedder = FakeEmbedder(8192)
         self.memory._embedder = embedder
         self.memory.call('hold', {'content': 'one new memory'})
@@ -257,9 +260,12 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         reserve, settle = rows
         self.assertEqual(settle['usage_tokens'], 12 * 8192)
         self.assertEqual(Decimal(settle['amount']), Decimal(reserve['amount']))
-        with sqlite3.connect(str(self.memory.brain_authority.db_path)) as connection:
+        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
+        try:
             self.assertEqual(connection.execute(
                 "SELECT count(*) FROM memories WHERE vector_state='pending'").fetchone()[0], 4)
+        finally:
+            connection.close()
 
     def test_embedding_preflight_rejection_is_not_charged(self):
         self.memory._embedder = SimpleNamespace(
