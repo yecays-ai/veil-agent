@@ -822,9 +822,7 @@ class NativeMemoryTools:
         if delete:
             delete_scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
             prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
-            grant = approvals.ask_now(approval, kind='action', summary=summary, scope=delete_scope, prompt=prompt, should_stop=should_stop)
-            if grant.status != approvals.STATUS_APPROVED: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
-            try: approvals.consume(grant, expected_kind='action', expected_scope=delete_scope, should_stop=should_stop)
+            try: approvals.authorize_now(approval, kind='action', summary=summary, scope=delete_scope, prompt=prompt, should_stop=should_stop)
             except approvals.ApprovalDenied: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
             if not self._save_version(memory_id, args, old): return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
             if callable(should_stop) and should_stop():
