@@ -16,10 +16,13 @@
     if(!block||!list)return;
     const pending=(Array.isArray(items)?items:[]).filter(item=>item.status==='pending');
     notifyNewApprovals(pending);
+    const inline=document.getElementById('chat-pending-approvals');
+    if(inline){inline.hidden=!pending.length;inline.replaceChildren(...pending.map(item=>card(item,true)));}
     block.hidden=!pending.length;
     document.getElementById('pending-approvals-count').textContent=pending.length?pending.length+' 件待处理':'';
-    list.replaceChildren();
-    for(const item of pending){
+    list.replaceChildren(...pending.map(item=>card(item,false)));
+  }
+  function card(item, compact){
       const row=document.createElement('article');row.className='pending-approval';
       const text=document.createElement('p');text.textContent=item.prompt;row.appendChild(text);
       const meta=document.createElement('div');meta.className='pending-meta';
@@ -28,18 +31,18 @@
       meta.textContent=(kindText?kindText+' · ':'')+'请求于 '
         +String(item.created_at||'').replace('T',' ').slice(0,16)
         +' · 过期 '+String(item.expires_at||'').replace('T',' ').slice(0,16);
-      row.appendChild(meta);
+      if(!compact)row.appendChild(meta);
       const actions=document.createElement('div');actions.className='tool-row';
-      const yes=document.createElement('button');yes.type='button';yes.className='yes';yes.textContent='同意一次';
+      const yes=document.createElement('button');yes.type='button';yes.className='yes';yes.textContent=item.kind==='enable'?'同意开启':'同意一次';
       const no=document.createElement('button');no.type='button';no.textContent='拒绝';
       yes.onclick=()=>window.decidePending(item.id,'approved',yes,no);
       no.onclick=()=>window.decidePending(item.id,'denied',yes,no);
-      actions.append(yes,no);row.appendChild(actions);list.appendChild(row);
-    }
+      actions.append(yes,no);row.appendChild(actions);return row;
   }
-  window.veilApprovalsNotify={render};
-  window.veilDesktop.onOpenApprovals(()=>{
-    window.setPage('activity');
-    setTimeout(()=>{document.getElementById('pending-approvals-block')?.scrollIntoView({behavior:'smooth',block:'center'});},80);
-  });
+  function openChat(){
+    window.setPage('chat');
+    document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});
+  }
+  window.veilApprovalsNotify={render,openChat};
+  window.veilDesktop.onOpenApprovals(openChat);
 })();

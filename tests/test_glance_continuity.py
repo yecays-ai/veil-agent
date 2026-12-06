@@ -49,6 +49,10 @@ class GlanceContinuityTests(unittest.TestCase):
             'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}))
         self.assertTrue(hub.record_screen_pop_event({
             'id': pop_id, 'event': 'finished', 'item': 1}))
+        visible = [event for event in hub.events if event['kind'] == 'system']
+        self.assertEqual(len(visible), 1)
+        self.assertIn('瞄一眼 · 弹幕已显示：Caught you', visible[0]['text'])
+        self.assertTrue(visible[0]['time'])
         record_glance(self.store, self.cfg, self.glance_row(started_at))
         return started_at
 
@@ -72,7 +76,10 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertNotIn('Caught you', json.dumps(self.store.read('test/chat.jsonl')))
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT',
                          json.dumps(self.store.read('test/recent-experiences.json')))
-        self.assertNotIn('Caught you', json.dumps(self.store.read('test/tools.jsonl')))
+        tool_rows = self.store.read('test/tools.jsonl')
+        self.assertEqual([row['screen_pop_text'] for row in tool_rows if row.get('screen_pop_text')],
+                         ['Caught you browsing the fictional AI forum!'])
+        self.assertNotIn('PRIVATE RAW WINDOW CONTENT', json.dumps(tool_rows))
 
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):
         self.shown_glance()

@@ -869,6 +869,10 @@ class MCPServices:
             with self.lock:
                 known = next((item for item in self._stateful_services() if item['id'] == target), None)
                 if not known:
+                    if self.can_enable(target):
+                        return (f'{target} is switched off. To ask the user to enable it, use '
+                                f'request_approval (self group), kind=enable, setting=mcp:{target}.',
+                                '被拒绝', STATUS_TOOL_NAME)
                     return (f'No enabled MCP service named {target}. Use mcp_status without arguments to list them.',
                             '被拒绝', STATUS_TOOL_NAME)
                 if self._is_up(target):

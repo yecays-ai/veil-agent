@@ -275,6 +275,10 @@ body{isolation:isolate}
 .activity-pending h3{margin:0;font-size:14px}
 .pending-approval{padding:10px 0;border-top:1px solid var(--line)}
 .pending-approval:first-child{border-top:0}
+.chat-pending-approvals:not([hidden]){max-height:min(220px,32vh);overflow:auto;padding:0 12px;margin-bottom:8px}
+.chat-pending-approvals .pending-approval{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+.chat-pending-approvals .pending-approval p,.chat-pending-approvals .tool-row{margin:0}
+.chat-pending-approvals .pending-approval p{flex:1;min-width:130px;overflow-wrap:anywhere}
 .pending-approval p{margin:0 0 4px;font-size:13px;line-height:1.5}
 .pending-meta{font-size:11px;color:var(--muted)}
 .pending-approval .tool-row{margin-top:8px;gap:8px}

@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 
+from veil.chat.chat_search import visible_tool_timeline
 from veil.core.agent_types import UserError, now
 
 
@@ -153,6 +154,9 @@ class ScreenPopMixin:
                         run_id=entry['autonomy_run_id'])
                 except (OSError, UserError):
                     pass  # The text snapshot is optional; the display itself is still recorded and acknowledged.
+            if event == 'shown':
+                row['call_id'] = row['call_id'] or pop_id
+                row['screen_pop_text'] = entry['command']['text']
             self.chat.store.append(f'{self.chat.cfg.id}/tools.jsonl', row)
             self._tool_activity_cache = None
             if event == 'shown':
@@ -165,4 +169,7 @@ class ScreenPopMixin:
                 if len(entry['completed']) >= entry['expected']:
                     entry['terminal_at'] = time.monotonic()
             self.screen_pop_cond.notify_all()
-            return True
+        if event == 'shown':
+            receipt = visible_tool_timeline([row], '')[0]
+            self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
+        return True
