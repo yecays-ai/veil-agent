@@ -1,4 +1,5 @@
 """Shared types and errors used across the Agent's core modules."""
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -30,7 +31,7 @@ class EmptyReplyError(UserError):
 
 # Ticket 133: during Peter's own autonomous activity nobody is asked; tools report that truthfully.
 NOT_ASKED = 'not asked'
-NOT_ASKED_TEXT = ('Lan is not asked during your own autonomous activity, so this was not done. '
+NOT_ASKED_TEXT = ('The user is not asked during your own autonomous activity, so this was not done. '
                   'It needs her approval: ask her later in chat.')
 
 
@@ -116,3 +117,20 @@ class LifeNotice(str):
         value = super().__new__(cls, text)
         value.life_id = life_id if isinstance(life_id, str) else None
         return value
+
+
+def character_name(cfg):
+    return str(getattr(cfg, 'name', '') or getattr(cfg, 'id', '') or '角色')
+
+
+def user_name(cfg):
+    return str(getattr(cfg, 'user_name', '') or '用户')
+
+
+def identity_names(cfg):
+    return {'character_name': character_name(cfg), 'user_name': user_name(cfg)}
+
+
+def identity_text(text, cfg=None):
+    names = identity_names(cfg)
+    return re.sub(r'\{(character_name|user_name)\}', lambda match: names[match[1]], text)

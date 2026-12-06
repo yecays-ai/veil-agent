@@ -1,4 +1,5 @@
 
+from types import SimpleNamespace
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ class PendingApprovalsTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.pending = PendingApprovals(self.root, 'test')
+        self.pending = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
 
     def test_add_list_decide_and_context(self):
         item = self.pending.add('Peter 想保存 note.txt 到桌面。', 'run-1')

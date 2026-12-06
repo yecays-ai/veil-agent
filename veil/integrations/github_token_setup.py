@@ -1,4 +1,5 @@
 """Save Lan's GitHub token into her secrets folder (hidden input; the token is never printed or logged)."""
+from veil.core.character_config import identity_text
 import getpass
 import shutil
 import sys
@@ -10,7 +11,7 @@ from veil.paths import PROJECT_ROOT as ROOT
 
 def main():
     target = ROOT.parent.parent / 'secrets' / TOKEN_FILE_NAME
-    print('GitHub token setup for Peter')
+    print(identity_text('GitHub token setup for {character_name}', None))
     print('Target file:', target)
     print('gh (GitHub CLI):', shutil.which('gh') or 'NOT FOUND - run: winget install GitHub.cli')
     token = getpass.getpass('Paste the token (input is hidden), then press Enter: ').strip()
@@ -19,7 +20,7 @@ def main():
         return 1
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(token + '\n', encoding='utf-8')
-    print('Saved. Restart Peter for it to take effect.')
+    print(identity_text('Saved. Restart {character_name} for it to take effect.', None))
     return 0
 
 

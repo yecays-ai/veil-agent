@@ -1,4 +1,5 @@
 """Public browsing in a fresh Playwright context, never a user's browser profile."""
+from veil.core.character_config import identity_text
 import asyncio
 import concurrent.futures
 import contextlib
@@ -32,21 +33,21 @@ SELF_TARGETS = frozenset({'', '_self', '_top'})
 TOOL = SimpleNamespace(
     name='browser',
     description=(
-        'Browse public HTTPS pages in your own isolated browser, also during autonomous wakes. It runs in the '
-        'background: no window on Lan\'s screen, and her using the computer does not interrupt it. '
-        'Only when Lan wants to see a page herself, open it with show: true; that browser window appears on her '
+        identity_text('Browse public HTTPS pages in your own isolated browser, also during autonomous wakes. It runs in the '
+        'background: no window on {user_name}\'s screen, and her using the computer does not interrupt it. '
+        'Only when {user_name} wants to see a page herself, open it with show: true; that browser window appears on her '
         'screen and her keyboard or mouse input then takes priority over your next step. '
         'Use web_search for discovery, then open a URL, click a fresh link_id, or scroll to see more. '
         'open, click and scroll each already return the page text and links, so do not call observe right after them; '
         'observe only re-reads the current page. '
         'click navigates an anchor URL; no buttons/forms, login, accounts, social actions or downloads. '
         'Only page/link text and measured video state are evidence: page ready does NOT mean video playing. '
-        'Stop/pause, 20 steps and 5 minutes take priority. capture screenshots the open page for send_message. close releases your browser.'),
+        'Stop/pause, 20 steps and 5 minutes take priority. capture screenshots the open page for send_message. close releases your browser.', None)),
     inputSchema={'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['open', 'observe', 'click', 'scroll', 'capture', 'close']},
         'url': {'type': 'string'}, 'link_id': {'type': 'string'},
         'direction': {'type': 'string', 'enum': ['up', 'down']},
-        'show': {'type': 'boolean', 'description': 'open only: put the browser on Lan\'s screen for her to see.'},
+        'show': {'type': 'boolean', 'description': identity_text('open only: put the browser on {user_name}\'s screen for her to see.', None)},
     }, 'required': ['action'], 'additionalProperties': False})
 
 
@@ -177,6 +178,7 @@ def failure_reason(exc):
 
 class BrowserTools:
     def __init__(self, cfg, *, platform_enabled=None, headless=None, monitor=None):
+        self.cfg = cfg
         self.enabled = bool((getattr(cfg, 'web', None) or {}).get('enabled') is True
                             and (getattr(cfg, 'web', None) or {}).get('browser_interaction') is True
                             and (os.name == 'nt' if platform_enabled is None else platform_enabled))
@@ -437,8 +439,8 @@ class BrowserTools:
                 raise ValueError('Unsupported action or arguments.')
             if background and self.visible:
                 # The chat is showing a page on Lan's screen; background work must not drive or close it.
-                raise ValueError("The browser is showing a page on Lan's screen; background browsing is "
-                                 'unavailable until that page is closed.')
+                raise ValueError(identity_text("The browser is showing a page on {user_name}'s screen; background browsing is "
+                                 'unavailable until that page is closed.', self.cfg))
             if action == 'open':
                 public_url(args['url'])
                 # A plain open keeps the current mode; only an explicit show changes it.

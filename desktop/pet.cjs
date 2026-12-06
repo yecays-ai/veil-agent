@@ -49,3 +49,5 @@ document.querySelectorAll('.resize').forEach(handle => {
   const finish = event => { if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId); window.companion.resizeEnd(); };
   handle.addEventListener('pointerup', finish); handle.addEventListener('pointercancel', finish);
 });
+
+window.companion.onIdentity(state=>{const name=state.character_name||'角色';document.title='VEIL · '+name;document.querySelector('#pet').setAttribute('aria-label',name+' 桌宠');img.alt=name;document.querySelectorAll('.resize').forEach(button=>button.setAttribute('aria-label','调整 '+name+' 大小'))});

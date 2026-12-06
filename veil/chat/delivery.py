@@ -1,3 +1,4 @@
+from veil.core.character_config import identity_fields, semantic_role, user_name
 """Publish messages and cards, and own the tools that defer or skip a reply."""
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
@@ -6,7 +7,7 @@ import signal
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import BudgetExceeded, ChatOutput, UserError
+from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, UserError
 
 
 @contextmanager
@@ -56,8 +57,8 @@ class MessageDelivery:
                     or ('done' in rest and type(rest['done']) is not bool)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
             if not self.autonomy_mode and self.send_message_count >= 9:
-                return ('You may send at most 10 messages since Lan last wrote. A card with words is two '
-                        'messages, so nothing was sent; its tool call remains in the conversation context.',
+                return (identity_text('You may send at most 10 messages since {user_name} last wrote. A card with words is two '
+                        'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
                         '被拒绝', 'send_message')
             first = self._commit_assistant_card(card, request_id, tool_call_id, done=False)
             if first[1] not in ('成功', '已存在'):
@@ -75,8 +76,8 @@ class MessageDelivery:
         autonomy = self.autonomy_mode
         if not autonomy:
             if self.send_message_count >= 10:
-                return ('You may send at most 10 messages since Lan last wrote. This card was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.',
+                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This card was not sent; its tool call '
+                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
                         '被拒绝', 'send_message')
             self.send_message_count += 1
         gate = self.autonomy_message_lock if autonomy else None
@@ -88,8 +89,8 @@ class MessageDelivery:
                 thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
                 if thought:
                     self.autonomy_deferred_thoughts.append(thought)
-                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
-                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
+                return (identity_text('{user_name} is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.', self.cfg)), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or
@@ -103,7 +104,7 @@ class MessageDelivery:
                     self.history, self.rounds = self.recent()
                     return 'This card was already saved and will not be sent again.', '已存在', 'send_message'
             message_id = uuid.uuid4().hex
-            content = card_text(card, message_id, 'Lan', self.cfg.name)
+            content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
             event = {'role': 'assistant', 'content': content, 'request_id': request_id,
                      'origin': 'reply', 'message_id': message_id,
                      **memory_ref_fields(self),
@@ -121,8 +122,8 @@ class MessageDelivery:
                 (output or self.output)(ChatOutput(
                     f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
                     memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
-        result = (f'Sent a virtual {card["type"]} to Lan. message_id={message_id}. '
-                  'It is an in-chat gesture, not real money or property.')
+        result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
+                  'It is an in-chat gesture, not real money or property.', self.cfg))
         if done and not autonomy:
             self.turn_done = True
             self.message_turn_done = True
@@ -130,8 +131,8 @@ class MessageDelivery:
         elif not autonomy and self.send_message_count >= 10:
             self.turn_done = True
             self.message_turn_done = True
-            result += (' That was your 10th message since Lan last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.')
+            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
+                       'Anything unsaid can wait for her next message.', self.cfg))
         return result, '成功', 'send_message'
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
@@ -147,9 +148,9 @@ class MessageDelivery:
                 return existing, False
         card = build_card(kind, fields, sender)
         message_id = uuid.uuid4().hex
-        content = card_text(card, message_id, 'Lan', self.cfg.name)
-        row = {'role': 'assistant' if sender == 'assistant' else 'user', 'content': content,
-               'message_id': message_id, 'origin': 'reply' if sender == 'assistant' else 'card',
+        content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
+        row = {'role': 'assistant' if semantic_role(sender) == 'character' else 'user', 'content': content,
+               'message_id': message_id, 'origin': 'reply' if semantic_role(sender) == 'character' else 'card',
                'virtual_card': card}
         if client_action_id:
             row['client_action_id'] = client_action_id
@@ -173,17 +174,17 @@ class MessageDelivery:
         if not isinstance(card, dict) or card.get('type') not in ('transfer', 'gift'):
             raise VirtualCardError('找不到这张虚拟卡片。', 'That virtual card was not found.')
         if not can_apply(card, actor, action):
-            if card.get('sender') == actor and card.get('recipient') != actor:
+            if semantic_role(card.get('sender')) == semantic_role(actor) and semantic_role(card.get('recipient')) != semantic_role(actor):
                 raise VirtualCardError('这张卡片要等对方处理。', 'This card is addressed to the other person.')
             raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
-        updated = {**card, 'status': next_status(card, action)}
-        content = card_text(updated, message_id, 'Lan', self.cfg.name)
+        updated = {**identity_fields(card), 'status': next_status(card, action)}
+        content = card_text(updated, message_id, user_name(self.cfg), self.cfg.name)
         self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content})
         event_id = uuid.uuid4().hex
         payload = event_payload(updated, message_id, action, actor)
-        event = {'role': 'assistant' if actor == 'assistant' else 'user',
-                 'content': event_text(updated, message_id, action, actor, 'Lan', self.cfg.name),
-                 'message_id': event_id, 'origin': 'reply' if actor == 'assistant' else 'card',
+        event = {'role': 'assistant' if semantic_role(actor) == 'character' else 'user',
+                 'content': event_text(updated, message_id, action, actor, user_name(self.cfg), self.cfg.name),
+                 'message_id': event_id, 'origin': 'reply' if semantic_role(actor) == 'character' else 'card',
                  'virtual_card_event': payload}
         self.store.append(self.path, event)
         try:
@@ -222,7 +223,7 @@ class MessageDelivery:
 
     def virtual_card_context(self):
         from veil.life.virtual_cards import card_context
-        return card_context(self.history_events, self.cfg.name)
+        return card_context(self.history_events, self.cfg.name, user_name(self.cfg))
 
     def _paragraph_bubbles(self, args):
         """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
@@ -307,8 +308,8 @@ class MessageDelivery:
                         or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
                 if not self.autonomy_mode and self.send_message_count >= 9:
-                    return ('You may send at most 10 messages since Lan last wrote. A sticker with words is two '
-                            'messages, so nothing was sent; its tool call remains in the conversation context.',
+                    return (identity_text('You may send at most 10 messages since {user_name} last wrote. A sticker with words is two '
+                            'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
                             '被拒绝', 'send_message')
                 first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
                                           tool_call_id)
@@ -352,8 +353,8 @@ class MessageDelivery:
         autonomy = self.autonomy_mode
         if not autonomy and not print_receipt:
             if self.send_message_count >= 10:
-                return ('You may send at most 10 messages since Lan last wrote. This message was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.',
+                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This message was not sent; its tool call '
+                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
                         '被拒绝', 'send_message')
             self.send_message_count += 1
         gate = self.autonomy_message_lock if autonomy else None
@@ -365,8 +366,8 @@ class MessageDelivery:
                 thought = text.strip()[:300]
                 if thought:
                     self.autonomy_deferred_thoughts.append(thought)
-                return ('Lan is composing a message right now, so this message was held instead of interrupting her. '
-                        'Your brief thought was kept in your autonomous record for after she finishes.'), '已暂缓', 'send_message'
+                return (identity_text('{user_name} is composing a message right now, so this message was held instead of interrupting her. '
+                        'Your brief thought was kept in your autonomous record for after she finishes.', self.cfg)), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or
@@ -484,8 +485,8 @@ class MessageDelivery:
             # Ticket 142: the 10th message closes the turn instead of letting later sends bounce.
             self.turn_done = True
             self.message_turn_done = True
-            result += (' That was your 10th message since Lan last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.')
+            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
+                       'Anything unsaid can wait for her next message.', self.cfg))
         return result, '成功', 'send_message'
 
     def reply_later(self, arguments):
@@ -494,7 +495,7 @@ class MessageDelivery:
         except (ValueError, TypeError):
             args = None
         if self.force_reply:
-            return 'reply_later is unavailable because Lan requested an actual reply now.', '被拒绝', 'reply_later'
+            return identity_text('reply_later is unavailable because {user_name} requested an actual reply now.', self.cfg), '被拒绝', 'reply_later'
         if isinstance(args, dict) and args.get('cancel') is True and set(args) == {'cancel'}:
             path = f'{self.cfg.id}/reply-later.json'
             try:
@@ -559,7 +560,7 @@ class MessageDelivery:
         if self.autonomy_mode:
             return 'stay_silent is only for chat turns.', '被拒绝', 'stay_silent'
         if self.force_reply:
-            return 'Lan pressed Request Reply, so this turn needs actual message text.', '被拒绝', 'stay_silent'
+            return identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', self.cfg), '被拒绝', 'stay_silent'
         self.silent_chosen = True
         self.turn_done = True
         return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'

@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from veil.core.agent_types import UserError, timeline_time
+from veil.core.agent_types import identity_text, UserError, timeline_time
 
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
@@ -124,7 +124,7 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return ('System notice: settings saved by Lan.\n'
+        return (identity_text('System notice: settings saved by {user_name}.\n', None)
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):

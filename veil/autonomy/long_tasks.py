@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import identity_text, UserError, now
 from veil.tools.tool_access import tools_with
 
 
@@ -293,11 +293,11 @@ class LongTaskStore:
             if not task or task['task_id'] != task_id or task['status'] == 'completed':
                 raise ValueError('long task is no longer editable')
             task['title'], task['goal'], task['updated_at'] = title.strip(), goal.strip(), now()
-            task['updated_by'] = 'Lan'
+            task['updated_by'] = 'user'
             self._save(task)
             return task
 
-    def _update(self, args, actor='Peter'):
+    def _update(self, args, actor='character'):
         allowed = {'action', 'task_id', 'status', 'progress_update', 'next_step',
                    'waiting_for', 'resolve_pending', 'pending_operation_id'}
         if set(args) - allowed or not isinstance(args.get('task_id'), str):
@@ -362,7 +362,7 @@ class LongTaskStore:
                 task['tool_events'].append({'time': now(),
                     'operation_id': self._operation_id(task['task_id'], pending),
                     'tool': pending['tool'], 'target': pending['target'], 'state': '无法核实，已阻塞',
-                    'evidence': 'Peter marked the task blocked because this operation could not be verified.'})
+                    'evidence': identity_text('{character_name} marked the task blocked because this operation could not be verified.', None)})
                 task['pending_action'] = None
                 task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
             if status is not None:
@@ -602,7 +602,7 @@ class LongTaskStore:
         task = self.read()
         if not task:
             return None
-        last = task['progress'][-1]['text'] if task['progress'] else '尚无经 Peter 确认的阶段成果。'
+        last = task['progress'][-1]['text'] if task['progress'] else identity_text('尚无经 {character_name} 确认的阶段成果。', None)
         pending = task['pending_action']
         if pending:
             last = f"待核实操作：{pending['tool']}（{pending['target']}）"

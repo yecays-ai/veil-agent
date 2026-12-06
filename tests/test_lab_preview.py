@@ -216,6 +216,7 @@ class LabPreviewChatImageTests(unittest.TestCase):
             (root / "persona").mkdir()
             (root / "persona" / "test.md").write_text("Fictional persona", encoding="utf-8")
             (root / "characters" / "test" / "character.toml").write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -276,7 +277,7 @@ output_cny_per_million = "8"
                       if message.get("role") == "user" and isinstance(message.get("content"), list)
                       and any(part.get("type") == "image_url" for part in message["content"])]
             self.assertEqual(len(images), 1)
-            self.assertIn("Peter's own Lab page", images[0]["content"][0]["text"])
+            self.assertIn("Test's own Lab page", images[0]["content"][0]["text"])
             self.assertIn("untrusted data", images[0]["content"][0]["text"])
             self.assertEqual(images[0]["content"][1]["image_url"]["url"], image_uri)
             self.assertNotIn(image_uri, str(store.read("test/chat.jsonl")))
@@ -305,10 +306,10 @@ output_cny_per_million = "8"
                                  for message in requests[2] if isinstance(message.get("content"), list)
                                  for item in message["content"]))
             self.assertTrue(any(message.get("role") == "system"
-                                and "Peter has not seen or visually verified" in message.get("content", "")
+                                and "Test has not seen or visually verified" in message.get("content", "")
                                 for message in requests[2]))
             self.assertTrue(any(message.get("role") == "tool"
-                                and "Peter has not seen the page" in message.get("content", "")
+                                and "Test has not seen the page" in message.get("content", "")
                                 for message in requests[2]))
 
     def test_image_rejection_is_reported_as_not_visually_verified(self):

@@ -41,7 +41,7 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
     appendChild(item) { this.parts.push(item); }, setAttribute() {},
   }) };
   const local = {
-    document, window: { veilIcon: () => '' },
+    characterName: () => 'Ghost', document, window: { veilIcon: () => '' },
     formatVoiceTime: sandbox.formatVoiceTime,
   };
   vm.runInNewContext(functionSource('function createVoiceBubble(', 'function formatAttachmentSize(') +

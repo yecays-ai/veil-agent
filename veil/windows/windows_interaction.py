@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT
+from veil.core.agent_types import identity_text, NOT_ASKED, NOT_ASKED_TEXT
 from veil.windows.desktop_access import DesktopBusy, desktop_access, program_input_made, register_input_tracker
 from veil.windows.desktop_icons import (
     DesktopIconsError,
@@ -975,7 +975,7 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
     def start_application(self, app, stopped, input_monitor, input_snapshot, *, url=None):
         launch_path = app['launch_path']
         if launch_path is None:
-            raise ObservationError(f'{app["label"]} cannot be started by Peter; ask Lan to open it, then try again.')
+            raise ObservationError(identity_text(f'{app["label"]} cannot be started by {{character_name}}; ask {{user_name}} to open it, then try again.', None))
         if os.name != 'nt' or not os.path.isfile(launch_path):
             if app.get('public_web') is True:
                 raise ObservationError(
@@ -1029,7 +1029,7 @@ class WindowsInteractionTools:
     def __init__(self, enabled, applications, *, max_result_bytes=8192, backend=None,
                  platform_enabled=None, idle_seconds=3, timeout_seconds=8,
                  input_monitor=None, discovery=None, desktop_icons_manager=None,
-                 desktop_icons_backend=None, store=None, character_id=None, lab=None, approved_apps_path=None):
+                 desktop_icons_backend=None, store=None, character_id=None, lab=None, approved_apps_path=None, cfg=None):
         self.enabled = enabled is True
         self.platform_enabled = (os.name == 'nt') if platform_enabled is None else bool(platform_enabled)
         self.applications = applications or {}
@@ -1042,7 +1042,7 @@ class WindowsInteractionTools:
         self.idle_seconds = max(1, min(int(idle_seconds), 30))
         self.timeout_seconds = max(1, min(int(timeout_seconds), 8))
         self.input_monitor = input_monitor or DesktopInputMonitor()
-        self.store = store
+        self.store, self.cfg = store, cfg
         self.character_id = character_id or 'default'
         self.lab = Path(lab) if lab else (Path(store.root) / self.character_id / 'lab' if store and hasattr(store, 'root') else None)
 
@@ -1055,7 +1055,7 @@ class WindowsInteractionTools:
                                          if (self.platform_enabled and os.name == 'nt') else FakeDesktopIconsBackend())
             self.desktop_icons_manager = DesktopIconsManager(
                 store=self.store,
-                character_id=self.character_id,
+                character_id=self.character_id, cfg=cfg,
                 backend=desktop_icons_backend,
             )
 
@@ -1152,17 +1152,17 @@ class WindowsInteractionTools:
         try:
             title = str(selected.get('title') or '').strip()[:40]
             shown = f'{title}（{candidate["label"]}）' if title else candidate['label']
-            answer = approval(f'Peter 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。'
-                              '同意后会记住，以后不再问。同意吗？y/N ')
+            answer = approval(identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。'
+                              '同意后会记住，以后不再问。同意吗？y/N ', self.cfg))
         except Exception:
             return WindowsToolResult('VEIL could not collect approval; the window was not changed.',
-                                     activity_detail=f'{summary} 无法取得 Lan 批准；未操作。'), '被拒绝'
+                                     activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
         if answer == NOT_ASKED:
             return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.',
-                                     activity_detail=f'{summary} 自主活动时不询问 Lan；未操作。'), '被拒绝'
+                                     activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
         if str(answer or '').strip().casefold() != 'y':
-            return WindowsToolResult('Lan did not approve this app; nothing was done.',
-                                     activity_detail=f'{summary} Lan 未批准该软件；未操作。'), '被拒绝'
+            return WindowsToolResult(identity_text('{user_name} did not approve this app; nothing was done.', self.cfg),
+                                     activity_detail=identity_text(f'{summary} {{user_name}} 未批准该软件；未操作。', self.cfg)), '被拒绝'
         self.applications.update(validate_applications({app_id: {
             'label': candidate['label'], 'process_paths': [candidate['pattern']], 'actions': self.APPROVED_ACTIONS}}))
         self._save_approved_app(app_id, candidate['label'], candidate['pattern'])
@@ -1326,8 +1326,8 @@ class WindowsInteractionTools:
                 raise InteractionPaused('The autonomous activity was paused.')
             if time.monotonic() >= deadline:
                 raise ApprovalInputBusy(
-                    'Lan approved, but her mouse or keyboard stayed busy afterwards, so nothing was done. '
-                    'Ask her to let go of the mouse for a moment and request the action again.')
+                    identity_text('{user_name} approved, but her mouse or keyboard stayed busy afterwards, so nothing was done. '
+                    'Ask her to let go of the mouse for a moment and request the action again.', self.cfg))
             time.sleep(0.1)
 
     def _check_before_action(self, stopped, *, approved=False):
@@ -1701,24 +1701,24 @@ class WindowsInteractionTools:
             needs_approval = _needs_approval(action, metadata)
             if needs_approval:
                 if approval is None:
-                    return WindowsToolResult('Saving, sending, submitting or overwriting needs Lan approval, '
-                                             'and none can be asked here; the window was not changed.',
-                                             activity_detail=f'{summary} 需要 Lan 明确批准。'), '被拒绝'
+                    return WindowsToolResult(identity_text('Saving, sending, submitting or overwriting needs {user_name} approval, '
+                                             'and none can be asked here; the window was not changed.', self.cfg),
+                                             activity_detail=identity_text(f'{summary} 需要 {{user_name}} 明确批准。', self.cfg)), '被拒绝'
                 control_label = _approval_control_label(metadata)
-                prompt = (f'Peter 想在{app["label"]}里点「{control_label}」'
-                          '（保存、发送、提交或覆盖类操作）。同意这一次吗？y/N ')
+                prompt = (identity_text(f'{{character_name}} 想在{app["label"]}里点「{control_label}」'
+                          '（保存、发送、提交或覆盖类操作）。同意这一次吗？y/N ', self.cfg))
                 try:
                     answer = approval(prompt)
                 except Exception:
                     return WindowsToolResult(
                         'VEIL could not collect approval; the window was not changed.',
-                        activity_detail=f'{summary} 无法取得 Lan 批准；未操作。'), '被拒绝'
+                        activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
                 if answer == NOT_ASKED:
                     return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.',
-                                             activity_detail=f'{summary} 自主活动时不询问 Lan；未操作。'), '被拒绝'
+                                             activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
                 if str(answer or '').strip().casefold() != 'y':
-                    return WindowsToolResult('Lan did not approve this action; the window was not changed.',
-                                             activity_detail=f'{summary} Lan 未批准 UIA 动作；未操作。'), '被拒绝'
+                    return WindowsToolResult(identity_text('{user_name} did not approve this action; the window was not changed.', self.cfg),
+                                             activity_detail=identity_text(f'{summary} {{user_name}} 未批准 UIA 动作；未操作。', self.cfg)), '被拒绝'
 
             def act(stopped):
                 def work(stop):

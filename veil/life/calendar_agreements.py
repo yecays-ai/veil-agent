@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from veil import prompts
-from veil.core.agent_types import now
+from veil.core.agent_types import identity_text, now
 
 TIME_WORDS = re.compile(r'明天|后天|下周|周[一二三四五六日天]|星期[一二三四五六日天]|[零一二三四五六七八九十两]{1,3}点(?:半|一刻|整|钟|[0-5]?\d分)?|\d{1,2}[号日点時时]|\d{1,2}[:：]\d{2}|上午|下午|晚上|tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}\s*(?:am|pm)', re.I)
 ACCEPT = re.compile(r'(?<![不没未别甭])(?:可以|约定|没问题|同意)(?![不没])'
@@ -62,7 +62,7 @@ class CalendarAgreements:
                       today.isoformat()<=r.get('date','')<=end.isoformat()]
             context=[{'role':'user' if r.get('role')=='user' else 'assistant','content':r.get('content','')}
                      for r in chat.store.read(chat.path)[-6:] if r.get('role') in ('user','assistant')]
-            instruction=prompts.fill(prompts.text('life.calendar.agreement'),{
+            instruction=prompts.fill(identity_text(prompts.text('life.calendar.agreement'), chat.cfg),{
                 'today':f'{today.isoformat()} ({today.strftime("%A")})',
                 'existing':json.dumps(existing,ensure_ascii=False)[:16000],
                 'recent_chat':json.dumps(context,ensure_ascii=False)[:8000],
@@ -106,13 +106,13 @@ class CalendarAgreements:
                     before=match
                     body={'id':match['id'],'state':'active'}
                     if 'remind' in decision: body['remind']=decision['remind']
-                    row=chat.life_records.write(body,'Peter',auto=True,
+                    row=chat.life_records.write(body,'character',auto=True,
                                                 expected_revision=match.get('revision',0))
                     notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
                 else:
                     before=None
                     row=chat.life_records.write({'kind':'event','title':title,'date':day,'time':when,
-                                                 'remind':decision.get('remind',False)},'Peter',auto=True)
+                                                 'remind':decision.get('remind',False)},'character',auto=True)
                     notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
             elif action in ('update','cancel'):
                 matches=[r for r in existing if r.get('id')==decision.get('id')]
@@ -125,7 +125,7 @@ class CalendarAgreements:
                         if key in decision: body[key]=decision[key]
                     if len(body)==1: return
                     if 'date' in body and not today<=date.fromisoformat(body['date'])<=end: return
-                row=chat.life_records.write(body,'Peter',auto=True,
+                row=chat.life_records.write(body,'character',auto=True,
                                              expected_revision=before.get('revision',0))
                 notice=('已标为取消：' if action=='cancel' else '已改日历：')+row['title']
             else: return

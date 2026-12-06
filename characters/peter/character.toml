@@ -1,4 +1,5 @@
 name = "Peter"
+user_name = "Lan"
 # Change this one line to "gpt" to select the complete alternate profile.
 provider = "deepseek"
 persona = "persona/peter.md"

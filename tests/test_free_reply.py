@@ -12,6 +12,7 @@ from veil.server.web_agent import Hub, ChatAction
 from veil.core.veil_agent import ActivityState
 
 TOML = '''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -535,7 +536,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             started = time.monotonic()
             batch = hub._input_fn()
         self.assertEqual(str(batch), 'hi')
-        self.assertEqual(batch.runtime_context, 'Lan is typing.')
+        self.assertEqual(batch.runtime_context, '用户 is typing.')
         self.assertLess(time.monotonic() - started, 1.5)
 
     def test_sticker_panel_or_upload_is_composing_too(self):

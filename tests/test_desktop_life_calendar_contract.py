@@ -120,6 +120,7 @@ const api = async (url, body) => {
   return {status: 200, ok: true, json: async () => data};
 };
 const sandbox = {
+  characterName: () => 'Peter', userName: () => 'Lan', semanticRole: value => ({Lan:'user',Peter:'character'})[value]||value,
   Date: DateStub, api, window: {veilDesktop: {}},
   $: id => life[id] || all(shell).find(item => item.id === id),
   notify: (...args) => assert.fail(`unexpected error notice: ${args}`),

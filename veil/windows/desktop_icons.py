@@ -11,6 +11,7 @@ Strict program-enforced security boundaries:
 - Provides Lan with an unconditioned one-click layout restore capability.
 """
 from __future__ import annotations
+from veil.core.character_config import identity_text
 
 import ctypes
 import hashlib
@@ -623,8 +624,9 @@ class DesktopIconsManager:
         store: Any,
         character_id: str,
         backend: Optional[BaseDesktopIconsBackend] = None,
-        storage_rel_path: Optional[str] = None,
+        storage_rel_path: Optional[str] = None, cfg=None,
     ):
+        self.cfg = cfg
         self.store = store
         self.character_id = character_id
         self.backend = backend or (Win32DesktopIconsBackend() if os.name == 'nt' else FakeDesktopIconsBackend())
@@ -686,17 +688,16 @@ class DesktopIconsManager:
         except Exception:
             return []
 
-    @staticmethod
-    def _visibility_fields(obstructions: List[str]) -> Dict[str, Any]:
+    def _visibility_fields(self, obstructions: List[str]) -> Dict[str, Any]:
         if not obstructions:
             return {'visible_on_screen': 'not_checked', 'obstructions': []}
         return {
             'visible_on_screen': False,
             'obstructions': obstructions,
-            'note': ('Windows 桌面里的图标坐标已改好并读回，但这不能证明 Lan 屏幕上看得到变化：'
+            'note': (identity_text('Windows 桌面里的图标坐标已改好并读回，但这不能证明 {user_name} 屏幕上看得到变化：', self.cfg)
                      + ' '.join(obstructions)
-                     + ' 图标层被隐藏或被整理软件覆盖时，Lan 屏幕上看到的图标不会随之移动。'
-                     '请如实告诉 Lan 这次移动在她屏幕上可能看不到，不要说“整理好了”。'),
+                     + identity_text(' 图标层被隐藏或被整理软件覆盖时，{user_name} 屏幕上看到的图标不会随之移动。'
+                     '请如实告诉 {user_name} 这次移动在她屏幕上可能看不到，不要说“整理好了”。', self.cfg)),
         }
 
     def arrange_icons(

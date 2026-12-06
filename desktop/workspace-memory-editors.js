@@ -272,7 +272,7 @@ window.createVeilMemoryEditors = function ({
     fill.style.background = pct > 90 ? 'var(--bad, #c0392b)' : 'var(--veil-accent)';
     meter.append(fill);
     const bMeta = el('div', 'inline-controls');
-    const fullProfileBtn = btn('在 Peter 档案中编辑', 'sm');
+    const fullProfileBtn = btn(('在 '+characterName()+' 档案中编辑'), 'sm');
     fullProfileBtn.addEventListener('click', () => window.veilWorkspace?.go('peter'));
     bMeta.append(el('span', 'muted', `最后更新：${formatTime(learned.updated_at || (learned.relationship && learned.relationship.updated_at)) || '未知'}`), fullProfileBtn);
     const bSections = el('div', 'layer-list');

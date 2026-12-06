@@ -4,6 +4,7 @@ Pure functions over data VEIL already keeps (chat log timestamps, long task, lif
 No model call, no new storage. Ordinary chat puts the result in the per-turn tail (after history,
 so the cached prefix is untouched); the autonomous wake uses the same task/life text.
 """
+from veil.core.character_config import identity_text
 import json
 from datetime import date as calendar_date, datetime
 
@@ -41,7 +42,7 @@ def _rough(minutes):
     return f'about {round(hours / 24)} days'
 
 
-def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
+def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
     """Time since Lan's last message before this one, or '' when it was under an hour ago.
 
     `rows` are chat-log events (oldest first) carrying the `time` Store.append wrote. Peter's own
@@ -75,7 +76,7 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES):
     local_last = last_lan.astimezone(current.tzinfo)
     days = (current.date() - local_last.date()).days
     day_word = 'today' if days == 0 else 'yesterday' if days == 1 else f'{days} calendar days ago'
-    text = prompts.fill(prompts.text('life.time_gap'), {
+    text = prompts.fill(identity_text(prompts.text('life.time_gap'), cfg), {
         'duration': _rough(minutes),
         'when': f'{day_word} at {local_last.strftime("%H:%M")}'})
     if proactive:
@@ -219,6 +220,7 @@ def _is_recent_day(stamp_text, day_str, reference=None):
 def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
     """The current task / plans / life records as one dict, plus mood timestamps and reference."""
     from veil.life.life_records import effective
+    from veil.core.character_config import identity_fields, semantic_role
     today_stamp = _today_reference(today, reference)
     in_progress, not_in_progress, finished = [], [], []
     if isinstance(task, dict) and isinstance(task.get('title'), str):
@@ -238,7 +240,7 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
                 not isinstance(task, dict) or old.get('task_id') != task.get('task_id')):
             finished.append(_item(old['title'], 'completed', old.get('updated_at'), kind='long task'))
     # Ticket 385: the calendar is shared, so Lan's own records count too (who wrote it is only a label).
-    rows = [effective(r, today) for r in life_rows
+    rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str)
             and r.get('kind') in ('event', 'note', 'plan')]
     plan_rows = [*[r for r in rows if r['kind'] == 'plan'],
@@ -260,14 +262,14 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     events = []
     for r in upcoming[:MAX_EVENTS]:
         actor = r.get('updated_by') or r.get('created_by')
-        recent_lan_update = (actor == 'Lan' and _is_recent_day(r.get('updated_at'), today, today_stamp))
+        recent_lan_update = (actor == 'user' and _is_recent_day(r.get('updated_at'), today, today_stamp))
         events.append(_item(
             r['title'], r.get('state'), r.get('date'),
             **({'time': r['time']} if r.get('time') else {}),
-            **({'written_by': r['created_by']} if r.get('created_by') in ('Lan', 'Peter') else {}),
-            **({'updated_at': r['updated_at'], 'updated_by': 'Lan'} if recent_lan_update else {})))
+            **({'written_by': r['created_by']} if r.get('created_by') in ('user', 'character') else {}),
+            **({'updated_at': r['updated_at'], 'updated_by': 'user'} if recent_lan_update else {})))
     hidden_events = max(0, len(upcoming) - MAX_EVENTS)
-    mood_slots = (moods or {}).get(today) or {}
+    mood_slots = {semantic_role(person):slot for person,slot in ((moods or {}).get(today) or {}).items()}
     today_moods = {person: slot.get('emoji') for person, slot in mood_slots.items()
                    if isinstance(slot, dict) and slot.get('emoji')}
     today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
@@ -288,7 +290,7 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
                completed_at=r.get('completed_at'))
          for r in rows
          if r.get('kind') == 'note' and r.get('state') == 'completed'
-         and r.get('updated_by') == 'Lan'
+         and r.get('updated_by') == 'user'
          and _is_same_local_day(r.get('completed_at'), today, today_stamp)),
         key=lambda item: str(item.get('completed_at') or ''),
         reverse=True,
@@ -319,20 +321,20 @@ def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', mo
     return data, hidden_events
 
 
-def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None):
+def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, cfg=None):
     """Structured current task / plans / life records, or '' when there is nothing to show."""
     data, hidden_events = _state_data(task, task_history, life_rows, plans, today, moods)
     if data is None:
         return ''
     text = prompts.fill(prompts.text('life.state.frame'),
                         {'data': json.dumps(data, ensure_ascii=False, separators=(',', ':'))})
-    text += '\n' + prompts.text('life.state.rules')
+    text += '\n' + identity_text(prompts.text('life.state.rules'), cfg)
     if hidden_events:
         text += ' ' + prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events})
     return text
 
 
-def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
+def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None, cfg=None):
     """The same stored state as a few compact lines for the request tail (no JSON field names)."""
     data, hidden_events, mood_times, today_stamp = _state_data_with_meta(
         task, task_history, life_rows, plans, today, moods, reference=reference)
@@ -368,9 +370,9 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
             when = str(item.get('date') or '')[5:]
             if item.get('time'):
                 when += ' ' + str(item['time'])
-            source = f" [{item['written_by']}]" if item.get('written_by') else ''
+            source = ' [' + identity_text('{' + item['written_by'] + '_name}', cfg) + ']' if item.get('written_by') else ''
             updated = ''
-            if item.get('updated_by') == 'Lan' and item.get('updated_at'):
+            if item.get('updated_by') == 'user' and item.get('updated_at'):
                 updated = f" (updated {local_time_label(item['updated_at'], reference=today_stamp)})"
             shown.append((when + ' ' + (item.get('title') or '')).strip() + source + updated)
         lines.append('next: ' + '; '.join(shown))
@@ -397,12 +399,13 @@ def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', mo
             when = (f" ({local_time_label(item['completed_at'], reference=today_stamp)})"
                     if _time(item.get('completed_at')) is not None else '')
             checked_items.append((item.get('title') or '') + when)
-        lines.append('checked today by Lan: ' + '; '.join(checked_items))
+        lines.append(identity_text('checked today by {user_name}: ', cfg) + '; '.join(checked_items))
     moods = data.get('todays_moods') or {}
     if moods:
         mood_parts = []
         for person, emoji in moods.items():
             at = mood_times.get(person)
+            person = identity_text('{' + person + '_name}', cfg) if person in ('user', 'character') else person
             if at:
                 mood_parts.append(f'{person}: {emoji} (updated {local_time_label(at, reference=today_stamp)})')
             else:

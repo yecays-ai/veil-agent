@@ -180,11 +180,11 @@ class PromptStore:
         missing = [name for name in entry.placeholders if '{' + name + '}' not in data]
         if missing:
             raise UserError('保存失败：这一条要保留 ' + '、'.join('{' + name + '}' for name in missing)
-                            + '，那是程序填真实数据的位置。删掉它，Peter 收到的这一段就没有时间、'
+                            + '，那是程序填真实数据的位置。删掉它，角色收到的这一段就没有时间、'
                               '金额或日程内容了。其他文字可以随便改。')
         if entry_id == 'memory.experience.prompt':
             try:
-                data.format(example_date='date', max_entries=1, entry_chars=1, update_chars=1)
+                data.format(example_date='date', max_entries=1, entry_chars=1, update_chars=1, user_name='user', character_name='character')
             except (AttributeError, IndexError, KeyError, ValueError) as exc:
                 raise UserError('保存失败：请保留日期和条数占位符；JSON 示例里的普通花括号要写成双括号。') from exc
         with self.lock:

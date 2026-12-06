@@ -13,7 +13,7 @@ import uuid
 from veil import prompts
 from veil.chat.chat_search import autonomy_tool_refs, lab_files_changed
 from veil.autonomy import wake_context
-from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
 
@@ -565,8 +565,8 @@ class AutonomyController:
         if scheduled > latest:
             return f'The scheduled time cannot be more than {MAX_ALARM_DAYS} days from now.', '被拒绝', 'set_next_wake'
         if self.quiet_enabled() and self._quiet_bounds(scheduled):
-            return (f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) Lan set; '
-                    'no autonomous wake happens then. Choose a time outside them.', '被拒绝', 'set_next_wake')
+            return (identity_text(f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) {{user_name}} set; '
+                    'no autonomous wake happens then. Choose a time outside them.', getattr(getattr(self, 'chat', None), 'cfg', None)), '被拒绝', 'set_next_wake')
         try:
             alarms = self._read_alarms()
             if sum(1 for alarm in alarms if alarm['state'] == 'pending') >= MAX_PENDING_ALARMS:
@@ -650,8 +650,8 @@ class AutonomyController:
             self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
         except OSError:
             return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'set_wake_rhythm'
-        return (f'Natural wake rhythm set: {self.rhythm_text()} Scheduled wakes you set still ring. '
-                'Lan\'s daily limit and quiet hours still apply.', '成功', f'rhythm {mode} {minutes}min')
+        return (identity_text(f'Natural wake rhythm set: {self.rhythm_text()} Scheduled wakes you set still ring. '
+                '{user_name}\'s daily limit and quiet hours still apply.', getattr(getattr(self, 'chat', None), 'cfg', None)), '成功', f'rhythm {mode} {minutes}min')
 
     def _mean_interval(self, rhythm):
         """Average minutes between natural wakes for this rhythm, or None when they are off."""
@@ -745,7 +745,7 @@ class AutonomyController:
             break
         if periodic is None:
             rhythm = self._read_rhythm()
-            return None, f'Peter 自己暂停了自然醒，{rhythm["until"].strftime("%H:%M")} 恢复；他定的闹钟照常。'
+            return None, identity_text(f'{{character_name}} 自己暂停了自然醒，{rhythm["until"].strftime("%H:%M")} 恢复；他定的闹钟照常。', getattr(getattr(self, 'chat', None), 'cfg', None))
         return periodic, None
 
     def _recover_active(self):
@@ -823,7 +823,7 @@ class AutonomyController:
             record = getattr(self.chat, 'record_capability_change', None)
             if callable(record):
                 try:
-                    record(f'Lan turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: '
+                    record(identity_text(f'{{user_name}} turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: ', getattr(getattr(self, 'chat', None), 'cfg', None))
                            + ('no autonomous wakes happen during them.' if enabled else
                               'autonomous wakes may happen at night again.'))
                 except Exception:
@@ -1120,7 +1120,7 @@ class AutonomyController:
         if (mcp_config and mcp_config.config.get('enabled')
                 and any(service.get('managed') == 'nowhere' and service.get('enabled')
                         for service in mcp_config.config.get('services', []))):
-            travel_option = prompts.text('autonomy.travel.option') + '\n'
+            travel_option = identity_text(prompts.text('autonomy.travel.option'), self.chat.cfg) + '\n'
         text = (
             f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
             f'{scheduled_reason}'
@@ -1526,8 +1526,8 @@ class GlanceController:
                 items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
                          if names else 'Her desktop has no items on it.')
             return {'application': 'desktop'}, (
-                'No application window is open in front, so Lan is most likely on her bare desktop '
-                '(or only VEIL is open). ' + items), None
+                identity_text('No application window is open in front, so {user_name} is most likely on her bare desktop '
+                '(or only VEIL is open). ', getattr(getattr(self, 'chat', None), 'cfg', None)) + items), None
         try:
             metadata = json.loads(str(foreground).partition('\n')[2])
             window_id = metadata['window_id']
@@ -1551,8 +1551,8 @@ class GlanceController:
             # Window known but its contents unreadable (games, canvases, or protected):
             # keep the glance going with the application name and title only, never faking sight.
             return metadata, (
-                f"Lan's front window is {metadata.get('application')!s:.80} titled "
-                f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}"), None
+                identity_text(f"{{user_name}}'s front window is {metadata.get('application')!s:.80} titled "
+                f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(getattr(self, 'chat', None), 'cfg', None))), None
         return metadata, observed, None
 
     def should_yield(self):
@@ -1596,7 +1596,7 @@ class GlanceController:
             else:
                 row['visual_status'] = 'unavailable'
                 transient_image = None
-            context = (prompts.text('autonomy.glance.rules') + '\n' + window_context)
+            context = (identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg) + '\n' + window_context)
             context += ('\n' + prompts.text('autonomy.glance.note'))
             self.chat.output = lambda *_: None
             self.chat.approval = not_asked
@@ -1624,7 +1624,7 @@ class GlanceController:
             try:
                 with self.chat.budget.glancing(self.chat.cfg.id):
                     answer = self.chat.send(
-                        'Take a brief look at what Lan is doing now.', **send_kwargs)
+                        identity_text('Take a brief look at what {user_name} is doing now.', getattr(getattr(self, 'chat', None), 'cfg', None)), **send_kwargs)
             finally:
                 # Immediately drop the transient screenshot reference; never persist image bytes.
                 transient_image = None

@@ -7,6 +7,7 @@ send one. Only the recipient can receive or decline a pending card.
 import json
 import re
 import unicodedata
+from veil.core.character_config import semantic_role
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
@@ -116,15 +117,16 @@ def client_action_id(value):
 
 
 def _person(actor, user_name, character_name):
-    return user_name if actor == 'user' else character_name
+    return user_name if semantic_role(actor) == 'user' else character_name
 
 
 def build_card(kind, fields, sender):
-    if sender not in ('user', 'assistant'):
+    sender = semantic_role(sender)
+    if sender not in ('user', 'character'):
         raise VirtualCardError('发送方无效。', 'The sender is invalid.')
     if not isinstance(fields, dict):
         raise VirtualCardError('卡片内容无效。', 'The card payload is invalid.')
-    recipient = 'assistant' if sender == 'user' else 'user'
+    recipient = 'character' if sender == 'user' else 'user'
     if kind == 'transfer':
         return {
             'type': 'transfer',
@@ -147,7 +149,8 @@ def build_card(kind, fields, sender):
 
 
 def can_apply(card, actor, action):
-    if not isinstance(card, dict) or actor not in ('user', 'assistant') or actor != card.get('recipient'):
+    if (not isinstance(card, dict) or semantic_role(actor) not in ('user', 'character')
+            or semantic_role(actor) != semantic_role(card.get('recipient'))):
         return False
     if card.get('type') == 'transfer':
         if card.get('status') == 'pending':
@@ -198,7 +201,7 @@ def event_payload(card, message_id, action, actor):
         'card_id': message_id,
         'type': card['type'],
         'action': action,
-        'actor': actor,
+        'actor': semantic_role(actor),
     }
     for key in ('amount', 'note', 'icon', 'content'):
         if key in card:
@@ -206,20 +209,20 @@ def event_payload(card, message_id, action, actor):
     return payload
 
 
-def card_context(events, character_name):
+def card_context(events, character_name, user_name='用户'):
     """Tell Peter which cards he can act on, with the ids card_action requires."""
     lines = []
     for row in events:
         card = row.get('virtual_card')
         message_id = row.get('message_id')
-        if not isinstance(card, dict) or not isinstance(message_id, str) or card.get('recipient') != 'assistant':
+        if not isinstance(card, dict) or not isinstance(message_id, str) or semantic_role(card.get('recipient')) != 'character':
             continue
         if card.get('type') == 'transfer' and card.get('status') == 'pending':
-            lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} from Lan, '
+            lines.append(f'- message_id={message_id} transfer ¥{card.get("amount")} from {user_name}, '
                          f'note: {card.get("note") or "none"}. You may card_action receive or decline.')
         elif card.get('type') == 'gift' and card.get('status') == 'pending':
             lines.append(f'- message_id={message_id} gift {card.get("icon") or ""} '
-                         f'{card.get("content") or ""} from Lan. You may card_action accept or decline.')
+                         f'{card.get("content") or ""} from {user_name}. You may card_action accept or decline.')
     if not lines:
         return None
     return ('VEIL virtual transfers and gifts are in-chat gestures. They are not real money, purchases, '

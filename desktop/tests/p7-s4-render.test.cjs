@@ -38,7 +38,7 @@ test('Brain Home no longer requests or renders the old injection switch', async 
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {} });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
   const host = new Element('section');
   const requested = [];
   const request = async (url) => {
@@ -69,7 +69,7 @@ function harness(request) {
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {}, URL, URLSearchParams, Blob, TextEncoder });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, URL, URLSearchParams, Blob, TextEncoder });
   return { window, document, request };
 }
 

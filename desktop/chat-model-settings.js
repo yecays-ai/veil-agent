@@ -35,7 +35,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     fillModelSelect(sw,view,view.use.peter);
     fillModelSelect($('use-peter'),view,view.use.peter);fillModelSelect($('use-autonomy'),view,view.use.autonomy,true);fillModelSelect($('use-delegate'),view,view.use.delegate||'');fillModelSelect($('use-background'),view,view.use.background);fillModelSelect($('use-glance'),view,view.use.glance,true);
     $('models-migration').textContent=view.migration_notice||'';$('models-migration').hidden=!view.migration_notice;
-    $('background-hint').textContent=view.background_restart?'重启后生效':'记忆模型用来整理记忆和短期便签。换了以后，完全退出 Peter 再打开才生效。';
+    $('background-hint').textContent=view.background_restart?'重启后生效':('记忆模型用来整理记忆和短期便签。换了以后，完全退出 '+characterName()+' 再打开才生效。');
     if(document.activeElement!==$('limit-daily'))$('limit-daily').value=view.limits.daily_cny;
     if(document.activeElement!==$('limit-monthly'))$('limit-monthly').value=view.limits.monthly_cny;
     const endpoints=$('endpoint-list');endpoints.replaceChildren();
@@ -166,7 +166,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       if(role==='glance'){add('notice',id==='follow-chat'?'已跟随聊天模型':'瞄一眼改用 '+modelName(m)+'，下一次瞄一眼生效。');return}
       if(role==='autonomy'){add('notice','自主活动改用 '+modelName(m)+'，下次自主活动起生效');return}
       if(role==='delegate'){add('notice',id?'委派任务改用 '+modelName(m)+'。':'委派任务已关');return}
-      add('notice',role==='peter'?'下一句起，Peter 用 '+modelName(m)+'。':'记忆后台改成 '+modelName(m)+'，重启后生效');
+      add('notice',role==='peter'?('下一句起，'+characterName()+' 用 ')+modelName(m)+'。':'记忆后台改成 '+modelName(m)+'，重启后生效');
     }catch(e){add('error','切换失败，检查 Agent 连接')}
     finally{modelsSaving=false;$('model-switch').disabled=isStopping()}
   }

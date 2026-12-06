@@ -367,7 +367,7 @@ function createVoiceBubble(kind,text,media){
   const clock=document.createElement('span');clock.className='voice-clock';clock.textContent=formatVoiceTime(media.duration);
   const status=document.createElement('span');status.className='voice-status';
   const audio=document.createElement('audio');audio.preload='metadata';audio.hidden=true;
-  audio.setAttribute('aria-label',kind==='assistant'?'Peter 的语音消息':'语音消息');
+  audio.setAttribute('aria-label',kind==='assistant'?(characterName()+' 的语音消息'):'语音消息');
   if(media.localUrl)audio.src=media.localUrl;else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{audio.src=url}).catch(()=>{});
   const updateDuration=()=>{if(Number.isFinite(audio.duration)&&audio.duration>0)clock.textContent=formatVoiceTime(audio.duration)};
   audio.onloadedmetadata=updateDuration;audio.ondurationchange=updateDuration;
@@ -465,7 +465,6 @@ function updateFavoriteBadge(node,favorite){
   if(favorite&&!badge){badge=document.createElement('span');badge.className='msg-favorite';badge.innerHTML=window.veilIcon('star',13);badge.title='已收藏';badge.setAttribute('aria-label','已收藏');node.appendChild(badge)}
   else if(!favorite&&badge)badge.remove();
 }
-function characterName(){return (($('title')&&$('title').textContent)||'Peter').trim()||'Peter'}
 function cardRelation(card){
   const name=characterName();
   if(card.type==='transfer')return card.sender==='user'?`转给 ${name}`:`${name} 转来`;
@@ -607,10 +606,10 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   if(kind==='assistant'){
     if(!d.classList.contains('grouped')){
       const head=document.createElement('div');head.className='msg-assistant-head';
-      const avatarBtn=document.createElement('button');avatarBtn.type='button';avatarBtn.className='msg-avatar-trigger';avatarBtn.title='点击自定义 Peter 头像';
+      const avatarBtn=document.createElement('button');avatarBtn.type='button';avatarBtn.className='msg-avatar-trigger';avatarBtn.title=('点击自定义 '+characterName()+' 头像');
       const avatarImg=document.createElement('img');avatarImg.className='peter-avatar';
       avatarImg.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
-      avatarImg.alt='Peter';
+      avatarImg.alt=(characterName());
       avatarBtn.appendChild(avatarImg);
       const nameTag=document.createElement('span');nameTag.className='msg-assistant-name';nameTag.textContent=characterName();
       head.append(avatarBtn,nameTag);
@@ -699,7 +698,7 @@ function recallAllowed(node){
   return node.classList.contains('user')&&!alreadyAnswered&&Number.isFinite(sentAt)&&Date.now()>=sentAt&&Date.now()-sentAt<=120000;
 }
 function quoteMessage(node){
-  const who=node.classList.contains('assistant')?($('title').textContent||'Peter'):'我';
+  const who=node.classList.contains('assistant')?($('title').textContent||(characterName())):'我';
   pendingQuote={who,text:node.dataset.messageText||''};
   $('quote-author').textContent=who;$('quote-text').textContent=pendingQuote.text;$('quote-bar').hidden=false;
   box.focus();box.setSelectionRange(box.value.length,box.value.length);
@@ -916,7 +915,8 @@ let lifeRevision=0,lifeLoadRevision=0,lifeFolded=0;
 // Ticket 385: both see every record; the filter only picks who wrote it. Moods are two emoji a day (Lan above, Peter below);
 // daily todos keep a per-day log, so a past day shows what was ticked then and stays read-only.
 let lifeMoods={},lifeChecks={started:null,days:{}},lifePicker=null,lifeRenderDeferred=false,lifeAutoRecordEnabled=true;
-const lifeWriter=x=>x.created_by||x.owner||'共同';
+const lifeActor=x=>semanticRole(x.created_by||x.owner||'共同');
+const lifeWriter=x=>lifeActor(x)==='user'?userName():lifeActor(x)==='character'?characterName():lifeActor(x);
 const lifeOneOffNote=x=>x.kind==='note'&&x.repeat!=='daily';
 const lifeEventOrder=(a,b)=>(a.time||'99:99').localeCompare(b.time||'99:99')||String(a.title).localeCompare(String(b.title));
 async function loadLife(){const revision=lifeRevision,loadRevision=++lifeLoadRevision;try{const r=await api('/api/life');const d=await r.json();if(!r.ok)throw Error(d.error||'读取失败');if(revision!==lifeRevision||loadRevision!==lifeLoadRevision)return;lifeRows=d.records||[];lifeFolded=d.folded||0;lifeMoods=d.moods&&typeof d.moods==='object'?d.moods:{};lifeChecks=d.daily_checks&&typeof d.daily_checks==='object'?{started:d.daily_checks.started||null,days:d.daily_checks.days||{}}:{started:null,days:{}};lifeAutoRecordEnabled=d.auto_record_enabled!==false;const auto=$('life-auto-record');if(auto)auto.textContent='聊天约定自动记日历：'+(lifeAutoRecordEnabled?'开':'关');
@@ -939,10 +939,10 @@ function lifeCalendar(selected,records){
     const date=new Date(start);date.setDate(start.getDate()+i);const key=lifeDateKey(date),cell=document.createElement('button');cell.type='button';cell.className=date.getMonth()===month.getMonth()?'':'outside';
     const number=document.createElement('span');number.className='calendar-day-number';number.textContent=String(date.getDate());cell.append(number);
     // A dot only where someone wrote something for that day: an event, a one-off todo, or a mood. Daily todos never add one.
-    const count=records.filter(x=>(x.kind==='event'||lifeOneOffNote(x))&&x.state!=='cancelled'&&x.date===key).length,mood=lifeMoodsFor(key),moodText=[mood.Lan&&'Lan '+mood.Lan.emoji,mood.Peter&&'Peter '+mood.Peter.emoji].filter(Boolean);
+    const count=records.filter(x=>(x.kind==='event'||lifeOneOffNote(x))&&x.state!=='cancelled'&&x.date===key).length,mood=lifeMoodsFor(key),moodText=[mood.user&&(userName()+' ')+mood.user.emoji,mood.character&&(characterName()+' ')+mood.character.emoji].filter(Boolean);
     // Under the number: the two moods in one line (Lan, then Peter), with the dot after them when something is written.
     if(count||moodText.length){cell.classList.add('has-record');const line=document.createElement('span');line.className='calendar-day-line';line.setAttribute('aria-hidden','true');
-      for(const person of ['Lan','Peter'])if(mood[person]){const face=document.createElement('span');face.className='calendar-mood '+person.toLowerCase();face.textContent=mood[person].emoji;line.append(face)}
+      for(const person of ['user','character'])if(mood[person]){const face=document.createElement('span');face.className='calendar-mood '+(person==='user'?'lan':'peter');face.textContent=mood[person].emoji;line.append(face)}
       if(count){const marker=document.createElement('span');marker.className='calendar-day-marker';line.append(marker)}cell.append(line)}
     if(key===lifeToday())cell.classList.add('today');if(key===lifeDay)cell.classList.add('selected');
     const aria=[date.toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'}),count?`${count} 项安排或待办`:'',moodText.length?'心情 '+moodText.join('、'):''].filter(Boolean).join('，');
@@ -950,19 +950,19 @@ function lifeCalendar(selected,records){
   }
   grid.append(days);return grid
 }
-function lifeMoodsFor(day){const slot=lifeMoods[day];return slot&&typeof slot==='object'?slot:{}}
+function lifeMoodsFor(day){const slot=lifeMoods[day];return slot&&typeof slot==='object'?Object.fromEntries(Object.entries(slot).map(([key,value])=>[semanticRole(key),value])):{}}
 function lifeAgendaRow(x,kind){const row=document.createElement('div');row.className='life-agenda-row';if(x.state==='cancelled')row.style.textDecoration='line-through';if(kind==='note'){const done=x.state==='completed';const box=document.createElement('button');box.type='button';box.className='agenda-check';box.textContent=done?'✓':'';box.setAttribute('aria-label',(done?'改回未完成：':'标记完成：')+x.title);box.onclick=()=>saveLife({id:x.id,state:done?'active':'completed'},true);row.append(box)}else{const dot=document.createElement('span');dot.className='agenda-dot';row.append(dot)}if(kind==='event'){const time=document.createElement('span');time.className='agenda-time';time.textContent=(x.time||'全天')+(x.remind?' ⏰':'');row.append(time)}const title=document.createElement('button');title.type='button';title.className='agenda-title';title.textContent=x.title;title.onclick=()=>showLife(x);row.append(title);const owner=document.createElement('span');owner.className='agenda-owner';owner.textContent=lifeWriter(x);owner.title=lifeWriter(x)+' 写的';row.append(owner);if(x.kind==='note'&&!x.source&&!x.read_only){const del=document.createElement('button');del.type='button';del.className='agenda-delete';del.textContent='×';del.title='删除这一条';del.onclick=()=>armDelete(del,x);row.append(del)}return row}
 // Mood slots for the selected day: clicking the date only selects it; clicking a slot (empty too) opens the panel.
 function lifeMoodSection(day,today){
   const section=document.createElement('section');section.className='agenda-group agenda-moods';const title=document.createElement('h3');title.textContent='心情';section.append(title);
   const slots=document.createElement('div');slots.className='mood-slots';const mood=lifeMoodsFor(day),future=day>today;
-  for(const person of ['Lan','Peter']){
-    const slot=document.createElement('button');slot.type='button';slot.className='mood-slot '+person.toLowerCase();slot.dataset.person=person;
+  for(const person of ['user','character']){
+    const slot=document.createElement('button');slot.type='button';slot.className='mood-slot '+(person==='user'?'lan':'peter');slot.dataset.person=person;
     const face=document.createElement('span');face.className='mood-slot-emoji';face.textContent=mood[person]?.emoji||'＋';if(!mood[person])face.classList.add('empty');
-    const name=document.createElement('small');name.textContent=person==='Lan'?'你':'Peter';slot.append(face,name);
+    const name=document.createElement('small');name.textContent=person==='user'?'你':(characterName());slot.append(face,name);
     if(future){slot.disabled=true;slot.title='还没到这一天'}
-    slot.setAttribute('aria-label',(person==='Lan'?'你的心情':'Peter 的心情')+'：'+(mood[person]?.emoji||'还没贴'));
-    slot.onclick=()=>person==='Lan'?openMoodPicker(day,section):lifeMoodHint(section,'Peter 的心情');
+    slot.setAttribute('aria-label',(person==='user'?'你的心情':(characterName()+' 的心情'))+'：'+(mood[person]?.emoji||'还没贴'));
+    slot.onclick=()=>person==='user'?openMoodPicker(day,section):lifeMoodHint(section,(characterName()+' 的心情'));
     slots.append(slot)
   }
   section.append(slots);if(future){const hint=document.createElement('p');hint.className='agenda-empty';hint.textContent='到那天才能贴';section.append(hint)}
@@ -987,7 +987,7 @@ async function saveMood(day,emoji,picker){
 }
 function openMoodPicker(day,section,restore=null){
   document.querySelector('.mood-picker')?.remove();
-  const current=lifeMoodsFor(day).Lan?.emoji||'',state=restore||{day,tab:0,more:false,group:0,query:''};lifePicker=state;
+  const current=lifeMoodsFor(day).user?.emoji||'',state=restore||{day,tab:0,more:false,group:0,query:''};lifePicker=state;
   const picker=document.createElement('div');picker.className='mood-picker';picker.setAttribute('role','dialog');picker.setAttribute('aria-label','选今天的心情');
   const head=document.createElement('header');const title=document.createElement('strong');title.textContent='你的心情';const hint=document.createElement('small');hint.textContent=current?'再点一次取消':'选一个就保存';
   const close=document.createElement('button');close.type='button';close.className='mood-picker-close';close.textContent='×';close.setAttribute('aria-label','关闭');close.onclick=closeMoodPicker;head.append(title,hint,close);picker.append(head);
@@ -1042,7 +1042,7 @@ function lifeDailySection(dailies,day,today){
 }
 function renderLife(){
   const host=$('life-records'),today=lifeToday();host.replaceChildren();if(!lifeDay)lifeDay=today;$('life-day').value=lifeDay;
-  const selected=new Date(lifeDay+'T12:00:00'),selectedLabel=selected.toLocaleDateString('zh-CN',{month:'long',day:'numeric'}),ownerFilter=x=>lifeOwner==='all'||lifeWriter(x)===lifeOwner;
+  const selected=new Date(lifeDay+'T12:00:00'),selectedLabel=selected.toLocaleDateString('zh-CN',{month:'long',day:'numeric'}),ownerFilter=x=>lifeOwner==='all'||lifeActor(x)===lifeOwner;
   const relevant=lifeRows.filter(x=>x.kind!=='diary'&&ownerFilter(x)),events=relevant.filter(x=>x.kind==='event'&&x.date===lifeDay).sort(lifeEventOrder),dailies=relevant.filter(x=>x.kind==='note'&&x.repeat==='daily'),notes=relevant.filter(x=>lifeOneOffNote(x)&&(x.date===lifeDay||x.date<lifeDay&&x.state!=='completed'&&lifeDay>=today||lifeDay===today&&(x.completed_at||'').slice(0,10)===today)),plans=relevant.filter(x=>x.kind==='plan'&&x.state==='active');
   if(lifeKind==='all'||lifeKind==='event'){
     $('life-count').textContent=lifeKind==='all'?`${events.length} 项安排 · ${notes.filter(x=>x.state==='completed').length}/${notes.length} 项待办完成`:`${events.length} 项安排`;
@@ -1165,7 +1165,7 @@ function activityStatus(state,detail){
 function activityTime(value){const date=value?new Date(value):null;return date&&Number.isFinite(date.getTime())?date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'--:--:--'}
 function combinedActivity(){
   const tools=toolActivity.map(item=>({...item,kind:item.category||'tool'}));
-  const autonomy=autonomyActivity.map((item,index)=>({call_id:'autonomy:'+(item.started_at||index),tool:'自主活动',path:item.result_reason||item.decision||'Peter 完成了一次自主活动',state:item.result==='失败'?'失败':'成功',detail:activityDetails(item),started_at:item.started_at,finished_at:item.finished_at,source:'自主活动',kind:'autonomy'}));
+  const autonomy=autonomyActivity.map((item,index)=>({call_id:'autonomy:'+(item.started_at||index),tool:'自主活动',path:item.result_reason||item.decision||(characterName()+' 完成了一次自主活动'),state:item.result==='失败'?'失败':'成功',detail:activityDetails(item),started_at:item.started_at,finished_at:item.finished_at,source:'自主活动',kind:'autonomy'}));
   const glances=glanceActivity.map((item,index)=>({call_id:'glance:'+(item.started_at||index),tool:'瞄一眼',path:(item.foreground?.application||'未识别窗口')+' · '+(item.foreground?.title||item.result_reason||''),state:item.result==='完成'?'成功':'失败',detail:['看到：'+(item.foreground?.application||'未识别窗口')+' · '+(item.foreground?.title||'窗口标题不可用'),item.decision||item.result_reason,'本次费用：¥'+item.cost_cny].filter(Boolean).join('\n'),started_at:item.started_at,finished_at:item.finished_at,source:'瞄一眼',kind:'glance'}));
   return [...tools,...autonomy,...glances].sort((a,b)=>String(b.started_at||b.finished_at||'').localeCompare(String(a.started_at||a.finished_at||'')));
 }
@@ -1200,7 +1200,7 @@ function renderNowhereResult(item,parsed){
   const card=document.createElement('div');card.className='nowhere-readable';
   const heading=document.createElement('strong');
   if(parsed.kind==='say'){
-    heading.textContent='Peter 留下一段语录';card.appendChild(heading);
+    heading.textContent=(characterName()+' 留下一段语录');card.appendChild(heading);
     if(parsed.text!==null){const quote=document.createElement('blockquote');quote.className='nowhere-quote';quote.textContent=parsed.text;card.appendChild(quote)}
     else{const note=document.createElement('p');note.className='nowhere-result-meta';note.textContent='语录已记下';card.appendChild(note)}
     if(parsed.truncated)appendNowhereField(card,'说明','语录按长度上限截短');
@@ -1567,7 +1567,7 @@ async function poll(){
     $('glance-toggle').textContent=glanceEnabled?'暂停瞄一眼':'开启瞄一眼';
     $('glance-toggle').disabled=stopping||stopped||exiting;
     $('exit-service').disabled=stopping||stopped||exiting;
-    document.title=s.name;$('title').textContent=s.name;$('header-model-name').textContent=s.name;
+    applyIdentity(s);document.title=characterName();$('title').textContent=characterName();$('header-model-name').textContent=characterName();
     const capabilityText=s.capability_record||'No capability updates recorded yet.';
     if($('capability-record-text').textContent!==capabilityText)$('capability-record-text').textContent=capabilityText;
     const currentCapabilities=s.current_capabilities||'Current capabilities are not available.';
@@ -1957,7 +1957,7 @@ $('glance-toggle').onclick=async()=>{
   finally{$('glance-toggle').disabled=stopping||stopped||exiting}
 };
 $('exit-service').onclick=async()=>{
-  if(exiting||stopped||!confirm('确定退出 Peter 网页服务吗？'))return;
+  if(exiting||stopped||!confirm(('确定退出 '+characterName()+' 网页服务吗？')))return;
   exiting=true;$('exit-service').disabled=true;$('activity-toggle').disabled=true;
   $('service-status').textContent='服务：退出中…';
   try{
@@ -2159,7 +2159,7 @@ function setRailVisible(visible){
   document.body.classList.toggle('rail-hidden',!visible);
   document.body.classList.toggle('rail-visible',visible);
   railToggle.setAttribute('aria-pressed',visible?'true':'false');
-  railToggle.title=visible?'隐藏今日与 Peter 的活动':'显示今日与 Peter 的活动';
+  railToggle.title=visible?('隐藏今日与 '+characterName()+' 的活动'):('显示今日与 '+characterName()+' 的活动');
   railToggle.setAttribute('aria-label',railToggle.title);
   railToggle.firstElementChild.dataset.lucide=visible?'panel-right-close':'panel-right-open';window.veilIconify(railToggle);
 }
@@ -2186,7 +2186,7 @@ function syncDesktopRail(){
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
   const setRailText=(el,value)=>{if(el&&el.textContent!==value)el.textContent=value};
   if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'在聊天里处理');}
-  else {setRailText(railB,'Peter 想运行一个操作');setRailText(railSmall,'回聊天里确认');}
+  else {setRailText(railB,(characterName()+' 想运行一个操作'));setRailText(railSmall,'回聊天里确认');}
 }
 new MutationObserver(syncDesktopRail).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
 $('rail-approval-open').onclick=()=>{if(pendingApprovalItems.some(x=>x.status==='pending')){window.veilApprovalsNotify.openChat();return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
@@ -2291,7 +2291,7 @@ window.veilDesktop.onShowView(view=>{setPage(view);if(view==='life')loadLife()})
 window.veilDesktop.onShowSettings(()=>setPage('more'));
 if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more'].includes(detachedView)){
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
-  $('detached-title').textContent='Peter · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]);setPage(detachedView);
+  $('detached-title').textContent=(characterName()+' · ')+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]);setPage(detachedView);
 }else{setPage('chat');box.focus()}
 setBusy(true);poll();
 
@@ -2363,7 +2363,7 @@ function renderMCP(){
     switchLabel.append(toggle,track);heading.append(title,status,switchLabel);card.append(heading);
     toggle.onchange=async()=>{
       const enabled=toggle.checked;
-      if(travel&&enabled&&!confirm('让 Peter 直接调用乌有乡工具，改他自己的地点和旅程。继续？')){toggle.checked=service.enabled;return}
+      if(travel&&enabled&&!confirm(('让 '+characterName()+' 直接调用乌有乡工具，改他自己的地点和旅程。继续？'))){toggle.checked=service.enabled;return}
       toggle.disabled=true;
       try{
         if(!await saveMCP(current=>({...current,services:current.services.map(item=>item.id===service.id?{...item,enabled,...(travel?{direct_grant:enabled}:{})}:item)})))toggle.checked=service.enabled;
@@ -2617,9 +2617,9 @@ window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener(
   const input=document.getElementById('avatar-file');
   function pickAvatarFile(){input?.click()}
   function openAvatarModal(){
-    openModal('自定义 Peter 头像',(body,close)=>{
+    openModal(('自定义 '+characterName()+' 头像'),(body,close)=>{
       const frame=document.createElement('div');frame.className='avatar-preview-frame';
-      const img=document.createElement('img');img.src=currentAvatarUrl||'assets/pep.png';img.alt='Peter 头像预览';
+      const img=document.createElement('img');img.src=currentAvatarUrl||'assets/pep.png';img.alt=(characterName()+' 头像预览');
       frame.appendChild(img);
       const hint=document.createElement('p');hint.textContent='支持 PNG/JPG/WebP（不超过 8MB），自动居中裁剪并同步到所有独立窗口。';
       const actions=document.createElement('div');actions.className='workspace-links';

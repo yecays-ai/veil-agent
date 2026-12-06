@@ -29,7 +29,7 @@ class SnapshotBuildTests(unittest.TestCase):
         record = request_snapshots.build(messages, ['identity.persona', 'user'], request_id='r1', step=1,
                                          kind='chat', model='fake', estimated_tokens=10, cache_prefix=1,
                                          memory_ids=['m1'], tools=[tool('lookup')])
-        self.assertEqual(record['blocks'][0]['title'], 'Peter 的人设')
+        self.assertEqual(record['blocks'][0]['title'], '角色 的人设')
         self.assertIn('[图片]', record['blocks'][1]['text'])
         self.assertNotIn('sk-abcdefghijklmnop', record['blocks'][1]['text'])
         self.assertIn('[已隐藏]', record['blocks'][1]['text'])

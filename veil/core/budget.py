@@ -12,7 +12,7 @@ from veil.chat.request_context import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
     estimate_request_tokens, image_tokens_for_provider,
 )
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
+from veil.core.agent_types import identity_text, BudgetExceeded, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import synchronized
@@ -158,7 +158,8 @@ MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real
 
 class Budget:
     def __init__(self, store, daily=Decimal('10'), monthly=Decimal('300'), clock=now,
-                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1')):
+                 autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
+        self.cfg = cfg
         self.mutex = threading.RLock()
         self.store, self.daily, self.monthly, self.clock = store, daily, monthly, clock
         self.autonomy_daily = Decimal(str(autonomy_daily))
@@ -955,11 +956,11 @@ class Budget:
         extra = (f'，并把今天的总上限（¥{self.daily_limit()}/天、¥{self.monthly_limit()}/月）'
                  f'临时提高 ¥{shortfall.quantize(Decimal("0.01"))}，仅限今天' if shortfall > 0 else '')
         shown = ' '.join(str(task).split())[:120]
-        answer = ask(f'Peter 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
-                               f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ')
+        answer = ask(identity_text(f'{{character_name}} 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
+                               f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ', self.cfg))
         if str(answer).strip().casefold() != 'y':
-            return (f'Lan did not approve the higher cost limit ({answer}). The job was not run. '
-                    f'You can run it again within ¥{current}, or split it.')
+            return (identity_text(f'{{user_name}} did not approve the higher cost limit ({answer}). The job was not run. '
+                    f'You can run it again within ¥{current}, or split it.', self.cfg))
         if shortfall > 0:
             self.raise_today(shortfall)
         limits['run_budget_cny'] = str(wanted)

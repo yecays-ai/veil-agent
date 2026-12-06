@@ -71,7 +71,7 @@ class MemoryPanelTests(unittest.TestCase):
                                                              'delete': False}))
         version = self.store.read('fake/memory-versions.jsonl')[-1]
         self.assertIn('old memory body', version['old_content'])
-        self.assertIn('Lan edited', version['operation_reason'])
+        self.assertIn('用户 edited', version['operation_reason'])
 
     def test_edit_rejects_unknown_fields_empty_text_and_missing_memory(self):
         native = self.native()

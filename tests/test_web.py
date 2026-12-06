@@ -46,6 +46,7 @@ class WebTests(unittest.TestCase):
         (root / 'persona').mkdir()
         (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 max_output_tokens = 50
@@ -132,12 +133,12 @@ output_cny_per_million = "8"
         today = datetime.now().astimezone().date().isoformat()
         hers = chat.life_records.write({'kind': 'event', 'title': '体检', 'date': today, 'time': '09:30'}, 'Lan')
         status, body = self.call('/api/life', {'mood': {'date': today, 'emoji': '🥰'}})
-        self.assertEqual((status, body['moods']['Lan']['emoji']), (200, '🥰'))
+        self.assertEqual((status, body['moods']['user']['emoji']), (200, '🥰'))
         self.assertEqual(self.call('/api/life', {'mood': {'date': today, 'emoji': 'hi'}})[0], 400)
         self.assertEqual(self.call('/api/life', {'mood': {'date': today, 'emoji': '🥰'}, 'id': 'x'})[0], 400)
         status, body = self.call('/api/life')
         self.assertEqual(status, 200)
-        self.assertEqual(body['moods'][today]['Lan']['emoji'], '🥰')
+        self.assertEqual(body['moods'][today]['user']['emoji'], '🥰')
         self.assertEqual(body['daily_checks']['started'], today)
         self.assertEqual(body['records'][0]['time'], '09:30')
         self.assertTrue(body['auto_record_enabled'])
@@ -158,7 +159,7 @@ output_cny_per_million = "8"
         with patch.object(self.hub, 'snapshot', side_effect=AssertionError('snapshot should not run')):
             status, body = self.call('/api/health')
             self.assertEqual(status, 200)
-            self.assertEqual(body, {'name': 'Test', 'ready': True, 'stopped': False})
+            self.assertEqual(body, {'name': 'Test', 'character_name': 'Test', 'user_name': '用户', 'ready': True, 'stopped': False})
             self.assertEqual(self.call('/api/health', token='wrong')[0], 403)
 
     def test_slow_status_does_not_lock_chat_events(self):
@@ -946,7 +947,7 @@ output_cny_per_million = "8"
         retained = self.hub.media_info(media['id'])
         self.assertEqual(retained['request_id'], 'voice-' + media['id'])
         self.assertNotIn('submission_digest', retained)
-        self.assertIn('没有交给 Peter', retained['delivery_error'])
+        self.assertIn('没有交给 角色', retained['delivery_error'])
         self.assertFalse(any(event['kind'] == 'user' for event in self.hub.snapshot(0)['events']))
 
     def test_busy_voice_send_is_queued_with_same_idempotency_key(self):
@@ -987,7 +988,7 @@ output_cny_per_million = "8"
         self.assertGreaterEqual(estimated, 4096)
         self.assertLess(estimated, 5000)
         self.assertGreaterEqual(estimate_request_tokens(messages, calibration=0.24), 4096)
-        collapse_latest_photo(messages)
+        collapse_latest_photo(messages, self.cfg)
         self.assertEqual(messages[0]['content'], '[Lan sent a photo]\nfictional caption')
 
     def test_panel_shows_current_capabilities_without_adding_them_to_chat(self):

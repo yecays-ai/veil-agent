@@ -32,7 +32,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
+from veil.core.agent_types import identity_text, identity_names, user_name, AUTONOMY_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
@@ -640,7 +640,7 @@ class Hub(ScreenPopMixin):
             return self.peter_page()
         if action == 'save_user_persona':
             if not getattr(chat, 'user_persona', None):
-                raise UserError('这个角色没有配置关于你（Lan 的人设）。')
+                raise UserError(identity_text('这个角色没有配置关于你（{user_name} 的人设）。', getattr(getattr(self, 'chat', None), 'cfg', None)))
             chat.user_persona.save(body.get('text'))
             return self.peter_page()
         if action == 'save_learned':
@@ -1177,7 +1177,7 @@ class Hub(ScreenPopMixin):
                    'persisted': row.persisted} for row in converted]
         if len(converted) == 1:
             converted[0].user_events = events
-            converted[0].runtime_context = 'Lan is typing.' if self.user_typing else None
+            converted[0].runtime_context = identity_text('{user_name} is typing.', getattr(getattr(self, 'chat', None), 'cfg', None)) if self.user_typing else None
             return converted[0]
 
         def complete(committed):
@@ -1198,7 +1198,7 @@ class Hub(ScreenPopMixin):
 
         text = '\n'.join(str(row) for row in converted)
         result = ChatInput(text, None, complete, converted[-1].message_id, events)
-        result.runtime_context = 'Lan is typing.' if self.user_typing else None
+        result.runtime_context = identity_text('{user_name} is typing.', getattr(getattr(self, 'chat', None), 'cfg', None)) if self.user_typing else None
         return result
 
     def _record_voice_result(self, media_id, transcript, error):
@@ -1210,7 +1210,7 @@ class Hub(ScreenPopMixin):
             row['transcription_error'] = error
             self._rewrite_media_index()
 
-    def mark_voice_unsent(self, media, error='语音没有交给 Peter；录音已保留，可以重试识别。'):
+    def mark_voice_unsent(self, media, error=identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)):
         if not isinstance(media, dict) or media.get('kind') != 'voice':
             return
         with self.media_lock:
@@ -1675,7 +1675,7 @@ class Hub(ScreenPopMixin):
                 if self.stopping or self.stopped:
                     return 'Agent 服务已退出。'
                 if self.busy or self.submission_pending or self.autonomy_busy:
-                    return 'Peter 正在处理消息，请稍后再试。'
+                    return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(self, 'chat', None), 'cfg', None))
                 self.busy = True
             try:
                 if action in ('create_transfer', 'create_gift'):
@@ -1717,7 +1717,7 @@ class Hub(ScreenPopMixin):
             if self.stopping or self.stopped:
                 return 'Agent 服务已退出。'
             if self.busy or self.submission_pending or self.autonomy_busy:
-                return 'Peter 正在处理消息，请稍后再试。'
+                return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(self, 'chat', None), 'cfg', None))
             self.busy = True
         queued = False
         try:
@@ -1774,7 +1774,7 @@ class Hub(ScreenPopMixin):
             raise UserError('无效的消息。')
         _, row = self.chat.message_record(message_id)
         if row.get('role') != 'assistant':
-            raise UserError('只有 Peter 的回复有记忆引用。')
+            raise UserError(identity_text('只有 {character_name} 的回复有记忆引用。', getattr(getattr(self, 'chat', None), 'cfg', None)))
         refs = row.get('memory_refs', [])
         if not isinstance(refs, list):
             refs = []
@@ -1998,7 +1998,7 @@ class Hub(ScreenPopMixin):
                     'transcribing_voice': self.transcribing_voice,
                     'user_typing': self.user_typing,
                     'stopping': self.stopping and not self.stopped, 'stopped': self.stopped,
-                    'name': self.name, 'pending': self.pending, 'ready': self.ready,
+                    'name': self.name, **identity_names(getattr(self.chat, 'cfg', None)), 'pending': self.pending, 'ready': self.ready,
                     'activity_enabled': activity_enabled,
                     'current_capabilities': current_capabilities,
                     'capability_record': capability_record,

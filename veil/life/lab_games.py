@@ -1,5 +1,6 @@
 """Character-scoped Lab game pages and bounded, durable score receipts."""
 from __future__ import annotations
+from veil.core.character_config import identity_text
 
 import json
 import mimetypes
@@ -61,7 +62,7 @@ class LabGames:
         with self.lock:
             item = self.entries.get(capability)
         if item is None:
-            raise ValueError('The game link has expired; ask Peter to open it again.')
+            raise ValueError(identity_text('The game link has expired; ask {character_name} to open it again.', None))
         return item
 
     def resource(self, capability, relative):

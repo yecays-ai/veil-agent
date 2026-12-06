@@ -5,11 +5,12 @@ Only complete claims are rendered: an omitted condition or exception may change 
 import re
 
 from veil import prompts
+from veil.core.character_config import semantic_role
 
 DEFAULTS = {'enabled': True, 'max_chars': 480, 'max_items': 8}
 DROP_LIST_LIMIT = 40
 
-_SOURCE_RANK = {'lan': 3, 'evidence': 2, 'peter': 1}
+_SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
 _STATUS_RANK = {'confirmed': 0, 'uncertain': 1}
 _NOTE_MARKER = re.compile(r'^(?:[-*+•]\s+|\d{1,3}[.)]\s+)')
 
@@ -57,7 +58,7 @@ def _order(items):
     ordered.sort(key=lambda item: (
         0 if item.get('locked') else 1,
         _STATUS_RANK.get(_effective_status(item), 9),
-        -_SOURCE_RANK.get(item.get('source'), 0),
+        -_SOURCE_RANK.get(semantic_role(item.get('source')), 0),
     ))
     return ordered
 
@@ -95,7 +96,7 @@ def select(items, *, notes='', conflict_texts=(), max_chars=480, max_items=8):
         if item.get('prompt_vetoed'):
             note(item_id, 'vetoed')
             continue
-        if (item.get('evidence_state') == 'rebutted' and item.get('source') != 'lan'
+        if (item.get('evidence_state') == 'rebutted' and semantic_role(item.get('source')) != 'user'
                 and not item.get('locked')):
             note(item_id, 'rebutted')
             continue

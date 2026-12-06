@@ -1,0 +1,15 @@
+name = "Ghost"
+user_name = "Lan"
+persona = "persona/ghost.md"
+provider = "fake"
+history_rounds = 20
+max_output_tokens = 128
+
+[providers.fake]
+model = "fictional-offline-model"
+base_url = "https://example.invalid/v1"
+api_key_env = "FICTIONAL_GHOST_KEY"
+max_input_tokens = 100000
+input_cny_per_million = "1"
+cached_input_cny_per_million = "0.1"
+output_cny_per_million = "1"

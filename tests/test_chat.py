@@ -131,6 +131,7 @@ class ChatTests(unittest.TestCase):
         (self.root / 'persona').mkdir()
         (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -1169,7 +1170,7 @@ output_cny_per_million = "8"
                 self.store.append(self.chat.path, {'role': 'user', 'content': 'caption',
                     'media': {'filename': 'fictional.png', 'mime': mime}})
                 reopened = Chat(self.cfg, self.store, self.budget, self.model)
-                self.assertEqual(reopened.history[-1]['content'], PHOTO_PLACEHOLDER + '\ncaption')
+                self.assertEqual(reopened.history[-1]['content'], f'[{self.cfg.user_name} sent a photo]\ncaption')
                 reopened.send('continue with text')
 
     def test_photo_file_limit_checked_before_read_and_read_is_bounded(self):
@@ -1187,7 +1188,7 @@ output_cny_per_million = "8"
             opened.return_value.__enter__.return_value.read.assert_not_called()
         self.store.append(self.chat.path, {'role': 'user', 'content': 'caption', 'media': media})
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
-        self.assertEqual(reopened.history[-1]['content'], PHOTO_PLACEHOLDER + '\ncaption')
+        self.assertEqual(reopened.history[-1]['content'], f'[{self.cfg.user_name} sent a photo]\ncaption')
         # Simulate a file growing between stat and read.
         with patch.object(Path, 'stat', return_value=SimpleNamespace(st_size=1)):
             with self.assertRaises(UserError):

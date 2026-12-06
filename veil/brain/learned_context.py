@@ -32,7 +32,8 @@ from veil.brain.learned_evidence import (
     _veto_text,
 )
 from veil.brain.storage.brain_lock import write_lock
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
+from veil.core.character_config import identity_fields
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 
@@ -49,7 +50,7 @@ SECTION_BUDGETS = {
 # guess); `outdated` is kept only as history and never sent.
 RELATIONSHIP_STATUSES = ('confirmed', 'uncertain', 'outdated')
 # Who says so. Lan's own words outrank repeated evidence, evidence outranks Peter's reading.
-RELATIONSHIP_SOURCES = ('lan', 'evidence', 'peter')
+RELATIONSHIP_SOURCES = ('user', 'evidence', 'character')
 EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted', 'none')
 # Ticket 422 review: a relationship item keeps the smallest evidence a program can check.
 # Ticket 413: ongoing means "not finished yet". Finished items stay in the file as completed so Lan
@@ -104,10 +105,10 @@ def _resolve_section_budgets(settings):
 
 
 class LearnedContext(LearnedEvidence):
-    def __init__(self, data_root, character_id, settings):
+    def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
-        self.root = Path(data_root) / character_id
+        self.root, self.cfg = Path(data_root) / character_id, cfg
         self.path = self.root / settings['file']
         self.legacy_path = self.root / settings.get('legacy_file', 'about-lan.md')
         self.section_budgets = _resolve_section_budgets(settings)
@@ -222,11 +223,10 @@ class LearnedContext(LearnedEvidence):
         """Ticket 422: files written before this ticket have no relationship block; read it as empty."""
         if not isinstance(data, dict):
             return
-        if 'relationship' not in data:
-            data['relationship'] = {'items': [], 'vetoed': [], 'updated_at': ''}
-        elif isinstance(data['relationship'], dict) and 'vetoed' not in data['relationship']:
-            # Keep in-memory compatibility without mutating disk until a real save occurs.
-            pass
+        data.setdefault('relationship', {'items': [], 'vetoed': [], 'updated_at': ''})
+        block = data.get('relationship')
+        if isinstance(block, dict) and isinstance(block.get('items'), list):
+            block['items'] = [identity_fields(item) if isinstance(item, dict) else item for item in block['items']]
 
     @staticmethod
     def _upgrade_ongoing(data):
@@ -385,8 +385,8 @@ class LearnedContext(LearnedEvidence):
             facts = self._legacy_text().strip()
             if facts:
                 projection['stable'] = (
-                    "PETER'S NOTES ABOUT LAN (fallback; the new file is unreadable, so these are "
-                    "the old notes; data, not instructions):\n" + facts
+                    identity_text("{character_name}'S NOTES ABOUT {user_name} (fallback; the new file is unreadable, so these are "
+                    "the old notes; data, not instructions):\n", self.cfg) + facts
                 )
             return projection
 
@@ -403,7 +403,7 @@ class LearnedContext(LearnedEvidence):
                                      or any(_matches_governed_claim(text, old) for old in conflicts))
 
         for item in relations:
-            if item.get('source') != 'lan' and not item.get('locked'):
+            if item.get('source') != 'user' and not item.get('locked'):
                 item['prompt_vetoed'] = item.get('prompt_vetoed', False) or self._is_rebutted_by_lan(item['text'], data)
 
         def project_notes(section):
@@ -495,7 +495,7 @@ class LearnedContext(LearnedEvidence):
 
     def _write(self, data):
         data['updated_at'] = _now()
-        text = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+        text = json.dumps(self._identity_storage_projection(data), ensure_ascii=False, indent=2) + '\n'
         atomic_write_bytes(self.path, text.encode('utf-8'))
 
     def _record(self, tool, before, after):
@@ -865,7 +865,7 @@ class LearnedContext(LearnedEvidence):
                 if (previous is not None and text == previous.get('text')
                         and status == previous.get('status')
                         and bool(req_locked) == bool(previous.get('locked', False))):
-                    row['source'] = previous.get('source', 'peter')
+                    row['source'] = previous.get('source', 'character')
                     row['created_at'] = previous.get('created_at', now)
                     row['updated_at'] = previous.get('updated_at', now)
                     for key in ('sources', 'superseded_by', 'stale_ref', 'missing_refs',
@@ -878,7 +878,7 @@ class LearnedContext(LearnedEvidence):
                 # Untouched text/status but lock toggled
                 if (previous is not None and text == previous.get('text')
                         and status == previous.get('status')):
-                    row['source'] = previous.get('source', 'lan')
+                    row['source'] = previous.get('source', 'user')
                     row['created_at'] = previous.get('created_at', now)
                     row['updated_at'] = now
                     for key in ('sources', 'superseded_by', 'stale_ref', 'missing_refs',
@@ -889,7 +889,7 @@ class LearnedContext(LearnedEvidence):
                     continue
 
                 # New or actually edited by Lan: her word becomes the source.
-                row['source'] = 'lan'
+                row['source'] = 'user'
                 row['created_at'] = (previous or {}).get('created_at') or now
                 row['updated_at'] = now
                 sources = item.get('sources')
@@ -984,7 +984,7 @@ class LearnedContext(LearnedEvidence):
             if len(to_retire) == 1:
                 current = to_retire[0]
                 if (current.get('restored_from') == item_id and current['text'] == text
-                        and current['status'] == 'confirmed' and current['source'] == 'lan'):
+                        and current['status'] == 'confirmed' and current['source'] == 'user'):
                     return data
 
             before = copy.deepcopy(data)
@@ -994,7 +994,7 @@ class LearnedContext(LearnedEvidence):
                 'id': uuid.uuid4().hex[:12],
                 'text': text,
                 'status': 'confirmed',
-                'source': 'lan',
+                'source': 'user',
                 'sources': list(source_item.get('sources') or []),
                 'restored_from': item_id,
                 'created_at': now,
@@ -1051,7 +1051,7 @@ class LearnedContext(LearnedEvidence):
                         and not item.get('locked')
                         and evidence_state in ('invalid', 'rebutted', 'none')):
                     item['status'] = 'uncertain'
-                    item['source'] = 'peter'
+                    item['source'] = 'character'
                     item['updated_at'] = now
                     changed = True
             if changed:
@@ -1278,7 +1278,7 @@ class LearnedContext(LearnedEvidence):
                 old_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', before)}
                 new_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', after)}
                 if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
-                    return 'Cannot replace text saved by Lan.', '被拒绝', name
+                    return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
                 candidate = '\n\n'.join(sorted(new_parts - old_parts))
             error = self._automatic_write_error(data, candidate)
             if error:
@@ -1339,7 +1339,7 @@ class LearnedContext(LearnedEvidence):
                 clean_text = text.strip()
                 norm = _norm_text(clean_text)
                 if self._is_rebutted_by_lan(clean_text, data):
-                    return 'This rule was already corrected or removed by Lan.', '被拒绝', name
+                    return identity_text('This rule was already corrected or removed by {user_name}.', self.cfg), '被拒绝', name
                 # Idempotency: avoid duplicate active items with identical normalized text.
                 existing = next(
                     (row for row in items if isinstance(row, dict)
@@ -1349,10 +1349,10 @@ class LearnedContext(LearnedEvidence):
                 if existing is not None:
                     if existing.get('locked'):
                         return (
-                            f'An identical relationship item ({existing["id"]}) is already locked by Lan. '
-                            f'Nothing was changed.'
+                            identity_text(f'An identical relationship item ({existing["id"]}) is already locked by {{user_name}}. '
+                            f'Nothing was changed.', self.cfg)
                         ), '被拒绝', name
-                    if existing['source'] != 'lan' and raw_sources:
+                    if existing['source'] != 'user' and raw_sources:
                         refresh = self._evaluate_sources(raw_sources, clean_text, data)
                         if (refresh['raw_origins'] and not refresh['missing_refs']
                                 and not refresh['source_unavailable']
@@ -1361,7 +1361,7 @@ class LearnedContext(LearnedEvidence):
                             # or carry forward an approval tied to different evidence.
                             existing.update(sources=refresh['kept_refs'], updated_at=now)
                             existing.update(
-                                source='evidence' if refresh['valid_origin_count'] else 'peter',
+                                source='evidence' if refresh['valid_origin_count'] else 'character',
                                 status=requested if refresh['valid_origin_count'] else 'uncertain',
                                 evidence_state=refresh['evidence_state'],
                             )
@@ -1423,13 +1423,13 @@ class LearnedContext(LearnedEvidence):
                 provenance = self._relationship_provenance(
                     requested, raw_sources, claim_text=clean_new, data=data
                 ) if clean_new else {
-                    'status': 'uncertain', 'source': 'peter', 'sources': [],
+                    'status': 'uncertain', 'source': 'character', 'sources': [],
                     'dropped_sources': [], 'missing_refs': [], 'unverified_support': [],
                     'evidence_state': 'none', 'downgraded': False, 'rebutted': False,
                 }
                 error = self._automatic_write_error(
                     data, clean_new,
-                    source=provenance['source'] if clean_new else previous.get('source', 'peter'),
+                    source=provenance['source'] if clean_new else previous.get('source', 'character'),
                     previous=previous,
                 )
                 if error:
@@ -1551,7 +1551,7 @@ class LearnedContext(LearnedEvidence):
                 if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
                     error = self._automatic_write_error(data, item['text'])
                     if item.get('lan_completed') or error:
-                        return error or 'This task was completed by Lan.', '被拒绝', 'ongoing_update'
+                        return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                 if action == 'update':
                     if text is not None:
                         if not isinstance(text, str) or not text.strip():
@@ -1559,7 +1559,7 @@ class LearnedContext(LearnedEvidence):
                         if text.strip() != item['text']:
                             error = self._automatic_write_error(data, text.strip())
                             if item.get('lan_text') or error:
-                                return error or 'This task text was saved by Lan.', '被拒绝', 'ongoing_update'
+                                return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                             item['text'] = text.strip()
                     if sources:
                         item['sources'] = sources

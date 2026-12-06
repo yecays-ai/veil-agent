@@ -78,7 +78,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 'section': 'facts', 'old_text': lan_para, 'new_text': 'Short.',
             })
             self.assertEqual(st_lan, '被拒绝')
-            self.assertIn('Lan', msg_lan)
+            self.assertIn('用户', msg_lan)
 
             # Compressing Peter's old paragraph frees space, then new understanding saves cleanly.
             _, st_rep, _ = lc.invoke('profile_replace', {
