@@ -542,6 +542,22 @@ class Budget:
         return True
 
     @synchronized
+    def settle_upper_bound(self, request_id, accounting='request-usage-unknown'):
+        """Charge one dispatched request at its reserved upper bound when usage is unknown.
+
+        Image-input fallbacks dispatch twice for one turn. The first dispatch already left the
+        machine and the provider never reported usage for it, so it keeps its conservative
+        charge and the retry must reserve again instead of reusing this budget identity.
+        """
+        rows = self.store.read_incremental('costs.jsonl')
+        reserve = next((row for row in rows if row.get('type') == 'reserve'
+                        and row.get('id') == request_id), None)
+        if reserve is None:
+            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
+        return self.settle_estimate((request_id, Decimal(reserve['amount'])),
+                                    accounting=accounting)
+
+    @synchronized
     def release_estimate(self, reservation, accounting='preflight-cancelled'):
         """Release only when the external call was never entered."""
         request_id, amount = reservation

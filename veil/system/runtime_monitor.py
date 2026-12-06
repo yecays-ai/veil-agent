@@ -103,6 +103,16 @@ class RuntimeMonitor:
             self._save(self._row('memory', 'attention', 'safe_to_retry',
                                  'memory_unavailable',
                                  'The request is still being recovered; wait for its final result before retrying.'))
+        elif code == 'memory_operation_not_sent':
+            # Proven local rejection: nothing was stored, so autonomy must keep running.
+            self._save(self._row('memory', 'attention', 'safe_to_retry',
+                                 'memory_operation_not_sent',
+                                 'The local write was rejected before anything was stored; nothing was written and autonomy stays on.'))
+        elif code == 'memory_operation_verified':
+            # Only a check of the original uncertain operation may clear its pause.
+            self._save(self._row('memory', 'recovered', 'safe_recovery',
+                                 'memory_operation_verified',
+                                 'The earlier uncertain write was verified against the local memory store; no action is needed.'))
         elif code == 'memory_operation_failed':
             mutation = tool in self._MEMORY_MUTATIONS
             uncertain = facts.get('error_code') in {'unknown', 'timeout'}

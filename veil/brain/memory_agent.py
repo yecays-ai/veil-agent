@@ -20,6 +20,8 @@ from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
 from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings, search_text as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
+from veil.brain import vector_billing, write_ledger
+from veil.brain.storage import brain_writer
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -270,34 +272,14 @@ class Memory(RecallDelivery):
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
     def _reconcile_pending_writes(self):
-        """Repair only local guards from the append-only operation ledger.
+        write_ledger.reconcile(self)
 
-        A claim is made durable before the request can be dispatched.  A
-        claim with no submitted event therefore proves that no request was
-        sent and may be discarded after a restart.  Conversely, an event that
-        says submitted is deliberately treated as unknown until a terminal
-        Ombre result is recorded.
+    def begin_write(self, args, *, kind=None):
+        """Durably claim one local write attempt before it reaches the store.
+
+        The claim records the tool and a body hash so startup reconciliation can prove a
+        committed write from Brain's own journal.
         """
-        rows = self.store.read(self.write_reconciliation)
-        submitted = {row.get('operation_id') for row in rows if row.get('status') == 'submitted'}
-        pending = {row['operation_id']: row for row in self.pending_writes
-                   if row.get('submitted', True) or row['operation_id'] in submitted}
-        for row in rows:
-            operation_id = row.get('operation_id')
-            if row.get('status') == 'submitted' and isinstance(row.get('fingerprint'), str):
-                pending[operation_id] = {'operation_id': operation_id,
-                                         'fingerprint': row['fingerprint'], 'submitted': True}
-            elif row.get('status') in {'confirmed', 'not_submitted'}:
-                pending.pop(operation_id, None)
-        self.pending_writes = list(pending.values())
-        # Remove the old embedded guard once.  Future state snapshots stay
-        # bounded; the append-only operation ledger is its sole durable home.
-        if 'pending_writes' in self.state:
-            self.state.pop('pending_writes', None)
-            self.persist()
-
-    def begin_write(self, args):
-        """Durably claim one local hold attempt before it reaches Ombre."""
         fingerprint = self.write_fingerprint(args)
         with self.mutex:
             prior = next((row for row in self.pending_writes
@@ -311,7 +293,8 @@ class Memory(RecallDelivery):
             # If the process dies before it, the false claim is safe to clear
             # on restart; if it dies after it, fail closed as unconfirmed.
             self.store.append(self.write_reconciliation, {
-                'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted'})
+                'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted',
+                **brain_writer.claim_fields(args, kind)})
             self.pending_writes[-1]['submitted'] = True
         return operation_id, None
 
@@ -336,66 +319,53 @@ class Memory(RecallDelivery):
                                        if row['operation_id'] != operation_id]
 
     def write_failure(self, operation_id, exc):
-        # These two MCP codes mean a request did not enter its operation
-        # queue.  Every other transport/service failure can be after Ombre
-        # committed the write.
-        status = ('not_submitted' if getattr(exc, 'code', None) in {'closed', 'connection'}
+        # A proven local rollback or preflight rejection never committed anything; these two MCP
+        # codes mean a request did not enter its operation queue.  Every other transport/service
+        # failure can be after the store committed the write.
+        proven_local = bool(getattr(exc, 'not_sent', False)
+                            or isinstance(exc, (ValueError, KeyError)))
+        status = ('not_submitted' if proven_local or getattr(exc, 'code', None) in {'closed', 'connection'}
                   else 'unconfirmed')
         self.finish_write(operation_id, status, error=exc)
         return status
 
     def call(self, name, args, *, write_operation=None, legacy=False):
         authority = getattr(self, 'brain_authority', None)
-        reservation = None
-        normal_embedding_amount = None
         budget = getattr(self, 'budget', None)
         cfg = getattr(self, 'cfg', None)
+        authority_path = authority is not None and not legacy
+        writes_memory = name in {'hold', 'trace'}
         try:
-            if budget is not None and cfg is not None and (name in {'hold', 'breath_search', 'dream'}
-                    or (name == 'trace' and args.get('content') not in (None, ''))
-                    or (name == 'trace' and any(args.get(key) for key in
-                        ('old_str', 'new_str', 'meaning_append', 'meaning_replace')))):
-                normal_tokens = max(
-                    8192, len(json.dumps(args, ensure_ascii=False).encode('utf-8')) + 2048)
-                reserve_tokens = 12 * normal_tokens
-                rate = Decimal(str(cfg.memory['input_cny_per_million']))
-                reservation = budget.estimate(
-                    cfg.id, cfg.memory['model'], reserve_tokens, rate)
-                normal_embedding_amount = Decimal(normal_tokens) * rate / Decimal(1_000_000)
+            (reservation, meter, rate, call_embedder,
+             normal_embedding_amount) = vector_billing.plan(
+                self, name, args, budget=budget, cfg=cfg,
+                authority_path=authority_path, writes_memory=writes_memory)
         except Exception:
-            # If a later preflight rejects, earlier reservations are known not to
-            # have reached the child process and can safely be released.
-            if reservation is not None and budget is not None:
-                budget.release_estimate(reservation)
-            if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'finish_write'):
+            if writes_memory and write_operation is not None and hasattr(self, 'finish_write'):
                 self.finish_write(write_operation, 'not_submitted')
             raise
         try:
             if authority is not None and not legacy and name in ('hold', 'trace', 'breath', 'breath_search', 'dream'):
-                try:
-                    embedder = self.embedder() if callable(getattr(self, 'embedder', None)) else None
-                except Exception:
-                    embedder = None
-                result = authority.call(name, args, embedder=embedder)
+                result = authority.call(name, args, embedder=call_embedder)
             else:
                 if self.backend is None:
                     raise MemoryToolError('no memory backend')
                 result = self.backend.call(name, args)
         except Exception as exc:
-            # A child-process timeout or disconnect can happen after the provider
-            # accepted a request. Keep the full conservative estimate as spent.
-            if reservation is not None and budget is not None:
-                budget.settle_estimate(reservation, accounting='embedding-estimate')
+            vector_billing.settle_failure(budget, reservation, meter, rate, authority_path)
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc)
             if getattr(self, 'runtime_monitor', None) is not None and name in {'hold', 'trace', 'breath_search'}:
                 try:
-                    self.runtime_monitor.observe_memory({
-                        'code': 'memory_operation_failed', 'tool': name,
-                        'error_code': 'known' if isinstance(exc, (ValueError, KeyError)) else 'unknown'})
+                    if getattr(exc, 'not_sent', False):
+                        facts = {'code': 'memory_operation_not_sent', 'tool': name}
+                    else:
+                        facts = {'code': 'memory_operation_failed', 'tool': name,
+                                 'error_code': 'known' if isinstance(exc, (ValueError, KeyError)) else 'unknown'}
+                    self.runtime_monitor.observe_memory(facts)
                 except Exception:
                     pass
-            if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'write_failure'):
+            if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
                 self.write_failure(write_operation, exc)
             raise
         if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'finish_write'):
@@ -410,10 +380,8 @@ class Memory(RecallDelivery):
                 self.finish_write(write_operation, 'unconfirmed')
                 raise MemoryToolError('unknown')
             self.finish_write(write_operation, 'confirmed', memory_id=memory_id)
-        if reservation is not None and budget is not None:
-            budget.settle_estimate(
-                reservation, accounting='embedding-estimate',
-                settled_amount=normal_embedding_amount)
+        vector_billing.settle(budget, reservation, meter, rate, normal_embedding_amount,
+                              authority_path)
         # Only Ombre's own notice counts, and Ombre always puts it on the first line, ahead of any memory text.
         if result.lstrip().startswith(DEGRADED_NOTICE):
             if hasattr(self, '_notice_once'):

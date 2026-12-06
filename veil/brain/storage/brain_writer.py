@@ -6,6 +6,7 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 """
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import sqlite3
@@ -65,6 +66,23 @@ TABLES = ';\n'.join(TABLE_DDLS) + ';\n'
 
 class WriteConflict(Exception):
     """The memory changed since the caller read it; nothing was written."""
+
+
+def _rolled_back(connection, exc):
+    """Finish a local rollback that proves nothing in this transaction was committed.
+
+    The write tools mark a failure as "not sent" only when this proof is present; an
+    unknown result keeps the existing no-replay protection.
+    """
+    try:
+        connection.rollback()
+    except sqlite3.Error:
+        pass
+    try:
+        exc.not_sent = True
+    except (AttributeError, TypeError):
+        pass
+    return exc
 
 
 def _sha(value):
@@ -444,8 +462,8 @@ def create_memory(connection, record, *, vector=None, embedder=None):
                                      embedder_model=model)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return result
 
@@ -491,8 +509,8 @@ def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
             archive_raw=archive_raw, embedder_model=model)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return result
 
@@ -532,8 +550,8 @@ def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None
                                                    'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
         refresh_digest(connection)
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'status': 'saved', 'memory_id': memory_id}
 
@@ -610,8 +628,8 @@ def hard_delete(connection, memory_id, reason=''):
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
         refresh_digest(connection)
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
@@ -662,8 +680,8 @@ def merge_into(connection, source_id, target_id, reason=''):
         apply_merge_into(connection, source_id, target_id, reason)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'status': 'saved', 'memory_id': source_id, 'merged_into': target_id}
 
@@ -757,8 +775,8 @@ def prepare_embedding_reindex(connection, model):
         _journal(connection, 'reindex-vectors', '', detail, 'saved')
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'model': model, 'vectors_cleared': int(cleared),
             'memories_marked_pending': int(live)}
@@ -816,3 +834,59 @@ def link(connection, memory_id, target_id):
                                                 'to': target_id})
     connection.commit()
     refresh_digest(connection)
+
+
+def claim_fields(args, kind):
+    """Journal-safe claim metadata: a body hash lets startup prove a committed write."""
+    content = args.get('content')
+    return {'tool': kind if kind in {'hold', 'trace'} else '',
+            'body_sha256': (hashlib.sha256(content.encode('utf-8')).hexdigest()
+                            if isinstance(content, str) and content else ''),
+            'time': now()}
+
+
+def _claim_time(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def committed_write_claim(db_path, claim):
+    """Prove a claimed write from Brain's committed write journal, or return False.
+
+    A Brain write and its journal row commit together, so a matching committed journal row is
+    evidence that the claim's body was actually stored.  Anything that cannot be matched exactly
+    (no hash, no time) stays unconfirmed and is never replayed.
+    """
+    body_sha = claim.get('body_sha256')
+    kind = claim.get('tool')
+    claimed_at = _claim_time(claim.get('time'))
+    if not body_sha or kind not in {'hold', 'trace'} or claimed_at is None:
+        return False
+    operation = 'create' if kind == 'hold' else 'update'
+    connection = None
+    try:
+        connection = sqlite3.connect(str(db_path), timeout=5)
+        rows = connection.execute(
+            'SELECT detail_json, time FROM write_journal WHERE operation=? ORDER BY seq DESC',
+            (operation,)).fetchall()
+    except (sqlite3.Error, OSError):
+        return False
+    finally:
+        if connection is not None:
+            connection.close()
+    claimed_second = claimed_at.replace(microsecond=0)
+    for detail_json, committed_at in rows:
+        committed = _claim_time(committed_at)
+        if committed is None or committed.replace(microsecond=0) < claimed_second:
+            continue
+        try:
+            detail = json.loads(detail_json or '{}')
+        except (TypeError, ValueError):
+            continue
+        if isinstance(detail, dict) and detail.get('body_sha256') == body_sha:
+            return True
+    return False

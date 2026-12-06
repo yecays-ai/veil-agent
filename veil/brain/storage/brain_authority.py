@@ -26,6 +26,17 @@ class ProjectionLocked(RuntimeError):
     """The projection target was locked between the caller's check and the bundle transaction."""
 
 
+class LocalWriteNotSent(RuntimeError):
+    """A local authority check rejected the write before any storage transaction could commit.
+
+    ``not_sent = True`` lets the caller classify it as a proven no-op instead of a remote
+    unknown result: nothing reached the database, so it neither blocks replay nor pauses
+    autonomous activity.
+    """
+
+    not_sent = True
+
+
 class BrainAuthority:
     def __init__(self, cfg, store):
         self.cfg = cfg
@@ -60,7 +71,7 @@ class BrainAuthority:
         if name in ('hold', 'trace'):
             with write_lock(self.store, self.cfg.id):
                 if self.freeze_path.exists():
-                    raise RuntimeError('memory writes are frozen for cutover')
+                    raise LocalWriteNotSent('memory writes are frozen for cutover')
                 return self._write(name, args, embedder)
         if name == 'breath':
             return self.breath()
@@ -291,7 +302,7 @@ class BrainAuthority:
         embed = self._embed_callable(embedder)
         with write_lock(self.store, self.cfg.id):
             if self.freeze_path.exists():
-                raise RuntimeError('memory writes are frozen for cutover')
+                raise LocalWriteNotSent('memory writes are frozen for cutover')
             with self.mutex:
                 connection = self._connect()
                 try:

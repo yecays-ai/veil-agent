@@ -859,7 +859,7 @@ class NativeMemoryTools:
                 safe_args['archive_raw'] = True
             if brain_atomic:
                 safe_args['expected_sha256'] = expected_sha
-            operation_id, duplicate_operation = self.memory.begin_write(safe_args)
+            operation_id, duplicate_operation = self.memory.begin_write(safe_args, kind='trace')
             if duplicate_operation is not None:
                 return ('This memory update is still unconfirmed after its earlier connection failure. '
                         'It was not sent again; check the memory service before another edit.'), '出错', summary
@@ -1242,7 +1242,7 @@ class NativeMemoryTools:
             ombre_args['pinned'] = True
         elif importance is not None:
             ombre_args['importance'] = importance
-        operation_id, duplicate_operation = self.memory.begin_write(ombre_args)
+        operation_id, duplicate_operation = self.memory.begin_write(ombre_args, kind='hold')
         if duplicate_operation is not None:
             return ('This save is still unconfirmed after its earlier connection failure. '
                     'It was not sent again; check the memory service before creating a new save.'), '出错', summary

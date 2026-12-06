@@ -166,8 +166,9 @@ class AuthorityTests(unittest.TestCase):
             settle_estimate=lambda res, accounting, settled_amount=None, usage_tokens=None: budget_calls.append(('settle', accounting, settled_amount)),
             release_estimate=lambda res: budget_calls.append(('release', res))
         )
+        fake_embedder = SimpleNamespace(embed=lambda text: [0.3] * 1024, usage_tokens=1000)
         fake = SimpleNamespace(
-            brain_authority=self.authority, embedder=lambda: None, budget=fake_budget,
+            brain_authority=self.authority, embedder=lambda: fake_embedder, budget=fake_budget,
             cfg=SimpleNamespace(id='fake', memory={'model': 'm', 'input_cny_per_million': 0.5}),
         )
         result = Memory.call(fake, 'breath_search', {'query': 'test'})
