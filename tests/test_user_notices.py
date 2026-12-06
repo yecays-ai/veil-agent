@@ -132,6 +132,26 @@ class UserNoticeTests(NoticeFixture):
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertFalse(mcp.can_enable('printer'))
 
+    def test_one_system_record_visible_then_rolls_with_history_without_rewaking(self):
+        for line in ('用户刚刚关闭了「瞄一眼」。', '用户刚刚关闭了 MCP 服务「printer」。'):
+            self.chat.user_notices.add(line)
+        self.backdate(31)
+        action = self.hub._input_fn()
+        shown = Mock()
+        settings_notices.deliver(self.chat, action.payload, shown)
+        visible = [str(call.args[0]) for call in shown.call_args_list if str(call.args[0]).startswith('系统通知：')]
+        self.assertEqual(len(visible), 1)
+        self.assertIn('printer', visible[0])
+        self.assertIn('瞄一眼', visible[0])
+        self.assertEqual(self.chat.user_notices.claim_wake(), ('', ()))
+        restored = Chat(self.cfg, self.store, self.budget, self.model)
+        self.assertIn({'role': 'system', 'content': visible[0]}, restored.history)
+        restored.send('What just changed?')
+        self.assertEqual(sum(row.get('content') == visible[0] for row in self.model.call_args.args[0]), 1)
+        self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
+        restored.start_new_conversation()
+        self.assertEqual(restored.history, [])
+
     def test_printer_toggle_and_same_value(self):
         before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
         after = {'enabled': True, 'services': [{'id': 'printer', 'enabled': False, 'command': 'private'}]}

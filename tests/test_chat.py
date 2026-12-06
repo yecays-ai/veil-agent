@@ -484,8 +484,9 @@ output_cny_per_million = "8"
         self.assertEqual(self.chat.rounds, 0)
         self.assertEqual(self.chat.history, [])
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
-        self.assertEqual(json.loads((self.store.root / 'test' / 'chat-session.json').read_text(encoding='utf-8')),
-                         {'start': len(before)})
+        cursor = json.loads((self.store.root / 'test' / 'chat-session.json').read_text(encoding='utf-8'))
+        self.assertEqual(cursor['start'], len(before))
+        self.assertTrue(cursor['started_at'])
         self.assertEqual(reopened.history, [])
         reopened.send('...')
         prompt = self.model.call_args.args[0]

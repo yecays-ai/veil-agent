@@ -104,6 +104,30 @@ class UserNotices:
         return ('System notice: settings saved by the user. You may respond or stay silent.\n'
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
+    def publish_batch(self, ids):
+        """Record the visible timeline entry once, independently of provider success."""
+        with self.lock:
+            data = self._read()
+            batch = [item for item in data['items'] if item.get('id') in ids]
+            if not batch or batch[-1].get('timeline'):
+                return None
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
+                     'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
+            batch[-1]['timeline'] = entry
+            self._write(data)
+            return entry
+
+    def with_history(self, history, *, after=''):
+        """Project the notice ledger into the chat window without writing a new chat row."""
+        try:
+            with self.lock:
+                rows = self._read()['items']
+        except UserError:
+            return history
+        notices = [{**item['timeline'], 'notice_pending': item.get('state') != 'delivered'}
+                   for item in rows if item.get('timeline') and item['timeline']['time'] > after]
+        return sorted([*history, *notices], key=lambda row: row.get('time', '')) if notices else history
+
     def mark_wake_delivered(self, ids):
         self._finish(ids, delivered=True)
 

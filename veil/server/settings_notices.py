@@ -160,6 +160,8 @@ def deliver(chat, payload, output):
     else:
         notice, ids = payload
     try:
+        if ids and (entry := chat.user_notices.publish_batch(ids)):
+            output(ChatOutput(entry['content']))
         if receipt and payload.get('kind') == 'budget' and verdict == 'approved':
             grant = chat.pending_approvals.take_budget_grant(item_id)
         scope = (payload.get('target') or {}).get('activity') if grant else None
@@ -177,3 +179,6 @@ def deliver(chat, payload, output):
         if receipt:
             chat.pending_approvals.mark_told((item_id,))
         chat.emit_reply_bubbles(output, reply)
+    finally:
+        if ids:
+            chat.history, chat.rounds = chat.recent()

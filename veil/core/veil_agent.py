@@ -290,6 +290,8 @@ class Chat(MessageDelivery):
         self.model_lock = threading.Lock()
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
+        from veil.tools.user_notices import UserNotices
+        self.user_notices = UserNotices(store.root, cfg.id)
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
@@ -383,8 +385,6 @@ class Chat(MessageDelivery):
         self.persona_lock = threading.RLock()
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id)
-        from veil.tools.user_notices import UserNotices
-        self.user_notices = UserNotices(store.root, cfg.id)
         self.sent_messages = []
         self.send_message_count = 0
         self.reply_displayed = False
@@ -911,7 +911,7 @@ class Chat(MessageDelivery):
         tmp = path.with_suffix('.tmp')
         try:
             with tmp.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump({'start': start}, handle)
+                json.dump({'start': start, 'started_at': now()}, handle)
                 handle.write('\n')
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -1044,9 +1044,7 @@ class Chat(MessageDelivery):
                 role, content = event['role'], event['content']
                 if role not in ('user', 'assistant') or not isinstance(content, str):
                     raise ValueError('invalid chat record')
-                # A user starts a history group. Every following assistant event
-                # stays in that group until the next user; leading assistant-only
-                # events remain as standalone context for legacy proactive replies.
+                # A user message starts a group; a leading proactive reply can stand alone.
                 if role == 'user':
                     groups.append([])
                 if not groups:
@@ -1064,12 +1062,13 @@ class Chat(MessageDelivery):
         self.history_window = {'total_rounds': total_groups, 'kept_rounds': keep,
                                'dropped_rounds': len(dropped), 'dropped_messages': sum(len(g) for g in dropped),
                                'dropped_since': oldest}
-        self.history_events = [{**m, 'message_id': self._message_id(m),
-                                'origin': m.get('origin', 'reply')}
-                               for group in groups for m in group]
+        cutoff = groups[0][0].get('time', '') if dropped else state.get('started_at') or (events[start - 1].get('time', '') if start else '')
+        self.history_events = self.user_notices.with_history([
+            {**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
+            for group in groups for m in group], after=cutoff)
         from veil.life.life_state import local_time_label
         model_history = []
-        for message in self.history_events:
+        for message in (row for row in self.history_events if not row.get('notice_pending')):
             content = message['content']
             if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
                     and message['media'].get('mime') == 'audio/mpeg'):

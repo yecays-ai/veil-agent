@@ -1505,7 +1505,7 @@ async function decidePending(id,decision,yes,no){
     const r=await api('/api/pending-approvals',{id,decision});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||'处理失败');
-    notify(decision==='approved'?'已同意，下一次醒来他会看到。':'已拒绝。','success');
+    notify(decision==='approved'?'已同意。':'已拒绝。','success');
     await loadPendingApprovals(true);
   }catch(e){
     notify(e.message||'处理失败','error');
@@ -2185,11 +2185,11 @@ function syncDesktopRail(){
   $('rail-approval').hidden=!approval&&!pending.length;
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
   const setRailText=(el,value)=>{if(el&&el.textContent!==value)el.textContent=value};
-  if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'打开活动页处理');}
+  if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'在聊天里处理');}
   else {setRailText(railB,'Peter 想运行一个操作');setRailText(railSmall,'回聊天里确认');}
 }
 new MutationObserver(syncDesktopRail).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
-$('rail-approval-open').onclick=()=>{if(pendingApprovalItems.filter(x=>x.status==='pending').length){setPage('activity');return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
+$('rail-approval-open').onclick=()=>{if(pendingApprovalItems.some(x=>x.status==='pending')){window.veilApprovalsNotify.openChat();return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
 loadPendingApprovals(true);
 syncDesktopRail();
 let railDateTimer;

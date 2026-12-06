@@ -210,6 +210,34 @@ test('live context view shows request activity and can be detached read-only', a
   assert.match(js, /if\(detachedView\)\{\$\('voice-style-toggle'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
 });
 
+test('pending decisions can be approved directly above the composer', async () => {
+  const vm = require('node:vm');
+  const node = () => ({
+    children: [], appendChild(x){ this.children.push(x); }, append(...xs){ this.children.push(...xs); },
+    replaceChildren(...xs){ this.children = xs; }
+  });
+  const nodes = Object.fromEntries(['chat-pending-approvals','pending-approvals-block',
+    'pending-approvals-list','pending-approvals-count'].map(id => [id,node()]));
+  let selected, decision, clickNotification;
+  const window = {veilDesktop:{onOpenApprovals(fn){clickNotification=fn;}},
+    setPage(page){selected=page;}, decidePending(id,state){decision=[id,state];}};
+  const document = {getElementById:id=>nodes[id],createElement:node,querySelector:()=>null,hasFocus:()=>true};
+  vm.runInNewContext(await read('approvals-notify.js'),{window,document});
+  window.veilApprovalsNotify.render([{id:'printer',status:'pending',kind:'enable',prompt:'开启打印机'}]);
+  const inline=nodes['chat-pending-approvals'];
+  assert.equal(inline.hidden,false);
+  const buttons=inline.children[0].children[1].children;
+  assert.equal(buttons[0].textContent,'同意开启');
+  buttons[0].onclick();
+  assert.deepEqual(decision,['printer','approved']);
+  assert.equal(selected,undefined);
+  clickNotification();
+  assert.equal(selected,'chat');
+  window.veilApprovalsNotify.render([]);
+  assert.equal(inline.hidden,true);
+  assert.match(await read('chat.html'), /<footer id="composer-footer">\s*<section id="chat-pending-approvals"/);
+});
+
 test('settings page has a workbench switch with folder picker, and the chat log shows no scrollbar', async () => {
   const [html, js, main, preload, css] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-preload.cjs'), read('desktop-visual-system.css')]);
   assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-on"[\s\S]*?id="workbench-off"[\s\S]*?id="workbench-add"/);
