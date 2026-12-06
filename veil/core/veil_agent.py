@@ -600,7 +600,8 @@ class Chat(MessageDelivery):
                 if (isinstance(name, str) and name not in prompts.registry.TEXT_TOOL_IDS
                         and name in overrides):
                     schemas[index] = {**schema, 'function': {**function, 'description': overrides[name]}}
-        return [render_tool_identity(schema, self.cfg) for schema in schemas]
+        schemas[:] = (render_tool_identity(schema, self.cfg) for schema in schemas)
+        return schemas
 
     def _delegate_cost_guidance(self, provider_name, provider, schemas):
         from veil.autonomy.delegate_agent import READ_ONLY_TOOLS
