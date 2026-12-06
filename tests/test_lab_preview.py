@@ -175,10 +175,13 @@ class LabPreviewToolTests(unittest.TestCase):
         self.assertNotIn("fake jpeg bytes", str(result))
         self.assertEqual(base64.b64decode(result.image_data_uri.partition(",")[2]), png)
 
-        image_message = observation_image_message(result)
+        identity = {"character_name": "Ghost", "user_name": "Mira"}
+        image_message = observation_image_message(result, identity)
         self.assertIsNotNone(image_message)
         self.assertEqual(image_message["role"], "user")
-        self.assertEqual(image_message["content"][0]["text"], image_prompt())
+        expected_prompt = image_prompt().replace("{character_name}", "Ghost").replace("{user_name}", "Mira")
+        self.assertIn("Ghost", expected_prompt)
+        self.assertEqual(image_message["content"][0]["text"], expected_prompt)
         self.assertEqual(image_message["content"][1]["image_url"]["url"], result.image_data_uri)
 
         preview.invoke({"path": "lab/game.html"})
