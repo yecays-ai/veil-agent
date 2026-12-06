@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -28,6 +29,7 @@ class PendingApprovals:
         self.ttl = timedelta(hours=ttl_hours)
         self._offered = ('', ())
         self.on_request = None
+        self.request_guard = nullcontext()
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -74,6 +76,11 @@ class PendingApprovals:
                     item['decided_at'] = now.isoformat(timespec='seconds')
 
     def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key=''):
+        # The desktop shares this guard with decisions. Take it before the store lock.
+        with self.request_guard:
+            return self._add(prompt, run_id, kind, amount_cny, target, dedupe_key)
+
+    def _add(self, prompt, run_id, kind, amount_cny, target, dedupe_key):
         text = ' '.join(str(prompt or '').split())[:MAX_PROMPT]
         if not text:
             return None

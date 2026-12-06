@@ -2,10 +2,12 @@
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -156,6 +158,41 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])
+
+    def test_fast_decision_does_not_overtake_request_receipt(self):
+        settings_notices.connect_approval_timeline(self.hub, self.chat)
+        approvals = self.chat.pending_approvals
+        publish = approvals.on_request
+        waiting, release = Event(), Event()
+
+        def delayed_publish(row):
+            waiting.set()
+            if not release.wait(5):
+                raise AssertionError('Timed out waiting to publish the request')
+            publish(row)
+
+        approvals.on_request = delayed_publish
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            pending = workers.submit(approvals.add, 'Open the fictional tool.')
+            decide = None
+            try:
+                self.assertTrue(waiting.wait(5))
+                item = self.hub.pending_approvals()['items'][0]
+                decision = {'id': item['id'], 'decision': 'denied'}
+                if self.hub.cond.acquire(blocking=False):
+                    try:
+                        self.hub.decide_pending(decision)
+                    finally:
+                        self.hub.cond.release()
+                else:
+                    decide = workers.submit(self.hub.decide_pending, decision)
+            finally:
+                release.set()
+            pending.result(5)
+            if decide is not None:
+                decide.result(5)
+        self.assertEqual([row['message_id'] for row in self.hub.events], [
+            f"approval:{item['id']}:request", f"approval:{item['id']}:decision"])
 
     def test_decision_and_old_printer_original_roll_without_another_tool_call(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)

@@ -146,6 +146,7 @@ def approve_setting(hub, item):
 def connect_approval_timeline(hub, chat, publish_removed=None):
     if publish_removed is not None:
         chat.message_removed = publish_removed
+    chat.pending_approvals.request_guard = hub.cond
     chat.publish_timeline = chat.pending_approvals.on_request = lambda row: _push_receipt(hub, row)
 
 
