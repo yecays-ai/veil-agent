@@ -269,6 +269,15 @@ class PendingApprovals:
                 raise approvals.ApprovalDenied('unavailable', '这条请求已经不在了。')
             grant = _grant_from_item(item)
             try:
+                if grant.kind == 'budget':
+                    if expected_scope is None:
+                        raise approvals.ApprovalDenied('scope_mismatch', '预算授权必须指定对应活动。')
+                    try:
+                        amount = Decimal(grant.amount_cny)
+                    except ArithmeticError as exc:
+                        raise approvals.ApprovalDenied('invalid_amount', '预算授权金额无效。') from exc
+                    if not amount.is_finite() or amount <= 0:
+                        raise approvals.ApprovalDenied('invalid_amount', '预算授权金额无效。')
                 consumed = approvals.consume(
                     grant, expected_kind=expected_kind, expected_scope=expected_scope,
                     should_stop=should_stop, now_fn=_now, same_day_only=same_day_only,
@@ -313,15 +322,15 @@ class PendingApprovals:
         """Consume an approved budget grant for this exact request ID and activity (today only)."""
         if not item_id:
             return None
-        scope = {'activity': activity} if activity else None
+        if not activity:
+            return None
+        scope = {'activity': activity}
         try:
             grant = self.consume(
                 item_id, expected_kind='budget', expected_scope=scope, same_day_only=True,
             )
             amount = Decimal(str(grant.amount_cny or '0'))
         except (approvals.ApprovalDenied, UserError, ArithmeticError, ValueError):
-            return None
-        if not amount.is_finite() or amount <= 0:
             return None
         return amount
 

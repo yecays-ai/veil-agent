@@ -2921,7 +2921,8 @@ def drop_typeahead():
 def pending_deletion_context(chat):
     """Ask lan about deletions Peter queued while alone; tell him the outcome."""
     native = getattr(chat.tools, 'native', None)
-    notes = native.process_pending_deletions(chat.approval) if native is not None and hasattr(
+    stop = getattr(chat, 'user_stop', None)
+    notes = native.process_pending_deletions(chat.approval, should_stop=stop.is_set if stop is not None else None) if native is not None and hasattr(
         native, 'process_pending_deletions') else []
     if not isinstance(notes, list) or not notes:
         return None

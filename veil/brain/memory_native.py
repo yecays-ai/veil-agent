@@ -824,9 +824,11 @@ class NativeMemoryTools:
             prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
             grant = approvals.ask_now(approval, kind='action', summary=summary, scope=delete_scope, prompt=prompt, should_stop=should_stop)
             if grant.status != approvals.STATUS_APPROVED: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
-            if not self._save_version(memory_id, args, old): return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
             try: approvals.consume(grant, expected_kind='action', expected_scope=delete_scope, should_stop=should_stop)
             except approvals.ApprovalDenied: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
+            if not self._save_version(memory_id, args, old): return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
+            if callable(should_stop) and should_stop():
+                return 'Stopped before deletion; the memory remains.', '被拒绝', summary
             failure = self._delete(memory_id, summary)
             if failure:
                 return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
@@ -939,6 +941,8 @@ class NativeMemoryTools:
             latest[row.get('request_id')] = row
         notes = []
         for row in latest.values():
+            if callable(should_stop) and should_stop():
+                break
             if row.get('status') != 'pending':
                 continue
             memory_id, title = row.get('memory_id'), row.get('title')
@@ -963,15 +967,20 @@ class NativeMemoryTools:
             prompt = f"{self.memory.cfg.name} 的自主删除申请：记忆 #{memory_id}「{title}」\n理由：{row.get('reason') or '未提供'}。同意删除吗？y/N "
             del_scope = {'op': 'memory_pending_delete', 'request_id': str(row.get('request_id') or ''), 'memory_id': str(memory_id)}
             grant = approvals.ask_now(approval, kind='action', summary=str(title or memory_id), scope=del_scope, prompt=prompt, should_stop=should_stop)
+            if grant.reason in ('stopped', 'cancelled') or (callable(should_stop) and should_stop()):
+                break
             accepted = grant.status == approvals.STATUS_APPROVED
+            if accepted:
+                try: approvals.consume(grant, expected_kind='action', expected_scope=del_scope, should_stop=should_stop)
+                except approvals.ApprovalDenied: continue
             old = self.memory.raw_content_for(memory_id)
             decision_reason = f'自主删除申请：{"同意" if accepted else "拒绝"}'
             if old is None or not self._save_version(memory_id, {'delete': accepted}, old, operation_reason=decision_reason):
                 self.memory.messages.put(f'删除申请 #{memory_id} 未处理：旧版本无法安全留档。')
                 continue
             if accepted:
-                try: approvals.consume(grant, expected_kind='action', expected_scope=del_scope, should_stop=should_stop)
-                except approvals.ApprovalDenied: continue
+                if callable(should_stop) and should_stop():
+                    break
                 failure = self._delete(memory_id, title)
                 if failure:
                     self.memory.messages.put(f'Deletion request #{memory_id} was not completed; check its state before retrying.')

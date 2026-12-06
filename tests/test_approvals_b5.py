@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -66,7 +67,10 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         self.assertEqual(kind_err.exception.reason, 'kind_mismatch')
 
         # Concurrent consumption attempts on the exact matching scope succeed exactly once.
+        ready = Barrier(6, timeout=5)
+
         def try_consume(_idx):
+            ready.wait()
             try:
                 approvals.consume(grant, expected_kind='action',
                                   expected_scope={'op': 'write_file', 'path': 'a.txt'})
@@ -174,7 +178,7 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
 
         mcp = chat.mcp_services
         mcp.save({'enabled': True, 'services': [
-            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'direct'}]})
+            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]})
         res = chat._request_approval({
             'kind': 'enable', 'setting': 'mcp:printer', 'summary': '打开打印机', 'reason': '需要打印'})
         self.assertEqual(res[1], '成功')
@@ -198,8 +202,12 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         )
         mcp.workers['printer'] = fake_worker
         mcp.failed.discard('printer')
-        self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '1'}, None)[1], '成功')
-        self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '2'}, None)[1], '成功')
+        self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '0'}, lambda _: 'n')[1], '被拒绝')
+        fake_worker.call.assert_not_called()
+        approve = Mock(return_value='y')
+        self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '1'}, approve)[1], '成功')
+        self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '2'}, approve)[1], '成功')
+        self.assertEqual(approve.call_count, 2)
         self.assertEqual(fake_worker.call.call_count, 2)
 
     def test_mcp_ask_permission_and_maintenance_respect_stop(self):
