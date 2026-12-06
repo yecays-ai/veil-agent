@@ -1003,9 +1003,13 @@ class MCPServices:
                     self._clear_error(service_id)
             return result
         if permission == 'ask':
-            from veil.core.agent_types import NOT_ASKED
-            answer = approval(identity_text(f'{{character_name}} 想调用 MCP 服务 {service_id} 的 {tool_name}。同意吗？y/N ', self.cfg))
-            if answer == NOT_ASKED or str(answer).strip().casefold() != 'y':
+            from veil.tools import approvals
+            scope = {'op': 'mcp_call', 'service': service_id, 'tool': tool_name,
+                     'args': args if isinstance(args, dict) else {}}
+            grant = approvals.ask_now(
+                approval, kind='action', summary=name, scope=scope, should_stop=should_stop,
+                prompt=identity_text(f'{{character_name}} 想调用 MCP 服务 {service_id} 的 {tool_name}。同意吗？y/N ', self.cfg))
+            if grant.status != approvals.STATUS_APPROVED:
                 return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
         with self.lock:
             current = next((item for item in self.config['services'] if item['id'] == service_id), None)
@@ -1013,6 +1017,11 @@ class MCPServices:
                 return 'MCP 服务已停用。', '被拒绝', name
             if service_id in self.failed or self.workers.get(service_id) is not worker:
                 return 'MCP 工具不可用。', '被拒绝', name
+        if permission == 'ask':
+            try:
+                approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
+            except approvals.ApprovalDenied:
+                return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
         forward_args = args
         capture_requested = False
         capture_floor = None

@@ -297,9 +297,9 @@ def _denial_row(detail, approval):
         if status == 'expired':
             return ('expired', 'expired', '批准已过期',
                     '待批准记录里同一次唤醒（run_id 相同）已过截止时间', 'exact')
-        if status == 'denied':
-            return ('denied', 'explicit', '你已拒绝',
-                    '待批准记录里同一次唤醒（run_id 相同）被你拒绝', 'exact')
+        if status in ('denied', 'revoked'):
+            return ('denied', 'explicit', '已撤销' if status == 'revoked' else '你已拒绝',
+                    f'待批准记录里同一次唤醒（run_id 相同）{"已被撤销" if status == "revoked" else "被你拒绝"}', 'exact')
 
     if lowered.startswith('lan is not asked during your own autonomous activity'):
         return ('pending', 'waiting', '等你批准',

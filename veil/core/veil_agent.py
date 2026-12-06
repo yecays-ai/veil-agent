@@ -32,7 +32,7 @@ from veil import prompts
 from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
                                    AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
                                    APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
-from veil.tools import approval_requests
+from veil.tools import approval_requests, approvals
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
@@ -2359,15 +2359,14 @@ class Chat(MessageDelivery):
                     if blocked:
                         result, state = blocked, '被拒绝'
                     else:
+                        should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
                         if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'run_lab_python', 'preview_lab_page'):
-                            should_stop = lambda: (self.user_stop.is_set() or bool(
-                                autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                            result, state, summary = self.tools.invoke(
-                                call.function.name, args, self.approval, should_stop=should_stop)
+                            result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
                             activity_detail = getattr(result, 'activity_detail', None)
                         else:
-                            result, state, summary = self.tools.invoke(call.function.name, args,
-                                                                       self.approval)
+                            import inspect
+                            kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
+                            result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
                             self.long_tasks.finish_tool(call.function.name, checkpoint, state, result)
                     result_target = self.long_tasks.checkpoint_target(
@@ -2512,7 +2511,7 @@ class Chat(MessageDelivery):
                     workbench_lock.release()
                 return ex.ExecutorResult('This wake has no allocated tool budget remaining.', '被拒绝')
         if budget_cny is not None and not autonomy:
-            refused = self.budget.approve_workbench_run(task, limits, budget_cny, self.approval)
+            refused = self.budget.approve_workbench_run(task, limits, budget_cny, self.approval, should_stop=lambda: self.user_stop.is_set())
             if refused:
                 if workbench_lock is not None:
                     workbench_lock.release()
@@ -2561,7 +2560,7 @@ class Chat(MessageDelivery):
                 outcome = ex.run(task, command=command, workdir=Path(workdir), home=role / 'workbench-home',
                                  provider=provider, key=key, limits=limits, autonomy=autonomy, ask=self.approval,
                                  stopped=stopped, record_cost=record_cost, container=container, protect=protect,
-                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id, kind='action'))
+                                 defer_approval=((lambda prompt: self.pending_approvals.add(prompt, self.autonomy_run_id, kind='action', scope={'op': 'workbench_deferred', 'project': Path(workdir).name}))
                                                  if autonomy and self.autonomy_run_id
                                                  and not self.glance_mode
                                                  and not maintenance else None),
@@ -2637,8 +2636,9 @@ class Chat(MessageDelivery):
             if autonomy:
                 return ex.ExecutorResult(identity_text(f"Not started: no way back could be kept for {found['name']} "
                                          f"({meta.get('note')}); {{user_name}} has to decide.", self.cfg), '出错')
-            answer = self.approval(identity_text(f"{{character_name}} 想修改 {found['name']}，但没法为它保留退路（{meta.get('note')}）。仍然继续吗？y/N ", self.cfg))
-            if not (isinstance(answer, str) and answer.strip().casefold() == 'y'):
+            try:
+                approvals.authorize_now(self.approval, kind='action', summary=found['name'], scope={'op': 'workbench_no_snapshot', 'project': found['name'], 'path': str(found['path'])}, prompt=identity_text(f"{{character_name}} 想修改 {found['name']}，但没法为它保留退路（{meta.get('note')}）。仍然继续吗？y/N ", self.cfg), should_stop=lambda: self.user_stop.is_set())
+            except approvals.ApprovalDenied:
                 return ex.ExecutorResult(identity_text('{user_name} did not approve changing the project without a way back.', self.cfg), '被拒绝')
         way = {'git': 'a git snapshot (branches, uncommitted and untracked files untouched)',
                'copy': 'a file copy', 'none': identity_text('no snapshot ({user_name} approved)', self.cfg)}[meta['kind']]

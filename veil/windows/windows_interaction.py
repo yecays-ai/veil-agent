@@ -21,7 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core.agent_types import identity_text, NOT_ASKED, NOT_ASKED_TEXT
+from veil.core.agent_types import identity_text, NOT_ASKED_TEXT
+from veil.tools import approvals
 from veil.windows.desktop_access import DesktopBusy, desktop_access, program_input_made, register_input_tracker
 from veil.windows.desktop_icons import (
     DesktopIconsError,
@@ -1147,24 +1148,20 @@ class WindowsInteractionTools:
         if candidate is None or candidate['app_id'] != app_id:
             return None
         if approval is None:
-            return WindowsToolResult('This app is not on the allowlist and no approval can be asked here.',
-                                     activity_detail=f'{summary} 软件未获批准。'), '被拒绝'
+            return WindowsToolResult('This app is not on the allowlist and no approval can be asked here.', activity_detail=f'{summary} 软件未获批准。'), '被拒绝'
+        title = str(selected.get('title') or '').strip()[:40]
+        shown = f'{title}（{candidate["label"]}）' if title else candidate['label']
+        scope = {'op': 'windows_allow_app', 'app_id': app_id, 'pattern': candidate['pattern']}
+        prompt = identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。同意后会记住，以后不再问。同意吗？y/N ', self.cfg)
         try:
-            title = str(selected.get('title') or '').strip()[:40]
-            shown = f'{title}（{candidate["label"]}）' if title else candidate['label']
-            answer = approval(identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。'
-                              '同意后会记住，以后不再问。同意吗？y/N ', self.cfg))
-        except Exception:
-            return WindowsToolResult('VEIL could not collect approval; the window was not changed.',
-                                     activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
-        if answer == NOT_ASKED:
-            return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.',
-                                     activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
-        if str(answer or '').strip().casefold() != 'y':
-            return WindowsToolResult(identity_text('{user_name} did not approve this app; nothing was done.', self.cfg),
-                                     activity_detail=identity_text(f'{summary} {{user_name}} 未批准该软件；未操作。', self.cfg)), '被拒绝'
-        self.applications.update(validate_applications({app_id: {
-            'label': candidate['label'], 'process_paths': [candidate['pattern']], 'actions': self.APPROVED_ACTIONS}}))
+            approvals.authorize_now(approval, kind='permission', summary=shown, scope=scope, prompt=prompt, should_stop=stopped)
+        except approvals.ApprovalDenied as exc:
+            if exc.reason == 'error':
+                return WindowsToolResult('VEIL could not collect approval; the window was not changed.', activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
+            if exc.reason == 'not_asked':
+                return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.', activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
+            return WindowsToolResult(identity_text('{user_name} did not approve this app; nothing was done.', self.cfg), activity_detail=identity_text(f'{summary} {{user_name}} 未批准该软件；未操作。', self.cfg)), '被拒绝'
+        self.applications.update(validate_applications({app_id: {'label': candidate['label'], 'process_paths': [candidate['pattern']], 'actions': self.APPROVED_ACTIONS}}))
         self._save_approved_app(app_id, candidate['label'], candidate['pattern'])
         return None
 
@@ -1699,26 +1696,19 @@ class WindowsInteractionTools:
                 return WindowsToolResult('Text replacement is limited to writable UIA Edit or Document controls.',
                                          activity_detail=f'{summary} 文本控件不可写。'), '被拒绝'
             needs_approval = _needs_approval(action, metadata)
+            uia_grant, uia_scope = None, {'op': 'windows_uia_action', 'app_id': app['app_id'], 'window_id': args['window_id'], 'control_id': args['control_id'], 'action': action}
             if needs_approval:
                 if approval is None:
-                    return WindowsToolResult(identity_text('Saving, sending, submitting or overwriting needs {user_name} approval, '
-                                             'and none can be asked here; the window was not changed.', self.cfg),
-                                             activity_detail=identity_text(f'{summary} 需要 {{user_name}} 明确批准。', self.cfg)), '被拒绝'
+                    return WindowsToolResult(identity_text('Saving, sending, submitting or overwriting needs {user_name} approval, and none can be asked here; the window was not changed.', self.cfg), activity_detail=identity_text(f'{summary} 需要 {{user_name}} 明确批准。', self.cfg)), '被拒绝'
                 control_label = _approval_control_label(metadata)
-                prompt = (identity_text(f'{{character_name}} 想在{app["label"]}里点「{control_label}」'
-                          '（保存、发送、提交或覆盖类操作）。同意这一次吗？y/N ', self.cfg))
-                try:
-                    answer = approval(prompt)
-                except Exception:
-                    return WindowsToolResult(
-                        'VEIL could not collect approval; the window was not changed.',
-                        activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
-                if answer == NOT_ASKED:
-                    return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.',
-                                             activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
-                if str(answer or '').strip().casefold() != 'y':
-                    return WindowsToolResult(identity_text('{user_name} did not approve this action; the window was not changed.', self.cfg),
-                                             activity_detail=identity_text(f'{summary} {{user_name}} 未批准 UIA 动作；未操作。', self.cfg)), '被拒绝'
+                prompt = identity_text(f'{{character_name}} 想在{app["label"]}里点「{control_label}」（保存、发送、提交或覆盖类操作）。同意这一次吗？y/N ', self.cfg)
+                uia_grant = approvals.ask_now(approval, kind='action', summary=control_label, scope=uia_scope, prompt=prompt, should_stop=should_stop)
+                if uia_grant.status != approvals.STATUS_APPROVED:
+                    if uia_grant.reason == 'error':
+                        return WindowsToolResult('VEIL could not collect approval; the window was not changed.', activity_detail=identity_text(f'{summary} 无法取得 {{user_name}} 批准；未操作。', self.cfg)), '被拒绝'
+                    if uia_grant.reason == 'not_asked':
+                        return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.', activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
+                    return WindowsToolResult(identity_text('{user_name} did not approve this action; the window was not changed.', self.cfg), activity_detail=identity_text(f'{summary} {{user_name}} 未批准 UIA 动作；未操作。', self.cfg)), '被拒绝'
 
             def act(stopped):
                 def work(stop):
@@ -1741,6 +1731,11 @@ class WindowsInteractionTools:
                                                          fresh.get('automation_id', ''),
                                                          *fresh.get('ancestor_labels', ())))):
                         raise ObservationError('The selected control is in a blocked action scope; no action was performed.')
+                    if uia_grant is not None:
+                        try:
+                            approvals.consume(uia_grant, expected_kind='action', expected_scope=uia_scope, should_stop=stop)
+                        except approvals.ApprovalDenied:
+                            return WindowsToolResult(identity_text('{user_name} did not approve this action; the window was not changed.', self.cfg), activity_detail=identity_text(f'{summary} {{user_name}} 未批准 UIA 动作；未操作。', self.cfg)), '被拒绝'
                     text_value = args.get('text') if action == 'set_text' else None
                     result, _snapshot = self._run_action_with_input_guard(
                         lambda inner_stop, input_snapshot: self.backend.apply_control_action(

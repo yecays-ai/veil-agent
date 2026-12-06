@@ -555,7 +555,8 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if self.stopping or self.stopped:
                 raise UserError('服务正在退出。')
-            item = self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row))
+            item = (self.chat.pending_approvals.revoke(item_id) if decision == 'revoked'
+                    else self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row)))
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
@@ -1850,7 +1851,6 @@ class Hub(ScreenPopMixin):
             return answer
 
     def answer(self, approval_id, answer):
-        # Only the approval currently being asked can be answered, once.
         with self.cond:
             if self.stopping or self.stopped or approval_id is None or approval_id != self.pending:
                 return False

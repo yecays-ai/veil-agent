@@ -74,7 +74,8 @@ def request(chat, args):
             item = approvals.add(f'今天多醒一次。理由：{reason}', run_id, kind=kind, dedupe_key=kind)
         else:
             item = approvals.add(
-                f'动作申请：{summary}。理由：{reason}', run_id, kind='action')
+                f'动作申请：{summary}。理由：{reason}', run_id, kind='action',
+                scope={'op': 'deferred_action', 'summary': summary})
     except UserError as exc:
         return f'The request could not be recorded: {exc}', '出错', 'request_approval'
     if item is None:

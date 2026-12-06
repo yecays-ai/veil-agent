@@ -13,6 +13,7 @@ import uuid
 from veil import prompts
 from veil.chat.chat_search import autonomy_tool_refs, lab_files_changed
 from veil.autonomy import wake_context
+from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
@@ -1038,11 +1039,10 @@ class AutonomyController:
     def _reads_text(self):
         return wake_context.reads_text(self)
 
-    def _capture_approval(self, prompt):
-        return wake_context.capture_approval(self, prompt)
+    def _capture_approval(self, prompt): return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, self.chat.autonomy_run_id)
 
     def _request_budget_approval(self):
-        return wake_context.request_budget_approval(self)
+        return approvals.request_autonomy_budget_shortfall(self)
 
     def _context(self, wake_reason=None):
         stamp = datetime.now().astimezone()
