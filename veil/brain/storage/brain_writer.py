@@ -6,6 +6,7 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 """
 from __future__ import annotations
 
+from pathlib import Path
 import hashlib
 import json
 import sqlite3
@@ -65,6 +66,25 @@ TABLES = ';\n'.join(TABLE_DDLS) + ';\n'
 
 class WriteConflict(Exception):
     """The memory changed since the caller read it; nothing was written."""
+
+
+def _rolled_back(connection, exc):
+    """Finish a local rollback that proves nothing in this transaction was committed.
+
+    The write tools mark a failure as "not sent" only when this proof is present; an
+    unknown result keeps the existing no-replay protection.
+    """
+    if not connection.in_transaction:
+        return
+    try:
+        connection.rollback()
+    except sqlite3.Error:
+        return
+    try:
+        exc.not_sent = True
+    except (AttributeError, TypeError):
+        pass
+    return exc
 
 
 def _sha(value):
@@ -319,7 +339,8 @@ def _prepare_memory_vector(body, vector, embedder):
     return _vector({'body': body}, vector, embedder)
 
 
-def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model=''):
+def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model='',
+                        operation_id=None):
     """Insert a memory inside an already-open transaction (no commit/digest)."""
     body = record.get('body') or ''
     if not body.strip():
@@ -360,6 +381,8 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
     detail = {'body_sha256': _sha(body), 'vector_state': state}
     if rejected:
         detail['vector_rejected'] = rejected
+    if operation_id:
+        detail['operation_id'] = operation_id
     _journal(connection, 'create', memory_id, detail, state)
     return {'status': 'saved' if state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id, 'vector_state': state, 'vector_rejected': rejected}
@@ -367,7 +390,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None,
                         operation_reason='', why_remembered='', archive_raw=False,
-                        embedder_model=''):
+                        embedder_model='', operation_id=None):
     """Update a memory + archive single version inside an already-open transaction."""
     row = connection.execute('SELECT body,raw_markdown,file_rel,vector_state FROM memories WHERE id=? AND '
                              'is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
@@ -424,13 +447,15 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     detail = {'body_sha256': _sha(body), 'vector_state': eff_state}
     if rejected:
         detail['vector_rejected'] = rejected
+    if operation_id:
+        detail['operation_id'] = operation_id
     _journal(connection, 'update', memory_id, detail, eff_state)
     return {'status': 'saved' if eff_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id, 'vector_state': eff_state, 'changed': True,
             'vector_rejected': rejected}
 
 
-def create_memory(connection, record, *, vector=None, embedder=None):
+def create_memory(connection, record, *, vector=None, embedder=None, operation_id=None):
     """Insert one memory. Returns saved or saved_index_pending; raises on a DB failure."""
     ensure_schema(connection)
     body = record.get('body') or ''
@@ -441,11 +466,11 @@ def create_memory(connection, record, *, vector=None, embedder=None):
     try:
         connection.execute('BEGIN IMMEDIATE')
         result = apply_create_memory(connection, record, vector=vector, state=state,
-                                     embedder_model=model)
+                                     embedder_model=model, operation_id=operation_id)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return result
 
@@ -457,7 +482,7 @@ def _vector_blob(values):
 
 def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
                   operation_reason='', why_remembered='', archive_raw=False,
-                  expected_sha256=''):
+                  expected_sha256='', operation_id=None):
     """Rewrite a memory, archiving the old version first, in one transaction.
 
     When ``expected_sha256`` is given, it is compared inside the same BEGIN IMMEDIATE
@@ -488,11 +513,11 @@ def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
         result = apply_update_memory(
             connection, memory_id, changes, vector=vector, state=state,
             operation_reason=operation_reason, why_remembered=why_remembered,
-            archive_raw=archive_raw, embedder_model=model)
+            archive_raw=archive_raw, embedder_model=model, operation_id=operation_id)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return result
 
@@ -531,10 +556,10 @@ def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None
                                                    'archived': archived, 'deleted': deleted,
                                                    'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
-        refresh_digest(connection)
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
+    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id}
 
 
@@ -609,10 +634,10 @@ def hard_delete(connection, memory_id, reason=''):
                            'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
         connection.commit()
-        refresh_digest(connection)
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
+    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 
@@ -662,8 +687,8 @@ def merge_into(connection, source_id, target_id, reason=''):
         apply_merge_into(connection, source_id, target_id, reason)
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'status': 'saved', 'memory_id': source_id, 'merged_into': target_id}
 
@@ -757,8 +782,8 @@ def prepare_embedding_reindex(connection, model):
         _journal(connection, 'reindex-vectors', '', detail, 'saved')
         apply_digest(connection)
         connection.commit()
-    except Exception:
-        connection.rollback()
+    except Exception as exc:
+        _rolled_back(connection, exc)
         raise
     return {'model': model, 'vectors_cleared': int(cleared),
             'memories_marked_pending': int(live)}
@@ -816,3 +841,17 @@ def link(connection, memory_id, target_id):
                                                 'to': target_id})
     connection.commit()
     refresh_digest(connection)
+
+
+def committed_write_claim(db_path, operation_id):
+    """Only the exact operation's transaction can prove this write."""
+    try:
+        from contextlib import closing
+        uri = Path(db_path).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
+            return connection.execute(
+                "SELECT 1 FROM write_journal WHERE operation IN ('create', 'update') "
+                "AND json_extract(detail_json, '$.operation_id') = ? LIMIT 1",
+                (operation_id,)).fetchone() is not None
+    except (sqlite3.Error, OSError):
+        return False

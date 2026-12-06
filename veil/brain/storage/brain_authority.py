@@ -10,10 +10,12 @@ import sqlite3
 import threading
 import time
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from veil.brain.storage.brain_lock import write_lock
 
+from veil.core.agent_types import RequestNotSent, UserError
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority_init import BrainDatabaseProblem, prepare as prepare_brain_database
 
@@ -24,6 +26,17 @@ class ProjectionConflict(RuntimeError):
 
 class ProjectionLocked(RuntimeError):
     """The projection target was locked between the caller's check and the bundle transaction."""
+
+
+class LocalWriteNotSent(RuntimeError):
+    """A local authority check rejected the write before any storage transaction could commit.
+
+    ``not_sent = True`` lets the caller classify it as a proven no-op instead of a remote
+    unknown result: nothing reached the database, so it neither blocks replay nor pauses
+    autonomous activity.
+    """
+
+    not_sent = True
 
 
 class BrainAuthority:
@@ -56,12 +69,12 @@ class BrainAuthority:
         method = getattr(embedder, 'embed', None)
         return method if callable(method) else embedder
 
-    def call(self, name, args, embedder=None):
+    def call(self, name, args, embedder=None, *, operation_id=None):
         if name in ('hold', 'trace'):
             with write_lock(self.store, self.cfg.id):
                 if self.freeze_path.exists():
-                    raise RuntimeError('memory writes are frozen for cutover')
-                return self._write(name, args, embedder)
+                    raise LocalWriteNotSent('memory writes are frozen for cutover')
+                return self._write(name, args, embedder, operation_id)
         if name == 'breath':
             return self.breath()
         if name == 'dream':
@@ -73,15 +86,15 @@ class BrainAuthority:
                                       date_to=str(args.get('date_to') or ''))
         raise ValueError('unsupported authority tool: %s' % name)
 
-    def _write(self, name, args, embedder):
+    def _write(self, name, args, embedder, operation_id):
         embed = self._embed_callable(embedder)
         with self.mutex:
             connection = self._connect()
             try:
                 if name == 'hold':
-                    result = self._hold(connection, args, embed)
+                    result = self._hold(connection, args, embed, operation_id)
                 elif name == 'trace':
-                    result = self._trace(connection, args, embed)
+                    result = self._trace(connection, args, embed, operation_id)
                 else:
                     raise ValueError('unsupported authority tool: %s' % name)
             finally:
@@ -126,21 +139,27 @@ class BrainAuthority:
             if connection is not None:
                 connection.close()
 
-    def _hold(self, connection, args, embedder):
+    def _hold(self, connection, args, embedder, operation_id):
         content = args.get('content') or ''
         target_id = args.get('target_id')
+        link_to = args.get('link_to')
+        if args.get('merge_ids') or link_to:
+            operation_id = None  # The body transaction cannot prove a later merge/link.
         status = 'saved'
         if not isinstance(content, str) or not content.strip():
-            raise ValueError('empty memory content')
+            raise LocalWriteNotSent('empty memory content')
         if target_id:
             result = brain_writer.update_memory(
                 connection, target_id, {'body': content, 'title': args.get('title')},
-                embedder=embedder, operation_reason='hold target_id')
+                embedder=embedder, operation_reason='hold target_id', operation_id=operation_id)
             status = result['status']
             memory_id = result['memory_id']
             for merged in args.get('merge_ids') or []:
                 if isinstance(merged, str) and merged != memory_id:
-                    brain_writer.merge_into(connection, merged, memory_id, 'hold merge')
+                    try:
+                        brain_writer.merge_into(connection, merged, memory_id, 'hold merge')
+                    except Exception as exc:
+                        raise RuntimeError('memory saved, but merge did not complete') from exc
         else:
             # P2-C: Brain is the write authority; free tags are not generated here.
             # domain/tags from callers are silently dropped so that Brain never accumulates
@@ -154,10 +173,9 @@ class BrainAuthority:
                       'meaning': args.get('meaning') or '',
                       'domain': [],
                       'tags': []}
-            result = brain_writer.create_memory(connection, record, embedder=embedder)
+            result = brain_writer.create_memory(connection, record, embedder=embedder, operation_id=operation_id)
             status = result['status']
             memory_id = result['memory_id']
-        link_to = args.get('link_to')
         if isinstance(link_to, str) and link_to and link_to != memory_id:
             brain_writer.link(connection, memory_id, link_to)
         prefix = '新建' if not target_id else '合并'
@@ -168,10 +186,10 @@ class BrainAuthority:
         """P2-A three-state feedback: never call a memory fully saved when its index is pending."""
         return '（正文已保存，检索索引待重试）' if status == 'saved_index_pending' else ''
 
-    def _trace(self, connection, args, embedder):
+    def _trace(self, connection, args, embedder, operation_id):
         memory_id = args.get('bucket_id')
         if not isinstance(memory_id, str) or not memory_id:
-            raise ValueError('missing bucket_id')
+            raise LocalWriteNotSent('missing bucket_id')
         status = 'saved'
         merge_into = args.get('merge_into')
         if isinstance(merge_into, str) and merge_into:
@@ -187,7 +205,7 @@ class BrainAuthority:
         if isinstance(old_str, str) and isinstance(new_str, str) and old_str:
             current = connection.execute('SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()
             if current is None:
-                raise KeyError(memory_id)
+                raise LocalWriteNotSent('missing memory: %s' % memory_id)
             body = current[0].replace(old_str, new_str, 1)
         changes = {}
         if isinstance(body, str) and body:
@@ -202,17 +220,25 @@ class BrainAuthority:
             changes['pinned'] = args['pinned']
             if args['pinned']:
                 changes['importance'] = 10
+        if args.get('archive') or args.get('restore'):
+            operation_id = None  # The edit transaction cannot prove a later state change.
         if changes:
             result = brain_writer.update_memory(connection, memory_id, changes, embedder=embedder,
                                                 operation_reason=args.get('edit_reason') or 'trace',
                                                 why_remembered=args.get('why_remembered') or '',
                                                 archive_raw=bool(args.get('archive_raw')),
-                                                expected_sha256=str(args.get('expected_sha256') or ''))
+                                                expected_sha256=str(args.get('expected_sha256') or ''),
+                                                operation_id=operation_id)
             status = result['status']
-        if args.get('archive') in (1, True):
-            brain_writer.set_state(connection, memory_id, archived=True)
-        if args.get('restore') in (1, True):
-            brain_writer.set_state(connection, memory_id, archived=False, deleted=False)
+        try:
+            if args.get('archive') in (1, True):
+                brain_writer.set_state(connection, memory_id, archived=True)
+            if args.get('restore') in (1, True):
+                brain_writer.set_state(connection, memory_id, archived=False, deleted=False)
+        except Exception as exc:
+            if changes or (args.get('archive') and args.get('restore')):
+                raise RuntimeError('memory operation may have partially completed') from exc
+            raise
         return '已更新→%s%s' % (memory_id, self._pending_notice(status))
 
 
@@ -291,7 +317,7 @@ class BrainAuthority:
         embed = self._embed_callable(embedder)
         with write_lock(self.store, self.cfg.id):
             if self.freeze_path.exists():
-                raise RuntimeError('memory writes are frozen for cutover')
+                raise LocalWriteNotSent('memory writes are frozen for cutover')
             with self.mutex:
                 connection = self._connect()
                 try:
@@ -510,3 +536,193 @@ def unfreeze(store, role):
 
 def frozen(store, role):
     return (Path(store.root) / role / 'brain-write-freeze').exists()
+
+
+class _EmbeddingMeter:
+    """Count the vector requests a write actually sends, and the usage each one reported."""
+
+    def __init__(self, embedder, fallback_tokens):
+        self._inner = embedder
+        self._fallback = fallback_tokens
+        self.remaining = 12 * fallback_tokens
+        self.tokens = []
+        self.reported_all = True
+
+    def embed(self, text):
+        ceiling = max(self._fallback, len(text[:4000].encode('utf-8')) + 2048)
+        if ceiling > self.remaining:
+            raise RequestNotSent('No reserved vector budget remains for this input.')
+        method = getattr(self._inner, 'embed', None)
+        try:
+            vector = method(text) if callable(method) else self._inner(text)
+        except RequestNotSent:
+            raise
+        except Exception:
+            # The provider may have accepted the request before the failure returned.
+            self.tokens.append(ceiling)
+            self.remaining -= ceiling
+            self.reported_all = False
+            raise
+        usage = getattr(self._inner, 'usage_tokens', None)
+        if type(usage) is int and usage > 0:
+            self.tokens.append(usage)
+            self.remaining -= usage
+        else:
+            self.tokens.append(ceiling)
+            self.remaining -= ceiling
+            self.reported_all = False
+        return vector
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _normal_tokens(args):
+    return max(8192, len(json.dumps(args, ensure_ascii=False).encode('utf-8')) + 2048)
+
+
+def _rate(cfg):
+    return Decimal(str(cfg.memory['input_cny_per_million']))
+
+
+def plan_vector_billing(memory, name, args, *, budget, cfg, authority_path, writes_memory):
+    """Reserve a vector request only when one can really be sent.
+
+    Returns (reservation, meter, rate, call_embedder, normal_embedding_amount).  For the
+    production Brain path the reservation is unsettled if the embedder is unavailable; for the
+    legacy child-process seam the old conservative estimate is kept unchanged.
+    """
+    reservation = meter = rate = normal_embedding_amount = None
+    wants_vector = (name in {'hold', 'breath_search'}
+                    or (name == 'trace' and (args.get('content') not in (None, '')
+                        or any(args.get(key) for key in
+                               ('old_str', 'new_str', 'meaning_append', 'meaning_replace')))))
+    raw_embedder = None
+    if authority_path and wants_vector and callable(getattr(memory, 'embedder', None)):
+        try:
+            raw_embedder = memory.embedder()
+        except Exception:
+            raw_embedder = None  # No key/provider: save locally and retry the index later.
+    call_embedder = None
+    try:
+        if budget is not None and cfg is not None:
+            if authority_path and raw_embedder is not None:
+                # A Brain write is local; only a vector request that is really sent costs money.
+                tokens = _normal_tokens(args)
+                rate = _rate(cfg)
+                meter = _EmbeddingMeter(raw_embedder, tokens)
+                try:
+                    reservation = budget.estimate(
+                        cfg.id, cfg.memory['model'], 12 * tokens, rate)
+                except UserError:
+                    # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
+                    # 索引留待有额度时重试（真正发出请求时才会再记账）。
+                    if not writes_memory:
+                        raise
+                    meter = None
+            elif not authority_path and (wants_vector or name == 'dream'):
+                # Legacy fake-backend seam: the child process owns the embedding call, so the
+                # conservative vector estimate stays exactly as before.
+                tokens = _normal_tokens(args)
+                rate = _rate(cfg)
+                reservation = budget.estimate(
+                    cfg.id, cfg.memory['model'], 12 * tokens, rate)
+                normal_embedding_amount = Decimal(tokens) * rate / Decimal(1_000_000)
+    except Exception:
+        # If a later preflight rejects, earlier reservations are known not to have reached the
+        # child process and can safely be released.
+        if reservation is not None and budget is not None:
+            budget.release_estimate(reservation)
+        raise
+    call_embedder = meter
+    if call_embedder is None and raw_embedder is not None and (budget is None or cfg is None):
+        call_embedder = raw_embedder
+    return reservation, meter, rate, call_embedder, normal_embedding_amount
+
+
+def _spent(meter, rate, reservation):
+    """Actual vector cost, or None when no embedding request left this machine."""
+    if meter is None or rate is None or not meter.tokens:
+        return None
+    spent = sum((Decimal(tokens) * rate / Decimal(1_000_000) for tokens in meter.tokens),
+                Decimal(0))
+    return min(spent, Decimal(str(reservation[1])))
+
+
+def _reported_tokens(meter):
+    if meter is None or not meter.reported_all or not meter.tokens:
+        return None
+    total = sum(meter.tokens)
+    return total if type(total) is int and total > 0 else None
+
+
+def settle_vector_billing(budget, reservation, meter, rate, normal_embedding_amount, authority_path):
+    """Settle a finished call: local-only releases, sent requests keep their cost."""
+    if reservation is None or budget is None:
+        return
+    if not authority_path:
+        budget.settle_estimate(reservation, accounting='embedding-estimate',
+                               settled_amount=normal_embedding_amount)
+        return
+    spent = _spent(meter, rate, reservation)
+    if spent is None:
+        budget.release_estimate(reservation, accounting='embedding-not-sent')
+        return
+    budget.settle_estimate(
+        reservation,
+        accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
+        settled_amount=spent,
+        usage_tokens=_reported_tokens(meter))
+
+
+def settle_vector_failure(budget, reservation, meter, rate, authority_path):
+    """Settle a failed call: a sent request with unknown usage keeps the conservative charge."""
+    if reservation is None or budget is None:
+        return
+    if not authority_path:
+        # A child-process timeout can happen after the provider accepted a request.
+        budget.settle_estimate(reservation, accounting='embedding-estimate')
+        return
+    spent = _spent(meter, rate, reservation)
+    if spent is None:
+        budget.release_estimate(reservation, accounting='embedding-not-sent')
+    else:
+        budget.settle_estimate(reservation, accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
+                               settled_amount=spent, usage_tokens=_reported_tokens(meter))
+
+
+def reconcile_write_ledger(memory):
+    rows = memory.store.read(memory.write_reconciliation)
+    submitted = {row.get('operation_id') for row in rows if row.get('status') == 'submitted'}
+    pending = {row['operation_id']: row for row in memory.pending_writes
+               if row.get('submitted', True) or row['operation_id'] in submitted}
+    for row in rows:
+        operation_id = row.get('operation_id')
+        if row.get('status') == 'submitted' and isinstance(row.get('fingerprint'), str):
+            pending[operation_id] = {'operation_id': operation_id,
+                                     'fingerprint': row['fingerprint'], 'submitted': True}
+        elif row.get('status') in {'confirmed', 'not_submitted'}:
+            pending.pop(operation_id, None)
+    db_path = getattr(getattr(memory, 'brain_authority', None), 'db_path', None)
+    verified = []
+    for operation_id in list(pending):
+        if db_path is None or not brain_writer.committed_write_claim(db_path, operation_id):
+            continue
+        try:
+            memory.finish_write(operation_id, 'confirmed')
+        except Exception:
+            continue  # Cannot record the proof now (for example a frozen store): stay fail-closed.
+        pending.pop(operation_id, None)
+        verified.append(operation_id)
+    memory.pending_writes = list(pending.values())
+    # Remove the old embedded guard once.  Future state snapshots stay bounded; the
+    # append-only operation ledger is its sole durable home.
+    if 'pending_writes' in memory.state:
+        memory.state.pop('pending_writes', None)
+        memory.persist()
+    if not memory.pending_writes and getattr(memory, 'runtime_monitor', None) is not None:
+        # Only a proof for the original claim clears the fault state; another write's later
+        # success can never wash an unknown operation away.
+        for operation_id in verified:
+            memory.runtime_monitor.observe_memory({'code': 'memory_operation_verified',
+                                                   'operation_id': operation_id})

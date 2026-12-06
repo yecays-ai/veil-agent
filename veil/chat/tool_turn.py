@@ -354,7 +354,12 @@ class ToolTurn:
             if recovered_images:
                 if rejected_glance:
                     chat.last_transient_image_rejected = True
+                # The rejected dispatch already left the machine and reported no usage, so it
+                # keeps its conservative charge; the retry must reserve its own budget identity.
+                chat.budget.settle_upper_bound(reservation, accounting='image-input-rejected')
                 model_messages, sent_bytes = self.prepare_model_step(self.offered)
+                reservation = chat.budget.reserve(
+                    step_cfg, messages=model_messages, tools=self.offered)[0]
                 chat.budget.mark_dispatched(reservation)
                 try:
                     response = chat._model_call(model_messages, tools=self.offered, message_output=True,
@@ -1130,6 +1135,11 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                             'Earlier photos or transient screenshots are shown as placeholders; '
                             'you have not visually seen them in this request.'),
             })
+            # The rejected dispatch really left the machine. Without reported usage it keeps
+            # its conservative reservation, and the degraded retry reserves again.
+            chat.budget.settle_upper_bound(reservation, accounting='image-input-rejected')
+            reservation = chat.budget.reserve(chat.cfg, messages=messages)[0]
+            chat.budget.mark_dispatched(reservation)
             try:
                 reply, prompt, completion, cached = ask()
             except RequestNotSent:
