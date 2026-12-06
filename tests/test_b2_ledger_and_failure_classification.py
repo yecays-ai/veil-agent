@@ -160,6 +160,8 @@ class MemoryFailureClassificationTests(unittest.TestCase):
             self.assertFalse(brain_writer.committed_write_claim(
                 self.memory.brain_authority.db_path, operation))
             self.memory.brain_authority.call('hold', args, operation_id=operation)
+            self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
+                                         'error_code': 'unknown', 'operation_id': operation})
         finally:
             connection.close()
         self.memory.__exit__(None, None, None)
@@ -175,12 +177,14 @@ class MemoryFailureClassificationTests(unittest.TestCase):
 
     def test_verified_event_clears_only_the_unknown_write_state(self):
         self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
-                                     'error_code': 'unknown'})
+                                     'error_code': 'unknown', 'operation_id': 'original'})
         self.assertFalse(self.activity.enabled())
         self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
                                      'tool': 'hold'})
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.monitor.observe_memory({'code': 'memory_operation_verified'})
+        self.monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': 'other'})
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        self.monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': 'original'})
         status = self.monitor.snapshot()
         self.assertEqual((status['classification'], status['code']),
                          ('safe_recovery', 'memory_operation_verified'))
@@ -240,6 +244,30 @@ class MemoryFailureClassificationTests(unittest.TestCase):
             connection.close()
         self.assertEqual(states, {'ready'})
 
+
+    def test_pending_vector_retry_stops_before_going_past_its_reservation(self):
+        with sqlite3.connect(str(self.memory.brain_authority.db_path)) as connection:
+            for i in range(15):
+                brain_writer.create_memory(connection, {'body': f'pending body {i}'})
+        embedder = FakeEmbedder(8192)
+        self.memory._embedder = embedder
+        self.memory.call('hold', {'content': 'one new memory'})
+        self.assertEqual(len(embedder.calls), 12)
+        rows = self.store.read('costs.jsonl')
+        reserve, settle = rows
+        self.assertEqual(settle['usage_tokens'], 12 * 8192)
+        self.assertEqual(Decimal(settle['amount']), Decimal(reserve['amount']))
+        with sqlite3.connect(str(self.memory.brain_authority.db_path)) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT count(*) FROM memories WHERE vector_state='pending'").fetchone()[0], 4)
+
+    def test_embedding_preflight_rejection_is_not_charged(self):
+        self.memory._embedder = SimpleNamespace(
+            embed=Mock(side_effect=RequestNotSent('no request was sent')))
+        self.assertTrue(self.memory.call('hold', {'content': 'still saved'}).startswith('新建→'))
+        settlements = [row for row in self.store.read('costs.jsonl') if row['type'] == 'settle']
+        self.assertEqual(len(settlements), 1)
+        self.assertEqual(Decimal(settlements[0]['amount']), Decimal(0))
 
     def test_tight_vector_budget_still_saves_the_body_locally(self):
         self.memory._embedder = FakeEmbedder(1000)
@@ -374,6 +402,8 @@ output_cny_per_million = "8"
         reply = chat.send('Preview my Lab page.')
         self.assertEqual(reply, 'I can see the rendered Lab page.')
         self.assertEqual(len(requests), 3)
+        self.assertIn('image_url', json.dumps(requests[1]))
+        self.assertNotIn('image_url', json.dumps(requests[2]))
         dispatched = self.dispatched_ids()
         self.assertEqual(len(dispatched), 3)
         self.assertEqual(len(set(dispatched)), 3)
@@ -409,6 +439,7 @@ output_cny_per_million = "8"
         self.assertEqual(reply, 'Fictional reply after seeing no image')
         self.assertTrue(chat.last_transient_image_rejected)
         self.assertEqual(len(requests), 2)
+        self.assertIn('image_url', json.dumps(requests[0]))
         self.assertFalse(any(part.get('type') == 'image_url'
                              for message in requests[1]
                              if isinstance(message.get('content'), list)
@@ -419,6 +450,9 @@ output_cny_per_million = "8"
         first_settle = self.settlement(dispatched[0])
         self.assertEqual(Decimal(first_settle['amount']),
                          Decimal(self.reservation(dispatched[0])['amount']))
+        retry_charge = Decimal(self.settlement(dispatched[1])['amount'])
+        self.assertGreater(retry_charge, 0)
+        self.assertLessEqual(retry_charge, Decimal(self.reservation(dispatched[1])['amount']))
         self.assertEqual(chat.budget.totals()[2], 0)
 
     def test_retry_request_not_sent_releases_only_its_own_reservation(self):

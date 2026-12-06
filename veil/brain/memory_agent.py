@@ -20,7 +20,8 @@ from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
 from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings, search_text as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
-from veil.brain import vector_billing, write_ledger
+from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
+                                                settle_vector_billing, settle_vector_failure)
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -271,7 +272,7 @@ class Memory(RecallDelivery):
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
     def _reconcile_pending_writes(self):
-        write_ledger.reconcile(self)
+        reconcile_write_ledger(self)
 
     def begin_write(self, args):
         """Durably claim one local write before it reaches the store."""
@@ -330,7 +331,7 @@ class Memory(RecallDelivery):
         writes_memory = name in {'hold', 'trace'}
         try:
             (reservation, meter, rate, call_embedder,
-             normal_embedding_amount) = vector_billing.plan(
+             normal_embedding_amount) = plan_vector_billing(
                 self, name, args, budget=budget, cfg=cfg,
                 authority_path=authority_path, writes_memory=writes_memory)
         except Exception:
@@ -346,19 +347,9 @@ class Memory(RecallDelivery):
                     raise MemoryToolError('no memory backend')
                 result = self.backend.call(name, args)
         except Exception as exc:
-            vector_billing.settle_failure(budget, reservation, meter, rate, authority_path)
+            settle_vector_failure(budget, reservation, meter, rate, authority_path)
             if hasattr(self, 'tool_failure'):
-                self.tool_failure(name, exc)
-            if getattr(self, 'runtime_monitor', None) is not None and name in {'hold', 'trace', 'breath_search'}:
-                try:
-                    if getattr(exc, 'not_sent', False):
-                        facts = {'code': 'memory_operation_not_sent', 'tool': name}
-                    else:
-                        facts = {'code': 'memory_operation_failed', 'tool': name,
-                                 'error_code': 'known' if getattr(exc, 'code', None) in {'closed', 'connection'} else 'unknown'}
-                    self.runtime_monitor.observe_memory(facts)
-                except Exception:
-                    pass
+                self.tool_failure(name, exc, write_operation)
             if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
                 self.write_failure(write_operation, exc)
             raise
@@ -372,9 +363,11 @@ class Memory(RecallDelivery):
                 # A malformed hold reply does not identify the resulting
                 # memory, so it is not sufficient evidence of this operation.
                 self.finish_write(write_operation, 'unconfirmed')
-                raise MemoryToolError('unknown')
+                error = MemoryToolError('unknown')
+                self.tool_failure(name, error, write_operation)
+                raise error
             self.finish_write(write_operation, 'confirmed', memory_id=memory_id)
-        vector_billing.settle(budget, reservation, meter, rate, normal_embedding_amount,
+        settle_vector_billing(budget, reservation, meter, rate, normal_embedding_amount,
                               authority_path)
         # Only Ombre's own notice counts, and Ombre always puts it on the first line, ahead of any memory text.
         if result.lstrip().startswith(DEGRADED_NOTICE):
@@ -756,7 +749,7 @@ class Memory(RecallDelivery):
         return stage if stage in {'http_session', 'mcp_session', 'mcp_initialize', 'mcp_tool',
                                   'mcp_verified', 'recovery'} else None
 
-    def tool_failure(self, tool, exc):
+    def tool_failure(self, tool, exc, operation_id=None):
         """Keep autonomous and interactive tool failures query- and body-free."""
         error_code = self.safe_error_code(exc)
         try:
@@ -769,10 +762,12 @@ class Memory(RecallDelivery):
             self.store.append(self.diagnostics, row)
         except Exception:
             pass  # A diagnostic write must never hide the original tool failure.
-        if self.runtime_monitor:
+        if self.runtime_monitor and tool in {'hold', 'trace', 'breath_search'}:
             try:
-                self.runtime_monitor.observe_memory({'code': 'memory_operation_failed',
-                                                     'tool': tool, 'error_code': error_code})
+                not_sent = getattr(exc, 'not_sent', False) is True
+                self.runtime_monitor.observe_memory({
+                    'code': 'memory_operation_not_sent' if not_sent else 'memory_operation_failed',
+                    'tool': tool, 'error_code': error_code or 'unknown', 'operation_id': operation_id})
             except Exception:
                 pass  # Monitoring must not change the tool's original result.
 
