@@ -38,10 +38,10 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_pat
 from veil.persona.background import append_context_log, background_path, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server.settings_notices import daily_due as deliver_daily_due, deliver as deliver_system_notice
+from veil.server import settings_notices
 from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
-                         TooLong, UserError, _ToolExecution, format_cny, now)
+                         TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
 from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
     safe_tool_activity_detail,
@@ -1071,8 +1071,8 @@ class Chat(MessageDelivery):
             {**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
             for group in groups for m in group], after=cutoff)
         self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(cutoff),
-            *visible_tool_timeline(self.store.read_tail(f'{self.cfg.id}/tools.jsonl', 400), cutoff)],
-            key=lambda row: row.get('time', ''))
+            *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
+            key=lambda row: timeline_time(row.get('time')))
         self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
         model_history = model_history_messages(self, self.model_history_events, PHOTO_PLACEHOLDER)
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
@@ -1435,7 +1435,7 @@ class Chat(MessageDelivery):
         # Keep the old reply durable until the new reply commits. Exclude the
         # current user turn and its assistant output from this request's context.
         expression_ids = {row['message_id'] for row in user['user_events']}
-        last_user = next((index for index, row in enumerate(self.history_events)
+        last_user = next((index for index, row in enumerate(self.model_history_events)
                           if row.get('message_id') in expression_ids), None)
         if last_user is None:
             raise UserError('找不到这轮回复对应的上下文。')
@@ -2962,7 +2962,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 try:
                     pending_later = chat.pending_reply_later_context(cancel=True)
                     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
-                    current_request = chat.history_events[-1].get('request_id') if chat.history_events else None
+                    current_request = settings_notices.latest_chat_request(chat.history_events)
                     failed_batch = (processing[-1] if processing and current_request
                                     and processing[-1].get('state') == 'failed'
                                     and processing[-1].get('request_id') == current_request else None)
@@ -2983,73 +2983,16 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     output(ChatOutput(str(exc), is_error=True))
                 continue
             if action == 'system_notice':
-                deliver_system_notice(chat, raw_text.payload, output)
+                settings_notices.deliver(chat, raw_text.payload, output)
                 continue
             if action == 'reply_later_due':
-                due = raw_text.payload
-                try:
-                    later = chat.pending_reply_later_context()
-                    reply = chat.send(
-                        'A reply_later reminder became due.', persist_user=False,
-                        reply_later_batch=due.get('batch_id'),
-                        extra_context=(f"Your reply_later reminder is due now. Your note: {due.get('note')}\n"
-                                       + (later or '')))
-                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
-                        if entry := chat.user_notices.record_timeline(
-                                '系统通知：定时回复唤醒被用户打断，未发出回复。', kind='interrupted_wake'):
-                            output(ChatOutput(entry['content']))
-                    else:
-                        chat.emit_reply_bubbles(output, reply)
-                except (TooLong, RequestFailed, UserError) as exc:
-                    output(str(exc))
+                settings_notices.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_reminder_due':
-                due = raw_text.payload
-                try:
-                    due = chat.life_records.current_due_reminder(due)
-                    if due is None:
-                        continue
-                except (OSError,ValueError,UnicodeError):
-                    continue
-                label = f"{due['time']} {due['title']}"
-                if due['outcome'] == 'missed':
-                    output(LifeNotice('错过的提醒：' + label, due['id']))
-                    chat.life_records.complete_due_reminder(due)
-                    continue
-                try:
-                    reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
-                                      persist_user=False, force_reply=True,
-                                      extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
-                                                     f"before; late by {due['late_minutes']} minutes."))
-                    try:
-                        current = chat.life_records.current_due_reminder(due)
-                    except (OSError,ValueError,UnicodeError):
-                        current = None
-                    if current is None:
-                        continue
-                    due = current
-                    label = f"{due['time']} {due['title']}"
-                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
-                        if entry := chat.user_notices.record_timeline(
-                                f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', kind='interrupted_wake'):
-                            output(ChatOutput(entry['content']))
-                    elif not reply or not str(reply).strip():
-                        output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
-                    else:
-                        chat.emit_reply_bubbles(output, reply)
-                    chat.life_records.complete_due_reminder(due)
-                except (TooLong, RequestFailed, UserError):
-                    try:
-                        current = chat.life_records.current_due_reminder(due)
-                    except (OSError,ValueError,UnicodeError):
-                        current = None
-                    if current is None:
-                        continue
-                    output(LifeNotice('⏰ ' + f"{current['time']} {current['title']}" + '（日历提醒）', current['id']))
-                    chat.life_records.complete_due_reminder(current)
+                settings_notices.calendar_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_daily_due':
-                deliver_daily_due(chat, raw_text.payload, output)
+                settings_notices.daily_due(chat, raw_text.payload, output)
                 continue
             if action == 'regenerate':
                 user = raw_text.payload['user']

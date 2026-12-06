@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, timeline_time
 
 KEEP_DAYS = 7
 TTL_HOURS = 24
@@ -205,11 +205,12 @@ class PendingApprovals:
                 items = self._read()['items']
         except UserError:
             return []
+        cutoff = timeline_time(after)
         return [row for item in items for row in (
             self.timeline_row(item),
             *([self.timeline_row(item, decision=True)]
               if item.get('status') in ('approved', 'denied') else ()))
-                if row['time'] and row['time'] > after]
+                if timeline_time(row['time']) > cutoff]
 
     def wake_offer(self):
         """Facts for the next wake; approved/denied are told once."""

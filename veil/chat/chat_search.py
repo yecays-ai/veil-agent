@@ -8,6 +8,7 @@ from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
+from veil.core.agent_types import timeline_time
 from veil.brain.content_safety import safe_tool_activity_detail
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
@@ -473,9 +474,10 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state):
 def visible_tool_timeline(rows, after):
     """Only confirmed user-facing output, not internal tool traces."""
     events = {}
+    cutoff = timeline_time(after)
     for row in rows:
         stamp, call = row.get('time', ''), row.get('call_id')
-        if not isinstance(stamp, str) or stamp <= after or not call:
+        if not call:
             continue
         if row.get('tool') == 'screen_pop' and row.get('screen_pop_event') == 'shown':
             label = '弹幕' if row.get('screen_pop_style') == 'danmaku' else '弹窗'
@@ -490,6 +492,8 @@ def visible_tool_timeline(rows, after):
                 continue
             content = '🖨️ 已提交一次打印。'
         else:
+            continue
+        if timeline_time(stamp) <= cutoff:
             continue
         events[call] = {'role': 'system', 'origin': 'tool_receipt', 'time': stamp,
                         'message_id': 'output:' + call, 'content': content,

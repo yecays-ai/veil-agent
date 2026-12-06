@@ -267,9 +267,9 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(str(batch), 'first message')
         # ChatAction remains untouched at the head of the queue
         self.assertIs(hub.inbox.queue[0], action)
-        steered = hub.claim_steer()
-        self.assertIs(steered, action)
-        # Next item after steer is the second message
+        self.assertIsNone(hub.claim_steer())
+        # The input loop, not the active model turn, consumes the control action.
+        self.assertIs(hub.inbox.get_nowait(), action)
         self.assertEqual(hub.inbox.get_nowait()[0], 'second message')
 
     def test_voice_and_following_text_keep_chronological_order(self):

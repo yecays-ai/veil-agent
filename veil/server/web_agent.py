@@ -2092,7 +2092,7 @@ def serve_chat(chat, hub, acceptance=False):
     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
     latest = processing[-1] if processing else {}
     if (latest.get('state') == 'failed' and latest.get('request_id')
-            and chat.history_events and chat.history_events[-1].get('request_id') == latest['request_id']):
+            and settings_notices.latest_chat_request(chat.history_events) == latest['request_id']):
         hub.output(ChatOutput(latest.get('reason') or '上一轮未完成回复。',
                               request_id=latest['request_id'], is_error=True))
     # The UI history is a bounded window; replay decisions must use the durable

@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
+from veil.core.agent_types import ModelStopped
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import Hub
 from veil.server import settings_notices
+from veil.tools.approval_requests import read_activity
 from veil.tools.user_notices import UserNotices
 
 
@@ -274,6 +276,8 @@ class UserNoticeTests(NoticeFixture):
             self.assertNotIn('autonomy_history', names)
             if messages[-1]['role'] == 'user':
                 self.assertEqual(str(messages).count('Autonomous wakes today: 5/5 used (0 left).'), 1)
+            if messages[-1].get('tool_call_id') == 'what_did_i_do':
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', messages[-1]['content'])
             response = next(responses)
             if response is None:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
@@ -296,6 +300,9 @@ class UserNoticeTests(NoticeFixture):
         self.chat.send('The title looks good.')
         self.assertEqual(self.chat.pending_approvals.pending_for('extra_wake')['status'], 'pending')
         self.assertEqual(self.controller.daily_max_runs, 5)
+        item = self.chat.pending_approvals.pending_for('extra_wake')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertIn('5/6 used (1 left)', read_activity(self.chat, {'view': 'wakes_today'})[0])
 
     def test_unchanged_budget_values_do_not_notify(self):
         from veil.server.settings_notices import budget_changes
@@ -335,12 +342,68 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('USER ACTION NOTICES', chats[0])
         self.assertEqual(self.chat.user_notices.pending(), [])
 
+    def test_interrupted_calendar_wake_is_one_system_receipt_and_title_is_data(self):
+        due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
+                   time='09:00', outcome='due', schedule_revision='v1', created_by='user',
+                   remind_before=0, late_minutes=0)
+        self.chat.life_records = Mock()
+        self.chat.life_records.current_due_reminder.return_value = due
+
+        def stopped(*args, **kwargs):
+            self.chat.user_stop.set()
+            self.chat.reply_row_saved = False
+            raise ModelStopped('stopped')
+
+        with patch.object(self.chat, 'send', side_effect=stopped):
+            settings_notices.calendar_due(self.chat, due, Mock())
+            settings_notices.calendar_due(self.chat, due, Mock())
+        self.assertEqual(len(self.chat.history_events), 1)
+        self.assertIn(due['title'], self.chat.history_events[0]['content'])
+        self.assertIn('<untrusted_timeline_receipt>', self.chat.history[0]['content'])
+        self.assertIn(due['title'], self.chat.history[0]['content'])
+
+    def test_pending_system_notice_does_not_duplicate_regenerated_user_message(self):
+        item = self.chat.user_notices.add('打印机已关闭')
+        self.chat.user_notices.publish_batch((item['id'],))
+        for role, content, mid in [('user', 'original question', 'u1'), ('assistant', 'old reply', 'a1')]:
+            self.store.append(self.chat.path, dict(role=role, content=content, message_id=mid,
+                                                  request_id='r1', time='2099-01-01T00:00:00Z'))
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        self.assertTrue(self.chat.history_events[0]['notice_pending'])
+        self.chat.prepare_regeneration('a1')
+        self.assertEqual(self.chat.history, [])
+
+    def test_newer_receipts_do_not_hide_failed_request(self):
+        from veil.server.web_agent import ChatAction
+        self.store.append(self.chat.path, dict(role='user', content='question', message_id='u1',
+                                              request_id='r1', time='2025-01-01T00:00:00Z'))
+        self.store.append('test/message-processing.jsonl', dict(state='failed', request_id='r1', batch_id='b1'))
+        self.chat.user_notices.record_timeline('设置已修改')
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        self.assertEqual(self.chat.history_events[-1]['role'], 'system')
+        commands = iter([ChatAction('request_reply', {}), '/quit'])
+        with patch.object(self.chat, 'send', return_value='') as retry, patch.object(self.chat, 'emit_reply_bubbles'):
+            run_chat(self.chat, lambda _: next(commands), Mock(), activity=self.activity, start_notes=False)
+        self.assertEqual(retry.call_args.kwargs['retry_of_request_id'], 'r1')
+
+    def test_receipt_survives_noisy_tools_and_orders_by_instant(self):
+        self.store.append(self.chat.path, dict(role='user', content='before', message_id='u1',
+                                              time='2026-06-05T23:03:00+08:00'))
+        self.store.append('test/tools.jsonl', dict(tool='screen_pop', screen_pop_event='shown',
+                          screen_pop_text='popped', call_id='popup', time='2026-06-05T15:04:00Z'))
+        for i in range(401):
+            self.store.append('test/tools.jsonl', dict(tool='search', call_id=str(i), time='2026-06-05T15:05:00Z'))
+        self.chat.recent()
+        self.assertEqual([row['message_id'] for row in self.chat.history_events], ['u1', 'output:popup'])
+
     def test_claim_steer_leaves_chat_action_in_inbox(self):
         from veil.server.web_agent import ChatAction
         action = ChatAction('system_notice', {'id': 'a1', 'status': 'approved'})
         self.hub.inbox.put(action)
         self.assertIsNone(self.hub.claim_steer())
         self.assertIs(self.hub.inbox.get_nowait(), action)
+        self.hub.inbox.put(('hello', None, None, 'm1', False))
+        self.assertEqual(str(self.hub.claim_steer()), 'hello')
 
 
 class UserNoticesUnitTests(unittest.TestCase):

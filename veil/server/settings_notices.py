@@ -3,7 +3,7 @@ import json
 from contextlib import nullcontext
 from decimal import Decimal
 
-from veil.core.agent_types import ChatOutput, RequestFailed, TooLong, UserError, format_cny
+from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
 
 
 def notify_user_action(hub, text):
@@ -207,11 +207,90 @@ def daily_due(chat, due, output):
                                          + f"Diary for that day is diary/{due['day']}.md. "
                                          + 'Complete these for that date, even after midnight. '
                                          + 'You may decide whether to send Lan a message.'))
-        if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
-            if entry := chat.user_notices.record_timeline(
-                    f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。", kind='interrupted_wake'):
-                output(ChatOutput(entry['content']))
-        elif reply:
-            chat.emit_reply_bubbles(output, reply)
     except (TooLong, RequestFailed, UserError) as exc:
-        output(str(exc))
+        reply = None
+        failure = exc
+    else:
+        failure = None
+    if _interrupted(chat, reply, output, f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。",
+                    f"interrupted:daily:{due['day']}"):
+        return
+    if failure:
+        output(str(failure))
+    elif reply:
+        chat.emit_reply_bubbles(output, reply)
+
+
+def latest_chat_request(history):
+    """Synthetic system receipts never become the active request."""
+    return next((row.get('request_id') for row in reversed(history)
+                 if row.get('role') in ('user', 'assistant')), None)
+
+
+def _interrupted(chat, reply, output, text, event_id):
+    if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.reply_row_saved):
+        return False
+    entry = chat.user_notices.record_timeline(text, kind='interrupted_wake', event_id=event_id)
+    if entry:
+        publish = getattr(chat, 'publish_timeline', None)
+        if callable(publish):
+            publish(entry)
+        else:
+            output(ChatOutput(entry['content']))
+        chat.history, chat.rounds = chat.recent()
+    return True
+
+
+def reply_later_due(chat, due, output):
+    batch_id = due.get('batch_id')
+    try:
+        later = chat.pending_reply_later_context()
+        reply = chat.send(
+            'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id,
+            extra_context=f"Your reply_later reminder is due now. Your note: {due.get('note')}\n" + (later or ''))
+    except (TooLong, RequestFailed, UserError) as exc:
+        reply = None
+        failure = exc
+    else:
+        failure = None
+    if _interrupted(chat, reply, output, '系统通知：定时回复唤醒被用户打断，未发出回复。',
+                    f'interrupted:reply:{batch_id}' if batch_id else None):
+        return
+    if failure:
+        output(str(failure))
+    else:
+        chat.emit_reply_bubbles(output, reply)
+
+
+def _current_calendar_reminder(chat, due):
+    try:
+        return chat.life_records.current_due_reminder(due)
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def calendar_due(chat, due, output):
+    due = _current_calendar_reminder(chat, due)
+    if due is None:
+        return
+    if due['outcome'] == 'missed':
+        output(LifeNotice(f"错过的提醒：{due['time']} {due['title']}", due['id']))
+    else:
+        try:
+            reply = chat.send(f"A calendar reminder became due: {due['title']}, {due['date']} {due['time']}.",
+                              persist_user=False, force_reply=True,
+                              extra_context=(f"Written by {due['created_by']}; remind {due['remind_before']} minutes "
+                                             f"before; late by {due['late_minutes']} minutes."))
+        except (TooLong, RequestFailed, UserError):
+            reply = None
+        due = _current_calendar_reminder(chat, due)
+        if due is None:
+            return
+        label = f"{due['time']} {due['title']}"
+        event_id = f"interrupted:calendar:{due['id']}:{due['schedule_revision']}"
+        if not _interrupted(chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id):
+            if str(reply or '').strip():
+                chat.emit_reply_bubbles(output, reply)
+            else:
+                output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
+    chat.life_records.complete_due_reminder(due)

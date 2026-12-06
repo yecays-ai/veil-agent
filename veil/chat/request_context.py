@@ -119,7 +119,8 @@ def model_history_messages(chat, events, photo_placeholder):
     model_history = []
     for message in events:
         content = message['content']
-        if message.get('origin') in ('approval_receipt', 'tool_receipt'):
+        if (message.get('origin') in ('approval_receipt', 'tool_receipt')
+                or message.get('notice_kind') == 'interrupted_wake'):
             stamp = local_time_label(message['time'])
             original = message.get('private_original')
             data = content + ('\nPrinted text: ' + original if original else '')

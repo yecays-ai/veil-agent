@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, timeline_time
 
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
@@ -79,7 +79,7 @@ class UserNotices:
             self._write(data)
             return item
 
-    def record_timeline(self, text, kind='timeline'):
+    def record_timeline(self, text, kind='timeline', *, event_id=None):
         """Append one already-delivered timeline note for both the chat UI and next model turn."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
         if not normalized:
@@ -87,7 +87,9 @@ class UserNotices:
         with self.lock:
             data = self._read()
             now = _now()
-            item_id = uuid.uuid4().hex[:12]
+            item_id = event_id or uuid.uuid4().hex[:12]
+            if event_id and any(item['id'] == event_id for item in data['items']):
+                return None
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
                      'time': now.isoformat(), 'content': normalized}
             data['items'].append({
@@ -145,9 +147,11 @@ class UserNotices:
                 rows = self._read()['items']
         except UserError:
             return history
-        notices = [{**item['timeline'], 'notice_pending': item.get('state') != 'delivered'}
-                   for item in rows if item.get('timeline') and item['timeline']['time'] > after]
-        return sorted([*history, *notices], key=lambda row: row.get('time', '')) if notices else history
+        cutoff = timeline_time(after)
+        return [*history, *({**item['timeline'], 'notice_kind': item.get('kind'),
+                            'notice_pending': item.get('state') != 'delivered'}
+                           for item in rows if item.get('timeline')
+                           and timeline_time(item['timeline']['time']) > cutoff)]
 
     def mark_wake_delivered(self, ids):
         self._finish(ids, delivered=True)
