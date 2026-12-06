@@ -143,6 +143,21 @@ def approve_setting(hub, item):
     raise UserError('当前无法开启这项设置。')
 
 
+def connect_approval_timeline(hub, chat, publish_removed=None):
+    if publish_removed is not None:
+        chat.message_removed = publish_removed
+    chat.publish_timeline = chat.pending_approvals.on_request = lambda row: _push_receipt(hub, row)
+
+
+def _push_receipt(hub, row):
+    hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
+
+
+def approval_decided(hub, item, action):
+    _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
+    hub.inbox.put(action('system_notice', item))
+
+
 def deliver(chat, payload, output):
     """Run one program-originated turn for a saved batch or a decided request."""
     receipt = isinstance(payload, dict)

@@ -556,7 +556,7 @@ class Hub(ScreenPopMixin):
             if self.stopping or self.stopped:
                 raise UserError('服务正在退出。')
             item = self.chat.pending_approvals.decide(item_id, decision, apply=lambda row: settings_notices.approve_setting(self, row))
-            self.inbox.put(ChatAction('system_notice', item))
+            settings_notices.approval_decided(self, item, ChatAction)
         return item
 
     def instructions_page(self):
@@ -2073,7 +2073,7 @@ def serve_chat(chat, hub, acceptance=False):
                 hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
             except (OSError, UserError):
                 pass
-    chat.message_removed = publish_removed
+    settings_notices.connect_approval_timeline(hub, chat, publish_removed)
     for message in chat.history_events:
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)

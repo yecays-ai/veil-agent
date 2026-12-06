@@ -470,6 +470,36 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state):
     return metadata
 
 
+def visible_tool_timeline(rows, after):
+    """Only confirmed user-facing output, not internal tool traces."""
+    events = {}
+    for row in rows:
+        stamp, call = row.get('time', ''), row.get('call_id')
+        if not isinstance(stamp, str) or stamp <= after or not call:
+            continue
+        if row.get('tool') == 'screen_pop' and row.get('screen_pop_event') == 'shown':
+            label = '弹幕' if row.get('screen_pop_style') == 'danmaku' else '弹窗'
+            if str(row.get('autonomy_run_id') or '').startswith('glance:'):
+                label = '瞄一眼 · ' + label
+            original = row.get('screen_pop_text')
+            content = f'{label}已显示' + (f'：{original}' if isinstance(original, str) and original else '。')
+            private = ''
+        elif (row.get('canonical_name') or row.get('tool')) == 'mcp__printer__print_note' and row.get('state') == '成功':
+            _, marker, private = str(row.get('detail') or '').partition('纸条原文：')
+            if not marker or not private.strip():
+                continue
+            content = '🖨️ 已提交一次打印。'
+        else:
+            continue
+        events[call] = {'role': 'system', 'origin': 'tool_receipt', 'time': stamp,
+                        'message_id': 'output:' + call, 'content': content,
+                        'private_original': private.strip()[:2000]}
+    originals = [key for key, row in events.items() if row['private_original']]
+    for key in originals[:-2]:
+        events[key]['private_original'] = ''
+    return list(events.values())
+
+
 def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
     """Project concise, program-confirmed facts from tools.jsonl for chat and autonomy turns."""
     facts, succeeded = [], set()
@@ -542,6 +572,7 @@ def record_tool_activity(store, character, request_id, name, path, state, *, can
     if autonomous:
         row['autonomy_run_id'] = autonomy_run_id
     store.append(f'{character}/tools.jsonl', row)
+    return row
 
 
 def search_tool_history(rows, tool, keywords, since=None, until=None, *, sanitize, wrap_result):

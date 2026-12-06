@@ -55,6 +55,18 @@ REQUEST_APPROVAL = {'type': 'function', 'function': {
                      'description': 'budget 放行给哪类活动；默认 autonomy。'},
     }, 'required': ['kind', 'summary', 'reason'], 'additionalProperties': False},
 }}
+# A background wake can request exactly one further wake, not other privileges.
+APPROVAL_EXTRA_WAKE = {'type': 'function', 'function': {
+    'name': 'request_approval',
+    'description': ('This is your last available autonomous wake today. If you have something specific '
+                    'you want to return for today, ask Lan for one more wake. This only sends a request; '
+                    'it does not change today’s budget or bypass quiet hours.'),
+    'parameters': {'type': 'object', 'properties': {
+        **{key: REQUEST_APPROVAL['function']['parameters']['properties'][key] for key in ('summary', 'reason')},
+        'kind': {'type': 'string', 'enum': ['extra_wake']},
+    }, 'required': ['kind', 'summary', 'reason'], 'additionalProperties': False},
+}}
+
 AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
     'name': 'set_wake_rhythm',
     'description': ('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer '

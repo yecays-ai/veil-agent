@@ -113,6 +113,51 @@ def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previou
     return 'reported'
 
 
+def model_history_messages(chat, events, photo_placeholder):
+    """Format each visible row for the model; keep private print originals off the UI."""
+    from veil.life.life_state import local_time_label
+    model_history = []
+    for message in events:
+        content = message['content']
+        if message.get('origin') in ('approval_receipt', 'tool_receipt'):
+            stamp = local_time_label(message['time'])
+            original = message.get('private_original')
+            data = content + ('\nPrinted text: ' + original if original else '')
+            content = wrap_untrusted_tool_data('timeline_receipt', f'Chat timeline ({stamp}):', data)
+        if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
+                and message['media'].get('mime') == 'audio/mpeg'):
+            content = '[voice message] ' + content
+        if message['role'] == 'user' and isinstance(message.get('media'), dict):
+            if message['media'].get('kind') == 'voice':
+                voice_content = ('[Message recalled]' if message.get('recalled')
+                                 else chat._format_voice_text(content, message['media']))
+                model_history.append({'role': message['role'], 'content': voice_content})
+                continue
+            fallback = photo_placeholder + (('\n' + content) if content != '[图片]' else '')
+            try:
+                content = chat._photo_content(content, message['media'])
+            except UserError:
+                # A missing historical file must not make the whole
+                # conversation (including text-only turns) unusable.
+                content = fallback
+        if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
+            capture_source = message['capture_source']
+            parts = [str(capture_source.get(key) or '').strip() for key in ('summary', 'source')]
+            parts = [part for part in parts if part]
+            if parts:
+                marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
+                content = (content + '\n' + marker) if content.strip() else marker
+        if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
+            # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
+            origin = message.get('autonomy_origin')
+            place = f', after: {origin}' if isinstance(origin, str) and origin else ''
+            sent_at = local_time_label(message.get('time'))
+            content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
+        model_history.append({'role': message['role'], 'content':
+                              '[Message recalled]' if message.get('recalled') else content})
+    return model_history
+
+
 def project_search_history(history, events, tool_rows, wrap):
     history_with_search = {}
     from veil.chat.chat_search import preview_web_search, saved_web_searches
@@ -916,20 +961,22 @@ class InitialRequest:
                 self.labels.pop(id(self.relationship_base_message), None)
                 self.relationship_base_message = None
         self.history = [dict(message) for message in chat.history]
-        for message in self.history:
-            self.labels[id(message)] = 'history'
+        model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(self.history)]
+        for index, message in enumerate(self.history):
+            row = model_events[index] if index < len(model_events) else {}
+            self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
         from veil.life.life_state import time_separator
-        for index, row in enumerate(chat.history_events[:len(self.history)]):
-            if index and (separator := time_separator(chat.history_events[index - 1].get('time'), row.get('time'))):
+        for index, row in enumerate(model_events):
+            if index and (separator := time_separator(model_events[index - 1].get('time'), row.get('time'))):
                 content = self.history[index].get('content')
                 if isinstance(content, str):
                     self.history[index]['content'] = separator + '\n' + content
                 elif isinstance(content, list):
                     self.history[index]['content'] = [{'type': 'text', 'text': separator}, *content]
         history_with_search = (project_search_history(
-            self.history, chat.history_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
+            self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})
-        project_recent_print(chat, self.history, chat.history_events, wrap_untrusted_tool_data, self.labels)
+        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None
@@ -942,7 +989,7 @@ class InitialRequest:
             space = max(0, self.limit - required)
             self.memory_space = space
             history_tokens = estimate_message_tokens(self.history, self.calibration, image_tokens=self.image_tokens)
-            protected = protected_recent_tokens(chat.history_events[:len(self.history)], self.calibration)
+            protected = protected_recent_tokens(model_events, self.calibration)
             auxiliary_tokens = estimate_message_tokens(self.auxiliary_context, self.calibration, image_tokens=self.image_tokens)
             self.recalled_memories = chat.memory.finish_recall(
                 space=space, history_tokens=history_tokens, protected_tokens=protected,

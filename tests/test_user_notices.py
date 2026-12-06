@@ -152,6 +152,32 @@ class UserNoticeTests(NoticeFixture):
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])
 
+    def test_decision_and_old_printer_original_roll_without_another_tool_call(self):
+        settings_notices.connect_approval_timeline(self.hub, self.chat)
+        item = self.chat.pending_approvals.add('Open the fictional tool.')
+        self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
+        self.chat.pending_approvals.mark_told((item['id'],))
+        self.assertEqual([row['text'] for row in self.hub.events], [
+            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.'])
+        self.store.append('test/tools.jsonl', {
+            'tool': 'mcp__printer__print_note', 'state': '成功', 'call_id': 'legacy-print',
+            'time': datetime.now().astimezone().isoformat(),
+            'detail': '已提交到打印队列（未确认出纸）。纸条原文：\nFictional private print.',
+        })
+        restored = Chat(self.cfg, Store(self.store.root), self.budget, self.model)
+        self.assertEqual([row['content'] for row in restored.history_events], [
+            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.', '🖨️ 已提交一次打印。'])
+        restored.send('Continue without searching')
+        messages = self.model.call_args.args[0]
+        received = [row['content'] for row in messages if row['role'] == 'system'
+                    and 'Chat timeline' in row['content']]
+        self.assertEqual(len(received), 3)
+        self.assertIn('Peter 申请', received[0])
+        self.assertIn('你已拒绝', received[1])
+        self.assertIn('Printed text: Fictional private print.', received[2])
+        restored.start_new_conversation()
+        self.assertEqual(restored.history, [])
+
     def test_printer_toggle_and_same_value(self):
         before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
         after = {'enabled': True, 'services': [{'id': 'printer', 'enabled': False, 'command': 'private'}]}
@@ -213,6 +239,24 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(self.activity.wake_limit(self.cfg, '2000-01-01'), 5)
         self.store.append('test/autonomy.jsonl', rows[0])
         self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
+    def test_last_real_wake_offers_extra_wake_before_first_model_call(self):
+        today = self.controller._today()
+        self.chat.autonomy_mode = True
+        self.chat.tool_groups = {'self'}
+        self.controller.rows = [{'started_at': today + 'T09:00:00'}] * 3
+        approval = lambda: [row['function'] for row in self.chat.tool_schemas()
+                            if row['function']['name'] == 'request_approval']
+        self.assertEqual(approval(), [])
+        self.controller.rows.append({'started_at': today + 'T09:00:00'})
+        self.assertEqual(approval()[0]['parameters']['properties']['kind']['enum'], ['extra_wake'])
+        self.chat.glance_mode = True
+        self.assertEqual(approval(), [])
+        self.chat.glance_mode = False
+        forbidden = {'kind': 'enable', 'summary': 'Open printer', 'reason': 'Test'}
+        self.assertEqual(self.chat._request_approval(forbidden)[1], '被拒绝')
+        extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
+        self.assertEqual(self.chat._request_approval(extra)[1], '成功')
 
     def test_unchanged_budget_values_do_not_notify(self):
         from veil.server.settings_notices import budget_changes

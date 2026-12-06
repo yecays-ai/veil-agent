@@ -5,6 +5,13 @@ from veil.core.agent_types import UserError, format_cny
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
 
+def last_wake_slot(chat):
+    controller = chat.autonomy_controller
+    # A running wake is recorded only after it ends. Include it in the count now.
+    return bool(controller and not chat.glance_mode
+                and controller._eligible_count() + int(chat.autonomy_mode) >= controller.daily_max_runs)
+
+
 def request(chat, args):
     approvals = chat.pending_approvals
     if not isinstance(args, dict):
@@ -14,6 +21,8 @@ def request(chat, args):
     reason = ' '.join(str(args.get('reason') or '').split())[:200]
     if kind not in ('budget', 'action', 'extra_wake', 'enable') or not summary or not reason:
         return 'Choose budget, action, extra_wake or enable, with summary and reason.', '被拒绝', 'request_approval'
+    if getattr(chat, 'autonomy_mode', False) and kind != 'extra_wake':
+        return 'This autonomous slot can only request one extra wake.', '被拒绝', 'request_approval'
     activity = args.get('activity') or 'autonomy'
     if activity not in ('autonomy', 'glance', 'chat'):
         return 'activity must be autonomy, glance or chat.', '被拒绝', 'request_approval'

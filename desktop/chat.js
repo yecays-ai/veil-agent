@@ -602,7 +602,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     for(const [label,ans,cls,iconName] of [['同意','y','yes','check'],['拒绝','n','','x']]){
       const b=document.createElement('button');b.type='button';b.dataset.answer=ans;b.innerHTML=window.veilIcon(iconName,14)+' '+label;b.className=cls;d.appendChild(b);
     }
-  } else {d.className=kind==='error'?'error':'notice';d.textContent=text}
+  } else {d.className=kind==='error'?'error':'notice';d.textContent=kind==='system'&&time?`${new Date(time).toLocaleTimeString()} · ${text}`:text}
   if(kind==='assistant'){
     if(!d.classList.contains('grouped')){
       const head=document.createElement('div');head.className='msg-assistant-head';

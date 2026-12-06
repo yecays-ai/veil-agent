@@ -17,19 +17,20 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
+from veil.chat.chat_search import visible_tool_timeline
 from veil.chat.request_context import (
     DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
     MIN_TOKEN_CALIBRATION_BYTES, CacheUsage, InitialRequest, copy_reasoning,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
-    model_tool_result, parse_cache_usage, reasoning_field_for,
+    model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
     request_byte_size, schema_top, usage_status_for, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
 from veil import prompts
 from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
-                                   CAPABILITY_HISTORY, REQUEST_APPROVAL)
+                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
@@ -292,6 +293,8 @@ class Chat(MessageDelivery):
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
         self.user_notices = UserNotices(store.root, cfg.id)
+        from veil.tools.pending_approvals import PendingApprovals
+        self.pending_approvals = PendingApprovals(store.root, cfg.id)
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
@@ -383,8 +386,6 @@ class Chat(MessageDelivery):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona)
         self.persona_lock = threading.RLock()
-        from veil.tools.pending_approvals import PendingApprovals
-        self.pending_approvals = PendingApprovals(store.root, cfg.id)
         self.sent_messages = []
         self.send_message_count = 0
         self.reply_displayed = False
@@ -504,8 +505,9 @@ class Chat(MessageDelivery):
         from veil.chat.chat_search import TOOL_SCHEMA as CHAT_SEARCH
         history = [CAPABILITY_HISTORY, AUTONOMY_HISTORY, CHAT_SEARCH] if existing_tools or task_tools or messaging else []
         wake_tools = [AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM] if self.autonomy_controller is not None else []
-        approval_tools = ([REQUEST_APPROVAL] if self.pending_approvals is not None
-                          and not self.autonomy_mode and self.tool_groups else [])
+        last_wake = approval_requests.last_wake_slot(self)
+        approval_tools = ([REQUEST_APPROVAL] if not self.autonomy_mode and self.tool_groups else
+                          [APPROVAL_EXTRA_WAKE] if last_wake and self.autonomy_mode else [])
         profile = []
         if self.profile and history:
             if (self.cfg.profile or {}).get('learned'):
@@ -560,6 +562,8 @@ class Chat(MessageDelivery):
             from veil.tools.tool_groups import effective_group, expand_schema
             # Ticket 357: a tool with work in progress stays offered even when its group is closed.
             pinned = {'maintenance'} if self.maintenance is not None and self.maintenance.active_summary() else set()
+            if last_wake:
+                pinned.add('request_approval')
             kept, hidden = [], []
             for schema in schemas:
                 name = schema['function']['name']
@@ -1066,41 +1070,11 @@ class Chat(MessageDelivery):
         self.history_events = self.user_notices.with_history([
             {**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
             for group in groups for m in group], after=cutoff)
-        from veil.life.life_state import local_time_label
-        model_history = []
-        for message in (row for row in self.history_events if not row.get('notice_pending')):
-            content = message['content']
-            if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
-                    and message['media'].get('mime') == 'audio/mpeg'):
-                content = '[voice message] ' + content
-            if message['role'] == 'user' and isinstance(message.get('media'), dict):
-                if message['media'].get('kind') == 'voice':
-                    voice_content = ('[Message recalled]' if message.get('recalled')
-                                     else self._format_voice_text(content, message['media']))
-                    model_history.append({'role': message['role'], 'content': voice_content})
-                    continue
-                fallback = PHOTO_PLACEHOLDER + (('\n' + content) if content != '[图片]' else '')
-                try:
-                    content = self._photo_content(content, message['media'])
-                except UserError:
-                    # A missing historical file must not make the whole
-                    # conversation (including text-only turns) unusable.
-                    content = fallback
-            if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
-                capture_source = message['capture_source']
-                parts = [str(capture_source.get(key) or '').strip() for key in ('summary', 'source')]
-                parts = [part for part in parts if part]
-                if parts:
-                    marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
-                    content = (content + '\n' + marker) if content.strip() else marker
-            if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
-                # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
-                origin = message.get('autonomy_origin')
-                place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-                sent_at = local_time_label(message.get('time'))
-                content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
-            model_history.append({'role': message['role'], 'content':
-                                  '[Message recalled]' if message.get('recalled') else content})
+        self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(cutoff),
+            *visible_tool_timeline(self.store.read_tail(f'{self.cfg.id}/tools.jsonl', 400), cutoff)],
+            key=lambda row: row.get('time', ''))
+        self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
+        model_history = model_history_messages(self, self.model_history_events, PHOTO_PLACEHOLDER)
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     @staticmethod
@@ -1996,9 +1970,10 @@ class Chat(MessageDelivery):
             # Accepted messages are already durable. Exclude those trailing rows from history for this
             # request because they are represented once as the current batched user input below.
             self.history, self.rounds = self.recent()
-            trailing = [row.get('message_id') for row in self.history_events[-len(persisted_ids):]]
-            if trailing == persisted_ids:
-                self.history = self.history[:-len(persisted_ids)]
+            kept = [(row, message) for row, message in zip(self.model_history_events, self.history)
+                    if row.get('message_id') not in persisted_ids]
+            self.model_history_events = [row for row, _ in kept]
+            self.history = [message for _, message in kept]
         if not autonomy:
             self.user_stop.clear()
         self.autonomy_mode = autonomy
