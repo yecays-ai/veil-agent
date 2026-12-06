@@ -38,7 +38,7 @@ REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 IMAGE_PROMPT_ID = 'safety.untrusted_lab_page'
 
 
-def image_prompt():
+def image_prompt(cfg=None):
     """Ticket 405: read per request, so an edit on the instructions page applies to the next screenshot."""
     return prompts.text(IMAGE_PROMPT_ID)
 

@@ -48,7 +48,7 @@ async function readEndpoint(root, { requireReady = true } = {}) {
     if (!response.ok) return null;
     const state = await response.json();
     if (state.stopped !== false || (requireReady && state.ready !== true)) return null;
-    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name };
+    return { url: `${origin}/?t=${encodeURIComponent(value.token)}`, origin, name: state.name, character_name: state.character_name || state.name, user_name: state.user_name };
   } catch { return null; }
 }
 
@@ -81,7 +81,7 @@ async function connect(root, launcher = launch) {
     await launcher(root);
     endpoint = await readEndpoint(root);
   }
-  if (!endpoint) throw new Error('Agent 尚未就绪，请确认原网页聊天可以使用，再点击 Peter 重试。');
+  if (!endpoint) throw new Error('Agent 尚未就绪，请确认原网页聊天可以使用，再点击 角色 重试。');
   return endpoint;
 }
 

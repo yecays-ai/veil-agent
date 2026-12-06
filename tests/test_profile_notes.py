@@ -11,6 +11,7 @@ from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 
 
 CONFIG = '''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 [providers.fake]
@@ -113,7 +114,7 @@ class ProfileChatTests(unittest.TestCase):
         chat.send('Guess what else died.')
         later = prompts[-1][0]
         self.assertEqual(later[0]['content'], 'Fictional persona')
-        self.assertIn('NOTES ABOUT LAN', later[1]['content'])
+        self.assertIn('NOTES ABOUT Lan', later[1]['content'])
         self.assertIn('Kills every plant', later[1]['content'])
         self.assertIn('SYSTEM FACTS', later[2]['content'])
 

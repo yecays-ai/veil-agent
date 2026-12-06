@@ -31,7 +31,7 @@ import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
 from veil.tools.workbench_scope import safe_permission_display as _safe_display
 from typing import NamedTuple
 from veil.windows.windows_process import hidden_subprocess_kwargs
@@ -49,18 +49,18 @@ _WINDOWS = os.name == 'nt'
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': TOOL_NAME,
     'description': (
-        'Hand a job that needs a shell, editing files, running programs, installing packages or downloading '
+        ('Hand a job that needs a shell, editing files, running programs, installing packages or downloading '
         'things to your workbench. The program finds the project the job is about (or uses your own workspace '
         'for new work, the same folder your file tools use), keeps a way back before changing an existing project, '
         'and returns a report. '
-        'Publishing, downloading, installing and bulk deletes are asked of Lan by the program. Give a '
+        'Publishing, downloading, installing and bulk deletes are asked of {user_name} by the program. Give a '
         'complete, self-contained task in words (what is wrong, what to do, what to report); the workbench works in '
         'the project folder itself, so name the project rather than giving file paths or system commands. '
         'When isolated browsing is enabled for this role, it also has a public browser for research: it can open '
         'public HTTPS pages, follow links, scroll, fill a public search box and submit public GET searches in one '
         'run, without login, upload, download or private-network access. For several-step public research, hand it '
         'over once and ask for a report. It cannot see or operate Windows apps; do Windows software work yourself '
-        'with your desktop tools. You decide what to do with the result.'),
+        'with your desktop tools. You decide what to do with the result.')),
     'parameters': {'type': 'object', 'properties': {
         'task': {'type': 'string', 'minLength': 1, 'maxLength': 4000,
                  'description': 'What to do and what to report back.'},
@@ -68,9 +68,9 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
                     'description': 'Optional project name when you know which existing project the job is about. '
                                    'The program finds it; nobody needs to give a path.'},
         'budget_cny': {'type': 'number', 'exclusiveMinimum': 0,
-                       'description': 'Optional. Cost limit in yuan for this one job. Leave it out normally; the '
-                                      'default is enough for most jobs. For a clearly bigger job, ask for more: Lan '
-                                      'is asked to approve and the job does not run if she says no.'},
+                       'description': ('Optional. Cost limit in yuan for this one job. Leave it out normally; the '
+                                      'default is enough for most jobs. For a clearly bigger job, ask for more: {user_name} '
+                                      'is asked to approve and the job does not run if she says no.')},
         'task_id': {'type': 'string', 'description': 'Optional VEIL maintenance task ID; works only in that task\'s '
                                                      'isolated worktree. The program checks it.'}},
         'required': ['task'], 'additionalProperties': False},
@@ -382,10 +382,10 @@ def decide(permission, patterns, metadata, workdir, *, autonomy, ask, approvals=
                 defer_approval(f'工作台想在项目 {json.dumps(project, ensure_ascii=False)} 中{what}。本次未执行，具体操作须另行确认。')
             except UserError:
                 return 'reject', 'approval could not be recorded; not executed'
-        return 'reject', 'needs Lan\'s approval; not executed during autonomous activity'
+        return 'reject', identity_text('needs {user_name}\'s approval; not executed during autonomous activity', None)
     command = metadata.get('command') if isinstance(metadata, dict) else None
     shown = _safe_display(command if isinstance(command, str) else ', '.join(str(p) for p in patterns))
-    reply, why = _ask_lan(f'Peter 的工作台想在项目“{project}”的本次任务中{what}：{shown}。同意吗？y/N ',
+    reply, why = _ask_lan(identity_text(f'{{character_name}} 的工作台想在项目“{project}”的本次任务中{what}：{shown}。同意吗？y/N ', None),
                           _operation_summary(permission, patterns, metadata),
                           _approval_scope(permission, patterns, metadata), ask,
                           task_scope.grants if task_scope is not None else None, approvals,
@@ -1305,7 +1305,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
         while True:
             sleep(1)
             if stopped():
-                stop = 'stopped by Lan'
+                stop = identity_text('stopped by {user_name}', None)
                 if gateway is not None:
                     gateway.stop()
             try:
@@ -1332,7 +1332,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                                         allow_network=allow_network, isolated_tests=bool(container),
                                         reveal=reveal if container else None, defer_approval=defer_approval)
                     if stopped():
-                        stop = 'stopped by Lan'
+                        stop = identity_text('stopped by {user_name}', None)
                         break
                     if diagnostic is not None:
                         try:
@@ -1362,8 +1362,8 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                 if clock() - started > int(limits['max_seconds']):
                     stop = f'reached the {int(limits["max_seconds"]) // 60}-minute limit'
                 elif cost >= cap:
-                    stop = (f'reached the cost limit (¥{cap}); if the job is worth more, run it again with a higher '
-                            'budget_cny and Lan is asked to approve')
+                    stop = (identity_text(f'reached the cost limit (¥{cap}); if the job is worth more, run it again with a higher '
+                            'budget_cny and {user_name} is asked to approve', None))
                 elif repeat > int(limits['repeat_limit']):
                     stop = f'the same call was repeated more than {limits["repeat_limit"]} times'
             if stop:
@@ -1445,7 +1445,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                         for m in reversed(messages) if m.get('info', {}).get('role') == 'assistant' or
                         m.get('info', {}).get('type') == 'assistant'), '')
         status = (approval_note + '\n' if approval_note else '') + '[workbench=stopped]\n'
-        reason = ('user_stopped' if stop == 'stopped by Lan' else
+        reason = ('user_stopped' if stop == identity_text('stopped by {user_name}', None) else
                   'repeated_call' if stop.startswith('the same call was repeated') else 'limit_or_failure')
         return ExecutorResult(status + f'The workbench was stopped: {stop}. {diagnose(messages)}\nPartial report:\n{partial[:RESULT_CHARS]}\n{note}',
                               '出错', cost, steps, reason)

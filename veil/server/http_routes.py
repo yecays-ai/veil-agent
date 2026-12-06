@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from veil.autonomy.autonomy import MAX_RUNTIME_SECONDS
-from veil.core.agent_types import UserError, format_cny
+from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
 from veil.system import diagnostics
@@ -116,7 +116,7 @@ class ApiRoutes:
         if not self._guard(self.headers.get('X-Token')):
             return
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            self._send(409, {'error': 'Peter 尚未就绪。'})
+            self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
         else:
             self.hub.chat.mcp_services.schemas(retry=query.get('retry') == ['1'])
             self._send(200, self.hub.chat.mcp_services.view())
@@ -479,7 +479,8 @@ class ApiRoutes:
         query = parse_qs(url.query)
         if url.path == '/api/health':
             if self._guard(self.headers.get('X-Token')):
-                self._send(200, {'name': self.hub.name, 'ready': self.hub.ready, 'stopped': self.hub.stopped})
+                self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
+                                 'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
         elif url.path.startswith('/game/'):
             self._get_game(url)
         elif url.path.startswith('/api/brain/'):
@@ -661,7 +662,7 @@ class ApiRoutes:
                 events = getattr(tools, 'events', None)
                 moved = (events.move_stage(body['id'], body.get('to'))
                          if events is not None and isinstance(body.get('to'), str) else False)
-                ok, message = bool(moved), ('这段经历被 Lan 改过或锁定，不能移动。' if not moved else '')
+                ok, message = bool(moved), (identity_text('这段经历被 {user_name} 改过或锁定，不能移动。', getattr(self.hub.chat, 'cfg', None)) if not moved else '')
             else:
                 ok, message = tools.panel_seen(body['id'])
         except Exception:
@@ -731,7 +732,7 @@ class ApiRoutes:
                         and self.hub.media_info(media_id).get('kind') == 'voice'):
                     self.hub.mark_voice_unsent(
                         self.hub.media_info(media_id),
-                        'Peter 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。')
+                        identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None)))
                     response['media'] = self.hub.media_info(media_id)
                 self._send(409, response)
 
@@ -796,7 +797,7 @@ class ApiRoutes:
     def _post_mcp(self, body):
         from veil.integrations.mcp_services import MCPConfigError, MCPConflict
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            self._send(409, {'error': 'Peter 尚未就绪。'})
+            self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
         else:
             try:
                 if not isinstance(body.get('revision'), int) or isinstance(body.get('revision'), bool):

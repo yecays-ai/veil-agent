@@ -19,7 +19,6 @@ from veil.core.agent_types import RequestFailed, now
 from veil.core.veil_agent import (
     DEEPSEEK_IMAGE_TOKENS,
     DEFAULT_IMAGE_TOKENS,
-    PHOTO_PLACEHOLDER,
     ActivityState,
     Chat,
     Store,
@@ -154,7 +153,7 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
         self.assertIn('newer dog photo', json.dumps(image_msgs[0], ensure_ascii=False))
         # Older photo degraded to placeholder while keeping its caption!
         joined = '\n'.join(str(m.get('content')) for m in sent)
-        self.assertIn(PHOTO_PLACEHOLDER, joined)
+        self.assertIn(f'[{tight.user_name} sent a photo]', joined)
         self.assertIn('older cat photo', joined)
 
     def test_non_vision_model_degrades_historical_photo_on_text_turn_but_errors_on_new_upload(self):

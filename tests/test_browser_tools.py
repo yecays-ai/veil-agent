@@ -15,7 +15,7 @@ from veil.integrations.browser_tools import (BrowserTools, BrowserWorkbenchGatew
 from veil.chat.request_context import model_tool_result
 
 
-CFG = SimpleNamespace(web={'enabled': True, 'browser_interaction': True})
+CFG = SimpleNamespace(user_name='Lan', web={'enabled': True, 'browser_interaction': True})
 
 
 class Idle:

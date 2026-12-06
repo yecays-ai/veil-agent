@@ -5,14 +5,15 @@ import uuid
 from pathlib import Path
 
 from veil import prompts
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
 
 # Import-time copy for tests only; context() reads the live text so an edit applies to the next request.
 FRAME = prompts.text('identity.user_frame')
 
 
 class UserPersona:
-    def __init__(self, persona_dir, settings):
+    def __init__(self, persona_dir, settings, cfg=None):
+        self.cfg = cfg
         self.path = Path(persona_dir) / settings['file']
         self.max_bytes = int(settings['max_bytes'])
 
@@ -32,7 +33,7 @@ class UserPersona:
         if not isinstance(text, str):
             raise UserError('内容必须是文字。')
         if len(text.encode('utf-8')) > self.max_bytes:
-            raise UserError(f'关于你（Lan 的人设）超出上限：{len(text.encode("utf-8"))} / {self.max_bytes} 字节。')
+            raise UserError(identity_text(f'关于你（{{user_name}} 的人设）超出上限：{len(text.encode("utf-8"))} / {self.max_bytes} 字节。', self.cfg))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         from veil.persona import persona_versions
         persona_versions.snapshot(self.path)

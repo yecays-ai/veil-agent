@@ -1,4 +1,5 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
+from veil.core.character_config import identity_text, preserve_identity_rows
 from collections import OrderedDict
 import json
 import os
@@ -10,7 +11,7 @@ import time
 SECTIONS = ('facts', 'growth')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 
-SOURCE_RANK = {'lan': 3, 'evidence': 2, 'peter': 1}
+SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
 
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
 
@@ -959,21 +960,26 @@ class LearnedEvidence:
                     return True
         for item in (data.get('relationship') or {}).get('items') or []:
             if (isinstance(item, dict) and item.get('status') == 'outdated'
-                    and item.get('source') == 'lan'
+                    and item.get('source') == 'user'
                     and _matches_governed_claim(claim_text, item.get('text', ''))):
                 return True
         return False
 
-    def _automatic_write_error(self, data, text, *, source='peter', previous=None):
+    def _identity_storage_projection(self, data):
+        old = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+        return {**data, 'relationship': {**data['relationship'], 'items': preserve_identity_rows(
+            data['relationship']['items'], old.get('relationship', {}).get('items', []))}}
+
+    def _automatic_write_error(self, data, text, *, source='character', previous=None):
         """Single admission check for new/replaced text and retirement."""
         rank = SOURCE_RANK[source]
-        if previous and (previous.get('locked') or previous.get('source') == 'lan'
+        if previous and (previous.get('locked') or previous.get('source') == 'user'
                          or SOURCE_RANK.get(previous.get('source'), 1) > rank):
             return 'This cognition is locked or has a higher-priority source; nothing was changed.'
         if not text:
             return None
         if self._is_rebutted_by_lan(text, data):
-            return 'This cognition was already vetoed or corrected by Lan; nothing was changed.'
+            return identity_text('This cognition was already vetoed or corrected by {user_name}; nothing was changed.', getattr(self, 'cfg', None))
         for item in data['relationship']['items']:
             if (item is not previous and item['status'] != 'outdated'
                     and (item.get('locked') or SOURCE_RANK.get(item.get('source'), 1) > rank)
@@ -990,7 +996,7 @@ class LearnedEvidence:
         ev = self._evaluate_sources(sources, claim_text=claim_text, data=data)
         if ev['rebutted']:
             return {
-                'status': 'uncertain', 'source': 'peter', 'sources': ev['kept_refs'],
+                'status': 'uncertain', 'source': 'character', 'sources': ev['kept_refs'],
                 'dropped_sources': ev['dropped'], 'missing_refs': ev['missing_refs'], 'evaluation': ev,
                 'unverified_support': ev['unverified_support'],
                 'evidence_state': 'rebutted', 'downgraded': status == 'confirmed',
@@ -1006,7 +1012,7 @@ class LearnedEvidence:
                 'rebutted': False,
             }
         return {
-            'status': 'uncertain', 'source': 'peter', 'sources': ev['kept_refs'],
+            'status': 'uncertain', 'source': 'character', 'sources': ev['kept_refs'],
             'dropped_sources': ev['dropped'], 'missing_refs': ev['missing_refs'], 'evaluation': ev,
             'unverified_support': ev['unverified_support'],
             'evidence_state': ev['evidence_state'], 'downgraded': status == 'confirmed',

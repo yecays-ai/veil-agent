@@ -276,7 +276,7 @@ def _control_summary_sufficient(controls, controls_truncated=False):
     return len(nonempty) >= 3 and text_bytes >= 160
 
 
-def observation_image_message(result):
+def observation_image_message(result, identity=None):
     """Create a transient user image message; callers may provide a scoped image warning.
 
     `image_data_uri` carries one image; `image_data_uris` (ticket 218, Xiaohongshu posts) carries several.
@@ -301,8 +301,8 @@ def observation_image_message(result):
     return {
         'role': 'user',
         'content': [
-            {'type': 'text', 'text': getattr(result, 'image_prompt', None)
-                or prompts.text('safety.untrusted_window_image')},
+            {'type': 'text', 'text': prompts.fill(getattr(result, 'image_prompt', None) or prompts.text('safety.untrusted_window_image'),
+                identity or {'character_name': '角色', 'user_name': '用户'})},
             *({'type': 'image_url', 'image_url': {'url': image}} for image in images),
         ],
     }
@@ -593,7 +593,7 @@ class WindowsObservationTools:
             }
             if behind_veil:
                 result['note'] = ('VEIL itself is in front, so this is the window directly behind it, '
-                                  'which Lan was most likely using.')
+                                  'which 用户 was most likely using.')
             summary = _text(selected.get('app') or selected.get('process') or 'foreground application', 80)
             return self._success(result, '已识别当前前台应用窗口。', '已读取前台窗口信息。'), '成功', summary
         selected = next((item for item in safe_windows if item.get('id') == args['window_id']), None)
@@ -1130,7 +1130,7 @@ class WindowsDesktopBackend:
                 if image is None:
                     raise ObservationError(
                         f'The screenshot could not show this window ({reason}); no image was attached. '
-                        'Do not describe the window visually; tell Lan the visual capture failed.')
+                        'Do not describe the window visually; tell 用户 the visual capture failed.')
                 return image
             finally:
                 self._restore_search_timeout(auto, old_timeout)

@@ -1,6 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('companion', {
+  onIdentity: callback => ipcRenderer.on('pet:identity', (_event, state) => callback(state)),
   toggle: () => ipcRenderer.send('pet:toggle'),
   menu: () => ipcRenderer.send('pet:menu'),
   dragStart: () => ipcRenderer.send('pet:drag-start'),

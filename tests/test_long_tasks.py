@@ -35,7 +35,7 @@ class LongTaskTests(unittest.TestCase):
         edited = self.tasks.edit_from_desktop(task_id, 'Renamed', 'Revised goal')
         self.assertEqual(edited['task_id'], task_id)
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
-        self.assertEqual(self.tasks.read()['updated_by'], 'Lan')
+        self.assertEqual(self.tasks.read()['updated_by'], 'user')
 
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()

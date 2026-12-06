@@ -207,13 +207,13 @@ class LifeRecordsTest(unittest.TestCase):
             row=records.write({'kind':'plan','title':'Play together','content':'Someday','owner':'共同','date':'2026-11-01'},'Lan')
             changed=records.write({'id':row['id'],'state':'completed'},'Peter')
             self.assertTrue(changed['completed_at'])
-            self.assertEqual(changed['created_by'],'Lan')
-            self.assertEqual(changed['updated_by'],'Peter')
+            self.assertEqual(changed['created_by'],'user')
+            self.assertEqual(changed['updated_by'],'character')
             self.assertEqual(LifeRecords(store,'peter').read()[0]['state'],'completed')
             self.assertEqual(len(records.read()),1)
             private=records.write({'kind':'note','title':'Lan diary','owner':'Lan'},'Lan')
             # Ticket 385: the calendar is shared; Peter may edit what Lan wrote (she is told) but not delete it.
-            self.assertEqual(records.write({'id':private['id'],'title':'Lan diary'},'Peter')['created_by'],'Lan')
+            self.assertEqual(records.write({'id':private['id'],'title':'Lan diary'},'Peter')['created_by'],'user')
             with self.assertRaises(ValueError): records.delete(private['id'],'Peter')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.
             self.assertEqual(records.write({'kind':'plan','title':'Duplicate plan'},'Peter')['kind'],'plan')

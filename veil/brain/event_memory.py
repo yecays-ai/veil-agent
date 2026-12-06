@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from veil import prompts
 from veil.brain.event_story import EventStory, facts, _when
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
 
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
@@ -1293,7 +1293,7 @@ class EventMemory(EventStory):
         if source_id == to_event_id:
             return False
         if self._lan_edited(source) or self._lan_edited(target):
-            self._review(source_id, 'Lan edited this event; a stage move was blocked')
+            self._review(source_id, identity_text('{user_name} edited this event; a stage move was blocked', self.cfg))
             return False
         if is_finished(target):
             # A new development joins a matter Peter had let rest: it is going on again.

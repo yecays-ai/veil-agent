@@ -1,4 +1,5 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
+from veil.core.character_config import identity_text
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
 from datetime import datetime
@@ -384,7 +385,8 @@ def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_
 
 
 class MCPServices:
-    def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None):
+    def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None):
+        self.cfg = cfg
         self.path = Path(path)
         self.lock = threading.RLock()
         self.workers = {}
@@ -679,7 +681,7 @@ class MCPServices:
             for tool in worker.tools:
                 name = self._usable_name(service, tool)
                 if name is None:
-                    self._record_error(service['id'], '部分 MCP 工具名称或参数说明不兼容，Peter 无法调用这些工具。')
+                    self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                     continue
                 params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
                 params = {key: value for key, value in params.items() if key != '$schema'}
@@ -1002,9 +1004,9 @@ class MCPServices:
             return result
         if permission == 'ask':
             from veil.core.agent_types import NOT_ASKED
-            answer = approval(f'Peter 想调用 MCP 服务 {service_id} 的 {tool_name}。同意吗？y/N ')
+            answer = approval(identity_text(f'{{character_name}} 想调用 MCP 服务 {service_id} 的 {tool_name}。同意吗？y/N ', self.cfg))
             if answer == NOT_ASKED or str(answer).strip().casefold() != 'y':
-                return 'Lan 没有批准这次 MCP 调用。', '被拒绝', name
+                return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
         with self.lock:
             current = next((item for item in self.config['services'] if item['id'] == service_id), None)
             if not self.config['enabled'] or not current or not current['enabled']:

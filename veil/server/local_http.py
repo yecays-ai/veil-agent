@@ -8,7 +8,7 @@ import re
 import threading
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.server.http_routes import ApiRoutes, MEDIA_ID_PATTERN
 from veil.tools import workbench_switch
@@ -48,7 +48,7 @@ def _get_desktop_icons_manager(hub):
         store_root = getattr(hub, 'store_root', 'data')
         store = Store(store_root)
     char_id = getattr(hub, 'character_id', None) or getattr(getattr(hub, 'cfg', None), 'id', None) or getattr(hub, 'name', 'peter').lower()
-    mgr = DesktopIconsManager(store=store, character_id=char_id, backend=backend)
+    mgr = DesktopIconsManager(store=store, character_id=char_id, backend=backend, cfg=hub.chat.cfg)
     hub.desktop_icons_manager = mgr
     return mgr
 
@@ -626,7 +626,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except UserError as exc:
             self._send(400, {'error': str(exc)})
         except OSError as exc:
-            self._send(500, {'error': f'读取 Peter 页失败：{exc}'})
+            self._send(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
     def _post_peter_page(self, body):
         try:
@@ -659,7 +659,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if not self._guard(self.headers.get('X-Token')):
             return
         try:
-            self._send(200, workbench_switch.status(ROOT))
+            self._send(200, workbench_switch.status(ROOT, self.hub.chat.cfg.id))
         except (OSError, ValueError) as exc:
             self._send(500, {'error': str(exc)})
 
@@ -668,7 +668,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         try:
             with workbench_lock:
-                self._send(*workbench_switch.update_from_desktop(ROOT, body))
+                self._send(*workbench_switch.update_from_desktop(ROOT, body, self.hub.chat.cfg.id))
         except (OSError, ValueError) as exc:
             self._send(500, {'error': str(exc)})
 
@@ -762,7 +762,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
                 raise ValueError
             from veil.life.life_records import edit_desktop_record
             if self.hub.chat is None:
-                self._send(409, {'error': 'Peter 尚未就绪。'})
+                self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
                 return
             self._send(*edit_desktop_record(self.hub.chat, body))
         except (ValueError, TypeError, UnicodeError):

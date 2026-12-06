@@ -23,6 +23,7 @@ class AutonomyTests(unittest.TestCase):
         (self.root / 'persona').mkdir()
         (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 max_output_tokens = 50

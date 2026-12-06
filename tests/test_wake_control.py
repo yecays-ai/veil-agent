@@ -95,7 +95,7 @@ class WakeControlTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.controller.started_at -= timedelta(hours=10)
         self.assertIsNone(self.controller.next_wake())
-        self.assertIn('Peter 自己暂停了自然醒', self.controller.status()['next_wake_reason'])
+        self.assertIn('Test 自己暂停了自然醒', self.controller.status()['next_wake_reason'])
         self.assertFalse(self.controller.due())
         self.controller._save_alarm(self.past_alarm('a1', 1, 'Finish the sentence I left.'))
         self.assertTrue(self.controller.claim_due())

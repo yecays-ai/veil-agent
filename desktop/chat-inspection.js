@@ -332,3 +332,16 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     },
   };
 };
+
+let identityNames={character_name:'角色',user_name:'用户'};
+function characterName(){return identityNames.character_name}
+function userName(){return identityNames.user_name}
+function identityText(text){return String(text).replace(/\{(character_name|user_name)\}/g,(_,key)=>identityNames[key])}
+function applyIdentity(state){
+  identityNames={character_name:state.character_name||state.name||'角色',user_name:state.user_name||'用户'};
+  for(const attr of ['text','title','aria-label','placeholder','alt'])for(const node of document.querySelectorAll('[data-identity-'+attr+']')){
+    const value=identityText(node.getAttribute('data-identity-'+attr));
+    if(attr==='text')node.textContent=value;else node.setAttribute(attr,value);
+  }
+}
+function semanticRole(value){return ({Lan:'user',lan:'user',Peter:'character',peter:'character',assistant:'character'})[value]||value}

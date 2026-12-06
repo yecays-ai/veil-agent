@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import identity_text, UserError, now
 from veil.paths import atomic_write_bytes
 
 MAX_CONFIRMED = 6
@@ -201,7 +201,7 @@ class WorkCheckpoint:
             lines.append('failed or rejected (do not report as done): ' + '; '.join(
                 f"{row['tool']} {row['path']} ({row['state']})" for row in value['failed']))
         lines.append('next step: ' + (value['next_step'] if value['next_step'] else
-                                      'not recorded; decide from the evidence above or ask Lan'))
+                                      identity_text('not recorded; decide from the evidence above or ask {user_name}', None)))
         return '\n'.join(lines)
 
     def context(self, conversation_key, dropped_rounds):

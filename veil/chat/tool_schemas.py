@@ -1,4 +1,15 @@
 """Program-defined tool schemas kept out of the chat core (B1 2.2)."""
+from veil.core.character_config import identity_text
+
+
+def render_tool_identity(schema, cfg):
+    """Render names in tool descriptions without editing shared schema definitions."""
+    if isinstance(schema, list):
+        return [render_tool_identity(item, cfg) for item in schema]
+    if isinstance(schema, dict):
+        return {key: identity_text(value, cfg) if key == 'description' and isinstance(value, str)
+                else render_tool_identity(value, cfg) for key, value in schema.items()}
+    return schema
 
 
 CAPABILITY_HISTORY = {'type': 'function', 'function': {
@@ -49,11 +60,11 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
-    'description': ('Send an interactive decision card to Lan in chat (instead of asking her to toggle things '
+    'description': (('Send an interactive decision card to {user_name} in chat (instead of asking her to toggle things '
                     'manually). Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a '
                     'disabled tool or feature back on; "extra_wake" when today’s autonomous wakes are used up or '
                     'low and you want to come back; "budget" with amount_cny for a one-off allowance; or "action" '
-                    'for one sensitive action.'),
+                    'for one sensitive action.')),
     'parameters': {'type': 'object', 'properties': {
         'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
         'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50,
@@ -70,8 +81,8 @@ REQUEST_APPROVAL = {'type': 'function', 'function': {
 # A background wake can request exactly one further wake, not other privileges.
 APPROVAL_EXTRA_WAKE = {'type': 'function', 'function': {
     'name': 'request_approval',
-    'description': ('Ask Lan for one more wake today if there’s something you want to come back to. This only sends a request; '
-                    'it does not change today’s budget or bypass quiet hours.'),
+    'description': (('Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; '
+                    'it does not change today’s budget or bypass quiet hours.')),
     'parameters': {'type': 'object', 'properties': {
         **{key: REQUEST_APPROVAL['function']['parameters']['properties'][key] for key in ('summary', 'reason')},
         'kind': {'type': 'string', 'enum': ['extra_wake']},

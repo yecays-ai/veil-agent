@@ -200,7 +200,7 @@ class UserNoticeTests(NoticeFixture):
         self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
         self.chat.pending_approvals.mark_told((item['id'],))
         self.assertEqual([row['text'] for row in self.hub.events], [
-            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.'])
+            'Test 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.'])
         self.store.append('test/tools.jsonl', {
             'tool': 'mcp__printer__print_note', 'state': '成功', 'call_id': 'legacy-print',
             'time': datetime.now().astimezone().isoformat(),
@@ -208,13 +208,13 @@ class UserNoticeTests(NoticeFixture):
         })
         restored = Chat(self.cfg, Store(self.store.root), self.budget, self.model)
         self.assertEqual([row['content'] for row in restored.history_events], [
-            'Peter 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.', '🖨️ 已提交一次打印。'])
+            'Test 申请：Open the fictional tool.', '你已拒绝：Open the fictional tool.', '🖨️ 已提交一次打印。'])
         restored.send('Continue without searching')
         messages = self.model.call_args.args[0]
         received = [row['content'] for row in messages if row['role'] == 'system'
                     and 'Chat timeline' in row['content']]
         self.assertEqual(len(received), 3)
-        self.assertIn('Peter 申请', received[0])
+        self.assertIn('Test 申请', received[0])
         self.assertIn('你已拒绝', received[1])
         self.assertIn('Printed text: Fictional private print.', received[2])
         restored.start_new_conversation()

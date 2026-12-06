@@ -57,7 +57,7 @@ def situation(controller, wake_reason=None):
         from veil.life.life_state import state_text
         life_preview = (state_text(life_rows=controller.chat.life_records.read(),
                                    today=stamp.date().isoformat(),
-                                   moods=controller.chat.life_records.moods()) or '')[:240]
+                                   moods=controller.chat.life_records.moods(), cfg=getattr(controller.chat, 'cfg', None)) or '')[:240]
     except Exception:
         life_preview = ''
     return {

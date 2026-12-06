@@ -6,6 +6,8 @@ const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { connect, validRoot, readEndpoint } = require('./backend.cjs');
 
+function characterName(){return agentEndpoint?.character_name||agentEndpoint?.name||'角色'}
+function publishIdentity(){if(pet&&!pet.isDestroyed())pet.webContents.send('pet:identity',{character_name:characterName()})}
 let pet, chat, menu, connecting = false, quitting = false, drag, petResize, agentEndpoint, saveTimer, saveChain = Promise.resolve();
 const detachedWindows = new Map(), mergingViews = new Set();
 const screenPopWindows = new Map(), screenPopInFlight = new Set();
@@ -112,7 +114,7 @@ async function createDetachedWindow(view, point) {
   const pinned = settings.detachedPinned?.[view] !== false;
   const current = new BrowserWindow({ ...restored.bounds, minWidth: view === 'life' ? 520 : 340, minHeight: 420, frame: false,
     transparent: true, backgroundColor: '#00000000', resizable: true, hasShadow: true,
-    alwaysOnTop: pinned, skipTaskbar: true, title: `Peter · ${view}`, show: false,
+    alwaysOnTop: pinned, skipTaskbar: true, title: `${characterName()} · ${view}`, show: false,
     webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'), contextIsolation: true,
       nodeIntegration: false, sandbox: true } });
   detachedWindows.set(view, current); safeContents(current, url => url === viewURL(view));
@@ -149,7 +151,7 @@ function createPet(size = settings.size) {
       contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const current = pet; safeContents(current, url => url === petURL);
   current.once('ready-to-show', () => {
-    current.showInactive(); if (old && !old.isDestroyed()) old.destroy();
+    publishIdentity(); current.showInactive(); if (old && !old.isDestroyed()) old.destroy();
     if (!old && chat && !chat.isDestroyed()) positionChat(); save().catch(() => {});
   });
   current.on('move', saveSoon);
@@ -175,6 +177,7 @@ async function toggleChat() {
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
     agentEndpoint = await connect(root); if (quitting) return;
+    publishIdentity();
     const restored = settings.chatBounds && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(settings.chatBounds[key]));
     const anchor = restored ? settings.chatBounds : pet && !pet.isDestroyed() ? pet.getBounds() : { x: 0, y: 0 };
     const area = workAreaAt(anchor.x ?? 0, anchor.y ?? 0);
@@ -186,7 +189,7 @@ async function toggleChat() {
     chat = new BrowserWindow({ ...chatBounds, minWidth: minimum.width, minHeight: minimum.height,
       frame: false, transparent: true, backgroundColor: '#00000000', resizable: true,
       hasShadow: true, alwaysOnTop: true, skipTaskbar: true,
-      title: 'VEIL · Peter', show: false,
+      title: ('VEIL · '+characterName()), show: false,
       webPreferences: { preload: path.join(__dirname, 'desktop-preload.cjs'),
         contextIsolation: true, nodeIntegration: false, sandbox: true } });
     const current = chat; safeContents(current, url => url === chatURL);
@@ -224,8 +227,8 @@ function notifyApproval(item) {
   if (!chat || chat.isDestroyed() || chat.isFocused() || !Notification.isSupported()) return false;
   const body = item && item.amount_cny
     ? '预算申请 ¥' + String(item.amount_cny)
-    : String((item && item.prompt) || 'Peter 想请你决定一件事');
-  const note = new Notification({ title: 'Peter 想请你决定', body: body.slice(0, 160), silent: true });
+    : String((item && item.prompt) || (characterName()+' 想请你决定一件事'));
+  const note = new Notification({ title: (characterName()+' 想请你决定'), body: body.slice(0, 160), silent: true });
   note.on('click', openApprovals);
   note.show();
   return true;
@@ -259,10 +262,10 @@ function showMenu() {
         nodeIntegration: false, sandbox: true } });
     safeContents(menu, url => url === menuURL); menu.on('blur', hideMenu);
     menu.on('closed', () => { menu = null; });
-    menu.once('ready-to-show', () => { if (menu && !menu.isDestroyed()) { menu.webContents.send('menu:theme', settings.theme); menu.show(); menu.focus(); } });
+    menu.once('ready-to-show', () => { if (menu && !menu.isDestroyed()) { menu.webContents.send('menu:theme', settings.theme, characterName()); menu.show(); menu.focus(); } });
     menu.loadURL(menuURL);
   } else { menu.setBounds({ ...bounds, width: 254, height: 226 }); }
-  if (!menu.webContents.isLoading()) { menu.webContents.send('menu:theme', settings.theme); menu.show(); menu.focus(); }
+  if (!menu.webContents.isLoading()) { menu.webContents.send('menu:theme', settings.theme, characterName()); menu.show(); menu.focus(); }
 }
 async function endpointRequest(pathname, method = 'GET', body) {
   if (!agentEndpoint) throw new Error('Agent 尚未连接。');
@@ -277,7 +280,7 @@ function screenPopWindow(bounds, type, name) {
     backgroundColor: '#00000000', resizable: false, movable: false,
     minimizable: false, maximizable: false, hasShadow: false,
     alwaysOnTop: true, skipTaskbar: true, focusable: type === 'popup',
-    fullscreenable: false, show: false, title: name || 'Peter',
+    fullscreenable: false, show: false, title: name || (characterName()),
     webPreferences: { preload: path.join(__dirname, 'screen-pop-preload.cjs'),
       contextIsolation: true, nodeIntegration: false, sandbox: true } });
   safeContents(win, url => url === screenPopURL);
@@ -743,7 +746,7 @@ ipcMain.handle('chat:choose-background', async event => {
 });
 ipcMain.handle('chat:choose-folder', async event => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return null;
-  const choice = await dialog.showOpenDialog(chat, { title: '选择 Peter 可以改的项目文件夹', properties: ['openDirectory'] });
+  const choice = await dialog.showOpenDialog(chat, { title: ('选择 '+characterName()+' 可以改的项目文件夹'), properties: ['openDirectory'] });
   return choice.canceled || !choice.filePaths[0] ? null : choice.filePaths[0];
 });
 ipcMain.handle('chat:get-background', async event => {
@@ -901,7 +904,7 @@ ipcMain.handle('chat:save-theme', (event, theme) => {
     settings.visualTheme = theme === 'dark' ? 'night' : (settings.visualTheme === 'night' ? 'rose' : (settings.visualTheme || 'rose'));
   }
   saveSoon();
-  if (menu && !menu.isDestroyed() && !menu.webContents.isLoading()) menu.webContents.send('menu:theme', settings.theme);
+  if (menu && !menu.isDestroyed() && !menu.webContents.isLoading()) menu.webContents.send('menu:theme', settings.theme, characterName());
   broadcastChannel('theme:changed', { theme: settings.theme, visualTheme: settings.visualTheme });
   return true;
 });

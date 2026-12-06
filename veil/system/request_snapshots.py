@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import identity_text, UserError, now
 
 KEEP_REQUESTS = 40
 TOTAL_CHARS = 300000
@@ -37,8 +37,8 @@ SECRET = re.compile(
 )
 
 TITLES = {
-    'identity.persona': 'Peter 的人设',
-    'identity.user': '你（Lan）的设定',
+    'identity.persona': '{character_name} 的人设',
+    'identity.user': '你（{user_name}）的设定',
     'identity.user_frame': '「关于你」的开头',
     'voice.frame': '说话样例的说明',
     'voice.samples': '说话样例',
@@ -71,9 +71,9 @@ TITLES = {
 }
 
 
-def title_of(label):
+def title_of(label, cfg=None):
     if label in TITLES:
-        return TITLES[label]
+        return identity_text(TITLES[label], cfg)
     try:
         from veil import prompts
         return prompts.entry(label).title
@@ -194,7 +194,7 @@ def turn_sources(character, persona_path, user_persona, voice_style):
 
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True, sources=None):
+          created_at=None, sent=True, sources=None, cfg=None):
     blocks = []
     total = 0
     redacted = 0
@@ -222,7 +222,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
         if was_cut:
             truncated += 1
         blocks.append({'role': _safe(message.get('role')), 'label': _safe(label),
-                       'title': title_of(label), 'chars': len(text), 'text': text,
+                       'title': title_of(label, cfg), 'chars': len(text), 'text': text,
                        'original_chars': original_chars, 'bytes': original_bytes,
                        'sha256': fingerprint, 'sent': bool(sent),
                        **_source(label), **((sources or {}).get(label) or {}),
@@ -306,7 +306,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
                                                      image_tokens=image_tokens),
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
             memory_ids=getattr(chat, 'turn_memory_refs', []), tools=tools,
-            created_at=now(), sources=sources))
+            created_at=now(), sources=sources, cfg=chat.cfg))
     except Exception:
         pass
 

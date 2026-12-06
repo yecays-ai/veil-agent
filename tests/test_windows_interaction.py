@@ -541,7 +541,7 @@ idle_seconds = 3
         })
 
         self.assertEqual(state, '被拒绝')
-        self.assertIn('needs Lan approval', result)
+        self.assertIn('needs 用户 approval', result)
         self.assertEqual(backend.actions, [])
 
         prompts = []

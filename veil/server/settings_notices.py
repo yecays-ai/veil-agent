@@ -3,7 +3,7 @@ import json
 from contextlib import nullcontext
 from decimal import Decimal
 
-from veil.core.agent_types import ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
+from veil.core.agent_types import identity_text, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
 
 
 def notify_user_action(hub, text):
@@ -207,7 +207,7 @@ def daily_due(chat, due, output):
                                          + '; '.join(due['pending']) + '. '
                                          + f"Diary for that day is diary/{due['day']}.md. "
                                          + 'Complete these for that date, even after midnight. '
-                                         + 'You may decide whether to send Lan a message.'))
+                                         + identity_text('You may decide whether to send {user_name} a message.', chat.cfg)))
     except (TooLong, RequestFailed, UserError) as exc:
         reply = None
         failure = exc

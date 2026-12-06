@@ -1207,7 +1207,7 @@ class MemoryWeights:
                         connection.execute(
                             "UPDATE memory_importance_proposals SET status='rejected', "
                             'decided_at=?, decided_by=?, note=? WHERE proposal_id=?',
-                            (self._now(), 'lan', note or 'Lan 拒绝', proposal_id))
+                            (self._now(), 'lan', note or f'{getattr(self.cfg, "user_name", "用户")} 拒绝', proposal_id))
                         connection.commit()
                         return {'ok': True, 'proposal': self._proposal_dict(connection, proposal_id)}
                     if action == 'accept':
@@ -1271,7 +1271,7 @@ class MemoryWeights:
                     connection.execute(
                         "UPDATE memory_importance_proposals SET status='reverted', decided_at=?, "
                         'decided_by=?, note=?, version_seq=? WHERE proposal_id=?',
-                        (self._now(), 'lan', note or 'Lan 撤回', seq, proposal_id))
+                        (self._now(), 'lan', note or f'{getattr(self.cfg, "user_name", "用户")} 撤回', seq, proposal_id))
                     connection.commit()
                     return {'ok': True, 'proposal': self._proposal_dict(connection, proposal_id),
                             'importance': target, 'version_seq': seq}

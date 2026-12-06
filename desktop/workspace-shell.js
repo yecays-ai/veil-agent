@@ -48,7 +48,7 @@
     'brain-cognition': { crumb: 'VEIL Brain · 关系与认知', title: '关系底座与习得认知' },
     'brain-recall': { crumb: 'VEIL Brain · 召回诊断', title: '记忆检索与注入链路' },
     'brain-health': { crumb: 'VEIL Brain · 健康中心', title: '只读记忆健康检查' },
-    peter: { crumb: 'VEIL Brain · 角色档案', title: 'Peter 角色与关系页' },
+    peter: { crumb: 'VEIL Brain · 角色档案', get title(){return characterName()+' 角色与关系页'} },
     mcp: { crumb: '管理 · 工具接入', title: 'MCP 与工具权限' },
     context: { crumb: '管理 · 统一配置', title: '上下文层与共享文件' },
     instructions: { crumb: '管理 · 统一配置', title: '系统指令与角色准则' },
@@ -233,7 +233,7 @@
       if (!node) return null;
       if (newLabel) {
         const lbl = node.querySelector('.nav-label') || node.querySelector('span:last-child');
-        if (lbl) lbl.textContent = newLabel;
+        if (lbl) {lbl.textContent = newLabel;if(key==='peter')lbl.setAttribute('data-identity-text','{character_name} 档案')}
       }
       if (newIcon && typeof window.veilIcon === 'function') {
         const iconHolder = node.querySelector('[data-lucide]') || node.querySelector('.nav-icon') || node.firstElementChild;
@@ -263,7 +263,7 @@
       createExtNavButton('brain-cognition', 'sparkles', '关系成长'),
       createExtNavButton('brain-recall', 'stethoscope', '召回与快照'),
       createExtNavButton('brain-health', 'shield', '健康检查'),
-      take('peter', 'Peter 档案', 'user'),
+      take('peter', (characterName()+' 档案'), 'user'),
     ]) {
       if (item) gBrain.append(item);
     }
@@ -420,7 +420,7 @@
     addFolderBtn.type = 'button';
     const wbStatus = el('small', '', '');
     wbActions.append(addFolderBtn, wbStatus);
-    wbCard.append(wbHead, el('p', '', '允许 Peter 在指定项目目录中读写代码、查看差异并执行测试。'), folderList, wbActions);
+    wbCard.append(wbHead, el('p', '', ('允许 '+characterName()+' 在指定项目目录中读写代码、查看差异并执行测试。')), folderList, wbActions);
 
     // Card 2: Allowed GitHub / Web Hosts + Quick Capabilities
     const rightCol = el('div', 'workspace-content');

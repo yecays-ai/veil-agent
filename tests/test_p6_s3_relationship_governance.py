@@ -224,7 +224,7 @@ class StrictEvidenceChainTests(unittest.TestCase):
         self.assertEqual(len(items), 3)
         for item in items[:2]:
             self.assertEqual(item['status'], 'uncertain')
-            self.assertEqual(item['source'], 'peter')
+            self.assertEqual(item['source'], 'character')
         self.assertEqual(items[2]['status'], 'confirmed')
         self.assertEqual(items[2]['source'], 'evidence')
 
@@ -308,7 +308,7 @@ class UserSovereigntyAndConsistencyTests(unittest.TestCase):
         restored = self.lc.restore_relationship_item(old_id)
         current = [r for r in restored['relationship']['items'] if r['status'] == 'confirmed']
         self.assertEqual(len(current), 1)
-        self.assertEqual(current[0]['source'], 'lan')
+        self.assertEqual(current[0]['source'], 'user')
         self.assertEqual(current[0]['restored_from'], old_id)
 
         # Simulate version write failure -> data file must roll back cleanly

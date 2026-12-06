@@ -17,6 +17,7 @@ from veil.server.web_agent import Hub
 
 
 CONFIG = '''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 max_output_tokens = 50

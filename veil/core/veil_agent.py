@@ -31,7 +31,7 @@ from veil.persona import persona_versions
 from veil import prompts
 from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
                                    AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
-                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL)
+                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
@@ -39,7 +39,7 @@ from veil.persona.background import append_context_log, background_path, context
 from contextlib import nullcontext
 
 from veil.server import settings_notices
-from veil.core.agent_types import (AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
+from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
 from veil.chat.chat_search import (
@@ -54,23 +54,18 @@ from veil.core.model_settings import SettingsError
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MAX_RUN_BUDGET_REQUEST, MILLION
 from veil.core.character_config import (
-    Character, load_character, parse_quiet_hours, positive_int, price,
+    Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
     toml_provider, workbench_local_path, workbench_local_settings,
 )
 
 from veil.paths import PROJECT_ROOT as ROOT
 
 logger = logging.getLogger(__name__)
-PHOTO_PLACEHOLDER = '[Lan sent a photo]'
+PHOTO_PLACEHOLDER = identity_text('[{user_name} sent a photo]', None)
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # Official DeepSeek vision docs cap each image at 1,024 tokens; other models keep a
 # conservative 4,096-token preflight reserve unless explicitly configured on the provider.
-PLACEHOLDER = re.compile(r'\{([a-z_]+)\}')
-
-
-def fill(template, values):
-    """Fill named placeholders once. An unknown name stays visible instead of vanishing silently."""
-    return PLACEHOLDER.sub(lambda match: values.get(match.group(1), match.group(0)), template)
+fill = prompts.fill
 
 
 def with_text(schema, entry_id):
@@ -184,9 +179,9 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, mainte
     stamp = budget.clock()
     local_time = datetime.fromisoformat(stamp)
     weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[local_time.weekday()]
-    memory_line = ('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
+    memory_line = (identity_text('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
                    '"remember"); relevant memories are also recalled automatically each turn; '
-                   'Lan can read, edit and delete them on the memory page. '
+                   '{user_name} can read, edit and delete them on the memory page. ', cfg)
                    if memory else 'You have no long-term memory; after restart you know only restored recent rounds. ')
     # The live inventory belongs in the per-request tail. Keeping it here made every
     # expand/collapse rewrite the otherwise stable system prefix.
@@ -201,7 +196,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False, mainte
     capability_line = ('Your callable tools are the ones defined for this request; capability_history has the dated '
                        'record of changes. ' if capabilities else '')
     # Ticket 400: the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
-    stable = fill(prompts.text('system.facts'), {
+    stable = fill(identity_text(prompts.text('system.facts'), cfg), {
         'name': json.dumps(cfg.name, ensure_ascii=False),
         'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
         'model': json.dumps(cfg.provider['model'], ensure_ascii=False),
@@ -234,14 +229,14 @@ def history_keep(total, limit):
 
 
 
-def collapse_latest_photo(messages):
+def collapse_latest_photo(messages, cfg=None):
     """Replace the newest real photo with its durable text placeholder."""
     for message in reversed(messages):
         content = message.get('content') if isinstance(message, dict) else None
         if message.get('role') == 'user' and isinstance(content, list):
             text = next((part.get('text') for part in content
                          if isinstance(part, dict) and part.get('type') == 'text'), '')
-            message['content'] = PHOTO_PLACEHOLDER + (('\n' + text) if text else '')
+            message['content'] = identity_text('[{user_name} sent a photo]', cfg) + (('\n' + text) if text else '')
             return
 
 
@@ -288,6 +283,7 @@ class Chat(MessageDelivery):
                  voice=None, runtime_monitor=None, background_model=None):
         prompts.validate()  # ticket 400: a missing or duplicate instruction entry must fail loudly here
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
+        self.budget.cfg = cfg
         self.pending_model = None
         self.model_lock = threading.Lock()
         self.path = f'{cfg.id}/chat.jsonl'
@@ -295,7 +291,7 @@ class Chat(MessageDelivery):
         from veil.tools.user_notices import UserNotices
         self.user_notices = UserNotices(store.root, cfg.id)
         from veil.tools.pending_approvals import PendingApprovals
-        self.pending_approvals = PendingApprovals(store.root, cfg.id)
+        self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
@@ -324,7 +320,7 @@ class Chat(MessageDelivery):
             initial_services.append(service_config())
             managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
         self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json', integrations,
-                                        initial_services=initial_services, managed_env=managed_env)
+                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()  # ticket 343: dropped MCP services are retried without anyone clicking
         if filesystem_tools:
@@ -341,7 +337,7 @@ class Chat(MessageDelivery):
         from veil.autonomy.work_checkpoint import WorkCheckpoint
         self.work_checkpoint = WorkCheckpoint(store, cfg.id, self.investigation, self.long_tasks)
         from veil.life.life_records import LifeRecords
-        self.life_records = LifeRecords(store, cfg.id)
+        self.life_records = LifeRecords(store, cfg.id, cfg)
         # Ticket 385: Peter may edit what Lan wrote in the shared calendar; she is told in the chat (a notice line that
         # never enters his history), and the record keeps every earlier version.
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
@@ -363,7 +359,7 @@ class Chat(MessageDelivery):
         if executor.get('enabled') and self.tool_mode and cfg.id == 'peter':
             from veil.system.maintenance import MaintenanceManager
             self.maintenance = MaintenanceManager(
-                store, cfg.id, repo_path=executor.get('maintenance_repo') or ROOT,
+                store, cfg.id, cfg=cfg, repo_path=executor.get('maintenance_repo') or ROOT,
                 worktree_root=executor.get('worktree_root'),
                 github_repo=executor.get('github_repo') or 'yecays-ai/veil-agent',
                 approval=self.approval, hours=executor.get('maintenance_hours', 2),
@@ -378,14 +374,14 @@ class Chat(MessageDelivery):
         if getattr(cfg, 'profile', None):
             if cfg.profile.get('learned'):
                 from veil.brain.learned_context import LearnedContext
-                self.profile = LearnedContext(store.root, cfg.id, cfg.profile)
+                self.profile = LearnedContext(store.root, cfg.id, cfg.profile, cfg=cfg)
             else:
                 from veil.persona.profile_notes import ProfileNotes
-                self.profile = ProfileNotes(store.root, cfg.id, cfg.profile)
+                self.profile = ProfileNotes(store.root, cfg.id, cfg.profile, user_name(cfg))
         self.user_persona = None
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
-            self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona)
+            self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
         self.persona_lock = threading.RLock()
         self.sent_messages = []
         self.send_message_count = 0
@@ -604,6 +600,7 @@ class Chat(MessageDelivery):
                 if (isinstance(name, str) and name not in prompts.registry.TEXT_TOOL_IDS
                         and name in overrides):
                     schemas[index] = {**schema, 'function': {**function, 'description': overrides[name]}}
+        schemas[:] = (render_tool_identity(schema, self.cfg) for schema in schemas)
         return schemas
 
     def _delegate_cost_guidance(self, provider_name, provider, schemas):
@@ -706,19 +703,19 @@ class Chat(MessageDelivery):
             elif policy == 'desktop_read':
                 label = 'Direct read-only Windows observation'
             elif policy == 'desktop_file_read':
-                label = "Direct read-only access to Lan's visible Desktop files"
+                label = identity_text("Direct read-only access to {user_name}'s visible Desktop files", self.cfg)
             elif policy == 'desktop_control':
-                label = 'Windows actions inside the program allowlist; saving, sending or overwriting asks Lan'
+                label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', self.cfg)
             elif policy == 'desktop_create':
-                label = 'Create files in Lan\'s Windows folders; rewrite or trash only your own'
+                label = identity_text('Create files in {user_name}\'s Windows folders; rewrite or trash only your own', self.cfg)
             elif policy == 'ask':
-                label = "Needs Lan's approval where policy requires it"
+                label = identity_text("Needs {user_name}'s approval where policy requires it", self.cfg)
             elif policy == 'workspace':
                 label = 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)'
             elif policy == 'lab':
                 label = 'Direct use on workspace pages and Lab scripts (no host scripts)'
             elif canonical_name == 'trace':
-                label = "Deletion needs Lan's approval"
+                label = identity_text("Deletion needs {user_name}'s approval", self.cfg)
             else:
                 label = 'Available'
             if include_names:
@@ -813,8 +810,8 @@ class Chat(MessageDelivery):
         try:
             state = 'enabled' if enabled else 'paused'
             self.record_capability_change(
-                f'Autonomous activity was {state} by Lan; scheduled autonomous tool use is '
-                f'{"available" if enabled else "not available"} while this state remains in effect.')
+                identity_text(f'Autonomous activity was {state} by {{user_name}}; scheduled autonomous tool use is '
+                f'{"available" if enabled else "not available"} while this state remains in effect.', self.cfg))
         except Exception:
             activity.set(previous)
             raise
@@ -956,7 +953,7 @@ class Chat(MessageDelivery):
             excluded = set(exclude_ids)
             if not any(row.get('role') == 'user' and row.get('message_id') not in excluded for row in rows):
                 rows = self.store.read(self.path)  # a new conversation keeps no history rounds
-            parts.append(gap_text(rows, stamp, exclude_ids))
+            parts.append(gap_text(rows, stamp, exclude_ids, cfg=self.cfg))
         except (OSError, UserError, AttributeError):
             pass
         # Ticket 427: plans live in the shared calendar now (kind "plan"), so life_state reads them from
@@ -965,7 +962,7 @@ class Chat(MessageDelivery):
             parts.append(state_brief(self.long_tasks.read(),
                                     self.store.read(f'{self.cfg.id}/long-task-history.jsonl')[-MAX_FINISHED:],
                                     self.life_records.read(), (), stamp[:10], moods=self.life_records.moods(),
-                                    reference=stamp))
+                                    reference=stamp, cfg=self.cfg))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
             pass
         return '\n'.join(part for part in parts if part)
@@ -990,7 +987,7 @@ class Chat(MessageDelivery):
             change = label(after) + '（改了内容）'
         # During autonomy the ordinary output is muted; like send_message, the notice uses the channel kept for it.
         output = self.autonomy_message_output if self.autonomy_mode else None
-        (output or self.output)(LifeNotice(f'Peter 改了你的{kind}：{change}', after.get('id')))
+        (output or self.output)(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
 
     def reload_persona(self):
         """Ticket 394: pick up persona edits on the next request instead of requiring a restart."""
@@ -1074,7 +1071,7 @@ class Chat(MessageDelivery):
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
             key=lambda row: timeline_time(row.get('time')))
         self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
-        model_history = model_history_messages(self, self.model_history_events, PHOTO_PLACEHOLDER)
+        model_history = model_history_messages(self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     @staticmethod
@@ -1083,9 +1080,9 @@ class Chat(MessageDelivery):
         return isinstance(content, list) and any(
             isinstance(part, dict) and part.get('type') == 'image_url' for part in content)
 
-    @staticmethod
-    def _degrade_message_images(message, placeholder=PHOTO_PLACEHOLDER):
+    def _degrade_message_images(self, message, placeholder=None):
         """Replace image_url parts in a message with text placeholder while preserving original text."""
+        placeholder = placeholder or identity_text('[{user_name} sent a photo]', self.cfg)
         content = message.get('content') if isinstance(message, dict) else None
         if not isinstance(content, list):
             return False
@@ -1103,12 +1100,11 @@ class Chat(MessageDelivery):
             message['content'] = '\n'.join(text_parts) if text_parts else placeholder
         return changed
 
-    @classmethod
-    def _degrade_oldest_history_photo(cls, history):
+    def _degrade_oldest_history_photo(self, history):
         """Degrade the oldest history message that still carries an image_url part."""
         for message in history:
-            if cls._message_has_image(message):
-                return cls._degrade_message_images(message)
+            if self._message_has_image(message):
+                return self._degrade_message_images(message)
         return False
 
     def message_record(self, message_id):
@@ -1193,7 +1189,7 @@ class Chat(MessageDelivery):
         if role == 'user' and any(event.get('role') == 'assistant'
                                   and event.get('request_id') == row.get('request_id')
                                   for event in self._chat_rows()):
-            raise RecallRejected('Peter 已经处理了这条消息，不能再撤回。')
+            raise RecallRejected(identity_text('{character_name} 已经处理了这条消息，不能再撤回。', self.cfg))
         return index, row
 
     def recall_message(self, message_id, role='user'):
@@ -1390,14 +1386,14 @@ class Chat(MessageDelivery):
         selected = rows[selected_index]
         request_id = selected.get('request_id')
         if selected.get('role') != 'assistant' or not isinstance(request_id, str):
-            raise UserError('这条 Peter 回复无法重新生成。')
+            raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', self.cfg))
         turn_indexes = [index for index, row in enumerate(rows)
                         if row.get('role') == 'assistant' and row.get('request_id') == request_id]
         if not turn_indexes or any(row.get('role') in ('user', 'assistant')
                                    and index > max(turn_indexes)
                                    and row.get('request_id') != request_id
                                    for index, row in enumerate(rows)):
-            raise UserError('只能重新生成最近一轮 Peter 回复。')
+            raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', self.cfg))
         first = min(turn_indexes)
         parent_message_id = selected.get('regeneration_parent_message_id')
         if parent_message_id is not None:
@@ -1414,7 +1410,7 @@ class Chat(MessageDelivery):
             user_index = user_indexes[-1] if user_indexes else None
         if user_index is None and any(rows[index].get('autonomy_run_id') for index in turn_indexes):
             # Autonomous messages answer no user request.
-            raise UserError('Peter 自己主动发的消息无法重新生成。')
+            raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', self.cfg))
         if user_index is None:
             # Regenerated replies written before the parent ID was recorded use
             # a fresh request ID. The nearest preceding user is the original turn.
@@ -1581,7 +1577,7 @@ class Chat(MessageDelivery):
         threading.Thread(target=run, name='veil-model-call', daemon=True).start()
         while not done.wait(0.25):
             if self.user_stop.is_set():
-                raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
+                raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
         if 'error' in box:
             raise box['error']
         self._confirm_turn_receipts(args, kwargs)
@@ -2028,7 +2024,7 @@ class Chat(MessageDelivery):
                               and r.get('role') == 'user' and _time(r.get('time'))
                               and _time(r['time']) >= _time(window[1])]
                 from veil.life.life_state import gap_text
-                return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids])
+                return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids], cfg=self.cfg)
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
                                       self.maintenance.active_summary() if self.maintenance else '')
@@ -2058,7 +2054,7 @@ class Chat(MessageDelivery):
                 approvals_text = ''
             if approvals_text:
                 changing += '\n' + approvals_text
-            if return_gap and 'Time since Lan last wrote' not in life_note:
+            if return_gap and identity_text('Time since {user_name} last wrote', self.cfg) not in life_note:
                 changing += '\nEarlier in this conversation, when she returned: ' + return_gap
             from veil.life.life_state import time_separator
             past = [row for row in self.history_events if row.get('message_id') not in {message_id, *current_ids,
@@ -2612,8 +2608,8 @@ class Chat(MessageDelivery):
                                         'path': str(path)} for path in local]
         if kind == 'many':
             names = ', '.join(p.get('label', p['name']) for p in found)
-            return ex.ExecutorResult(f'More than one project fits: {names}. Ask Lan which one (by name), '
-                                     'then call the workbench again with project set to that name.', '出错')
+            return ex.ExecutorResult(identity_text(f'More than one project fits: {names}. Ask {{user_name}} which one (by name), '
+                                     'then call the workbench again with project set to that name.', self.cfg), '出错')
         if kind == 'none':
             # Peter's own workspace: a way back is kept when it is cheap to; Lan is never asked about his own space.
             try:
@@ -2639,13 +2635,13 @@ class Chat(MessageDelivery):
                               time.strftime('%Y%m%d-%H%M%S-') + f'{time.time_ns() % 10**6:06d}-' + found['name'])
         if meta['kind'] == 'none':
             if autonomy:
-                return ex.ExecutorResult(f"Not started: no way back could be kept for {found['name']} "
-                                         f"({meta.get('note')}); Lan has to decide.", '出错')
-            answer = self.approval(f"Peter 想修改 {found['name']}，但没法为它保留退路（{meta.get('note')}）。仍然继续吗？y/N ")
+                return ex.ExecutorResult(identity_text(f"Not started: no way back could be kept for {found['name']} "
+                                         f"({meta.get('note')}); {{user_name}} has to decide.", self.cfg), '出错')
+            answer = self.approval(identity_text(f"{{character_name}} 想修改 {found['name']}，但没法为它保留退路（{meta.get('note')}）。仍然继续吗？y/N ", self.cfg))
             if not (isinstance(answer, str) and answer.strip().casefold() == 'y'):
-                return ex.ExecutorResult('Lan did not approve changing the project without a way back.', '被拒绝')
+                return ex.ExecutorResult(identity_text('{user_name} did not approve changing the project without a way back.', self.cfg), '被拒绝')
         way = {'git': 'a git snapshot (branches, uncommitted and untracked files untouched)',
-               'copy': 'a file copy', 'none': 'no snapshot (Lan approved)'}[meta['kind']]
+               'copy': 'a file copy', 'none': identity_text('no snapshot ({user_name} approved)', self.cfg)}[meta['kind']]
         return Path(found['path']), (f"\n[project: {found['name']} at {found['path']}; way back: {way}, "
                                      f"id {meta['id']}]")
 
@@ -2970,11 +2966,11 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     resume = (chat.investigation.resume_context('continue investigation')
                               if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
                     reply = chat.send(
-                        'continue investigation' if resume else 'Lan pressed Request Reply.',
+                        'continue investigation' if resume else identity_text('{user_name} pressed Request Reply.', chat.cfg),
                         persist_user=False, force_reply=True,
                         retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
                         extra_context='\n\n'.join(x for x in (
-                            'Lan pressed Request Reply: she wants an actual reply now.', pending_later) if x))
+                            identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
                     chat.emit_reply_bubbles(output, reply)
                     if failed_batch:
                         chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {

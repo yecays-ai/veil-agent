@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from veil import prompts
 from veil.chat.chat_search import recent_tool_facts_context
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
-from veil.core.agent_types import TooLong, UserError, now
+from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
 from veil.persona.background import background_context
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 
@@ -271,7 +271,8 @@ class ToolRequestContext:
     """Fit the payload of one tool turn. This module does not run tools or send requests."""
 
     def __init__(self, messages, history_start, history_count, provider, ratio, *,
-                 render_result, degrade_photo, log_tool, trim_note=''):
+                 render_result, degrade_photo, log_tool, trim_note='', cfg=None):
+        self.cfg = cfg
         self.loop_messages = list(messages)
         self.history_start = (len(messages) - history_count - 1
                               if history_start is None else history_start)
@@ -373,20 +374,20 @@ class ToolRequestContext:
         for image_message, tool_message, execution, image_tool_name in self.ephemeral_image_bindings:
             image_message['content'] = [{
                 'type': 'text',
-                'text': 'The selected image was rejected by the model. '
-                        'Peter has not seen its contents.',
+                'text': identity_text('The selected image was rejected by the model. '
+                        '{character_name} has not seen its contents.', self.cfg),
             }]
             text_result = str(execution.result).replace(
                 'Screenshot captured: yes.',
-                'The current model rejected image input; Peter has not seen the page.',
+                identity_text('The current model rejected image input; {character_name} has not seen the page.', self.cfg),
             )
             if (resolve_name(image_tool_name, offered) or image_tool_name) in PRIVATE_PRINT_TOOLS:
                 text_result = PRINT_PROOF_OMITTED
             if image_tool_name == 'desktop_read_image':
-                text_result = 'The current model rejected image input; Peter has not seen the Desktop image.'
+                text_result = identity_text('The current model rejected image input; {character_name} has not seen the Desktop image.', self.cfg)
             if image_tool_name == 'xiaohongshu':
                 text_result = (str(execution.result) +
-                               '\nThe current model rejected image input; Peter has not seen the note pictures.')
+                               identity_text('\nThe current model rejected image input; {character_name} has not seen the note pictures.', self.cfg))
             tool_message['content'] = self.render_result(
                 resolve_name(image_tool_name, offered) or image_tool_name,
                 text_result, execution.state if image_tool_name == 'xiaohongshu' else '出错')
@@ -400,10 +401,10 @@ class ToolRequestContext:
                 placeholder='[Screen screenshot unavailable: current model rejected image input]')
         self.loop_messages.append({
             'role': 'system',
-            'content': ('VEIL runtime fact: the selected model rejected visual image input. '
-                        'Peter has not seen or visually verified the screenshot. Tell him this '
+            'content': (identity_text('VEIL runtime fact: the selected model rejected visual image input. '
+                        '{character_name} has not seen or visually verified the screenshot. Tell him this '
                         'clearly before discussing appearance. Use text diagnostics only and '
-                        'never claim visual verification.'),
+                        'never claim visual verification.', self.cfg)),
         })
         return True, has_glance_image
 
@@ -453,8 +454,8 @@ class ToolRequestContext:
         if screenshot_omitted:
             raw = raw.replace(
                 'Screenshot captured: yes.',
-                'Screenshot was not sent to the model (the current request input limit was reached); '
-                'Peter has not seen the page.',
+                identity_text('Screenshot was not sent to the model (the current request input limit was reached); '
+                '{character_name} has not seen the page.', self.cfg),
             )
         marker = '\n[结果已截断，完整内容未提供。]'
         low, high = 0, len(raw)
@@ -483,7 +484,7 @@ class ToolRequestContext:
         result_state = execution.state
         self.loop_messages.append(tool_message)
         from veil.windows.windows_observer import observation_image_message
-        image_message = observation_image_message(execution.result)
+        image_message = observation_image_message(execution.result, identity_names(self.cfg))
         if image_message:
             self.pending_image_messages.append(image_message)
             self.ephemeral_image_bindings.append((image_message, tool_message, execution, call.function.name))
@@ -501,16 +502,16 @@ class ToolRequestContext:
             reason = 'the current request input limit was reached'
             raw = str(execution.result).replace(
                 'Screenshot captured: yes.',
-                f'Screenshot was not sent to the model ({reason}); Peter has not seen the page.',
+                identity_text(f'Screenshot was not sent to the model ({reason}); {{character_name}} has not seen the page.', self.cfg),
             )
             if name in PRIVATE_PRINT_TOOLS:
                 raw = PRINT_PROOF_OMITTED
             if name == 'desktop_read_image':
-                raw = f'Desktop image was not sent to the model ({reason}); Peter has not seen its contents.'
+                raw = identity_text(f'Desktop image was not sent to the model ({reason}); {{character_name}} has not seen its contents.', self.cfg)
             elif name == 'xiaohongshu':
-                raw += f'\nThe note pictures were not sent to the model ({reason}); Peter has not seen them.'
+                raw += identity_text(f'\nThe note pictures were not sent to the model ({reason}); {{character_name}} has not seen them.', self.cfg)
             tool_message['content'] = self.render_result(name, raw, execution.state)
-            return ('桌面图片因输入长度上限未发送；Peter 尚未看见画面。' if name == 'desktop_read_image' else
+            return (identity_text('桌面图片因输入长度上限未发送；{character_name} 尚未看见画面。', self.cfg) if name == 'desktop_read_image' else
                     '帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else
                     '界面文字已读取；截图因输入长度上限未发送。')
 
@@ -563,8 +564,8 @@ class ToolRequestContext:
                 tool_message['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
                 display_detail = '工具已执行成功；' + OMITTED_DISPLAY
         if image_was_omitted and name == 'desktop_read_image':
-            tool_message['content'] = 'Desktop image was not sent to the model; Peter has not seen its contents.'
-            display_detail = '桌面图片未发送给模型；Peter 尚未看见画面。'
+            tool_message['content'] = identity_text('Desktop image was not sent to the model; {character_name} has not seen its contents.', self.cfg)
+            display_detail = identity_text('桌面图片未发送给模型；{character_name} 尚未看见画面。', self.cfg)
         return display_detail, result_state
 
 

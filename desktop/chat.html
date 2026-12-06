@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'nonce-veil-custom-css'; script-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'none';">
-  <title>VEIL · Peter</title>
+  <title data-identity-text="VEIL · {character_name}">VEIL · 角色</title>
   <link rel="stylesheet" href="chat.css">
   <link rel="stylesheet" href="desktop-redesign.css">
   <link rel="stylesheet" href="desktop-visual-system.css">
@@ -16,24 +16,24 @@
 </head>
 <body>
   <div id="window-background" aria-hidden="true"></div>
-  <header id="detached-header" class="detached-header" hidden><div class="detached-person"><button type="button" id="detached-avatar-trigger" class="avatar-btn" title="更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><span><strong id="detached-title">Peter</strong></span></div><div class="detached-actions"><button id="detached-pin" type="button" aria-pressed="false" title="窗口始终置顶">置顶</button><button id="detached-css" type="button" title="打开聊天外观 CSS">样式</button><button id="merge-view" type="button">收回主窗口</button></div></header>
+  <header id="detached-header" class="detached-header" hidden><div class="detached-person"><button type="button" id="detached-avatar-trigger" class="avatar-btn" title="更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><span><strong id="detached-title"><span data-identity-text="{character_name}">角色</span></strong></span></div><div class="detached-actions"><button id="detached-pin" type="button" aria-pressed="false" title="窗口始终置顶">置顶</button><button id="detached-css" type="button" title="打开聊天外观 CSS">样式</button><button id="merge-view" type="button">收回主窗口</button></div></header>
   <div id="ended">服务已退出</div>
   <div id="offline">本机服务断开<button id="reconnect" type="button">重新连接</button></div>
   <header class="topbar">
-    <div class="identity"><div><h1>Peter</h1><small id="header-model-name">正在连接</small><span id="topbar-crumb" class="topbar-crumb"></span><span id="title" hidden>Peter</span></div></div>
+    <div class="identity"><div><h1><span data-identity-text="{character_name}">角色</span></h1><small id="header-model-name">正在连接</small><span id="topbar-crumb" class="topbar-crumb"></span><span id="title" hidden><span data-identity-text="{character_name}">角色</span></span></div></div>
     <div id="subnav-shell" class="curved-subnav-shell" hidden><nav class="subnav-island" aria-label="二级工作区导航"><div id="subnav-track" class="subnav-track"><div id="subnav-indicator" class="subnav-indicator" aria-hidden="true"></div></div></nav></div>
-    <div class="header-status" aria-label="Peter 状态">
+    <div class="header-status" aria-label="角色 状态" data-identity-aria-label="{character_name} 状态">
       <span class="header-status-item"><i id="autonomy-indicator" class="status-dot is-pending"></i><span>自主活动：<b id="header-autonomy-status">读取中</b></span></span>
       <span class="header-wake"><span data-lucide="clock" data-size="14"></span><span>下次唤醒</span><b id="header-next-wake">读取中…</b></span>
-      <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select id="model-switch" aria-label="Peter 用的模型" disabled><option>读取中…</option></select></label>
+      <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select id="model-switch" aria-label="角色 用的模型" disabled data-identity-aria-label="{character_name} 用的模型"><option>读取中…</option></select></label>
       <div class="theme-pills" role="group" aria-label="主题色板"><button type="button" class="theme-pill-btn t-rose" data-visual-theme-pick="rose" aria-pressed="true" aria-label="烟粉珍珠白" title="烟粉珍珠白"></button><button type="button" class="theme-pill-btn t-gold" data-visual-theme-pick="gold" aria-pressed="false" aria-label="香槟奶油白" title="香槟奶油白"></button><button type="button" class="theme-pill-btn t-blue" data-visual-theme-pick="blue" aria-pressed="false" aria-label="雾蓝银灰" title="雾蓝银灰"></button><button type="button" class="theme-pill-btn t-night" data-visual-theme-pick="night" aria-pressed="false" aria-label="深色夜幕" title="深色夜幕"></button></div>
     </div>
-    <div class="top-actions"><button id="favorites-filter" type="button" aria-pressed="false" aria-label="只看收藏的消息" title="只看收藏的消息"><span data-lucide="star"></span></button><button id="rail-toggle" type="button" aria-label="显示今日与 Peter 的活动" aria-pressed="false" title="显示今日与 Peter 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
+    <div class="top-actions"><button id="favorites-filter" type="button" aria-pressed="false" aria-label="只看收藏的消息" title="只看收藏的消息"><span data-lucide="star"></span></button><button id="rail-toggle" type="button" aria-label="显示今日与 角色 的活动" aria-pressed="false" title="显示今日与 角色 的活动" data-identity-aria-label="显示今日与 {character_name} 的活动" data-identity-title="显示今日与 {character_name} 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
   </header>
   <nav class="navigation" aria-label="主要页面">
-    <div class="sidebar-person"><button id="avatar-change" class="avatar-btn" type="button" aria-label="更换头像" title="点击更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><input id="avatar-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden><span><b>Peter</b></span><button id="sidebar-toggle" type="button" aria-label="展开侧栏" title="展开侧栏"><span data-lucide="panel-left-open"></span></button></div>
+    <div class="sidebar-person"><button id="avatar-change" class="avatar-btn" type="button" aria-label="更换头像" title="点击更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><input id="avatar-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden><span><b><span data-identity-text="{character_name}">角色</span></b></span><button id="sidebar-toggle" type="button" aria-label="展开侧栏" title="展开侧栏"><span data-lucide="panel-left-open"></span></button></div>
     <button class="nav-item active" data-page="chat" aria-current="page" title="拖出成独立窗口"><span data-lucide="message-square"></span><span class="nav-label">聊天</span></button>
-    <button class="nav-item" data-page="peter" title="拖出成独立窗口"><span data-lucide="user"></span><span class="nav-label">Peter</span></button>
+    <button class="nav-item" data-page="peter" title="拖出成独立窗口"><span data-lucide="user"></span><span class="nav-label"><span data-identity-text="{character_name}">角色</span></span></button>
     <button id="activity-tab" class="nav-item" data-page="activity" title="拖出成独立窗口"><span data-lucide="activity"></span><span class="nav-label">自主活动</span></button>
     <button class="nav-item" data-page="context" title="拖出成独立窗口"><span data-lucide="layers"></span><span class="nav-label">上下文</span></button>
     <button class="nav-item" data-page="instructions" title="拖出成独立窗口"><span data-lucide="list-tree"></span><span class="nav-label">指令</span></button>
@@ -48,9 +48,9 @@
   <main id="log" class="page active" data-page-view="chat"><div class="col" id="col" aria-live="polite"></div></main>
 
   <section id="peter-view" class="page" data-page-view="peter" hidden>
-    <div class="page-heading"><div><h2>Peter 是谁</h2></div><span id="peter-status" class="muted"></span></div>
+    <div class="page-heading"><div><h2><span data-identity-text="{character_name} 是谁">角色 是谁</span></h2></div><span id="peter-status" class="muted"></span></div>
     <article class="surface peter-card" data-peter-card="persona">
-      <header><h3 tabindex="0" title="Peter 的人设，每次请求都带">个性</h3><span id="peter-persona-count" class="muted"></span></header>
+      <header><h3 tabindex="0" title="角色 的人设，每次请求都带" data-identity-title="{character_name} 的人设，每次请求都带">个性</h3><span id="peter-persona-count" class="muted"></span></header>
       <textarea id="peter-persona" class="peter-textarea" spellcheck="false" rows="12"></textarea>
       <footer><span id="peter-persona-saved" class="muted"></span><div class="peter-actions"><select id="peter-persona-versions" aria-label="人设历史版本"><option value="">历史版本</option></select><button id="peter-persona-restore" type="button">恢复</button><button id="peter-persona-save" type="button">保存</button></div></footer>
     </article>
@@ -60,7 +60,7 @@
       <footer><span id="peter-background-saved" class="muted"></span><div class="peter-actions"><select id="peter-background-versions" aria-label="背景历史版本"><option value="">历史版本</option></select><button id="peter-background-restore" type="button">恢复</button><button id="peter-background-save" type="button">保存</button></div></footer>
     </article>
     <article class="surface peter-card" data-peter-card="learned">
-      <header><h3 tabindex="0" title="Peter 自己记的；三块共用 4,000 字节">他记的你</h3><span id="peter-learned-total" class="muted"></span></header>
+      <header><h3 tabindex="0" title="角色 自己记的；三块共用 4,000 字节" data-identity-title="{character_name} 自己记的；三块共用 4,000 字节">他记的你</h3><span id="peter-learned-total" class="muted"></span></header>
       <div class="peter-budget"><div id="peter-budget-bar"></div></div>
       <div id="peter-learned-error" class="peter-error" hidden></div>
       <h4 title="还没做完的事；每一轮都会带给他，他会自己改">正在进行 <span id="peter-ongoing-count" class="muted"></span></h4>
@@ -73,7 +73,7 @@
       <h4 title="现在还成立的关系共识、边界和习惯；每一轮都会带给他，标「还没确认」的是他自己的猜测">当前关系 <span id="peter-relationship-count" class="muted"></span></h4>
       <div id="peter-relationship" class="peter-ongoing"></div>
       <div class="peter-actions"><button id="peter-relationship-add" type="button">新增</button><span id="peter-relationship-saved" class="muted"></span><button id="peter-relationship-save" type="button">保存</button></div>
-      <h4 title="Peter 从真实经历里学到的">关系成长 <span id="peter-growth-count" class="muted"></span></h4>
+      <h4 title="角色 从真实经历里学到的" data-identity-title="{character_name} 从真实经历里学到的">关系成长 <span id="peter-growth-count" class="muted"></span></h4>
       <textarea id="peter-growth" class="peter-textarea" spellcheck="false" rows="6"></textarea>
       <div class="peter-actions"><span id="peter-growth-saved" class="muted"></span><button id="peter-growth-save" type="button">保存</button></div>
       <h4 title="他记下的关于你的事实">重要事实 <span id="peter-facts-count" class="muted"></span></h4>
@@ -81,14 +81,14 @@
       <div class="peter-actions"><span id="peter-facts-saved" class="muted"></span><button id="peter-facts-save" type="button">保存</button></div>
     </article>
     <article class="surface peter-card" data-peter-card="user">
-      <header><h3 tabindex="0" title="你自己的人设，和 Peter 的笔记分开">关于你</h3><span id="peter-user-count" class="muted"></span></header>
+      <header><h3 tabindex="0" title="你自己的人设，和 角色 的笔记分开" data-identity-title="你自己的人设，和 {character_name} 的笔记分开">关于你</h3><span id="peter-user-count" class="muted"></span></header>
       <textarea id="peter-user" class="peter-textarea" spellcheck="false" rows="8"></textarea>
       <footer><span id="peter-user-saved" class="muted"></span><div class="peter-actions"><button id="peter-user-save" type="button">保存</button></div></footer>
     </article>
   </section>
 
   <section id="activity-view" class="page" data-page-view="activity" hidden>
-    <div class="page-heading activity-heading"><div><h2>Peter · 活动记录</h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
+    <div class="page-heading activity-heading"><div><h2><span data-identity-text="{character_name} · 活动记录">角色 · 活动记录</span></h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
     <section id="pending-approvals-block" class="surface activity-pending" hidden><div class="section-heading"><div><h3>需要你决定</h3></div><span id="pending-approvals-count" class="muted"></span></div><div id="pending-approvals-list"></div></section>
     <article class="surface activity-overview"><div><span class="status-dot is-pending" id="activity-work-dot"></span><strong id="activity-work-status">等待工具调用</strong></div><span id="activity-count">0 条记录</span></article>
     <div class="activity-runtime"><div><span class="label">自主活动</span><strong id="activity-status">状态同步中</strong></div><div><span class="label">下次唤醒</span><strong id="next-wake">正在读取…</strong><span id="next-wake-reason" hidden></span></div><button id="activity-toggle" disabled>读取中…</button></div>
@@ -117,7 +117,7 @@
     </div>
     <p id="instructions-maintenance" class="instructions-intro" hidden></p>
     <div id="instructions-pane-list">
-    <p class="instructions-intro">他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 Peter 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。</p>
+    <p class="instructions-intro"><span data-identity-text="他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 {character_name} 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。">他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 角色 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。</span></p>
     <div class="instructions-tools"><input id="instructions-search" type="search" placeholder="搜名称或原文，例如「醒来」「记住」「发消息」" aria-label="搜索指令"></div>
     <div id="instructions-list" class="instructions-list" aria-live="polite"><p class="muted">读取中…</p></div>
     </div>
@@ -131,7 +131,7 @@
   <section id="memory-view" class="page" data-page-view="memory" hidden>
   </section>
   <section id="life-view" class="page" data-page-view="life" hidden>
-    <div class="life-shell"><aside class="life-nav surface"><div class="life-brand"><span>✦</span><div><b>生活记录中心</b><small>Peter &amp; Lan</small></div></div><div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="Peter" aria-pressed="false" title="只看 Peter 写的">Peter</button><button data-life-owner="Lan" aria-pressed="false" title="只看你写的">Lan</button></div><div class="life-section" role="group" aria-label="记录视图"><small>记录</small><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button></div><label class="life-date" hidden>查看日期<input id="life-day" type="date"></label></aside><section class="life-main"><header class="life-header"><div><h2 id="life-heading">生活记录</h2><p>把日子留在这里</p></div><button class="life-add" id="life-new">新建记录</button></header><div class="life-toolbar"><span>日程和待办</span><span id="life-count">读取记录中…</span></div><div id="life-records" class="life-records"></div></section><aside class="life-detail surface" id="life-detail"><div class="detail-empty"><span>✧</span><h3>留一点空间给今天</h3><p>选一条，或写一条</p><button id="life-detail-new">写一条记录　＋</button></div></aside></div>
+    <div class="life-shell"><aside class="life-nav surface"><div class="life-brand"><span>✦</span><div><b>生活记录中心</b><small><span data-identity-text="{character_name} &amp; {user_name}">角色 &amp; 用户</span></small></div></div><div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="character" aria-pressed="false" title="只看 角色 写的" data-identity-title="只看 {character_name} 写的"><span data-identity-text="{character_name}">角色</span></button><button data-life-owner="user" aria-pressed="false" title="只看你写的"><span data-identity-text="{user_name}">用户</span></button></div><div class="life-section" role="group" aria-label="记录视图"><small>记录</small><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button></div><label class="life-date" hidden>查看日期<input id="life-day" type="date"></label></aside><section class="life-main"><header class="life-header"><div><h2 id="life-heading">生活记录</h2><p>把日子留在这里</p></div><button class="life-add" id="life-new">新建记录</button></header><div class="life-toolbar"><span>日程和待办</span><span id="life-count">读取记录中…</span></div><div id="life-records" class="life-records"></div></section><aside class="life-detail surface" id="life-detail"><div class="detail-empty"><span>✧</span><h3>留一点空间给今天</h3><p>选一条，或写一条</p><button id="life-detail-new">写一条记录　＋</button></div></aside></div>
   </section>
   <section id="mcp-view" class="page" data-page-view="mcp" hidden>
     <div class="page-heading"><div><h2>MCP 与工具权限</h2></div><div class="tool-row"><button id="mcp-refresh" type="button">刷新</button><button id="mcp-add" type="button">添加服务</button></div></div>
@@ -200,7 +200,7 @@
     <article class="surface models-card" id="models-card"><div class="section-heading"><div><h3>模型</h3></div></div>
       <p id="models-error" class="setting-hint models-error" role="alert" hidden></p>
       <p id="models-migration" class="muted" role="status" hidden></p>
-      <div class="setting-row"><span>Peter 本人</span><select id="use-peter" aria-label="Peter 本人用的模型"></select></div>
+      <div class="setting-row"><span><span data-identity-text="{character_name} 本人">角色 本人</span></span><select id="use-peter" aria-label="角色 本人用的模型" data-identity-aria-label="{character_name} 本人用的模型"></select></div>
       <p class="setting-hint">下一句生效</p>
       <div class="setting-row"><span>自主活动</span><select id="use-autonomy" aria-label="自主活动用的模型"></select></div>
       <p class="setting-hint">留空跟随聊天模型</p>
@@ -301,7 +301,7 @@
       </div>
       <label class="custom-css-label" for="custom-css">自定义 CSS（实时同步到 userData/chat-custom.css）</label><textarea id="custom-css" spellcheck="false" placeholder="/* 例如：修改聊天气泡圆角、字体或背景 */&#10;.surface { border-radius: 18px; }" maxlength="20000"></textarea>
       <div class="custom-css-actions"><button id="apply-css" type="button">保存并应用 CSS</button><button id="open-custom-css-file" type="button">打开文件</button><button id="reload-custom-css" type="button">重载</button><button id="open-avatar-modal" type="button">自定义头像</button></div>
-      <label class="setting-row range-row" for="pet-size"><span>Peter 大小</span><input id="pet-size" type="range" min="160" max="720" step="1"><output id="pet-size-value"></output></label>
+      <label class="setting-row range-row" for="pet-size"><span><span data-identity-text="{character_name} 大小">角色 大小</span></span><input id="pet-size" type="range" min="160" max="720" step="1"><output id="pet-size-value"></output></label>
       <p class="setting-hint">拖四角可调大小</p>
     </article>
     <article class="surface tools-card"><h3>常用工具</h3><div class="tool-row"><button id="new-chat" title="新聊天，旧聊天保留">新对话</button><button data-cmd="/cost">花费</button><button id="capability-record">能力记录</button></div><details id="capability-details"><summary>查看能力与更新</summary><h4>当前能力</h4><pre id="current-capabilities-text"></pre><h4>能力更新记录</h4><pre id="capability-record-text"></pre></details><p class="runtime-detail" id="runtime-status">服务状态：连接中…</p><details id="runtime-details" hidden><summary>查看故障详情</summary><pre id="runtime-detail-text"></pre></details></article>
@@ -314,7 +314,7 @@
     <div class="composer" id="composer">
       <button id="composer-more" type="button" aria-label="添加内容" aria-expanded="false" title="添加内容"><span data-lucide="plus"></span></button>
       <input id="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
-      <div class="chat-input-shell"><textarea id="box" rows="1" placeholder="和 Peter 说点什么…"></textarea><button id="voice-hold" type="button" aria-label="录制语音消息" aria-pressed="false" title="录制语音消息"><span data-lucide="mic"></span></button></div>
+      <div class="chat-input-shell"><textarea id="box" rows="1" placeholder="和 角色 说点什么…" data-identity-placeholder="和 {character_name} 说点什么…"></textarea><button id="voice-hold" type="button" aria-label="录制语音消息" aria-pressed="false" title="录制语音消息"><span data-lucide="mic"></span></button></div>
       <button id="request-reply" type="button" aria-label="请求回复" title="请求回复"><span data-lucide="sparkles"></span></button>
       <button id="send" aria-label="发送"><span data-lucide="send"></span></button>
       <span id="speech-status" role="status" aria-live="polite">点麦克风录音，再点转文字</span>
@@ -356,11 +356,11 @@
       <div id="veil-modal-body"></div>
     </div>
   </div>
-  <aside id="desktop-rail" class="desktop-rail" aria-label="今天与 Peter">
+  <aside id="desktop-rail" class="desktop-rail" aria-label="今天与 角色" data-identity-aria-label="今天与 {character_name}">
     <header class="rail-date"><strong id="rail-date-label"></strong><span id="rail-weekday"></span></header>
     <section class="rail-section rail-today"><div class="rail-heading"><h2>今天</h2><button type="button" data-rail-page="life">全部记录</button></div><button class="rail-row" type="button" data-rail-page="life"><span class="rail-dot warm"></span><span><b>生活记录</b><small id="rail-life-count">打开今天的记录</small></span><span data-lucide="chevron-right"></span></button></section>
-    <section class="rail-section"><div class="rail-heading"><h2>Peter 的活动</h2><button type="button" data-rail-page="activity">查看全部</button></div><button class="rail-row" type="button" data-rail-page="activity"><span id="rail-activity-dot" class="rail-dot"></span><span><b id="rail-activity-status">正在连接</b><small id="rail-activity-count">读取活动记录…</small></span><span data-lucide="chevron-right"></span></button><div class="rail-wake"><span>下次唤醒</span><b id="rail-next-wake">读取中…</b></div></section>
-    <section id="rail-approval" class="rail-section rail-approval" hidden><div class="rail-heading"><h2>等待处理</h2></div><button id="rail-approval-open" class="rail-row" type="button"><span class="rail-dot warm"></span><span><b>Peter 想运行一个操作</b><small>回聊天里确认</small></span><span data-lucide="chevron-right"></span></button></section>
+    <section class="rail-section"><div class="rail-heading"><h2><span data-identity-text="{character_name} 的活动">角色 的活动</span></h2><button type="button" data-rail-page="activity">查看全部</button></div><button class="rail-row" type="button" data-rail-page="activity"><span id="rail-activity-dot" class="rail-dot"></span><span><b id="rail-activity-status">正在连接</b><small id="rail-activity-count">读取活动记录…</small></span><span data-lucide="chevron-right"></span></button><div class="rail-wake"><span>下次唤醒</span><b id="rail-next-wake">读取中…</b></div></section>
+    <section id="rail-approval" class="rail-section rail-approval" hidden><div class="rail-heading"><h2>等待处理</h2></div><button id="rail-approval-open" class="rail-row" type="button"><span class="rail-dot warm"></span><span><b><span data-identity-text="{character_name} 想运行一个操作">角色 想运行一个操作</span></b><small>回聊天里确认</small></span><span data-lucide="chevron-right"></span></button></section>
   </aside>
   <script src="icons.js"></script>
   <script src="nowhere-activity.js"></script>

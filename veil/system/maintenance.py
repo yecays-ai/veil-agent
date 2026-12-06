@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, character_name, UserError
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 DEFAULT_GITHUB_REPO = 'yecays-ai/veil-agent'
@@ -581,9 +581,9 @@ class AcceptanceInstance:
 class MaintenanceManager:
     def __init__(self, store, character_id, *, repo_path, worktree_root=None,
                  github_repo=DEFAULT_GITHUB_REPO, approval=None, runner=None,
-                 instance_factory=None, python=None, electron=None, hours=2, stopped=None, token_file=None):
+                 instance_factory=None, python=None, electron=None, hours=2, stopped=None, token_file=None, cfg=None):
         self.token_file = Path(token_file) if token_file else None
-        self.store = MaintenanceStore(store, character_id)
+        self.store, self.cfg = MaintenanceStore(store, character_id), cfg
         self.store_root = Path(store.root).resolve()
         self.character_id = character_id
         self.data_root = self.store_root / character_id / 'maintenance'
@@ -715,7 +715,7 @@ class MaintenanceManager:
         path = worktree / 'docs' / 'tickets' / f'{ticket}-{_slug(task["title"])}.md'
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
-            acceptance = task.get('acceptance_note') or '1. Lan uses the test instance and confirms the result.'
+            acceptance = task.get('acceptance_note') or identity_text('1. {user_name} uses the test instance and confirms the result.', self.cfg)
             path.write_text(
                 f'# 工单 {ticket}：{task["title"]}\n\n## 目标\n\n{task["goal"]}\n\n'
                 f'## 当前状态\n\n分支 `{task["branch"]}`，从 `main` 的 `{task["base_main"][:8]}` 建立；'
@@ -746,7 +746,7 @@ class MaintenanceManager:
         if not self._git('diff', '--cached', '--name-only', cwd=worktree).strip():
             return ''
         self._git('diff', '--cached', '--check', cwd=worktree)
-        self._git('-c', 'user.name=Peter', '-c', 'user.email=peter@veil.local',
+        self._git('-c', f'user.name={character_name(self.cfg)}', '-c', 'user.email=peter@veil.local',
                   'commit', '-m', message, cwd=worktree)
         return self._git('rev-parse', 'HEAD', cwd=worktree).strip()
 
@@ -918,7 +918,7 @@ class MaintenanceManager:
 
     def begin(self, args, *, autonomy=False):
         if autonomy:
-            return 'autonomous activity cannot start a VEIL maintenance task; Lan must ask for it', '被拒绝'
+            return identity_text('autonomous activity cannot start a VEIL maintenance task; {user_name} must ask for it', self.cfg), '被拒绝'
         title, goal = str(args.get('title') or '').strip(), str(args.get('goal') or '').strip()
         if not title or not goal:
             return 'maintenance begin needs title and goal', '被拒绝'
@@ -941,9 +941,9 @@ class MaintenanceManager:
             return 'invalid branch name', '被拒绝'
         worktree = self._check_worktree_root(self.worktree_root / f'{ticket}-{_slug(title)}')
         scope = f'{self.github_repo}#{branch}'
-        if not self._ask(f'开始工单 {ticket}「{title}」：允许 Peter 在独立工作区开发，并只对 '
-                         f'{self.github_repo} 的 {branch} 分支推送、创建或更新 PR 吗？正式目录不会改动。y/N '):
-            return 'Lan did not authorise pushing this branch; the task was not started', '被拒绝'
+        if not self._ask(identity_text(f'开始工单 {ticket}「{title}」：允许 {{character_name}} 在独立工作区开发，并只对 '
+                         f'{self.github_repo} 的 {branch} 分支推送、创建或更新 PR 吗？正式目录不会改动。y/N ', self.cfg)):
+            return identity_text('{user_name} did not authorise pushing this branch; the task was not started', self.cfg), '被拒绝'
         self._worktree_add(worktree, branch, base)
         task = _new_task(ticket=ticket, title=title, goal=goal, repo=self.repo,
                          github_repo=self.github_repo, worktree=worktree, branch=branch, base_main=base,
@@ -963,8 +963,8 @@ class MaintenanceManager:
         if code == 0:
             return ''
         shown = str(self.token_file) if self.token_file else 'the secrets folder'
-        return ('GitHub is not ready: ' + _short(err or 'gh is not signed in', 200) + ' Tell Lan: install GitHub CLI '
-                '(winget install GitHub.cli) and save a fine-grained token for ' + self.github_repo +
+        return ('GitHub is not ready: ' + _short(err or 'gh is not signed in', 200) + identity_text(' Tell {user_name}: install GitHub CLI '
+                '(winget install GitHub.cli) and save a fine-grained token for ', self.cfg) + self.github_repo +
                 f' (Contents and Pull requests: read and write) into {shown} by running scripts/windows/github-token.cmd.')
 
     def _task(self, args, *, require_id=False):
@@ -1014,7 +1014,7 @@ class MaintenanceManager:
             lines.append('worktree_changes=' + (', '.join(c.strip() for c in changes[:12]) or 'none') +
                          (f' (+{len(changes) - 12} more)' if len(changes) > 12 else ''))
         if age >= 1:
-            lines.append('time_check: over one hour; report the state and blockers to Lan.')
+            lines.append(identity_text('time_check: over one hour; report the state and blockers to {user_name}.', self.cfg))
         if task['blockers']:
             lines.append('blockers=' + '; '.join(task['blockers'][:3]))
         return '\n'.join(lines)
@@ -1074,7 +1074,7 @@ class MaintenanceManager:
                 _event(task, 'merged', 'pull request was merged on GitHub')
                 task['deployment']['merged_commit'] = ((view.get('mergeCommit') or {}).get('oid') or
                                                        view.get('headRefOid') or '')
-                task['next_step'] = 'Let Lan run update-main.cmd for the formal version.'
+                task['next_step'] = identity_text('Let {user_name} run update-main.cmd for the formal version.', self.cfg)
             self.store.save(task)
 
     def deliver(self, args, *, autonomy=False):
@@ -1088,7 +1088,7 @@ class MaintenanceManager:
         development = task['development']
         tests_red = development.get('state') in {'出错', '被拒绝'}
         if self._expired(task):
-            return 'maintenance task exceeded its time limit; ask Lan for a fresh task', '被拒绝'
+            return identity_text('maintenance task exceeded its time limit; ask {user_name} for a fresh task', self.cfg), '被拒绝'
         if task['pull_request'].get('number') and not self._git(
                 'status', '--porcelain', cwd=task['worktree']).strip():
             head = self._git('rev-parse', 'HEAD', cwd=task['worktree']).strip()
@@ -1098,13 +1098,13 @@ class MaintenanceManager:
         scope = f"{self.github_repo}#{task['branch']}"
         grant = task['authorization'].get('develop_deliver') or {}
         if grant.get('scope') != scope:
-            if not self._ask(f'允许 Peter 把工单 {task["ticket"]} 的独立分支 {task["branch"]} 推送到 '
-                             f'{self.github_repo} 并创建/更新 PR 吗？y/N '):
+            if not self._ask(identity_text(f'允许 {{character_name}} 把工单 {task["ticket"]} 的独立分支 {task["branch"]} 推送到 '
+                             f'{self.github_repo} 并创建/更新 PR 吗？y/N ', self.cfg)):
                 task['authorization']['denials']['develop_deliver'] = _now()
-                task['blockers'] = ['Lan declined pushing or creating the pull request']
+                task['blockers'] = [identity_text('{user_name} declined pushing or creating the pull request', self.cfg)]
                 _event(task, 'blocked', 'deliver denied')
                 self.store.save(task)
-                return 'Lan declined the push or pull request; the worktree changes were kept', '被拒绝'
+                return identity_text('{user_name} declined the push or pull request; the worktree changes were kept', self.cfg), '被拒绝'
             task['authorization']['develop_deliver'] = {'scope': scope, 'at': _now()}
         task['next_step'] = 'Commit and push the development branch, then create or update the PR.'
         _event(task, 'delivering', 'started commit and push')
@@ -1132,8 +1132,8 @@ class MaintenanceManager:
                              '以 PR 的 CI 结果为准。')
         body = (f"## 工单\n\n{task['goal']}\n\n## 改动\n\n```\n{diff[-3000:]}\n```\n\n"
                 f"## 验证\n\n{verification}\n\n## 验收\n\n")
-        body += ('Lan 已在独立测试实例中验收通过。\n' if task['acceptance']['status'] == 'passed'
-                 else '待 Lan 在独立测试实例中实际验收；未验收不会被自动视为通过。\n')
+        body += (identity_text('{user_name} 已在独立测试实例中验收通过。\n', self.cfg) if task['acceptance']['status'] == 'passed'
+                 else identity_text('待 {user_name} 在独立测试实例中实际验收；未验收不会被自动视为通过。\n', self.cfg))
         number, view = self._create_or_update_pr(task, f"[工单 {task['ticket']}] {task['title']}", body)
         task['pull_request'] = {'number': number,
                                 'url': view.get('url') or f'https://github.com/{self.github_repo}/pull/{number}',
@@ -1186,7 +1186,7 @@ class MaintenanceManager:
     def accept(self, args, *, autonomy=False):
         task = self._task(args, require_id=True)
         if autonomy:
-            return 'autonomous activity cannot replace Lan\'s acceptance', '被拒绝'
+            return identity_text('autonomous activity cannot replace {user_name}\'s acceptance', self.cfg), '被拒绝'
         if task['stage'] in {'stopped', 'merged', 'done'}:
             return f"task is {task['stage']}; acceptance cannot revive it", '被拒绝'
         worktree = task['worktree']
@@ -1206,8 +1206,8 @@ class MaintenanceManager:
         result = str(args.get('result') or '').strip().lower()
         if result not in {'passed', 'failed'}:
             if task['acceptance'].get('instance_url'):
-                return (f"test instance: {task['acceptance']['instance_url']}. After Lan uses it, record "
-                        'result=passed or result=failed.'), '成功'
+                return (identity_text(f"test instance: {task['acceptance']['instance_url']}. After {{user_name}} uses it, record "
+                        'result=passed or result=failed.', self.cfg)), '成功'
             instance = None
             try:
                 instance = self.instance_factory(task)
@@ -1216,7 +1216,7 @@ class MaintenanceManager:
                 task['acceptance']['status'] = 'not_yet'
                 task['blockers'] = ['could not start an isolated test instance']
                 _event(task, 'awaiting_acceptance', str(exc))
-                task['next_step'] = 'Explain the limitation to Lan and wait for her delivery decision.'
+                task['next_step'] = identity_text('Explain the limitation to {user_name} and wait for her delivery decision.', self.cfg)
                 self.store.save(task)
                 return _short(f'无法启动独立测试实例：{exc}', 700), '出错'
             def discard_instance():
@@ -1238,19 +1238,19 @@ class MaintenanceManager:
                                        'config_dir': started.config_dir, 'status': 'not_yet',
                                        'recorded_at': _now(), 'instance_head_sha': head})
             _event(task, 'awaiting_acceptance', 'test instance started')
-            task['next_step'] = 'Lan uses the isolated test instance; unaccepted work must not merge.'
+            task['next_step'] = identity_text('{user_name} uses the isolated test instance; unaccepted work must not merge.', self.cfg)
             try:
                 self.store.save(task)
             except MaintenanceError:
                 discard_instance()
                 return 'the task changed while the test instance was starting; the instance was stopped', '被拒绝'
-            return (f"独立测试实例已启动：{started.url}\n{started.note}\n"
-                    '请 Lan 实际体验。通过后 action=accept result=passed，未通过用 failed。'), '成功'
+            return (identity_text(f"独立测试实例已启动：{started.url}\n{started.note}\n"
+                    '请 {user_name} 实际体验。通过后 action=accept result=passed，未通过用 failed。', self.cfg)), '成功'
         if not task['acceptance'].get('instance_url') or task['acceptance'].get('instance_head_sha') != head:
             return 'no test instance exists for the current PR commit; start it before acceptance', '被拒绝'
         if not self._ask(f'工单 {task["ticket"]} 的功能，你在独立测试实例中实际用过并确认'
                          f'{"符合需求" if result == "passed" else "不符合需求"}吗？y/N '):
-            return 'Lan did not confirm the acceptance result; it stays unaccepted', '被拒绝'
+            return identity_text('{user_name} did not confirm the acceptance result; it stays unaccepted', self.cfg), '被拒绝'
         task['acceptance']['status'] = result
         task['acceptance']['note'] = _short(str(args.get('note') or ''), MAX_NOTE)
         task['acceptance']['recorded_at'] = _now()
@@ -1259,8 +1259,8 @@ class MaintenanceManager:
             _event(task, 'ready_to_merge', 'acceptance passed and checks are green')
             task['next_step'] = 'Confirm merge authorisation, then action=merge.'
         elif result == 'failed':
-            _event(task, 'acceptance_failed', 'Lan rejected the result')
-            task['next_step'] = 'Fix the experience problem Lan found; do not merge.'
+            _event(task, 'acceptance_failed', identity_text('{user_name} rejected the result', self.cfg))
+            task['next_step'] = identity_text('Fix the experience problem {user_name} found; do not merge.', self.cfg)
         else:
             _event(task, 'awaiting_acceptance', 'acceptance result recorded')
             task['next_step'] = 'Finish required CI and review first.'
@@ -1274,7 +1274,7 @@ class MaintenanceManager:
         if task['stage'] in {'stopped', 'merged', 'done'}:
             return f"task is {task['stage']}; it cannot be merged", '被拒绝'
         if self._expired(task):
-            return 'maintenance task exceeded its time limit; ask Lan for a fresh task', '被拒绝'
+            return identity_text('maintenance task exceeded its time limit; ask {user_name} for a fresh task', self.cfg), '被拒绝'
         number = task['pull_request'].get('number')
         if not number:
             return 'there is no pull request yet; use action=deliver first', '被拒绝'
@@ -1297,26 +1297,26 @@ class MaintenanceManager:
             return 'a review still requests changes', '被拒绝'
         acceptance = task['acceptance']['status']
         if acceptance == 'passed' and task['acceptance'].get('head_sha') != head:
-            return 'Lan accepted an older commit; deliver and ask for fresh acceptance', '被拒绝'
+            return identity_text('{user_name} accepted an older commit; deliver and ask for fresh acceptance', self.cfg), '被拒绝'
         waiver = False
         authorization = task['authorization'].get('merge') or {}
         same_head = authorization.get('head_sha') == head and authorization.get('granted') is True
         if task['authorization'].get('merge_denied', {}).get('head_sha') == head and not args.get('retry'):
-            return 'Lan already declined this merge; it will not ask again without a new instruction', '被拒绝'
+            return identity_text('{user_name} already declined this merge; it will not ask again without a new instruction', self.cfg), '被拒绝'
         if acceptance != 'passed':
-            if not self._ask(f'工单 {task["ticket"]} 尚未通过 Lan 的实际验收（当前 {acceptance}）。'
-                             f'仍要合并 PR #{number} 吗？这会跳过用户验收。y/N '):
+            if not self._ask(identity_text(f'工单 {task["ticket"]} 尚未通过 {{user_name}} 的实际验收（当前 {acceptance}）。'
+                             f'仍要合并 PR #{number} 吗？这会跳过用户验收。y/N ', self.cfg)):
                 task['authorization']['merge_denied'] = {'head_sha': head, 'at': _now()}
                 _event(task, task['stage'], 'merge not authorised without acceptance')
                 self.store.save(task)
-                return 'Lan did not agree to skip acceptance; the PR stays open', '被拒绝'
+                return identity_text('{user_name} did not agree to skip acceptance; the PR stays open', self.cfg), '被拒绝'
             waiver = True
         elif not same_head:
             if not self._ask(f'PR #{number} 的必需 CI 已通过、验收已通过。现在合并到 main 吗？y/N '):
                 task['authorization']['merge_denied'] = {'head_sha': head, 'at': _now()}
                 _event(task, task['stage'], 'merge not authorised')
                 self.store.save(task)
-                return 'Lan did not authorise the merge; the PR stays open', '被拒绝'
+                return identity_text('{user_name} did not authorise the merge; the PR stays open', self.cfg), '被拒绝'
         task['authorization']['merge'] = {'head_sha': head, 'at': _now(), 'waiver': waiver, 'granted': True}
         task['acceptance']['waived'] = waiver
         _event(task, 'merging', f'merging PR #{number}')
@@ -1340,22 +1340,22 @@ class MaintenanceManager:
         _event(task, 'merged', f'PR #{number} merged')
         self._stop_acceptance(task)
         cleanup = self._cleanup(task)
-        task['next_step'] = 'Let Lan run update-main.cmd, restart, and confirm the feature.'
+        task['next_step'] = identity_text('Let {user_name} run update-main.cmd, restart, and confirm the feature.', self.cfg)
         self.store.save(task)
-        return (f"已合并 PR #{number}：{task['pull_request']['url']}\n"
-                f"合并提交 {merge_commit[:8]}；验收={acceptance}{'（Lan 同意跳过）' if waiver else ''}。\n"
+        return (identity_text(f"已合并 PR #{number}：{task['pull_request']['url']}\n"
+                f"合并提交 {merge_commit[:8]}；验收={acceptance}{'（{user_name} 同意跳过）' if waiver else ''}。\n"
                 f"worktree {'已清理' if cleanup else '保留（有未提交改动或无法清理）'}。\n"
-                '请 Lan 双击 update-main.cmd 更新正式版本，重启后按 STATUS.md 验收。'), '成功'
+                '请 {user_name} 双击 update-main.cmd 更新正式版本，重启后按 STATUS.md 验收。', self.cfg)), '成功'
 
     def stop(self, args, *, autonomy=False):
         if autonomy:
-            return 'autonomous activity cannot stop Lan\'s maintenance task', '被拒绝'
+            return identity_text('autonomous activity cannot stop {user_name}\'s maintenance task', self.cfg), '被拒绝'
         with _TASK_STATE_LOCK:
             task = self._task(args, require_id=True)
             if task['stage'] in {'merged', 'done'}:
                 return 'the task is already merged and cannot be stopped', '被拒绝'
-            _event(task, 'stopped', 'Lan stopped the task')
-            task['next_step'] = 'Stopped by Lan; no more commands, pushes or merges.'
+            _event(task, 'stopped', identity_text('{user_name} stopped the task', self.cfg))
+            task['next_step'] = identity_text('Stopped by {user_name}; no more commands, pushes or merges.', self.cfg)
             self.store.save(task)
         self._stop_acceptance(task)
         with _TASK_STATE_LOCK:
@@ -1488,14 +1488,14 @@ class MaintenanceManager:
                                'state': state, 'reason': reason}
         task['updated_at'] = _now()
         if reason == 'user_stopped':
-            _event(task, 'stopped', 'workbench stopped by Lan')
+            _event(task, 'stopped', identity_text('workbench stopped by {user_name}', self.cfg))
             task['blockers'] = ['user_stopped']
-            task['next_step'] = 'Stopped by Lan; keep existing changes and wait for a new instruction.'
+            task['next_step'] = identity_text('Stopped by {user_name}; keep existing changes and wait for a new instruction.', self.cfg)
             self.store.save(task)
             return
         if task['stage'] == 'developing':
             task['next_step'] = {
-                'user_stopped': 'Stopped by Lan; keep existing changes and wait for a new instruction.',
+                'user_stopped': identity_text('Stopped by {user_name}; keep existing changes and wait for a new instruction.', self.cfg),
                 'repeated_call': 'Inspect the repeated call and existing changes before resuming.',
                 'test_failed': 'Read the test failure, fix it and rerun the tests before delivery.',
                 'cancelled': 'Approval was cancelled; keep the changes and wait for a new instruction.',
@@ -1528,27 +1528,27 @@ class MaintenanceManager:
 TOOL_SCHEMA = {'type': 'function', 'function': {
     'name': 'maintenance',
     'description': (
-        'Maintain VEIL itself and deliver the change through GitHub. Use this when Lan asks you to change your '
+        ('Maintain VEIL itself and deliver the change through GitHub. Use this when {user_name} asks you to change your '
         'own code and submit a pull request. Workflow: action=begin with a title, goal and 1-3 user-visible '
         'acceptance steps; then call workbench with the returned task_id to edit and test the isolated worktree; '
         'action=deliver commits, pushes and creates or updates the PR; action=checks reads real CI and review '
-        'state; action=accept starts an isolated test instance and records Lan\'s actual acceptance; '
+        'state; action=accept starts an isolated test instance and records {user_name}\'s actual acceptance; '
         'action=merge merges only after the program verifies acceptance, CI, review and a fresh authorisation. '
         'action=status or resume reads the persisted task and verifies the real worktree, commit and PR. '
         'OpenCode never receives the GitHub credential and must not commit or push; VEIL does that. '
-        'Never treat a created PR or green CI as user acceptance.'),
+        'Never treat a created PR or green CI as user acceptance.')),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['begin', 'status', 'resume', 'deliver', 'checks',
                                               'accept', 'merge', 'stop', 'cleanup']},
         'task_id': {'type': 'string', 'description': 'Task ID returned by begin or status; required for task actions.'},
         'title': {'type': 'string', 'description': 'Short feature title for begin.'},
-        'goal': {'type': 'string', 'description': 'What Lan can do after this change, for begin.'},
-        'acceptance': {'type': 'string', 'description': '1-3 steps Lan will perform in the test instance, for begin.'},
+        'goal': {'type': 'string', 'description': ('What {user_name} can do after this change, for begin.')},
+        'acceptance': {'type': 'string', 'description': ('1-3 steps {user_name} will perform in the test instance, for begin.')},
         'ticket': {'type': 'integer', 'description': 'Optional ticket number; otherwise the next one is used.'},
         'verification': {'type': 'string', 'description': 'For deliver: what the workbench actually ran and the result.'},
         'result': {'type': 'string', 'enum': ['passed', 'failed'],
-                   'description': 'For accept: whether Lan actually used and accepted the feature.'},
-        'note': {'type': 'string', 'description': 'For accept: Lan\'s actual experience or problem.'},
-        'retry': {'type': 'boolean', 'description': 'For merge: ask Lan again after an earlier refusal.'},
+                   'description': ('For accept: whether {user_name} actually used and accepted the feature.')},
+        'note': {'type': 'string', 'description': ('For accept: {user_name}\'s actual experience or problem.')},
+        'retry': {'type': 'boolean', 'description': ('For merge: ask {user_name} again after an earlier refusal.')},
     }, 'required': ['action'], 'additionalProperties': False},
 }}

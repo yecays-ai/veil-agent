@@ -1,5 +1,6 @@
 """Ticket 239: turn Peter's workbench on or off and choose which project folders it may work in.
 Writes data/<character>/workbench.json (git-ignored), so updating the repo never undoes it. Restart Peter afterwards."""
+from veil.core.character_config import identity_text
 import json
 import re
 import subprocess
@@ -8,19 +9,18 @@ import traceback
 from pathlib import Path
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.windows.windows_process import hidden_subprocess_kwargs
-CHARACTER = 'peter'
 IMAGE = 'veil-workbench'
 KEYS = ('enabled', 'project_roots', 'container_image', 'web_hosts')
 HOST_PATTERN = re.compile(r'[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?')
 MAX_HOSTS = 50
 
 
-def settings_path(root=ROOT):
-    return Path(root) / 'data' / CHARACTER / 'workbench.json'
+def settings_path(root=ROOT, character_id='peter'):
+    return Path(root) / 'data' / character_id / 'workbench.json'
 
 
-def load_state(root=ROOT):
-    path = settings_path(root)
+def load_state(root=ROOT, character_id='peter'):
+    path = settings_path(root, character_id)
     if not path.exists():
         return {'enabled': False, 'project_roots': [], 'container_image': IMAGE, 'web_hosts': []}
     data = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -33,8 +33,8 @@ def load_state(root=ROOT):
             'web_hosts': [str(x) for x in hosts]}
 
 
-def save_state(state, root=ROOT):
-    path = settings_path(root)
+def save_state(state, root=ROOT, character_id='peter'):
+    path = settings_path(root, character_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     clean = {k: state[k] for k in KEYS}
     tmp = path.with_suffix('.tmp')
@@ -51,7 +51,7 @@ def add_folder(state, folder, root=ROOT):
     for name in ('data', 'characters', 'persona'):
         own = (Path(root) / name).resolve()
         if path == own or own in path.parents or path in own.parents:
-            return False, '这个文件夹包含或位于 Peter 自己的文件夹里，不能放进去。'
+            return False, identity_text('这个文件夹包含或位于 {character_name} 自己的文件夹里，不能放进去。', None)
     text = str(path)
     if text in state['project_roots']:
         return False, '已经在列表里了。'
@@ -112,9 +112,9 @@ def remove_folder(state, folder):
     return False
 
 
-def status(root=ROOT):
+def status(root=ROOT, character_id='peter'):
     """What the settings page shows."""
-    state = load_state(root)
+    state = load_state(root, character_id)
     return {**state, 'image_ready': image_ready(state['container_image'])}
 
 
@@ -129,7 +129,7 @@ def main():
     state = load_state()
     while True:
         show(state)
-        print('\n1 开启   2 关闭   3 加一个项目文件夹   4 清空项目文件夹   0 退出（改完要重开 Peter）')
+        print(identity_text('\n1 开启   2 关闭   3 加一个项目文件夹   4 清空项目文件夹   0 退出（改完要重开 {character_name}）', None))
         choice = input('选哪个：').strip()
         if choice == '1':
             image = state['container_image']
@@ -173,9 +173,9 @@ if __name__ == '__main__':
     input('按回车关闭窗口 ……')
 
 
-def update_from_desktop(root, body):
+def update_from_desktop(root, body, character_id='peter'):
     """Validate and persist an edit to the desktop workbench settings."""
-    state = load_state(root)
+    state = load_state(root, character_id)
     if 'enabled' in body:
         if not isinstance(body['enabled'], bool):
             return (400, {'error': 'enabled'})
@@ -194,5 +194,5 @@ def update_from_desktop(root, body):
     if 'remove_host' in body:
         if not isinstance(body['remove_host'], str) or not remove_host(state, body['remove_host']):
             return (400, {'error': 'remove_host'})
-    save_state(state, root)
-    return (200, status(root))
+    save_state(state, root, character_id)
+    return (200, status(root, character_id))

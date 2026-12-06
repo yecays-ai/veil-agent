@@ -66,7 +66,7 @@ class ToolPolicyTests(unittest.TestCase):
     def manager(self):
         item = FilesystemTools.__new__(FilesystemTools)
         item.workspace = self.workspace
-        item.cfg = SimpleNamespace(id='test', tools={'max_result_bytes': 64})
+        item.cfg = SimpleNamespace(id='test', user_name='Lan', tools={'max_result_bytes': 64})
         item.lab = None
         item.lab_max_write_bytes = 200000
         item.workspace_operation_lock = threading.RLock()
@@ -116,11 +116,11 @@ class ToolPolicyTests(unittest.TestCase):
 
         from veil.core.veil_agent import UserError
         with self.assertRaisesRegex(UserError, '角色数据目录被重定向'):
-            FilesystemTools(self.root, SimpleNamespace(id='test', tools=None), Store(data))
+            FilesystemTools(self.root, SimpleNamespace(id='test', user_name='Lan', tools=None), Store(data))
 
     def journal_manager(self):
         manager = self.manager()
-        manager.cfg = SimpleNamespace(id='test', tools={'max_result_bytes': 64,
+        manager.cfg = SimpleNamespace(id='test', user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
         manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
@@ -163,7 +163,7 @@ class ToolPolicyTests(unittest.TestCase):
         original = b'# Growth Journal\n\n## 2026-10-19\nfirst\n'
         target.write_bytes(original)
         manager = self.manager()
-        manager.cfg = SimpleNamespace(tools={'max_result_bytes': 64,
+        manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
         manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
@@ -211,7 +211,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_append_never_creates_or_escapes_and_replaced_file_loses_grant(self):
         manager = self.manager()
-        manager.cfg = SimpleNamespace(tools={'max_result_bytes': 64,
+        manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
         manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
@@ -247,7 +247,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_journal_tools_are_offered_when_filesystem_starts(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', tools={'enabled': True,
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True,
             'folder': 'data/test/workspace', 'max_steps': 3,
             'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
         worker = SimpleNamespace(tools=[SimpleNamespace(name='write_file',
@@ -347,7 +347,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_missing_node_disables_tools_without_blocking_chat_startup(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', tools={'enabled': True, 'folder': 'data/test/workspace',
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'folder': 'data/test/workspace',
             'max_steps': 6, 'max_result_bytes': 8192})
         with patch('veil.tools.tools_agent.shutil.which', return_value=None):
             manager = FilesystemTools(self.root, cfg, store)
@@ -921,7 +921,7 @@ max_result_bytes = 200
         tools.workspace.mkdir()
         tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
         tools.capability_event = None
-        tools.cfg = SimpleNamespace(id='test', tools={**self.cfg.tools, 'persistent_append_file': 'growth-journal.md'})
+        tools.cfg = SimpleNamespace(id='test', user_name='Lan', tools={**self.cfg.tools, 'persistent_append_file': 'growth-journal.md'})
         call = self.message([self.tool_call('write_file',
             '{"path":"growth-journal.md","content":"fictional entry"}', 'write')])
         for approval, expected_state in [('n', '被拒绝'), ('y', '成功')]:
@@ -1559,7 +1559,7 @@ class FilesystemServerTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         store = Store(root / 'data')
-        cfg = SimpleNamespace(id='test', tools={'enabled': True,
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True,
             'folder': 'data/test/workspace', 'max_steps': 6, 'max_result_bytes': 8192})
         manager = FilesystemTools(root, cfg, store)
         with manager:

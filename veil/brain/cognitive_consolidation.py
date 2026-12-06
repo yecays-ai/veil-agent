@@ -49,7 +49,7 @@ from veil.brain.consolidation_state import (
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
-from veil.core.agent_types import BudgetExceeded, UserError, format_cny
+from veil.core.agent_types import identity_text, BudgetExceeded, UserError, format_cny
 COST_CATEGORY = 'cognitive_consolidation'
 COST_ACCOUNTING = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
@@ -1244,7 +1244,7 @@ class CognitiveConsolidator:
         if self.model is None or getattr(self.cfg, 'provider', {}).get('missing'):
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
 
-        system = prompts.text(PROMPT_ID)
+        system = identity_text(prompts.text(PROMPT_ID), self.cfg)
         provider = dict(self.cfg.provider)
         out_tokens = MAX_OUTPUT_TOKENS
         max_bytes = min(provider['max_input_tokens'], MAX_INPUT_TOKENS)

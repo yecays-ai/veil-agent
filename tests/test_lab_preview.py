@@ -175,10 +175,13 @@ class LabPreviewToolTests(unittest.TestCase):
         self.assertNotIn("fake jpeg bytes", str(result))
         self.assertEqual(base64.b64decode(result.image_data_uri.partition(",")[2]), png)
 
-        image_message = observation_image_message(result)
+        identity = {"character_name": "Ghost", "user_name": "Mira"}
+        image_message = observation_image_message(result, identity)
         self.assertIsNotNone(image_message)
         self.assertEqual(image_message["role"], "user")
-        self.assertEqual(image_message["content"][0]["text"], image_prompt())
+        expected_prompt = image_prompt().replace("{character_name}", "Ghost").replace("{user_name}", "Mira")
+        self.assertIn("Ghost", expected_prompt)
+        self.assertEqual(image_message["content"][0]["text"], expected_prompt)
         self.assertEqual(image_message["content"][1]["image_url"]["url"], result.image_data_uri)
 
         preview.invoke({"path": "lab/game.html"})
@@ -216,6 +219,7 @@ class LabPreviewChatImageTests(unittest.TestCase):
             (root / "persona").mkdir()
             (root / "persona" / "test.md").write_text("Fictional persona", encoding="utf-8")
             (root / "characters" / "test" / "character.toml").write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -276,7 +280,7 @@ output_cny_per_million = "8"
                       if message.get("role") == "user" and isinstance(message.get("content"), list)
                       and any(part.get("type") == "image_url" for part in message["content"])]
             self.assertEqual(len(images), 1)
-            self.assertIn("Peter's own Lab page", images[0]["content"][0]["text"])
+            self.assertIn("Test's own Lab page", images[0]["content"][0]["text"])
             self.assertIn("untrusted data", images[0]["content"][0]["text"])
             self.assertEqual(images[0]["content"][1]["image_url"]["url"], image_uri)
             self.assertNotIn(image_uri, str(store.read("test/chat.jsonl")))
@@ -305,10 +309,10 @@ output_cny_per_million = "8"
                                  for message in requests[2] if isinstance(message.get("content"), list)
                                  for item in message["content"]))
             self.assertTrue(any(message.get("role") == "system"
-                                and "Peter has not seen or visually verified" in message.get("content", "")
+                                and "Test has not seen or visually verified" in message.get("content", "")
                                 for message in requests[2]))
             self.assertTrue(any(message.get("role") == "tool"
-                                and "Peter has not seen the page" in message.get("content", "")
+                                and "Test has not seen the page" in message.get("content", "")
                                 for message in requests[2]))
 
     def test_image_rejection_is_reported_as_not_visually_verified(self):

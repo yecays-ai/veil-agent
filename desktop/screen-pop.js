@@ -10,8 +10,8 @@ window.screenPop.onPayload(payload => {
   if (!payload || typeof payload.id !== 'string' || typeof payload.text !== 'string') return;
   type = payload.type;
   if (type === 'popup') {
-    document.title = payload.name || 'Peter';
-    document.querySelector('#name').textContent = payload.name || 'Peter';
+    document.title = payload.name || '角色';
+    document.querySelector('#name').textContent = payload.name || '角色';
     document.querySelector('#text').textContent = payload.text;
     popup.hidden = false;
     requestAnimationFrame(() => requestAnimationFrame(() => window.screenPop.ready()));

@@ -30,7 +30,7 @@ class SharedCalendarTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         row = self.records.read()[0]
         self.assertEqual((row['date'], row['time'], row['created_by'], row['updated_by']),
-                         ('2026-11-23', '10:30', 'Lan', 'Peter'))
+                         ('2026-11-23', '10:30', 'user', 'character'))
         self.assertEqual(row['history'][-1]['date'], '2026-11-22')
         self.assertEqual(len(self.changes), 1)
         result, state, _ = self.records.invoke({'action': 'delete', 'id': hers['id']})
@@ -45,7 +45,7 @@ class SharedCalendarTests(unittest.TestCase):
         self.records.delete(again['id'])   # from the desktop page, as Lan
         self.assertEqual(self.records.read(), [])
         log = self.records.path.with_name('life-records-deleted.jsonl').read_text(encoding='utf-8')
-        self.assertIn('"deleted_by": "Peter"', log)
+        self.assertIn('"deleted_by": "character"', log)
 
     def test_peters_own_edits_and_lans_edits_send_no_notice(self):
         his = self.records.write({'kind': 'event', 'title': '他的', 'date': '2026-11-20'}, 'Peter')
@@ -98,7 +98,7 @@ class DailyLogTests(unittest.TestCase):
         checks = self.records.daily_checks()
         self.assertEqual(checks['started'], '2026-11-18')
         self.assertEqual(checks['days']['2026-11-18'][todo['id']]['state'], 'completed')
-        self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'Peter')
+        self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'character')
         self.assertEqual(checks['days']['2026-11-19'][todo['id']]['state'], 'unchecked')
 
     def test_a_tick_whose_log_line_failed_is_logged_when_saved_again_and_only_once(self):
@@ -127,7 +127,7 @@ class DailyLogTests(unittest.TestCase):
             self.records.write({'id': todo['id'], 'title': '写日记'}, 'Lan')
         days = self.records.daily_checks()['days']
         self.assertEqual(days['2026-11-18'][todo['id']],
-                         {'state': 'completed', 'at': '2026-11-18T23:50:00+08:00', 'by': 'Peter', 'title': '写日记'})
+                         {'state': 'completed', 'at': '2026-11-18T23:50:00+08:00', 'by': 'character', 'title': '写日记'})
         self.assertNotIn('2026-11-19', days)   # no tick invented for the day of the retry
         lines = [l for l in self.records.checks_path.read_text(encoding='utf-8').splitlines() if '"day"' in l]
         self.assertEqual(len(lines), 1)
@@ -216,7 +216,7 @@ class DailyLogTests(unittest.TestCase):
             self.records.ensure_checks_started()
         checks = self.records.daily_checks()
         self.assertEqual(checks['started'], '2026-11-18')
-        self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'Peter')
+        self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'character')
 
     def test_days_before_the_log_are_rebuilt_from_record_history_only_as_completions(self):
         row = {'id': 'd1', 'kind': 'note', 'title': '成长日记', 'repeat': 'daily', 'owner': '共同', 'date': '2026-11-01',
@@ -249,9 +249,9 @@ class MoodTests(unittest.TestCase):
             result, state, _ = self.records.invoke({'action': 'mood', 'emoji': '😴'})
             self.assertEqual(state, '成功')
             self.assertEqual({k: v['emoji'] for k, v in self.records.moods()['2026-11-18'].items()},
-                             {'Lan': '🥰', 'Peter': '😴'})
+                             {'user': '🥰', 'character': '😴'})
             self.records.invoke({'action': 'mood', 'emoji': ''})
-            self.assertEqual(set(self.records.moods()['2026-11-18']), {'Lan'})
+            self.assertEqual(set(self.records.moods()['2026-11-18']), {'user'})
             self.records.set_mood('2026-11-18', 'Lan', '')
             self.assertEqual(self.records.moods(), {})
             with self.assertRaises(ValueError): self.records.set_mood('2026-11-19', 'Lan', '🥰')

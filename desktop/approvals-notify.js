@@ -53,10 +53,10 @@
   function renderTimeline(d,kind,text,time){
 
     d.className='notice';
-    const match=String(text||'').match(/^(瞄一眼 · 弹幕已显示|弹幕已显示|弹窗已显示|Peter 申请|你已同意|你已拒绝|系统通知)[:：]\s*(.*)$/s);
+    const match=String(text||'').match(/^(瞄一眼 · 弹幕已显示|弹幕已显示|弹窗已显示|[^:：]+ 申请|你已同意|你已拒绝|系统通知)[:：]\s*(.*)$/s);
     if(match){
-      const tags={'瞄一眼 · 弹幕已显示':['瞄一眼 · 弹幕','danmu'],'弹窗已显示':['弹窗','sys'],'弹幕已显示':['弹幕','danmu'],'Peter 申请':['申请','ask'],'你已同意':['已同意','approved'],'你已拒绝':['已拒绝','denied'],'系统通知':['系统','sys']};
-      const [label,tone]=tags[match[1]]||[match[1],'sys'];
+      const tags={'瞄一眼 · 弹幕已显示':['瞄一眼 · 弹幕','danmu'],'弹窗已显示':['弹窗','sys'],'弹幕已显示':['弹幕','danmu'],'你已同意':['已同意','approved'],'你已拒绝':['已拒绝','denied'],'系统通知':['系统','sys']};
+      const [label,tone]=tags[match[1]]||(match[1].endsWith(' 申请')?['申请','ask']:[match[1],'sys']);
       d.className='notice timeline-pill timeline-'+tone;
       const badge=document.createElement('span');badge.className='timeline-badge';badge.textContent=label;
       const body=document.createElement('span');body.className='timeline-body';body.textContent=match[2];

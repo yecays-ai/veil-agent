@@ -3,6 +3,8 @@
 Covers gaps of 10 minutes / 3 hours / 2 days, a long task that is active / paused / completed,
 and life records with today's event plus checked and unchecked to-dos. Asserts what is injected
 and that it sits in the per-turn tail, never in the cached prefix."""
+from functools import partial
+from types import SimpleNamespace
 import json
 import tempfile
 import unittest
@@ -10,6 +12,9 @@ from pathlib import Path
 
 from veil.life.life_state import gap_text, state_brief, state_text, time_separator, return_window
 from veil.core.veil_agent import Budget, Character, Chat, Store
+
+state_brief = partial(state_brief, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
+state_text = partial(state_text, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
 
 NOW = '2026-11-12T09:00:00+08:00'
 
@@ -192,11 +197,11 @@ class StateTextTests(unittest.TestCase):
         shown = data['calendar_events_today_and_next_3_days']
         self.assertEqual(len(shown), 6)
         self.assertEqual([(e['date'], e['time']) for e in shown], sorted((e['date'], e['time']) for e in shown))
-        self.assertEqual(shown[0]['written_by'], 'Lan')
+        self.assertEqual(shown[0]['written_by'], 'user')
         self.assertEqual(data['calendar_events_not_shown'], 2)
         self.assertIn('2 more calendar events', text)
         self.assertNotIn('四天后', text)
-        self.assertEqual(data['todays_moods'], {'Lan': '🥰'})
+        self.assertEqual(data['todays_moods'], {'user': '🥰'})
 
     def test_plans_split_by_status(self):
         plans = [{'title': '学吉他', 'state': 'active', 'date': '2026-11-01'},
@@ -300,7 +305,7 @@ class ChatPlacementTests(unittest.TestCase):
         self.store = Store(Path(self.temp.name) / 'data')
         provider = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million': 2,
                     'output_cny_per_million': 8, 'cached_input_cny_per_million': 1}
-        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake')
+        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', user_name='Lan')
         self.clock = [NOW]
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
         self.sent = []
@@ -509,7 +514,7 @@ class ChatPlacementTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertIsInstance(shown[0], LifeNotice)
         self.assertEqual(shown[0].life_id, hers['id'])
-        self.assertIn('Peter 改了你的日程：11/22 带团子体检 → 11/23 带团子体检', shown[0])
+        self.assertIn('Example 改了你的日程：11/22 带团子体检 → 11/23 带团子体检', shown[0])
         daily = chat.life_records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
         chat.life_records.invoke({'action': 'update', 'id': daily['id'], 'state': 'completed'})
         self.assertEqual(len(shown), 1)

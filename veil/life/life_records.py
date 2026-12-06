@@ -6,7 +6,8 @@ import secrets
 from datetime import date as calendar_date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import identity_text, UserError, now
+from veil.core.character_config import identity_fields, semantic_role, preserve_identity_rows
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Your shared calendar with the user: events (kind event, optional time HH:MM; '
@@ -58,7 +59,7 @@ def fold_completed(rows):
     return [r for r in rows if r.get('id') not in hidden],len(hidden)
 
 TIME_RE=re.compile(r'([01]\d|2[0-3]):[0-5]\d')
-MOOD_PEOPLE=('Lan','Peter')
+MOOD_PEOPLE=('user','character')
 MAX_MOOD_CHARS=16
 
 
@@ -102,8 +103,8 @@ def _ok_date(value):
 class LifeRecords:
     """Ticket 385: one shared calendar. Lan and Peter see every record; who wrote it is `created_by`.
     Peter may edit Lan's records (on_lan_record_changed tells her) but never delete them."""
-    def __init__(self, store, character_id):
-        self.store=store
+    def __init__(self, store, character_id, cfg=None):
+        self.store,self.cfg=store,cfg
         self.path=Path(store.root)/character_id/'life-records.json'
         self.checks_path=self.path.with_name('life-daily-checks.jsonl')
         self.reminders_path=self.path.with_name('calendar-reminders.jsonl')
@@ -117,7 +118,7 @@ class LifeRecords:
             value=json.loads(self.path.read_text(encoding='utf-8'))
             if not isinstance(value,dict) or not isinstance(value.get('records'),list):
                 raise ValueError('life records are damaged')
-            return value['records']
+            return [identity_fields(row) for row in value['records']]
     def auto_record_enabled(self):
         if not self.calendar_settings_path.exists(): return True
         value=json.loads(self.calendar_settings_path.read_text(encoding='utf-8'))
@@ -134,6 +135,8 @@ class LifeRecords:
                 handle.flush(); os.fsync(handle.fileno())
             os.replace(temp,self.calendar_settings_path)
     def _save(self, rows):
+        old=json.loads(self.path.read_text(encoding='utf-8'))['records'] if self.path.exists() else []
+        rows=preserve_identity_rows(rows, old)
         self.path.parent.mkdir(parents=True,exist_ok=True)
         temp=self.path.with_suffix('.tmp')
         with temp.open('w',encoding='utf-8') as handle:
@@ -141,6 +144,7 @@ class LifeRecords:
             handle.flush(); os.fsync(handle.fileno())
         os.replace(temp,self.path)
     def write(self, body, actor, *, auto=False, expected_revision=None):
+        actor=semantic_role(actor)
         with self.store.mutex:
             rows=self.read()
             key=body.get('id')
@@ -156,7 +160,7 @@ class LifeRecords:
             hinted=(prior is not None and prior.get('repeat')=='daily' and body.get('date') in (None,today)
                     and (self._daily_reminder_contains(yesterday,prior['id'])
                          or self._daily_hint_contains(yesterday,prior['id'])))
-            cross_day=(actor=='Peter' and prior and prior.get('repeat')=='daily'
+            cross_day=(actor=='character' and prior and prior.get('repeat')=='daily'
                        and body.get('state')=='completed' and set(body)<= {'id','state','date'}
                        and current.hour<6 and (body.get('date')==yesterday or hinted))
             if cross_day:
@@ -224,19 +228,20 @@ class LifeRecords:
             # became daily gets its first line. Repeating the same save adds nothing.
             if repeat=='daily' and self._logged_today(row['id'],stamp[:10])!=_check_state(state):
                 self._log_check(row,state,actor,stamp)
-        if (actor=='Peter' and not auto and prior and prior.get('created_by')=='Lan' and callable(self.on_lan_record_changed)
+        if (actor=='character' and not auto and prior and prior.get('created_by')=='user' and callable(self.on_lan_record_changed)
                 and any(prior.get(k)!=row.get(k) for k in ('title','content','date','time','state','kind','repeat'))):
             try: self.on_lan_record_changed(prior,row)
             except Exception: pass   # a missed notice never undoes the edit; the history still shows it
         return row
-    def delete(self, key, actor='Lan'):
+    def delete(self, key, actor='user'):
+        actor=semantic_role(actor)
         with self.store.mutex:
             rows=self.read()
             row=next((r for r in rows if r.get('id')==key),None)
             if not row: raise ValueError('record not found')
             if row.get('kind') not in ('event','note'): raise ValueError('record cannot be deleted')
-            if actor=='Peter' and row.get('created_by')=='Lan':
-                raise ValueError('Lan wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.')
+            if actor=='character' and row.get('created_by')=='user':
+                raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with self.path.with_name('life-records-deleted.jsonl').open('a',encoding='utf-8') as handle:
                 handle.write(json.dumps({'deleted_at':now(),'deleted_by':actor,'record':row},ensure_ascii=False)+'\n')
@@ -478,7 +483,7 @@ class LifeRecords:
             if 'started' in item:
                 started=started or item['started']; continue
             if _ok_date(item.get('day')) and isinstance(item.get('id'),str):
-                days.setdefault(item['day'],{})[item['id']]={k:item.get(k) for k in ('state','at','by','title')}
+                days.setdefault(item['day'],{})[item['id']]=identity_fields({k:item.get(k) for k in ('state','at','by','title')})
         for row in rows:
             if row.get('kind')!='note' or row.get('repeat')!='daily': continue
             # history keeps each version with the time it was saved: a saved "completed" was a tick that day
@@ -499,8 +504,10 @@ class LifeRecords:
             value=json.loads(self.moods_path.read_text(encoding='utf-8'))
             if not isinstance(value,dict) or not isinstance(value.get('days'),dict):
                 raise ValueError('life moods are damaged')
-            return value['days']
+            return {day:{semantic_role(person):slot for person,slot in people.items()}
+                    for day,people in value['days'].items()}
     def set_mood(self, day, person, emoji):
+        person=semantic_role(person)
         if person not in MOOD_PEOPLE or not _ok_date(day): raise ValueError('invalid mood')
         if day>now()[:10]: raise ValueError('a mood cannot be set for a future day')
         if emoji and not valid_emoji(emoji): raise ValueError('mood must be one emoji')
@@ -510,10 +517,14 @@ class LifeRecords:
             if emoji: slot[person]={'emoji':emoji,'at':now()}
             else: slot.pop(person,None)
             if not slot: days.pop(day,None)
+            old=json.loads(self.moods_path.read_text(encoding='utf-8'))['days'] if self.moods_path.exists() else {}
+            saved={date:({key:value for key,value in old[date].items() if semantic_role(key)!=person}
+                         | ({person:days[date][person]} if person in days[date] else {}))
+                   if date==day and date in old else old.get(date,people) for date,people in days.items()}
             self.moods_path.parent.mkdir(parents=True,exist_ok=True)
             temp=self.moods_path.with_suffix('.tmp')
             with temp.open('w',encoding='utf-8') as handle:
-                handle.write(json.dumps({'days':days},ensure_ascii=False,indent=2)+'\n')
+                handle.write(json.dumps({'days':saved},ensure_ascii=False,indent=2)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             os.replace(temp,self.moods_path)
             return days.get(day,{})
@@ -538,17 +549,17 @@ class LifeRecords:
                 day=args.get('date') or now()[:10]
                 emoji=args.get('emoji','')
                 if not isinstance(emoji,str): raise ValueError('emoji must be text')
-                slot=self.set_mood(day,'Peter',emoji.strip())
+                slot=self.set_mood(day,'character',emoji.strip())
                 return json.dumps({'date':day,'moods':{k:v['emoji'] for k,v in slot.items()}},ensure_ascii=False),'成功','mood'
             if action=='delete':
                 if not isinstance(args.get('id'),str): raise ValueError('delete requires id')
-                self.delete(args['id'],'Peter')
+                self.delete(args['id'],'character')
                 return 'Deleted.','成功','life record'
             if action=='create' and args.get('id'): raise ValueError('create cannot set id')
             if action=='update' and not args.get('id'): raise ValueError('update requires id')
             if action not in ('create','update'): raise ValueError('invalid action')
             body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to')}
-            row=self.write(body,'Peter')
+            row=self.write(body,'character')
             return json.dumps(row,ensure_ascii=False),'成功',row['title']
         except (OSError,ValueError,UnicodeError) as exc:
             return str(exc),'被拒绝','life record'
@@ -572,10 +583,10 @@ def desktop_records(chat):
             continue
         rows.append({'id': 'long-task:' + old['task_id'], 'kind': 'plan',
                      'title': old.get('title', ''), 'content': old.get('goal', ''),
-                     'owner': 'Peter', 'date': old.get('created_at', '')[:10],
+                     'owner': 'character', 'date': old.get('created_at', '')[:10],
                      'state': 'completed', 'completed_at': old.get('updated_at', ''),
-                     'created_by': 'Peter', 'created_at': old.get('created_at', ''),
-                     'updated_by': 'Peter', 'updated_at': old.get('updated_at', ''),
+                     'created_by': 'character', 'created_at': old.get('created_at', ''),
+                     'updated_by': 'character', 'updated_at': old.get('updated_at', ''),
                      'source': 'long_task_update', 'progress': old.get('progress', []),
                      'read_only': True})
     rows, folded = fold_completed(rows)
@@ -585,9 +596,9 @@ def desktop_records(chat):
 
 def _desktop_active_task(task, *, read_only, record_id=None):
     return {'id': record_id or 'long-task:' + task['task_id'], 'kind': 'plan',
-            'title': task['title'], 'content': task['goal'], 'owner': 'Peter',
-            'date': task['created_at'][:10], 'state': task['status'], 'created_by': 'Peter',
-            'created_at': task['created_at'], 'updated_by': task.get('updated_by', 'Peter'),
+            'title': task['title'], 'content': task['goal'], 'owner': 'character',
+            'date': task['created_at'][:10], 'state': task['status'], 'created_by': 'character',
+            'created_at': task['created_at'], 'updated_by': semantic_role(task.get('updated_by', 'character')),
             'updated_at': task['updated_at'], 'source': 'long_task_update',
             'progress': task['progress'], 'read_only': read_only}
 
@@ -630,7 +641,7 @@ def edit_desktop_record(chat, body):
             emoji=mood.get('emoji') or ''
             if not isinstance(emoji,str):
                 raise ValueError('invalid mood')
-            slot=chat.life_records.set_mood(mood.get('date'),'Lan',emoji.strip())
+            slot=chat.life_records.set_mood(mood.get('date'),'user',emoji.strip())
             return (200, {'ok':True,'date':mood.get('date'),'moods':slot})
         except (OSError,UnicodeError):
             return (500, {'error':'心情没能安全保存。'})
@@ -650,7 +661,7 @@ def edit_desktop_record(chat, body):
             if 'state' in body:
                 update={'action':'update','task_id':task_id,'status':body['state']}
                 if 'progress_update' in body: update['progress_update']=body['progress_update']
-                result,state,_=chat.long_tasks._update(update,actor='Lan')
+                result,state,_=chat.long_tasks._update(update,actor='user')
                 if state!='成功':
                     raise ValueError(result)
             current=chat.long_tasks.read()
@@ -669,7 +680,7 @@ def edit_desktop_record(chat, body):
         except ValueError as exc:
             return (400, {'error':str(exc)})
     try:
-        row=chat.life_records.write(body,'Lan')
+        row=chat.life_records.write(body,'user')
         return (200, {'ok':True,'record':row})
     except (OSError,UnicodeError):
         return (500, {'error':'生活记录未能安全保存。'})

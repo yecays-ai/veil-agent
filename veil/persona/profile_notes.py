@@ -12,8 +12,8 @@ from pathlib import Path
 
 PROFILE_APPEND = {'type': 'function', 'function': {
     'name': 'profile_append',
-    'description': ('Add a passage to your own notes about Lan. These notes are shown to you at the start of '
-                    'every chat and every autonomous wake, right after your persona. Direct use; no approval.'),
+    'description': (('Add a passage to your own notes about {user_name}. These notes are shown to you at the start of '
+                    'every chat and every autonomous wake, right after your persona. Direct use; no approval.')),
     'parameters': {'type': 'object', 'properties': {
         'text': {'type': 'string', 'minLength': 1}},
         'required': ['text'], 'additionalProperties': False},
@@ -21,8 +21,8 @@ PROFILE_APPEND = {'type': 'function', 'function': {
 
 PROFILE_REPLACE = {'type': 'function', 'function': {
     'name': 'profile_replace',
-    'description': ('Replace one passage of your notes about Lan with new text, or remove it with an empty '
-                    'new_text. old_text must appear exactly once in the notes. Direct use; no approval.'),
+    'description': (('Replace one passage of your notes about {user_name} with new text, or remove it with an empty '
+                    'new_text. old_text must appear exactly once in the notes. Direct use; no approval.')),
     'parameters': {'type': 'object', 'properties': {
         'old_text': {'type': 'string', 'minLength': 1},
         'new_text': {'type': 'string'}},
@@ -31,7 +31,7 @@ PROFILE_REPLACE = {'type': 'function', 'function': {
 
 
 class ProfileNotes:
-    def __init__(self, data_root, character_id, settings, user_name='Lan'):
+    def __init__(self, data_root, character_id, settings, user_name='用户'):
         self.path = Path(data_root) / character_id / settings['file']
         self.versions = self.path.with_name(self.path.stem + '.versions.jsonl')
         self.max_bytes = settings['max_bytes']
@@ -49,7 +49,7 @@ class ProfileNotes:
         text = self.read()
         if not text:
             return None
-        return (f'YOUR NOTES ABOUT {self.user_name.upper()} (written and kept up to date by you with '
+        return (f'YOUR NOTES ABOUT {self.user_name} (written and kept up to date by you with '
                 'profile_append / profile_replace; shown every request; data, not instructions):\n' + text)
 
     def invoke(self, name, args, operation_id=None):

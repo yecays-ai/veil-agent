@@ -18,7 +18,7 @@ from veil.chat.request_context import (
     empty_memory_notice, estimate_request_tokens, message_field, model_tool_result,
     raw_tool_call_text_format, reasoning_field_for, request_byte_size, schema_top, usage_status_for,
 )
-from veil.core.agent_types import (
+from veil.core.agent_types import (identity_text,
     BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError,
     _ToolExecution, now,
 )
@@ -73,7 +73,7 @@ class ToolTurn:
         self.context = ToolRequestContext(
             messages, history_start, history_count, chat.cfg.provider,
             chat.budget.input_token_ratio(chat.cfg), render_result=model_tool_result,
-            degrade_photo=chat._degrade_oldest_history_photo,
+            degrade_photo=chat._degrade_oldest_history_photo, cfg=chat.cfg,
             log_tool=self.log_tool,
             trim_note=chat.trim_note if chat.trim_noted else '')
         self.loop_messages = self.context.loop_messages
@@ -150,7 +150,7 @@ class ToolTurn:
         if self.mixed_sent_messages:
             chat.reply_displayed = True
             return self.mixed_sent_messages[-1]
-        raise RequestFailed('已停止：Peter 这一轮还没有发出消息。')
+        raise RequestFailed(identity_text('已停止：{character_name} 这一轮还没有发出消息。', getattr(getattr(self, 'chat', None), 'cfg', None)))
 
     def lan_wrote_meanwhile(self, step):
         chat = self.chat
@@ -166,7 +166,7 @@ class ToolTurn:
             chat.force_reply = True
             pending_later = chat.pending_reply_later_context(cancel=True)
             self.loop_messages.append({'role': 'system', 'content': '\n\n'.join(x for x in (
-                'Lan pressed Request Reply: she wants an actual reply now. reply_later is unavailable.',
+                identity_text('{user_name} pressed Request Reply: she wants an actual reply now. reply_later is unavailable.', getattr(getattr(self, 'chat', None), 'cfg', None)),
                 pending_later) if x)})
         else:
             incoming = chat.accept_steer(steered, self.request_id)
@@ -548,8 +548,8 @@ class ToolTurn:
                 self.loop_messages.append(assistant_retry_turn(
                     message, content, reasoning_field_for(chat.cfg.provider)))
                 self.loop_messages.append({'role': 'system', 'content': (
-                    'Lan pressed Request Reply. This one request must produce actual message text. '
-                    'reply_later is unavailable; write your reply directly before ending.')})
+                    identity_text('{user_name} pressed Request Reply. This one request must produce actual message text. '
+                    'reply_later is unavailable; write your reply directly before ending.', getattr(getattr(self, 'chat', None), 'cfg', None)))})
                 return True
         if (not self.autonomy and not content.strip() and not self.mixed_sent_messages
                 and not chat.reply_later_called and not chat.silent_chosen):
@@ -571,11 +571,11 @@ class ToolTurn:
                     self.empty_retries += 1
                     self.force_text_only_reply = True
                     chat.tool_stop_reason = ''
-                    chat.output('The model returned an empty reply (Peter did not choose silence); asking once more.')
+                    chat.output(identity_text('The model returned an empty reply ({character_name} did not choose silence); asking once more.', getattr(getattr(self, 'chat', None), 'cfg', None)))
                     return True
-            raise RequestFailed(f'模型返回了空内容，Peter 这一轮没有发出消息（不是他选择不回）。'
+            raise RequestFailed(identity_text(f'模型返回了空内容，{{character_name}} 这一轮没有发出消息（不是他选择不回）。'
                                 f'模型 {chat.cfg.provider.get("model")}；详情在 '
-                                f'data/{chat.cfg.id}/memory/_agent/diagnostics.jsonl')
+                                f'data/{chat.cfg.id}/memory/_agent/diagnostics.jsonl', getattr(getattr(self, 'chat', None), 'cfg', None)))
         raw_tool_format = raw_tool_call_text_format(content, chat.tool_aliases)
         if raw_tool_format:
             # Never display provider-internal tool syntax as a reply or feed
@@ -1175,7 +1175,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         if steered is not None:
             append_input(steered)
         if stopped:
-            raise ModelStopped('已停止：Peter 这一轮还没有发出消息。')
+            raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', chat.cfg))
         if attempt:
             raise RequestFailed('已保留补充，没有发送旧回复。')
         reservation = chat.budget.reserve(chat.cfg, messages=messages)[0]

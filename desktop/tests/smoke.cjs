@@ -59,7 +59,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     }
     assert.equal(req.headers['x-token'], token, 'Agent API requests must keep the auth header');
     if (url.pathname === '/api/events') {
-      json(res, { name: 'Fictional Agent', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
+      json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
         busy: false, ready: true, stopped: false, stopping: false, pending,
         live_context: { turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
@@ -239,7 +239,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const backend = require('../backend.cjs');
-  backend.connect = async () => ({ url: `${origin}/?t=${token}`, origin });
+  backend.connect = async () => ({ url: `${origin}/?t=${token}`, origin, name:'Ghost', character_name:'Ghost', user_name:'Mira' });
   backend.validRoot = async () => true;
   mediaPermission = require('../main.cjs');
   app.setPath('userData', temp);
@@ -261,6 +261,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     try { return await chat.webContents.executeJavaScript('document.body.textContent.includes("Fictional saved history")'); }
     catch { return false; }
   }, 'history missing');
+  assert.equal(await chat.webContents.executeJavaScript('document.title'), 'Ghost');
+  assert.equal(await pet.webContents.executeJavaScript('document.querySelector("img").alt'), 'Ghost');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=character]").textContent'), 'Ghost');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=user]").textContent'), 'Mira');
   if (process.env.VEIL_WORKSPACE_PREVIEW === '1') {
     clearTimeout(failSafe);
     app.once('will-quit', () => server?.close());
@@ -318,6 +322,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:800,y:400})'),true,'chat should detach');
   let detachedChat;
   await wait(()=>{detachedChat=BrowserWindow.getAllWindows().find(w=>w!==pet&&w!==chat&&w.webContents.getURL().includes('view=chat'));return detachedChat?.isVisible()},'detached chat window missing');
+  await wait(()=>detachedChat.webContents.executeJavaScript('document.querySelector("#detached-title").textContent === "Ghost · 聊天"'),'detached chat title did not update to the configured identity');
   detachedChat.setSize(360,460);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.body.classList.contains("detached-window") && document.querySelector("#voice-hold").getBoundingClientRect().width>0'),'narrow detached chat did not finish rendering');
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.right<=shell.right&&send.right<=composer.right&&getComputedStyle(document.querySelector("#voice-hold")).position==="absolute"})()'),true,'narrow detached composer must keep the voice control inside its input');
@@ -333,9 +338,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=life]").click()');
   await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#life-view").hidden && document.querySelector(".life-overview .life-calendar") && document.querySelector(".life-agenda").textContent.includes("Fictional afternoon walk")'),'life calendar and agenda did not render');
   assert.equal(await chat.webContents.executeJavaScript('getComputedStyle(document.querySelector(".agenda-title")).fontSize'), '15px','life agenda text must remain readable at desktop size');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=Peter]").click()');
+  await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=character]").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".life-calendar-days button.has-record").length'),1,'Peter-owned todo must remain marked on the calendar');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=Lan]").click()');
+  await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=user]").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".life-calendar-days button.has-record").length'),0,'Peter-owned todo must be hidden for Lan');
   await chat.webContents.executeJavaScript('document.querySelector("[data-life-kind=note]").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".life-sticky .sticky-add input").length'),2,'Lan needs daily and one-off add forms even with no existing notes');

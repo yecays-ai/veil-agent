@@ -27,7 +27,7 @@ from veil import prompts
 
 from veil import prompts
 
-from veil.core.agent_types import RequestFailed, UserError, format_cny
+from veil.core.agent_types import user_name, character_name, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.memory_sidecar import Sidecar
@@ -1347,7 +1347,7 @@ class ExperienceMemory:
                 'local_time_now': self._now().astimezone(zone).strftime('%Y-%m-%d %H:%M'),
                 'earlier_entries': [shown(c) for c in candidates],
                 'messages': [{'time': item['time'].strftime('%Y-%m-%d %H:%M'),
-                          'from': 'Lan' if item['role'] == 'user' else self.cfg.name, 'text': item['text'],
+                          'from': user_name(self.cfg) if item['role'] == 'user' else self.cfg.name, 'text': item['text'],
                           **({'sent_on_your_own': ('after: ' + item['own']) if isinstance(item['own'], str)
                               else 'during one of your autonomous wakes'} if item.get('own') else {})}
                              for item in batch],
@@ -1356,7 +1356,7 @@ class ExperienceMemory:
                     {'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
         first_day = batch[0]['time']
-        prompt = prompts.text('memory.experience.prompt').format(entry_chars=ENTRY_CHARS, update_chars=UPDATE_CHARS, max_entries=MAX_ENTRIES,
+        prompt = prompts.text('memory.experience.prompt').format(entry_chars=ENTRY_CHARS, update_chars=UPDATE_CHARS, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
                                example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
         messages = build(candidates)
         cap = self._daily_cap()

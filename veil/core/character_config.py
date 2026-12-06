@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import UserError, character_name, user_name, identity_text
 from veil.core.model_settings import SettingsError
 from veil.persona import persona_versions
 from veil.persona.background import background_path
@@ -51,6 +51,28 @@ class Character:
     user_persona: dict = None
     # P2-B: the config/secret root of this instance; None means the repository root (normal launch).
     root: str = None
+    user_name: str = '用户'
+
+
+def semantic_role(value):
+    """Legacy display names are read aliases, never replacements inside historical prose."""
+    return {'Lan': 'user', 'lan': 'user', 'Peter': 'character', 'peter': 'character',
+            'assistant': 'character'}.get(value, value) if isinstance(value, str) else value
+
+
+def identity_fields(row):
+    return {key: [identity_fields(item) if isinstance(item, dict) else item for item in value]
+            if key == 'history' and isinstance(value, list) else
+            semantic_role(value) if key in ('actor', 'owner', 'created_by', 'updated_by',
+                                               'deleted_by', 'by', 'sender', 'recipient', 'source') else value
+            for key, value in row.items()}
+
+
+def preserve_identity_rows(rows, originals):
+    """A normal save must not migrate untouched old rows from its read projection."""
+    by_id = {row['id']: row for row in originals}
+    return [by_id[row['id']] if row['id'] in by_id and identity_fields(by_id[row['id']]) == row
+            else row for row in rows]
 
 
 def positive_int(value):
@@ -510,7 +532,7 @@ def load_character(root, character_id):
                          background_provider=background_provider, models=models,
                          tool_aliases=tool_aliases, executor=executor,
                          context={'work_checkpoint': keep_checkpoint},
-                         user_persona=user_persona, root=str(root))
+                         user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
     except UserError:
         raise
     except SettingsError as exc:

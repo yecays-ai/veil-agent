@@ -407,7 +407,7 @@ def config_findings(inventory, chat=None, mcp_errors=None):
                     'title': '一直带着的工具超出总预算',
                     'detail': f"{_kb(item.get('bytes'))} / 上限 {_kb(item.get('limit'))}",
                     'evidence': 'Hub 工具清单的 over 列表（每轮真实请求的组装结果）',
-                    'hint': '把不常用的工具移进组；预算数字只有 Lan 同意才能改。',
+                    'hint': '把不常用的工具移进组；预算数字只有你同意才能改。',
                 })
                 continue
             group = _text(item.get('group'))
@@ -422,7 +422,7 @@ def config_findings(inventory, chat=None, mcp_errors=None):
                           + (f"，超出 {_kb(size - limit)}" if size > limit else ''),
                 'evidence': 'Hub 工具清单的 over 列表（每轮真实请求的组装结果）',
                 'hint': (f"这一组里有 {len(members)} 个工具；可以拆组或缩短说明"
-                         '（预算数字只有 Lan 同意才能改）。'),
+                         '（预算数字只有你同意才能改）。'),
                 'group': group, 'group_label': GROUP_LABELS.get(group, group),
                 'tools': sorted(members)[:20], 'bytes': size, 'limit': limit,
             })

@@ -96,7 +96,7 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {} });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
   const host = new Element('section');
   const request = async (url) => {
     const target = String(url);
@@ -130,7 +130,7 @@ test('Brain Home sends only dirty fields + expected_revision when saving consoli
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {} });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
   const host = new Element('section');
   const posts = [];
   const request = async (url, options) => {
@@ -168,7 +168,7 @@ test('Brain Cognition renders all returned P7 candidates beyond 12 with uncertai
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {}, Blob: global.Blob });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob: global.Blob });
   const host = new Element('section');
   const manyP7 = Array.from({ length: 15 }, (_, idx) => ({
     id: `exp-${idx}`, kind: 'tool_lesson', status: idx === 14 ? 'uncertain' : 'confirmed',
@@ -201,7 +201,7 @@ test('Brain Cognition displays consolidation results, evidence sources, cognitiv
     body: new Element('body'), addEventListener() {}, removeEventListener() {},
   };
   const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { window, document, navigator: {}, Blob: global.Blob });
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob: global.Blob });
   const host = new Element('section');
   const request = async (url) => {
     const target = String(url);

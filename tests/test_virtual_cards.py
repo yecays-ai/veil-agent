@@ -41,6 +41,7 @@ class VirtualCardChatTests(unittest.TestCase):
         (self.root / 'persona').mkdir()
         (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Lan"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -86,7 +87,7 @@ output_cny_per_million = "8"
         self.assertTrue(created)
         card = row['virtual_card']
         self.assertEqual(card['sender'], 'user')
-        self.assertEqual(card['recipient'], 'assistant')
+        self.assertEqual(card['recipient'], 'character')
         self.assertEqual(card['status'], 'pending')
         self.assertEqual(card['amount'], '12.50')
         self.assertIn(f'[VEIL虚拟转账 {row["message_id"]}]', row['content'])
@@ -112,7 +113,7 @@ output_cny_per_million = "8"
         self.assertEqual(updated['status'], 'received')
         self.assertIn('已接收', content)
         self.assertEqual(event['virtual_card_event']['action'], 'receive')
-        self.assertEqual(event['virtual_card_event']['actor'], 'assistant')
+        self.assertEqual(event['virtual_card_event']['actor'], 'character')
         self.assertIn('[VEIL转账结果', event['content'])
         self.assertIsNone(self.chat.virtual_card_context())
 
@@ -146,7 +147,7 @@ output_cny_per_million = "8"
         self.assertTrue(self.chat.turn_done)
         gift, words = self.rows()
         self.assertEqual(gift['role'], 'assistant')
-        self.assertEqual(gift['virtual_card']['sender'], 'assistant')
+        self.assertEqual(gift['virtual_card']['sender'], 'character')
         self.assertEqual(gift['virtual_card']['recipient'], 'user')
         self.assertEqual(gift['virtual_card']['icon'], '🌷')
         self.assertEqual(words['content'], '给你')

@@ -24,7 +24,7 @@ function render({ service = {}, enabled = true, allow = true, success = true } =
   const item = { id: 'sample', enabled: false, status: 'off', permission: 'ask', tools: ['echo'], ...service };
   const state = { enabled, services: [item] };
   const calls = [];
-  const context = vm.createContext({ document, $: id => ids[id], mcpReady: true, mcpView: state, mcpActionError: '', setTimeout() {},
+  const context = vm.createContext({ characterName: () => 'Ghost', document, $: id => ids[id], mcpReady: true, mcpView: state, mcpActionError: '', setTimeout() {},
     confirm: () => allow, saveMCP: async fn => { calls.push(fn(state)); return success; } });
   const redraw = () => vm.runInContext(`${renderer}\nrenderMCP()`, context);
   redraw();

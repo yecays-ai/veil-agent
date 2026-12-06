@@ -14,6 +14,7 @@ Failure rule (Lan, 2026-11-17): the judge answering "none" means no memory this 
 Only a technical failure (timeout, request error, broken JSON, no embedding, budget) falls back to today's recall (ticket 381).
 Three failures in a row switch the judge off for a few minutes so a dead provider cannot slow every message.
 """
+from veil.core.character_config import identity_text, user_name, character_name
 import hashlib
 import json
 import re
@@ -43,7 +44,7 @@ DEFAULTS = {'enabled': True, 'timeout_seconds': 6.0, 'ombre_candidates': 8, 'vec
             'breaker_failures': 3, 'breaker_seconds': 300}
 
 
-def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=100):
+def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=100, cfg=None):
     rows, users = [], 0
     for item in reversed(list(recent or [])):
         if not isinstance(item, dict) or item.get('role') not in ('user', 'assistant'):
@@ -52,12 +53,12 @@ def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=
         if not cleaned:
             continue
         if item['role'] == 'user':
-            rows.append(('Lan', cleaned[:user_clip]))
+            rows.append((user_name(cfg), cleaned[:user_clip]))
             users += 1
             if users >= max_turns:
                 break
         else:
-            rows.append(('Peter', cleaned[:assistant_clip]))
+            rows.append((character_name(cfg), cleaned[:assistant_clip]))
     rows.reverse()
     return '\n'.join(f'{speaker}: {line}' for speaker, line in rows)
 
@@ -484,9 +485,9 @@ class RecallJudge:
             lines = []
             for letter, key in letters.items():
                 lines.append(f'{letter}) {card_text(self._raw(key) or self.memory.raw_content_for(key))}')
-            prompt = prompts.text('memory.judge.wake') if wake else prompts.text('memory.judge.prompt')
-            context_label = 'Autonomous activity context' if wake else 'Lan just said'
-            recent_block = '' if wake else format_recent_context(recent)
+            prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
+            context_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
+            recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)
             user_parts = []
             if recent_block:
                 user_parts.append('Recent conversation (context only; judge relevance to the latest message):\n'

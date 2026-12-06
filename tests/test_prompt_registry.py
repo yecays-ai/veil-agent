@@ -491,6 +491,30 @@ class SendProtocolUnificationTests(unittest.TestCase):
             self.assertNotIn('one thought per message', merged)
             self.assertNotIn("it isn't shown", merged)
 
+    def test_local_legacy_send_override_preserves_style_but_not_old_delivery_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package_defaults = Path(__file__).resolve().parents[1] / 'veil' / 'prompts' / 'defaults'
+            override = root / 'chat.send_message.md'
+            original = (
+                "Send her a chat message. Write the way you actually text her: one thought per message — "
+                "a word, a sentence, a sticker, or a short ramble. If you have several things to say, "
+                "send them as separate messages in the same step; if it's one thing, send one; don't bundle "
+                "everything into one block. When you're done, don't write text after your last message "
+                "(it isn't shown), or set done to true on that message and your turn ends there.\n"
+                "Keep one thought per bubble."
+            )
+            override.write_text(original, encoding='utf-8')
+            store = PromptStore(package_defaults, root)
+            value = store.text('chat.send_message')
+            self.assertIn('In ordinary chat, write text replies directly', value)
+            self.assertIn('In autonomous turns, use this tool if you choose to send a chat message.', value)
+            self.assertIn('one thought per message', value)
+            self.assertIn('Keep one thought per bubble.', value)
+            self.assertNotIn('send them as separate messages', value)
+            self.assertNotIn("it isn't shown", value)
+            self.assertEqual(override.read_text(encoding='utf-8'), original)
+
     def test_non_legacy_override_and_voice_frame_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
             defaults = Path(tmp) / 'defaults'
@@ -505,7 +529,7 @@ class SendProtocolUnificationTests(unittest.TestCase):
                 'Samples (one send_message call per line); custom note preserved.', encoding='utf-8')
             store = PromptStore(defaults, overrides)
             self.assertEqual(store.text('chat.send_message'), 'Completely custom send note with no retired rules.')
-            self.assertIn('reply naturally; paragraphs become separate bubbles without calling send_message',
+            self.assertIn('in ordinary chat, paragraphs become separate bubbles',
                           store.text('voice.frame'))
             self.assertIn('custom note preserved.', store.text('voice.frame'))
 

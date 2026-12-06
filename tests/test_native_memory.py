@@ -523,13 +523,13 @@ class OmbreToolGuardTests(unittest.TestCase):
                                                'delete_reason': 'not useful'},
                                      lambda prompt: prompts.append(prompt) or 'n')
         self.assertEqual(state, '被拒绝')
-        self.assertIn('Lan did not approve the deletion', result)
+        self.assertIn('用户 did not approve the deletion', result)
         self.assertIn('not useful', prompts[0])
         self.assertEqual(self.backend.calls, [])
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
                                                'delete_reason': 'approved'}, lambda _: 'y')
         self.assertEqual(state, '成功')
-        self.assertIn('Lan approved', result)
+        self.assertIn('用户 approved', result)
         self.assertTrue(self.memory.state['entries']['mem001']['deleted'])
 
     def test_memory_title_cannot_authorize_deletion(self):
@@ -538,7 +538,7 @@ class OmbreToolGuardTests(unittest.TestCase):
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
                                                'delete_reason': 'test'})
         self.assertEqual(state, '被拒绝')
-        self.assertIn('Lan did not approve the deletion', result)
+        self.assertIn('用户 did not approve the deletion', result)
         self.assertEqual(self.backend.calls, [])
         self.assertIn('old memory body', self.path.read_text(encoding='utf-8'))
 

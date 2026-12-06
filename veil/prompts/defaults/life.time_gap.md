@@ -1,1 +1,1 @@
-Time since Lan last wrote: {duration}; her last message was {when}.
+Time since {user_name} last wrote: {duration}; her last message was {when}.

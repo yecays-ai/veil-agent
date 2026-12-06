@@ -41,7 +41,7 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
     appendChild(item) { this.parts.push(item); }, setAttribute() {},
   }) };
   const local = {
-    document, window: { veilIcon: () => '' },
+    characterName: () => 'Ghost', document, window: { veilIcon: () => '' },
     formatVoiceTime: sandbox.formatVoiceTime,
   };
   vm.runInNewContext(functionSource('function createVoiceBubble(', 'function formatAttachmentSize(') +
@@ -56,9 +56,12 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
 });
 
 test('accepted cards have no follow-up action and the mini window uses its avatar as the only avatar control', () => {
-  const cardSandbox = {};
-  vm.runInNewContext(functionSource('function virtualCardActions(card)', 'async function submitVirtualCardAction(') +
-    '\nthis.virtualCardActions=virtualCardActions;', cardSandbox);
+  const cardSandbox = { characterName: () => 'Ghost' };
+  vm.runInNewContext(functionSource('function cardRelation(card)', 'async function submitVirtualCardAction(') +
+    '\nthis.virtualCardActions=virtualCardActions; this.cardRelation=cardRelation;', cardSandbox);
+  assert.equal(cardSandbox.cardRelation({ type: 'transfer', sender: 'Lan' }), '转给 Ghost');
+  assert.equal(cardSandbox.cardRelation({ type: 'gift', sender: 'assistant' }), 'Ghost 送来');
+  assert.equal(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'Lan', status: 'pending' }).length, 2);
   assert.equal(cardSandbox.virtualCardActions({ type: 'transfer', recipient: 'user', status: 'received' }).length, 0);
   assert.deepEqual(Array.from(cardSandbox.virtualCardActions({ type: 'gift', recipient: 'user', status: 'pending' }), x => x[0]), ['收下', '婉拒']);
   const html = fs.readFileSync(path.join(__dirname, '..', 'chat.html'), 'utf8');

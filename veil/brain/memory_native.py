@@ -13,7 +13,7 @@ import re
 from sqlite3 import Error as SQLiteError
 import uuid
 
-from veil.core.agent_types import UserError
+from veil.core.agent_types import identity_text, UserError
 from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
 from veil.brain.event_memory import is_retired
@@ -452,7 +452,7 @@ class NativeMemoryTools:
         # itself would refuse (its per-memory byte limit) stops a restore.
         if len(chosen['body'].encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES:
             return False, '这个旧版本超过记忆库能保存的长度，没有恢复。'
-        args = {'bucket_id': memory_id, **fields, 'edit_reason': 'Lan restored an earlier version on the memory page.'}
+        args = {'bucket_id': memory_id, **fields, 'edit_reason': identity_text('{user_name} restored an earlier version on the memory page.', self.memory.cfg)}
         if expected_sha256:
             args['expected_sha256'] = expected_sha256
         result, state, _ = self._trace(args, None, by_lan=True)
@@ -527,7 +527,7 @@ class NativeMemoryTools:
         if not self._visible_id(memory_id):
             return False, '这条记忆不存在或已经删除。'
         args = {'bucket_id': memory_id, 'archive': True,
-                'edit_reason': 'Lan archived this memory on the memory page.'}
+                'edit_reason': identity_text('{user_name} archived this memory on the memory page.', self.memory.cfg)}
         result, state, _ = self._trace(args, None, by_lan=True)
         return (True, '已移入归档，可随时恢复。') if state == '成功' else (False, result)
 
@@ -558,7 +558,7 @@ class NativeMemoryTools:
             return False, '、'.join(names[key] for key in too_long) + '太长了，请删短一点再保存。'
         if not self._visible_id(memory_id):
             return False, '这条记忆不存在或已经删除。'
-        args = {'bucket_id': memory_id, **fields, 'edit_reason': 'Lan edited this memory in the memory page.'}
+        args = {'bucket_id': memory_id, **fields, 'edit_reason': identity_text('{user_name} edited this memory in the memory page.', self.memory.cfg)}
         if isinstance(expected_sha256, str) and expected_sha256:
             args['expected_sha256'] = expected_sha256
         result, state, _ = self._trace(args, None, by_lan=True)
@@ -789,8 +789,8 @@ class NativeMemoryTools:
                        if key not in ('bucket_id', 'edit_reason', 'reinforce')
                        and not (value is None or value is False or value == '' or (type(value) is int and value == -1))]
             if changes and self.sidecar.locked(memory_id):
-                return ('Lan locked this memory on the memory page, so you cannot change or delete it. '
-                        'Save anything new as a separate memory with hold and link_to.'), '被拒绝', summary
+                return (identity_text('{user_name} locked this memory on the memory page, so you cannot change or delete it. '
+                        'Save anything new as a separate memory with hold and link_to.', self.memory.cfg)), '被拒绝', summary
             body = args.get('content')
             too_long = self._too_long(body.strip()) if isinstance(body, str) else None
             if too_long:
@@ -819,7 +819,7 @@ class NativeMemoryTools:
             pin = pin == 1.0
         if pin is True or (type(pin) is int and pin == 1):
             if self.autonomy_mode:
-                return 'Pinning is available only while chatting with Lan, not during autonomous activity.', '被拒绝', summary
+                return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
             already = self._pinned_ids()
             if memory_id not in already and not any(unicodedata.category(ch)[0] not in 'ZC' for ch in edit_reason):
                 return ('Pinning needs edit_reason: say why this memory must always surface first.'), '被拒绝', summary
@@ -830,7 +830,7 @@ class NativeMemoryTools:
             return self._queue_delete(memory_id, summary, args, old)
         if delete and (approval is None or approval(
                 f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N ").strip().casefold() != 'y'):
-            return 'Lan did not approve the deletion; the memory remains.', '被拒绝', summary
+            return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
         if delete:
             if not self._save_version(memory_id, args, old):
                 return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
@@ -838,8 +838,8 @@ class NativeMemoryTools:
             if failure:
                 return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
             if self.memory.state['entries'].get(memory_id, {}).get('erased'):
-                return 'Lan approved; the memory and its saved old versions were erased.', '成功', f'{summary}（已彻底删除）'
-            return 'Lan approved and the memory was deleted.', '成功', f'{summary}（已删除）'
+                return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
+            return identity_text('{user_name} approved and the memory was deleted.', self.memory.cfg), '成功', f'{summary}（已删除）'
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
         brain_authority = getattr(self.memory, 'brain_authority', None) is not None
         # BrainWriter can compare the hash inside the same write transaction; the Ombre path cannot.
@@ -932,7 +932,7 @@ class NativeMemoryTools:
                 pass
             return 'The pending deletion request could not be saved safely; the memory was not deleted. Retry later.', '出错', summary
         self.memory.messages.put(f'待处理的删除申请：记忆 #{memory_id}「{summary}」，理由：{reason or "未提供"}。')
-        return 'The memory was placed in pending deletion for Lan to review.', '成功', summary
+        return identity_text('The memory was placed in pending deletion for {user_name} to review.', self.memory.cfg), '成功', summary
 
     def process_pending_deletions(self, approval):
         path = f'{self.memory.cfg.id}/delete-requests.jsonl'
@@ -1065,7 +1065,7 @@ class NativeMemoryTools:
     def _locked_refusal(self, memory_ids):
         locked = [key for key in memory_ids if self.sidecar.locked(key)]
         if locked:
-            return ('Lan locked ' + ', '.join(locked) + ' on the memory page, so you cannot change, merge or '
+            return (identity_text('{user_name} locked ', self.memory.cfg) + ', '.join(locked) + ' on the memory page, so you cannot change, merge or '
                     'archive it. Save what is new as a separate memory with link_to instead.')
         return None
 
@@ -1100,7 +1100,7 @@ class NativeMemoryTools:
                 return 'pinned must be true or false.', '被拒绝', summary
             if pinned:
                 if self.autonomy_mode:
-                    return 'Pinning is available only while chatting with Lan, not during autonomous activity.', '被拒绝', summary
+                    return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
                 if importance is not None:
                     return 'A pinned memory always has importance 10; do not pass importance with pinned.', '被拒绝', summary
                 if not why.strip():
@@ -1141,8 +1141,8 @@ class NativeMemoryTools:
                         src_event = self.events.events().get(src_event_id)
                         if (src_event is None or is_retired(src_event)
                                 or self.events._lan_edited(src_event)):
-                            return ('A memory selected for merging is closed, merged, or edited by Lan; '
-                                    'nothing was updated.'), '被拒绝', summary
+                            return (identity_text('A memory selected for merging is closed, merged, or edited by {user_name}; '
+                                    'nothing was updated.', self.memory.cfg)), '被拒绝', summary
                 previous = self.memory.content_for(target_id, refresh=True)
                 seen = self.search_results.get(target_id) or previous
                 new_title = title.strip() if isinstance(title, str) else ''
@@ -1160,7 +1160,7 @@ class NativeMemoryTools:
                         self.search_results = {}
                         return ('The target changed after search, so it was not updated. '
                                 'Run breath_search again before retrying.'), '被拒绝', summary
-                    return ('This experience was changed by Lan or is locked; nothing was rewritten.',
+                    return (identity_text('This experience was changed by {user_name} or is locked; nothing was rewritten.', self.memory.cfg),
                             '被拒绝', summary)
                 for source_id in source_ids:
                     self.memory.bucket_details_cache.pop(source_id, None)
@@ -1198,8 +1198,8 @@ class NativeMemoryTools:
                     return ('The stage is saved but not yet committed; the program will finish it. '
                             'Do not save it again.'), '出错', summary
                 if saved.get('locked'):
-                    return ('Lan locked this memory or it is archived, so its story was not rewritten; '
-                            'the stage is saved.'), '成功', summary
+                    return (identity_text('{user_name} locked this memory or it is archived, so its story was not rewritten; '
+                            'the stage is saved.', self.memory.cfg)), '成功', summary
                 if not saved.get('changed'):
                     return ('The stage is saved; the story projection will be retried later.'), '出错', summary
                 head = ('Continued the same experience' if saved.get('updated') else 'New experience')
@@ -1221,7 +1221,7 @@ class NativeMemoryTools:
                 return 'pinned must be true or false.', '被拒绝', summary
             if pinned:
                 if self.autonomy_mode:
-                    return 'Pinning is available only while chatting with Lan, not during autonomous activity.', '被拒绝', summary
+                    return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
                 if importance is not None:
                     return 'A pinned memory always has importance 10; do not pass importance with pinned.', '被拒绝', summary
                 if not why.strip():
@@ -1353,7 +1353,7 @@ class NativeMemoryTools:
             else:
                 failed.append(source_id)
         note = f'，并归档 {len(archived)} 条重复' if archived else ''
-        result = ('The memory was rewritten; its previous version was archived and Lan can restore it.'
+        result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
                   + (f' Archived as copies of it: {", ".join(archived)}.' if archived else '')
                   + (f' Could not archive: {", ".join(failed)}; they are unchanged.' if failed else ''))
         return result, '成功', f'重写：{summary}（{target_id}）{note}'

@@ -96,7 +96,7 @@ class Fixture(unittest.TestCase):
         self.store = Store(Path(self.temp.name) / 'data')
         self.clock = [f'{DAY1}T09:00:00+08:00']
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
-        self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake')
+        self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake', user_name='Lan')
         self.ombre = FakeOmbre()
         self.requests, self.replies, self.kwargs = [], [], []
 

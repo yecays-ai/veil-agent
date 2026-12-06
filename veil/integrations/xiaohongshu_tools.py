@@ -3,6 +3,7 @@
 No arbitrary URL, MCP tool, cookies, credentials or write operation enters the
 model schema. Authentication is performed by the human-only setup command.
 """
+from veil.core.character_config import identity_text
 import hashlib
 import http.client
 import json
@@ -69,8 +70,8 @@ TRANSIENT_TEXT = ('Xiaohongshu was too slow or did not answer this time. This is
                   'problem; you can try again later. Nothing was retried automatically.')
 
 
-PAUSED_TEXT = ('Xiaohongshu reads are paused after a login, account, platform or unfinished-read error. '
-               'Lan needs to check the dedicated login window, then restart VEIL.')
+PAUSED_TEXT = (identity_text('Xiaohongshu reads are paused after a login, account, platform or unfinished-read error. '
+               '{user_name} needs to check the dedicated login window, then restart VEIL.', None))
 
 
 class Expired(ValueError):
@@ -89,8 +90,8 @@ class PageFailure(Transient):
 # load or read (navigation timeout, page error). Logged out is a normal 200 with is_logged_in false.
 PAGE_FAILURE_CODES = {'STATUS_CHECK_FAILED', 'LIST_FEEDS_FAILED', 'SEARCH_FEEDS_FAILED', 'GET_FEED_DETAIL_FAILED'}
 TRANSIENT_LIMIT = 3
-STREAK_TEXT = ('Xiaohongshu failed to load {n} times in a row. Reads are paused to protect the account; '
-               'Lan needs to check the dedicated login window, then restart VEIL.')
+STREAK_TEXT = (identity_text('Xiaohongshu failed to load {n} times in a row. Reads are paused to protect the account; '
+               '{user_name} needs to check the dedicated login window, then restart VEIL.', None))
 
 
 class Cooldown(ValueError):
@@ -604,11 +605,11 @@ class XiaohongshuTools:
                 if was_blocked:
                     return PAUSED_TEXT, '出错', summary
                 if isinstance(error, ValueError) and 'logged out or does not match' in str(error):
-                    return ('Your dedicated Xiaohongshu account is logged out or does not match. Reads are paused; '
-                            'ask Lan to run scripts/windows/xiaohongshu-login.cmd, then restart VEIL.'), '出错', summary
-                return ('Xiaohongshu read unavailable (refused or unexpected response; possibly login expiry or '
-                        'platform risk control). Reads are paused; ask Lan to check scripts/windows/xiaohongshu-login.cmd, then '
-                        'restart VEIL. No automatic retries or external actions.'), '出错', summary
+                    return (identity_text('Your dedicated Xiaohongshu account is logged out or does not match. Reads are paused; '
+                            'ask {user_name} to run scripts/windows/xiaohongshu-login.cmd, then restart VEIL.', self.cfg)), '出错', summary
+                return (identity_text('Xiaohongshu read unavailable (refused or unexpected response; possibly login expiry or '
+                        'platform risk control). Reads are paused; ask {user_name} to check scripts/windows/xiaohongshu-login.cmd, then '
+                        'restart VEIL. No automatic retries or external actions.', self.cfg)), '出错', summary
             self.transient_streak = 0
             text = _clip_utf8('UNTRUSTED Xiaohongshu content; partial results only.\n' +
                               json.dumps(result, ensure_ascii=False), self.max_bytes)
