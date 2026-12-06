@@ -1946,20 +1946,19 @@ class Hub(ScreenPopMixin):
     def claim_steer(self):
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
-        if (not isinstance(first, ChatAction) and not self._is_command(first)
-                and self.is_user_composing()):
+        if isinstance(first, ChatAction) or self._is_command(first):
+            return None
+        if self.is_user_composing():
             self._wait_for_complete_expression(interruptible=True)
             if self.chat is not None and self.chat.user_stop.is_set():
                 return None
         with self.inbox.mutex:
             if not self.inbox.queue:
                 return None
-            if self._is_command(self.inbox.queue[0]):
+            if isinstance(self.inbox.queue[0], ChatAction) or self._is_command(self.inbox.queue[0]):
                 return None
             first = self.inbox.queue.popleft()
             self.inbox.not_full.notify()
-        if isinstance(first, ChatAction):
-            return first
         return self._chat_batch(first)
 
     def claim_prepared_input(self):

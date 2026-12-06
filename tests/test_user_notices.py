@@ -258,7 +258,7 @@ class UserNoticeTests(NoticeFixture):
         extra = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
         self.assertEqual(self.chat._request_approval(extra)[1], '成功')
 
-    def test_wake_status_is_pull_only_and_check_does_not_send_approval(self):
+    def test_wake_status_is_visible_in_chat_and_check_does_not_send_approval(self):
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 5})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
         self.chat.tool_aliases = {'autonomy_history': 'what_did_i_do'}
@@ -271,7 +271,7 @@ class UserNoticeTests(NoticeFixture):
             self.assertIn('request_approval', names)
             self.assertNotIn('autonomy_history', names)
             if messages[-1]['role'] == 'user':
-                self.assertNotIn('Autonomous wakes today:', str(messages))
+                self.assertIn('Autonomous wakes today: 5/5 used (0 left).', str(messages))
             response = next(responses)
             if response is None:
                 return SimpleNamespace(content='Okay.', tool_calls=[]), 100, 20, 0
@@ -332,6 +332,13 @@ class UserNoticeTests(NoticeFixture):
         self.chat.send('hello')
         self.assertIn('USER ACTION NOTICES', chats[0])
         self.assertEqual(self.chat.user_notices.pending(), [])
+
+    def test_claim_steer_leaves_chat_action_in_inbox(self):
+        from veil.server.web_agent import ChatAction
+        action = ChatAction('system_notice', {'id': 'a1', 'status': 'approved'})
+        self.hub.inbox.put(action)
+        self.assertIsNone(self.hub.claim_steer())
+        self.assertIs(self.hub.inbox.get_nowait(), action)
 
 
 class UserNoticesUnitTests(unittest.TestCase):

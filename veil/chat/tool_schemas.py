@@ -39,10 +39,11 @@ AUTONOMY_SET_NEXT_WAKE = {'type': 'function', 'function': {
 
 REQUEST_APPROVAL = {'type': 'function', 'function': {
     'name': 'request_approval',
-    'description': ('Ask the user to decide one thing you cannot do inside the current limits. Use kind "budget" '
-                    'with amount_cny for a one-off allowance, "extra_wake" for one more wake today, '
-                    '"enable" to ask to turn a setting back on until the user turns it off, or "action" '
-                    'for one sensitive action. The request goes to the user’s pending decisions.'),
+    'description': ('Send an interactive decision card to Lan in chat (instead of asking her to toggle things '
+                    'manually). Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a '
+                    'disabled tool or feature back on; "extra_wake" when today’s autonomous wakes are used up or '
+                    'low and you want to come back; "budget" with amount_cny for a one-off allowance; or "action" '
+                    'for one sensitive action.'),
     'parameters': {'type': 'object', 'properties': {
         'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
         'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50,

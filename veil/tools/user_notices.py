@@ -79,6 +79,27 @@ class UserNotices:
             self._write(data)
             return item
 
+    def record_timeline(self, text, kind='timeline'):
+        """Append one already-delivered timeline note for both the chat UI and next model turn."""
+        normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
+        if not normalized:
+            return None
+        with self.lock:
+            data = self._read()
+            now = _now()
+            item_id = uuid.uuid4().hex[:12]
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
+                     'time': now.isoformat(), 'content': normalized}
+            data['items'].append({
+                'id': item_id, 'at': now.isoformat(), 'kind': str(kind or 'timeline'),
+                'text': normalized, 'state': 'delivered', 'wake_attempted': True,
+                'delivered_at': now.isoformat(timespec='seconds'), 'timeline': entry,
+            })
+            data['items'] = [item for item in data['items']
+                             if item.get('state') == 'pending' or item in data['items'][-20:]]
+            self._write(data)
+            return entry
+
     def pending(self):
         with self.lock:
             return list(self._pending_items(self._read()))
@@ -101,7 +122,8 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return ('System notice: settings saved by the user. You may respond or stay silent.\n'
+        return ('System notice: settings saved by the user. You may respond, use request_approval (kind="enable") '
+                'if you want a disabled feature back on, or stay silent.\n'
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):

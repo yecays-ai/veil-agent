@@ -62,13 +62,13 @@ def request(chat, args):
                 run_id, kind='budget', amount_cny=str(amount), target={'activity': activity})
         elif kind == 'enable':
             setting = args.get('setting')
-            label = {'glance': '瞄一眼', 'autonomy': '自主活动'}.get(setting) if isinstance(setting, str) else None
+            label = {'glance': '「瞄一眼」', 'autonomy': '「自主活动」'}.get(setting) if isinstance(setting, str) else None
             if isinstance(setting, str) and setting.startswith('mcp:'):
                 service_id = setting.removeprefix('mcp:')
-                label = f'MCP 服务「{service_id}」' if chat.mcp_services.can_enable(service_id) else None
+                label = f'「{service_id}」' if chat.mcp_services.can_enable(service_id) else None
             if not label:
                 return 'Choose glance, autonomy, or an available disabled MCP service.', '被拒绝', 'request_approval'
-            item = approvals.add(f'开启「{label}」并保持开启。理由：{reason}', run_id, kind=kind,
+            item = approvals.add(f'开启{label}并保持开启。理由：{reason}', run_id, kind=kind,
                                  target={'setting': setting})
         elif kind == 'extra_wake':
             item = approvals.add(f'今天多醒一次。理由：{reason}', run_id, kind=kind, dedupe_key=kind)

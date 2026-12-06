@@ -24,7 +24,14 @@
   }
   function card(item, compact){
       const row=document.createElement('article');row.className='pending-approval';
-      const text=document.createElement('p');text.textContent=item.prompt;row.appendChild(text);
+      const body=document.createElement('div');body.className='pending-approval-body';
+      if(compact){
+        const badge=document.createElement('span');badge.className='pending-badge';
+        badge.textContent=item.kind==='enable'?'申请开启':item.kind==='extra_wake'?'多醒一次':item.kind==='budget'?'预算申请':'待你决定';
+        body.appendChild(badge);
+      }
+      const text=document.createElement('p');text.textContent=item.prompt;body.appendChild(text);
+      row.appendChild(body);
       const meta=document.createElement('div');meta.className='pending-meta';
       const kindText=item.kind==='budget'?'预算申请 ¥'+String(item.amount_cny||'')
         :item.kind==='action'?'动作申请':'';

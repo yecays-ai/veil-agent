@@ -2034,6 +2034,8 @@ class Chat(MessageDelivery):
                                       self.maintenance.active_summary() if self.maintenance else '')
         if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
             changing += '\n' + interrupted_actions
+        if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
+            changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
             # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
             current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
@@ -2992,7 +2994,12 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         reply_later_batch=due.get('batch_id'),
                         extra_context=(f"Your reply_later reminder is due now. Your note: {due.get('note')}\n"
                                        + (later or '')))
-                    chat.emit_reply_bubbles(output, reply)
+                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
+                        if entry := chat.user_notices.record_timeline(
+                                '系统通知：定时回复唤醒被用户打断，未发出回复。', kind='interrupted_wake'):
+                            output(ChatOutput(entry['content']))
+                    else:
+                        chat.emit_reply_bubbles(output, reply)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(str(exc))
                 continue
@@ -3022,7 +3029,11 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         continue
                     due = current
                     label = f"{due['time']} {due['title']}"
-                    if not reply or not str(reply).strip():
+                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
+                        if entry := chat.user_notices.record_timeline(
+                                f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', kind='interrupted_wake'):
+                            output(ChatOutput(entry['content']))
+                    elif not reply or not str(reply).strip():
                         output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
                     else:
                         chat.emit_reply_bubbles(output, reply)
@@ -3046,7 +3057,11 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                                                      + f"Diary for that day is diary/{due['day']}.md. "
                                                      + 'Complete these for that date, even after midnight. '
                                                      + 'You may decide whether to send Lan a message.'))
-                    if reply:
+                    if chat.user_stop.is_set() and (not reply or not str(reply).strip()):
+                        if entry := chat.user_notices.record_timeline(
+                                f"系统通知：每日待办唤醒被用户打断（{due['day']}），未发出回复。", kind='interrupted_wake'):
+                            output(ChatOutput(entry['content']))
+                    elif reply:
                         chat.emit_reply_bubbles(output, reply)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(str(exc))
