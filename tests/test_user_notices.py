@@ -55,6 +55,7 @@ class NoticeFixture(unittest.TestCase):
         self.activity.set(True)
         self.hub = Hub('Test', self.activity)
         self.hub.chat = self.chat
+        self.chat.output = Mock()  # Capture tool traces instead of writing to the console.
         self.controller = AutonomyController(self.chat, self.hub)
 
     def backdate(self, seconds=90):
