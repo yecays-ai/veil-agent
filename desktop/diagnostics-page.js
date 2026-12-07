@@ -236,11 +236,12 @@
   }
 
   function openMemoryReview() {
-    setPage('diagnostics');
     var panel = $('diag-memory-review'), host = $('diag-memory-review-list');
-    panel.hidden = false;
-    $('diag-memory-review-title').focus();
-    panel.scrollIntoView({block:'start'});
+    if (!panel.open) {
+      document.body.appendChild(panel);
+      panel.showModal();
+      $('diag-memory-review-title').focus();
+    }
     clear(host);
     host.appendChild(node('p', 'muted', '正在读取草稿…'));
     fetchJson('/api/diagnostics/memory-review').then(function (data) {
@@ -270,9 +271,9 @@
           copyDraft.onclick = function () { copy(item.draft, '草稿已复制，原记忆没有改动。'); };
           buttons.appendChild(copyDraft);
         }
-        if (item.memory_id && window.veilWorkspace?.openMemory) {
+        if (item.memory_id && !new URLSearchParams(location.search).has('detached') && window.veilWorkspace?.openMemory) {
           var target = node('button', 'veil-btn sm', '打开现有记忆');
-          target.onclick = function () { window.veilWorkspace.openMemory(item.memory_id); };
+          target.onclick = function () { panel.close(); window.veilWorkspace.openMemory(item.memory_id); };
           buttons.appendChild(target);
         }
         var dismiss = node('button', 'veil-btn sm', '不采用这条草稿');
@@ -285,7 +286,7 @@
             });
             if (!response.ok) throw new Error((await response.json()).error || '关闭草稿失败');
             openMemoryReview();
-            load();
+            if (document.body.dataset.currentPage === 'diagnostics') load();
           } catch (error) {
             notify(error.message, 'error');
             dismiss.disabled = false;
