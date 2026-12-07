@@ -1,4 +1,5 @@
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
@@ -530,25 +531,45 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(router.path.read_text(encoding='utf-8'), '{bad state')
         self.assertEqual(harness.calls, [])
 
-    def test_user_photo_switches_provider_without_dropping_the_image(self):
-        def reject(_req):
-            return httpx.Response(400, json={'error': {'message': 'image input unsupported'}})
+    def test_fresh_photo_and_enabled_glance_ignore_legacy_text_only_for_current_route(self):
+        for role in ('peter', 'glance'):
+            for refused in (False, True):
+                with self.subTest(role=role, refused=refused):
+                    self._check_fresh_image(role, refused)
 
-        def respond(req):
-            self.assertTrue(any(part.get('type') == 'image_url'
+    def _check_fresh_image(self, role, refused):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('input_modalities = ["text", "image"]',
+                                                  'input_modalities = ["text"]', 1), encoding='utf-8')
+        photo = 'data:image/png;base64,AAAA'
+
+        def primary(req):
+            self.assertTrue(any(part.get('type') == 'image_url' and part['image_url']['url'] == photo
                                 for msg in req['messages'] if isinstance(msg['content'], list)
                                 for part in msg['content']))
-            return httpx.Response(200, json=_completion_json('fake-backup', 'I can see the photo.'))
+            if refused:
+                return httpx.Response(400, json={'error': {'message': 'image input unsupported'}})
+            return httpx.Response(200, json=_completion_json('fake-primary', 'I can see the photo.'))
 
-        harness = FakeProviderHarness({'fake-primary': reject, 'fake-backup': respond})
-        _, _, _, chat, _ = self._make_chat(harness)
-        with patch.object(chat, '_photo_content', return_value=[
-                {'type': 'text', 'text': 'photo'},
-                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]), \
-                patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Look at this', media={'filename': 'fake.png', 'mime': 'image/png'})
-        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-backup'])
-        self.assertEqual(reply, 'I can see the photo.')
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, _, budget, chat, _ = self._make_chat(harness)
+        chat.glance_mode = role == 'glance'
+        if chat.glance_mode:
+            chat.autonomy_run_id = 'glance:test-image'
+        kwargs = ({'transient_images': [photo], 'autonomy': True} if chat.glance_mode else
+                  {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
+        with (patch.object(chat, '_photo_content', return_value=[
+                    {'type': 'text', 'text': 'photo'},
+                    {'type': 'image_url', 'image_url': {'url': photo}}]),
+              patch('openai.OpenAI', side_effect=harness.openai_factory),
+              budget.glancing(chat.cfg.id) if chat.glance_mode else nullcontext()):
+            if refused:
+                with self.assertRaisesRegex(RequestFailed, '当前模型接口不接收这张图'):
+                    chat.send('Look at this', **kwargs)
+            else:
+                self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
+        self.assertIsNone(chat.model_router.paused_task())
 
     def test_legacy_default_is_not_an_unverified_automatic_fallback(self):
         def select_backup(_req):

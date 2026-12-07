@@ -74,10 +74,8 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       ['cached-price',model.cached_input_cny_per_million],['output-price',model.output_cny_per_million]])$('builtin-model-'+id).value=value;
     $('builtin-model-reset').hidden=!model.overridden;
     $('builtin-model-reasoning-field').value=model.reasoning_field||'';
-    $('builtin-model-modalities').value=(model.input_modalities||[]).includes('image')?'image':'text';
     syncVeilSelect($('builtin-model-thinking'));
     syncVeilSelect($('builtin-model-reasoning-field'));
-    syncVeilSelect($('builtin-model-modalities'));
     $('builtin-model-name').focus();
   }
   function closeBuiltinForm(){$('builtin-model-form').hidden=true;editingBuiltin=null}
@@ -90,8 +88,10 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       input_cny_per_million:$('builtin-model-input-price').value,
       cached_input_cny_per_million:$('builtin-model-cached-price').value,
       output_cny_per_million:$('builtin-model-output-price').value,
-      reasoning_field:$('builtin-model-reasoning-field').value,
-      input_modalities:$('builtin-model-modalities').value==='image'?['text','image']:['text']};
+      reasoning_field:$('builtin-model-reasoning-field').value};
+    const previous=modelsView.builtin_overrides[editingBuiltin.endpoint_name];
+    if(previous?.input_modalities&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url)next.input_modalities=previous.input_modalities;
+    if(typeof previous?.supports_tools==='boolean'&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url)next.supports_tools=previous.supports_tools;
     if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
     const changes={builtin_overrides:{...modelsView.builtin_overrides,[editingBuiltin.endpoint_name]:next}};
     if($('builtin-model-key').value)changes.builtin_keys={[editingBuiltin.endpoint_name]:$('builtin-model-key').value};
@@ -271,8 +271,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     $('model-cached-price').value=m&&m.billing==='tokens'&&m.cached_input_cny_per_million!==m.input_cny_per_million?m.cached_input_cny_per_million:'';
     $('model-output-price').value=m&&m.output_cny_per_million||'';$('model-max-input').value=m?m.max_input_tokens:32768;
     $('model-reasoning-field').value=(m&&m.reasoning_field)||'';
-    $('model-modalities').value=(m&&Array.isArray(m.input_modalities)&&m.input_modalities.includes('image'))?'image':'text';
-    syncVeilSelect($('model-reasoning-field'));syncVeilSelect($('model-modalities'));
+    syncVeilSelect($('model-reasoning-field'));
     $('model-thinking').checked=m?m.thinking:true;setBilling(m?m.billing:'call');$('model-name').focus();
   }
   function closeModelForm(){showModelsError('');$('model-form').hidden=true;$('add-model').hidden=false;$('model-fetch-box').hidden=true;$('model-fetch-status').hidden=true;editingModel=null}
@@ -282,8 +281,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     ev.preventDefault();
     const item={endpoint:$('model-endpoint').value,model:$('model-name').value,label:$('model-label').value,thinking:$('model-thinking').checked,
       billing:modelBilling,max_input_tokens:Number($('model-max-input').value)||32768,
-      reasoning_field:$('model-reasoning-field').value,
-      input_modalities:$('model-modalities').value==='image'?['text','image']:['text']};
+      reasoning_field:$('model-reasoning-field').value};
     if(modelBilling==='call')item.cny_per_call=$('model-per-call').value;
     else{item.input_cny_per_million=$('model-input-price').value;item.output_cny_per_million=$('model-output-price').value;if($('model-cached-price').value!=='')item.cached_input_cny_per_million=$('model-cached-price').value}
     const models=modelsPayload().models;

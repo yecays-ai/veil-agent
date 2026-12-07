@@ -1630,13 +1630,13 @@ class GlanceController:
             row['decision'] = answer.strip()[:1000] or '这次安静离开。'
             row['note'] = row['decision']
             row['result_reason'] = row['decision']
-            row['result'] = '完成'
-            row['tools'] = self.chat.last_tool_summaries
+            row['result'] = '完成'  # The finally block records the confirmed tool results.
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)
         except (RequestFailed, TooLong, UserError) as exc:
-            row['result'] = '失败'
-            row['result_reason'] = str(exc)[:500]
+            row.update(result='失败', result_reason=str(exc)[:500])
+            if getattr(self.chat, 'last_transient_image_rejected', False):
+                row['visual_status'] = 'rejected_by_model'
         except Exception:
             row['result'] = '失败'
             row['result_reason'] = '瞄一眼意外中断；没有自动重试。'
@@ -1674,9 +1674,9 @@ class GlanceController:
         from veil.brain.recent_experiences import glance_activity_outcome
         try:
             last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
-            history = [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []
         except (OSError, ValueError, UnicodeError, AttributeError):
-            history = []
+            last = None
+        history = [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []
         return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at else None,
                 'glance_activity': history}
 

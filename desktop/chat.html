@@ -235,7 +235,7 @@
         <label>API 地址<input id="builtin-model-url" maxlength="300" required></label>
         <p class="setting-hint">改地址后，此模型现有的 API Key 会用于新地址。</p>
         <div class="setting-row"><label>最长输入（tokens）<input id="builtin-model-max-input" type="number" min="4096" max="2000000" step="1" required></label><label>该模型输出上限（tokens）<input id="builtin-model-max-output" type="number" min="1" max="65536" step="1" placeholder="使用上方普通回复上限"></label><label>思考模式<select id="builtin-model-thinking"><option value="enabled">开启</option><option value="disabled">关闭</option></select></label></div>
-        <div class="setting-row"><label>推理返回字段<select id="builtin-model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label><label>输入能力<select id="builtin-model-modalities"><option value="text">文字</option><option value="image">文字与图片</option></select></label></div>
+        <div class="setting-row"><label>推理返回字段<select id="builtin-model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
         <div class="setting-row"><label>输入 ¥/百万 tokens<input id="builtin-model-input-price" type="number" min="0" max="10000" step="any" required></label><label>缓存输入 ¥/百万 tokens<input id="builtin-model-cached-price" type="number" min="0" max="10000" step="any" required></label><label>输出 ¥/百万 tokens<input id="builtin-model-output-price" type="number" min="0" max="10000" step="any" required></label></div>
         <div class="tool-row"><button type="submit">保存内置模型</button><button id="builtin-model-reset" type="button">恢复参数默认（保留 Key）</button><button id="builtin-model-cancel" type="button">取消</button></div>
       </form>
@@ -254,7 +254,7 @@
         <label data-billing-field="tokens">输入 ¥/百万 tokens<input id="model-input-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">缓存输入 ¥/百万 tokens<input id="model-cached-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">输出 ¥/百万 tokens<input id="model-output-price" type="number" min="0" step="any" inputmode="decimal"></label>
-        <div class="setting-row"><label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label><label>推理返回字段<select id="model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label><label>输入能力<select id="model-modalities"><option value="text">文字</option><option value="image">文字与图片</option></select></label></div>
+        <div class="setting-row"><label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label><label>推理返回字段<select id="model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
         <label class="check-row"><input id="model-thinking" type="checkbox" checked>思考模式（DeepSeek 必开）</label>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>

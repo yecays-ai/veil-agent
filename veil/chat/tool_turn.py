@@ -343,6 +343,7 @@ class ToolTurn:
                 detail=True, message_output=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
                 image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
+                fresh_image=self.has_user_uploaded_photo or self.has_transient_glance,
             )
         except ModelStopped:
             if not self.autonomy:
@@ -1143,7 +1144,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             chat, role=role, messages=messages, tools=None, initial_reservation=reservation,
             has_images=has_images, autonomy=autonomy, request_id=request_id,
             detail=False, message_output=False, prepare_messages=prepare, image_fallback=image_fallback,
-            precomputed_tokens=est_tokens,
+            precomputed_tokens=est_tokens, fresh_image=has_user_uploaded_photo or bool(valid_transient),
         )
         reply, prompt, completion, cached = response
         usage_status = usage_status_for(prompt, sent_bytes)

@@ -706,7 +706,7 @@ class ModelRouter:
                       autonomy, request_id, active_candidate_id=None, detail=True,
                       message_output=True, prepare_messages=None, image_fallback=None,
                       precomputed_tokens=None, remaining_attempts=MAX_TOTAL_ATTEMPTS,
-                      remaining_wait_seconds=MAX_TOTAL_WAIT_SECONDS):
+                      remaining_wait_seconds=MAX_TOTAL_WAIT_SECONDS, fresh_image=False):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -736,9 +736,12 @@ class ModelRouter:
             if total_attempts >= remaining_attempts:
                 break
             cand_id = candidate['id']
+            direct_image = (fresh_image and has_images and role in ('peter', 'glance')
+                            and candidate is ordered[0][0] and candidate['is_default']
+                            and not getattr(self.turn, 'paused_task_id', None))
             ok, reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=has_images, require_explicit_capabilities=require_explicit,
+                has_images=has_images and not direct_image, require_explicit_capabilities=require_explicit,
                 check_key=has_real_models, precomputed_tokens=precomputed_tokens,
                 # A successful tool call only proves support for the active route of this turn.
                 observed_tool_request=(request_id if cand_id == active_candidate_id and candidate is ordered[0][0]
@@ -805,6 +808,11 @@ class ModelRouter:
                     else:
                         kind, retryable, allow_failover, retry_after = classify_provider_error(exc)
                     self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
+                    if direct_image and kind == 'image_unsupported':
+                        release_unused()
+                        if role == 'glance':
+                            chat.last_transient_image_rejected = True
+                        raise RequestFailed('当前模型接口不接收这张图。')
                     last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
                     can_retry_same = (
                         retryable
