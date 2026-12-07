@@ -289,38 +289,10 @@ class ToolTurn:
         chat = self.chat
         # Phase 2: same compact form as the first step inside tool loop steps.
         chat._refresh_request_capabilities(self.loop_messages, self.offered, include_names=False)
-        step_cfg = replace(chat.cfg, max_output_tokens=chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens)) if self.offered is not None else chat.cfg
         self.context.fit_old_tool_results(self.offered)
         self.context.fit_history(self.offered)
         self.sync_trim_note()
         estimated_input_tokens = self.context.request_size(self.offered)
-        if (estimated_input_tokens > chat.cfg.provider['max_input_tokens']
-                and not chat.model_router.has_wider_candidate(chat, self.loop_messages, self.offered, autonomy=self.autonomy)):
-            trigger = ('local_preflight_before_first_model_call' if step == 0
-                       else 'local_preflight_after_tool_step')
-            self.log_context_estimate(self.offered, step, estimated_input_tokens,
-                                 last_actual_tokens=self.context.measured_tokens, last_actual_bytes=self.context.measured_bytes,
-                                 local_limit_trigger=trigger, sent=False,
-                                 usage_status='preflight')
-            if step == 0:
-                chat.budget.settle(self.request_id, step_cfg, 0, 0, 0)
-                raise TooLong('工具说明和本轮上下文超过长度上限，未调用工具；请缩短输入后再试。')
-            if self.next_reservation:
-                chat.budget.settle(self.next_reservation, step_cfg, 0, 0, 0)
-            chat.tool_stop_reason = '本轮上下文达到长度上限，已停止后续步骤。'
-            if self.autonomy:
-                self.final = chat.tool_stop_reason
-                chat.output(self.final)
-            else:
-                chat.investigation.interrupt('context_limit', self.request_id, self.checkpoint_resuming)
-                self.checkpoint_interrupted = True
-                chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
-                if self.continuation_prefix:
-                    self.final = self.continuation_prefix
-                else:
-                    chat.reply_displayed = True
-                    self.final = ''
-            return None
         reservation = self.request_id if step == 0 else self.next_reservation
         role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
         has_images = self.has_user_uploaded_photo or self.has_transient_glance or messages_have_images(self.loop_messages)
@@ -343,8 +315,28 @@ class ToolTurn:
                 detail=True, message_output=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
                 image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
-                fresh_image=self.has_user_uploaded_photo or self.has_transient_glance,
+                fresh_image=self.has_user_uploaded_photo or (chat.glance_mode and self.has_transient_glance),
             )
+        except TooLong:
+            # The router alone checks what fits each candidate and releases its unsent reservation.
+            self.log_context_estimate(
+                self.offered, step, estimated_input_tokens,
+                last_actual_tokens=self.context.measured_tokens, last_actual_bytes=self.context.measured_bytes,
+                local_limit_trigger=('local_preflight_after_tool_step' if step else 'local_preflight_before_first_model_call'),
+                sent=False, usage_status='preflight')
+            if not step:
+                raise
+            chat.tool_stop_reason = '本轮上下文达到长度上限，已停止后续步骤。'
+            if self.autonomy:
+                self.final = chat.tool_stop_reason
+            else:
+                chat.investigation.interrupt('context_limit', self.request_id, self.checkpoint_resuming)
+                self.checkpoint_interrupted = True
+                chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
+                self.final = self.continuation_prefix
+                if not self.continuation_prefix:
+                    chat.reply_displayed = True
+            return None
         except ModelStopped:
             if not self.autonomy:
                 chat.investigation.interrupt('user_stop', self.request_id, self.checkpoint_resuming)
@@ -1071,7 +1063,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
     """Run a text-only turn and return the reply with unsettled provider usage."""
     messages, history, user = context.messages, context.history, context.user
     tool_schema = context.tool_schema
-    calibration, image_tokens, limit = context.calibration, context.image_tokens, context.limit
+    calibration, image_tokens = context.calibration, context.image_tokens
     valid_transient = context.valid_transient
     has_user_uploaded_photo = context.has_user_uploaded_photo
     claim = getattr(chat, 'claim_prepared_input', None) if not autonomy else None
@@ -1088,13 +1080,6 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
         context.refresh_input(messages, item, processing_batch)
 
-    def ask():
-        nonlocal step, sent_bytes
-        step += 1
-        sent_bytes = request_byte_size(messages)
-        snapshots.tool_step(step, messages, tool_schema)
-        return chat._model_call(messages)
-
     # Without the tool loop, allow one fresh draft before handing the
     # still-unsent expression back to Request Reply.
     for attempt in range(2):
@@ -1103,10 +1088,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                 append_input(prepared)
             if not autonomy and chat.user_stop.is_set():
                 raise RequestNotSent('已停止：本轮没有发送模型请求。')
-            if (estimate_request_tokens(messages, calibration=calibration, image_tokens=image_tokens) > limit
-                    and not chat.model_router.has_wider_candidate(chat, messages, None, autonomy=autonomy)):
-                raise TooLong('当前输入及必要上下文超过长度上限，未发送请求。')
-        except (RequestNotSent, TooLong):
+        except RequestNotSent:
             chat.budget.release_not_sent(reservation)
             raise
         def prepare(_cand_cfg):
@@ -1144,7 +1126,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             chat, role=role, messages=messages, tools=None, initial_reservation=reservation,
             has_images=has_images, autonomy=autonomy, request_id=request_id,
             detail=False, message_output=False, prepare_messages=prepare, image_fallback=image_fallback,
-            precomputed_tokens=est_tokens, fresh_image=has_user_uploaded_photo or bool(valid_transient),
+            precomputed_tokens=est_tokens, fresh_image=has_user_uploaded_photo or (chat.glance_mode and bool(valid_transient)),
         )
         reply, prompt, completion, cached = response
         usage_status = usage_status_for(prompt, sent_bytes)

@@ -571,6 +571,24 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
         self.assertIsNone(chat.model_router.paused_task())
 
+    def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1),
+                             encoding='utf-8')
+        def primary(req):
+            self.assertTrue(any(tool['function']['name'] == 'write_file' for tool in req['tools']))
+            if any(msg['role'] == 'tool' for msg in req['messages']):
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Done.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'}),
+            ]))
+        harness = FakeProviderHarness({'fake-primary': primary})
+        tools = FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=tools)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write a fixture.'), 'Done.')
+        self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
+
     def test_legacy_default_is_not_an_unverified_automatic_fallback(self):
         def select_backup(_req):
             return httpx.Response(200, json=_completion_json(
