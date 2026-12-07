@@ -11,7 +11,7 @@ from threading import RLock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from veil.brain.experience_feedback import ExperienceFeedbackLedger
+from veil.brain.experience_feedback import FEEDBACK_TOMBSTONES, ExperienceFeedbackLedger, prune_feedback_state
 from veil.brain.storage.brain_lock import write_lock
 
 
@@ -238,6 +238,7 @@ def feedback_view(hub, *, exp_id='', limit=300):
             'event_id': event_id,
             'exp_id': str(row.get('exp_id') or ''),
             'event_type': str(row.get('event_type') or ''),
+            'purged_event_id': str(row.get('removed_event_id') or '') if row.get('event_type') == 'feedback_purged' else '',
             'at': str(row.get('at') or ''),
             'request_id': str(row.get('request_id') or ''),
             'outcome': str(row.get('outcome') or ''),
@@ -276,23 +277,9 @@ def _purge_state_references(cons, event_ids):
         if not path.exists():
             return
         state = json.loads(path.read_text(encoding='utf-8'))
-        if not isinstance(state, dict):
-            raise ValueError('invalid consolidation state')
-        for key in ('processed_feedback_ids', 'analyzed_feedback_ids'):
-            mapping = state.get(key)
-            if isinstance(mapping, dict):
-                for event_id in ids:
-                    mapping.pop(event_id, None)
-        pending = state.get('pending_commit')
-        if isinstance(pending, dict):
-            sent_batch = pending.get('sent_batch')
-            if isinstance(sent_batch, dict):
-                sent_batch['feedback_items'] = [
-                    item for item in (sent_batch.get('feedback_items') or ())
-                    if not (isinstance(item, dict) and str(item.get('event_id') or '') in ids)
-                ]
-        # The normal writer merges feedback maps back from disk. This scoped
-        # tombstone projection writes the current state under the same lock.
+        if not prune_feedback_state(state, ids):
+            return
+        # Write under the same lock without merging deleted keys back from disk.
         cons.store.replace(cons.state_path(), state)
 
 
@@ -312,8 +299,12 @@ def _purge_feedback(hub, event_ids, *, note):
     previous = _read_json(path) if path.is_file() else {}
     if previous is None or (previous and previous.get('action') != 'purge'):
         return {'ok': False, 'status_code': 503, 'error': '反馈同步状态待人工核实'}
-    ids = {str(event_id) for event_id in (event_ids or ()) if event_id}
-    ids.update(previous.get('event_ids') or ())
+    requested = set(event_ids or ())
+    event_ids = [row['event_id'] for row in ledger.read_all(strict=ledger.path.exists())
+                 if row.get('event_id') in requested and row.get('event_type') not in FEEDBACK_TOMBSTONES]
+    if not event_ids:
+        return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录', 'changed': 0}
+    ids = set(event_ids).union(previous.get('event_ids') or ())
     # Save the authorized scope before the destructive write. Recovery will only
     # touch projections for IDs that actually have a committed tombstone.
     try:

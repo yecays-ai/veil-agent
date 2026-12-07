@@ -137,6 +137,8 @@ class P7S4ConsoleTests(unittest.TestCase):
         self._seed_historical_delivery('req-purge', 'exp-purge', 'read_text_file', '成功', 'purge-1')
         view = p7_console.feedback_view(self.hub, exp_id='exp-purge')
         event_id = next(item['event_id'] for item in view['items'] if item['event_type'] == 'tool_outcome')
+        self.cons._save_state({**self.cons._load_state(), 'processed_feedback_ids': {event_id: True}})
+        stale_state = self.cons._load_state()
         bundle = self.root / 'bundle-before-purge'
         brain_backup.backup_bundle(self.root / 'peter', bundle)
         res = p7_console.remove_feedback(self.hub, [event_id], action='purge', note='永久删除')
@@ -144,7 +146,14 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertTrue(res['permanent'])
         self.assertNotIn(event_id, {row.get('event_id') for row in self.ledger.read_all()})
         self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))
+        receipt = next(row for row in p7_console.feedback_view(self.hub)['items'] if row['purged_event_id'])
+        self.assertEqual(receipt['purged_event_id'], event_id)
+        self.assertFalse(p7_console.remove_feedback(self.hub, [receipt['event_id']], action='purge')['ok'])
+        self.assertEqual(self.ledger.remove_events([receipt['event_id']], action='restore'), [])
+        self.cons._save_state(stale_state)
+        self.assertNotIn(event_id, self.cons._load_state()['processed_feedback_ids'])
         brain_backup.restore_bundle(bundle, self.root / 'peter')
+        self.assertNotIn(event_id, self.cons._load_state()['processed_feedback_ids'])
         restored_ids = {row.get('event_id') for row in self.ledger.read_all()}
         self.assertNotIn(event_id, restored_ids, 'old backup must not resurrect a purged row')
         self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))

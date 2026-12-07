@@ -34,7 +34,7 @@ from veil import prompts
 from veil.chat.chat_search import autonomy_tool_refs
 from veil.brain.experience_feedback import (
     ExperienceFeedbackLedger,
-    VALID_EVIDENCE_REF_RE,
+    VALID_EVIDENCE_REF_RE, discard_purged_feedback,
 )
 from veil.brain.learned_evidence import (
     SOURCE_REF,
@@ -506,7 +506,7 @@ class CognitiveConsolidator:
         """Write state while preserving every newer veto/restore decision on disk."""
         disk = _load_json_dict(self._state_file())
         state = _merge_governance_state(state, disk)
-        self.store.replace(self.state_path(), state)
+        self.store.replace(self.state_path(), discard_purged_feedback(state, self.feedback_ledger))
 
     def _append_run(self, record):
         self.store.append(self.runs_path(), _redact_run_for_log(record))
