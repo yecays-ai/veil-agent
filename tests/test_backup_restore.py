@@ -132,6 +132,17 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual(old_manifest, (cold / 'manifest.json').read_bytes())
         cli('finalize', args, erase, success=False)
 
+        original_feedback = cold / 'payload/data/fixture/experience-feedback.jsonl'
+        correct = original_feedback.read_bytes()
+        original_feedback.write_bytes(correct + b'corrupted')
+        rejected_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
+        self.assertTrue(any(row.get('blocked') for row in rejected_plan['copies']))
+        cli('apply', args, rewrite, success=False)
+        original_feedback.write_bytes(correct)
+
+        interrupted_build = cold.with_name(f'.{cold.name}.veil-feedback-{plan["approval"][:32]}.building')
+        interrupted_build.mkdir()
+        (interrupted_build / 'incomplete-fixture').write_text('unfinished generated copy', encoding='utf-8')
         new_backup = self._create()
         cli('apply', args, rewrite, success=False)
         new_backup.rename(self.base / 'unapproved-copy')
@@ -145,6 +156,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with mock.patch('os.replace', side_effect=interrupt_install):
             cli('apply', args, rewrite, success=False)
         self.assertFalse(bundle.exists())
+        self.assertFalse(interrupted_build.exists())
         self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
         interrupted_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
         self.assertTrue(any(row.get('pending_plans') for row in interrupted_plan['copies']))

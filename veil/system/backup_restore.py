@@ -1001,8 +1001,6 @@ def _run_feedback_purge(args):
             result = execute_feedback_backup_plan(root, plan, args.scope, args.phase,
                                                   lambda message: input(message))
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, EOFError) as exc:
-        if isinstance(exc, BackupError) and not exc.__cause__:
-            raise
         raise BackupError(f"操作无法继续（{type(exc).__name__}）。请保留现有副本和计划。") from None
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

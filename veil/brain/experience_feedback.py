@@ -394,7 +394,7 @@ def _contents(path, kind, role, markers):
     return members, changes, source, generation
 
 
-_WORK_COPY = re.compile(r'^\.(.+)\.veil-feedback-([0-9a-f]{32})\.(stage|original|erasing)$')
+_WORK_COPY = re.compile(r'^\.(.+)\.veil-feedback-([0-9a-f]{32})\.(building|stage|original|erasing)$')
 
 
 def feedback_copy_held(path):
@@ -472,18 +472,23 @@ def discard_purged_feedback(state, ledger):
     return state
 
 
+def _feedback_projection_pending(role_dir, markers):
+    from veil.system.backup_restore import BackupError
+
+    state = role_dir / _STATE_FILE
+    if state.is_symlink():
+        raise BackupError('在线派生状态位置不能是链接。')
+    return ((role_dir / 'experience-feedback-sync-pending.json').exists()
+            or (state.is_file()
+                and prune_feedback_state(json.loads(state.read_text(encoding='utf-8')), markers.keys())))
+
+
 def feedback_backup_plan(root, role, ids, scopes):
     from veil.system.backup_restore import BackupError
 
     role_dir, markers = _backup_markers(root, role, ids)
     paths, skipped, work = _backup_paths(scopes, role_dir)
-    state_path = role_dir / _STATE_FILE
-    projection_pending = (role_dir / 'experience-feedback-sync-pending.json').exists()
-    if state_path.is_symlink():
-        raise BackupError('在线派生状态位置不能是链接。')
-    if state_path.is_file():
-        projection_pending |= prune_feedback_state(
-            json.loads(state_path.read_text(encoding='utf-8')), markers.keys())
+    projection_pending = _feedback_projection_pending(role_dir, markers)
     report = {'role': role, 'objects': sorted(markers), 'role_root': _digest(str(root)),
               'deletions': _digest(markers), 'copies': [], 'unrecognized': skipped,
               'out_of_scope': _OUTSIDE, 'online': '删除记录已核实',
@@ -528,7 +533,6 @@ def _sync_backup_directory(directory):
 
 def _rewrite_copy(path, staged, item, role, markers):
     import shutil
-    import tempfile
     from veil.brain.storage import brain_backup
     from veil.system import backup_restore as cold
 
@@ -537,10 +541,12 @@ def _rewrite_copy(path, staged, item, role, markers):
         raise cold.BackupError('已批准的来源已变更。')
     cold._check_free_space(path.parent, sum(entry['size'] for entry in members.values() if entry))
 
-    # A crash while building can only leave sanitized bytes in the temporary tree.
-    # A named, resumable stage is published only after the complete result verifies.
-    with tempfile.TemporaryDirectory(prefix='.veil-feedback-build-', dir=path.parent) as directory:
-        candidate = Path(directory) / path.name
+    # A named stage is published only after the complete result verifies. The
+    # reserved build name lets a restarted apply reclaim a copy interrupted earlier.
+    building = staged.with_suffix('.building')
+    building.mkdir()
+    try:
+        candidate = building / path.name
 
         def copy_file(src, dst):
             key = Path(src).relative_to(path).as_posix() if path.is_dir() else '.'
@@ -559,20 +565,22 @@ def _rewrite_copy(path, staged, item, role, markers):
         if _digest(_members(candidate)) != item['after']:
             raise cold.BackupError('净化结果或未授权数据与计划不符。')
         if item['format'] == 'cold':
-            restored = Path(directory) / 'verified-restore'
+            restored = building / 'verified-restore'
             cold.restore_backup(candidate, restored, desktop_dir=None)
             for db in (restored / 'data').glob('*/brain.db'):
                 check = brain_backup.snapshot(db)
                 if check['quick_check'] != 'ok' or (check['stored_digest'] and not check['digest_ok']):
                     raise cold.BackupError('隔离恢复后的 Brain 数据库校验失败。')
         elif item['format'] == 'bundle':
-            brain_backup.restore_bundle(candidate, Path(directory) / 'verified-restore')
+            brain_backup.restore_bundle(candidate, building / 'verified-restore')
         if _digest(_members(path)) != item['before']:
             raise cold.BackupError('准备期间来源已变更。')
         for current, _, _ in os.walk(candidate, topdown=False):
             _sync_backup_directory(current)
         os.replace(candidate, staged)
         _sync_backup_directory(staged.parent)
+    finally:
+        shutil.rmtree(building)
 
 
 def _approved_copies(paths, plan, phase):
@@ -599,7 +607,10 @@ def _approved_copies(paths, plan, phase):
             raise BackupError(f"{item['alias']} 旧副本清除状态待核实。")
         if current is None and not (item['affected'] and original.exists() and staged.exists()):
             raise BackupError(f"{item['alias']} 缺少来源或已校验暂存。")
-        if phase == 'finalize' and (current != after or staged.exists()):
+        building = staged.with_suffix('.building')
+        if building.is_symlink() or (building.exists() and not building.is_dir()):
+            raise BackupError(f"{item['alias']} 的临时构建位置不是普通目录。")
+        if phase == 'finalize' and (current != after or staged.exists() or building.exists()):
             raise BackupError(f"{item['alias']} 尚未安装已验证的净化副本。")
         results.append((path, staged, original, erasing, item, current))
     return results
@@ -629,7 +640,7 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
         role_dir, markers = _backup_markers(root, role, ids)
         if plan['role_root'] != _digest(str(root)) or plan['deletions'] != _digest(markers):
             raise cold.BackupError('在线角色位置或删除证据已经改变。')
-        if (role_dir / 'experience-feedback-sync-pending.json').exists():
+        if _feedback_projection_pending(role_dir, markers):
             raise cold.BackupError('请先完成在线反馈派生状态的同步。')
         paths, skipped, work = _backup_paths(scopes, role_dir)
         if any(ids != {approval[:32]} for ids in work.values()):
@@ -645,6 +656,11 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
         for path, staged, original, erasing, item, current in copies:
             if not item['affected']:
                 continue
+            building = staged.with_suffix('.building')
+            if phase == 'apply' and building.exists():
+                # The working name is bound to this exact approved plan. A
+                # complete proposed stage or old original still verifies above.
+                shutil.rmtree(building)
             if phase == 'apply' and current != item['after']:
                 if current == item['before']:
                     if not staged.exists():
