@@ -544,6 +544,10 @@ class StickerImageResult(str):
         return value
 
 
+def sticker_write_requested(args):
+    return isinstance(args, dict) and args.get('add') is not None
+
+
 def run_tool(library, args, lab_reader=None):
     """Returns (result_text_or_StickerImageResult, state). Never raises for bad input."""
     if library is None:
@@ -554,7 +558,7 @@ def run_tool(library, args, lab_reader=None):
     if not isinstance(pack_ref, str) or not pack_ref.strip():
         return 'Give the pack name.', '被拒绝'
     try:
-        if args.get('add') is not None:
+        if sticker_write_requested(args):
             if args.get('look') is not None:
                 return 'Use either add or look, not both.', '被拒绝'
             has_svg, has_file = isinstance(args.get('svg'), str), isinstance(args.get('file'), str)

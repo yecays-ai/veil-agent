@@ -101,7 +101,34 @@ def begin_glance(store, cfg, started_at):
         ]})
 
 
+def glance_activity_outcome(activity, cfg):
+    """Describe the run from confirmed delivery, even for records saved by older versions."""
+    result = activity.get('result', '')
+    reason = str(activity.get('result_reason') or '')
+    aliases = {alias: name for name, alias in (getattr(cfg, 'tool_aliases', None) or {}).items()}
+    delivered = {aliases.get(action.get('tool'), action.get('tool'))
+                 for action in activity.get('tools') or ()
+                 if isinstance(action, dict) and action.get('state') == '成功'}
+    labels = [label for name, label in (('screen_pop', '屏幕消息已显示'), ('send_message', '聊天消息已送达'))
+              if name in delivered]
+    if result in ('失败', '搁置', '部分完成'):
+        if labels:
+            result = '部分完成'
+        for code, message in (
+            ('image_unsupported', '这条模型线路未启用图片输入，后续请求没有发出'),
+            ('image_capability_unknown', '未确认模型支持图片，后续请求没有发出'),
+            ('tools_capability_unknown', '未确认模型支持工具，后续请求没有发出'),
+        ):
+            if ':' + code in reason:
+                reason = message
+                break
+        if labels:
+            reason = '；'.join([*labels, reason] if reason else labels)
+    return {**activity, 'result': result, 'result_reason': reason}
+
+
 def record_glance(store, cfg, activity):
+    activity = glance_activity_outcome(activity, cfg)
     entry = {
         'id': 'glance:' + activity['started_at'], 'kind': 'glance',
         'time': activity['started_at'],

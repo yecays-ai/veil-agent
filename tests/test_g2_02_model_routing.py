@@ -1,4 +1,5 @@
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
@@ -11,7 +12,7 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError
+from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.model_routing import ModelRouter
@@ -530,25 +531,63 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(router.path.read_text(encoding='utf-8'), '{bad state')
         self.assertEqual(harness.calls, [])
 
-    def test_user_photo_switches_provider_without_dropping_the_image(self):
-        def reject(_req):
-            return httpx.Response(400, json={'error': {'message': 'image input unsupported'}})
+    def test_fresh_photo_and_enabled_glance_ignore_legacy_text_only_for_current_route(self):
+        for role in ('peter', 'glance'):
+            for refused in (False, True):
+                with self.subTest(role=role, refused=refused):
+                    self._check_fresh_image(role, refused)
 
-        def respond(req):
-            self.assertTrue(any(part.get('type') == 'image_url'
+    def _check_fresh_image(self, role, refused):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('input_modalities = ["text", "image"]',
+                                                  'input_modalities = ["text"]', 1), encoding='utf-8')
+        photo = 'data:image/png;base64,AAAA'
+
+        def primary(req):
+            self.assertTrue(any(part.get('type') == 'image_url' and part['image_url']['url'] == photo
                                 for msg in req['messages'] if isinstance(msg['content'], list)
                                 for part in msg['content']))
-            return httpx.Response(200, json=_completion_json('fake-backup', 'I can see the photo.'))
+            if refused:
+                return httpx.Response(400, json={'error': {'message': 'image input unsupported'}})
+            return httpx.Response(200, json=_completion_json('fake-primary', 'I can see the photo.'))
 
-        harness = FakeProviderHarness({'fake-primary': reject, 'fake-backup': respond})
-        _, _, _, chat, _ = self._make_chat(harness)
-        with patch.object(chat, '_photo_content', return_value=[
-                {'type': 'text', 'text': 'photo'},
-                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]), \
-                patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Look at this', media={'filename': 'fake.png', 'mime': 'image/png'})
-        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-backup'])
-        self.assertEqual(reply, 'I can see the photo.')
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, _, budget, chat, _ = self._make_chat(harness)
+        chat.glance_mode = role == 'glance'
+        if chat.glance_mode:
+            chat.autonomy_run_id = 'glance:test-image'
+        kwargs = ({'transient_images': [photo], 'autonomy': True} if chat.glance_mode else
+                  {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
+        with (patch.object(chat, '_photo_content', return_value=[
+                    {'type': 'text', 'text': 'photo'},
+                    {'type': 'image_url', 'image_url': {'url': photo}}]),
+              patch('openai.OpenAI', side_effect=harness.openai_factory),
+              budget.glancing(chat.cfg.id) if chat.glance_mode else nullcontext()):
+            if refused:
+                with self.assertRaisesRegex(RequestFailed, '当前模型接口不接收这张图'):
+                    chat.send('Look at this', **kwargs)
+            else:
+                self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
+        self.assertIsNone(chat.model_router.paused_task())
+
+    def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('supports_tools = true', 'supports_tools = false', 1),
+                             encoding='utf-8')
+        def primary(req):
+            self.assertTrue(any(tool['function']['name'] == 'write_file' for tool in req['tools']))
+            if any(msg['role'] == 'tool' for msg in req['messages']):
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Done.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'}),
+            ]))
+        harness = FakeProviderHarness({'fake-primary': primary})
+        tools = FakeTools()
+        _, _, _, chat, _ = self._make_chat(harness, tools=tools)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write a fixture.'), 'Done.')
+        self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
 
     def test_legacy_default_is_not_an_unverified_automatic_fallback(self):
         def select_backup(_req):
@@ -572,6 +611,119 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIn('fake-backup', models)
         self.assertIn({'id': 'builtin:primary', 'reason': 'tools_capability_unknown'},
                       result.exception.failed_candidates)
+
+    def test_glance_finishes_after_confirmed_bubble_and_screen_delivery(self):
+        for explicit_continue, screen_only in ((False, False), (True, False), (False, True)):
+            with self.subTest(explicit_continue=explicit_continue, screen_only=screen_only):
+                self._check_glance_delivery(explicit_continue, screen_only)
+
+    def _check_glance_delivery(self, explicit_continue, screen_only):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
+                             + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n',
+                             encoding='utf-8')
+        tools = FakeTools()
+        tools.tools.append(SimpleNamespace(name='screen_pop', description='Show the payload.',
+                                           inputSchema={'type': 'object', 'properties': {'text': {'type': 'string'}}}))
+        shown = []
+
+        def show(args, **_kwargs):
+            shown.append(args['text'])
+            return 'shown', '成功', 'danmaku'
+
+        tools.invoke_screen_pop = show
+
+        def primary(req):
+            if any(msg.get('role') == 'tool' for msg in req['messages']):
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Glance complete.'))
+            args = {'text': 'Back at the desk'}
+            if explicit_continue:
+                args['done'] = False
+            calls = [_tool_call('screen', 'ambush_your_screen', {'text': 'A little wave'})]
+            if not screen_only:
+                calls.append(_tool_call('bubble', 'bubble_up', args))
+            if screen_only and len(harness.calls) > 1:
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Hello back.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=calls))
+
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        chat.glance_mode = True
+        chat.autonomy_run_id = f'glance:test-{explicit_continue}-{screen_only}'
+        order = chat.model_router._ordered_candidates
+        def continuation_requires_proof(*args, **kwargs):
+            candidates = order(*args, **kwargs)
+            return [(candidate, True) for candidate, _ in candidates] if harness.calls and chat.glance_mode else candidates
+        chat.model_router._ordered_candidates = continuation_requires_proof
+        chat.autonomy_message_output = lambda *_: None
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
+            reply = chat.send('Take a brief look.', autonomy=True)
+        self.assertEqual(shown, ['A little wave'])
+        self.assertEqual(len(harness.calls), 2 if explicit_continue else 1)
+        self.assertEqual(reply, 'Glance complete.' if explicit_continue else '这次的弹幕或聊天消息已送达。')
+        self.assertIsNone(chat.model_router.paused_task())
+        self.assertEqual(budget.totals()[2], Decimal(0))
+        self.assertEqual([row['state'] for row in chat.last_tool_summaries], ['成功'] * (1 if screen_only else 2))
+        if screen_only:
+            self._advance(3600)
+            self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+            chat.glance_mode = False
+            with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                self.assertEqual(chat.send('Hello'), 'Hello back.')
+            self.assertEqual(len(harness.calls), 2)
+            self.assertEqual(shown, ['A little wave'])
+        else:
+            self.assertEqual(sum(row.get('content') == 'Back at the desk' for row in store.read(chat.path)),
+                             2 if explicit_continue else 1)
+
+    def test_local_capability_rejection_does_not_schedule_paid_retry(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness)
+        record = chat.model_router.save_paused_task(
+            chat, role='peter', autonomy=False, request_id='blocked',
+            goal='test', input_text='test', completed_results=[],
+            failure_reason='unknown tool capability',
+            failed_candidates=[{'id': 'builtin:primary', 'reason': 'tools_capability_unknown'}],
+        )
+        self.assertEqual(record['status'], 'exhausted')
+        self._advance(3600)
+        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertEqual(harness.calls, [])
+        self.assertEqual(chat.model_router.paused_task()['resume_attempts'], 0)
+
+    def test_new_local_stop_ends_previous_transient_retry(self):
+        _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}))
+        router = chat.model_router
+        router.save_paused_task(chat, role='peter', autonomy=False, request_id='temporarily-down',
+                                goal='test', input_text='test', completed_results=[],
+                                failure_reason='timeout',
+                                failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        due = router.claim_due_paused_task(chat)
+        out = []
+        with patch.object(chat, 'send', side_effect=TooLong('本轮已无法继续容纳所需上下文。')):
+            settings_notices.paused_task_due(chat, due, out.append)
+        task = router.paused_task()
+        self.assertEqual(task['status'], 'exhausted')
+        self.assertEqual(task['failed_candidates'], [])
+        self.assertIn('上下文', task['failure_reason'])
+        self.assertEqual(out, [])
+        self._advance(3600)
+        self.assertIsNone(router.claim_due_paused_task(chat))
+
+    def test_only_same_request_can_reuse_observed_tools(self):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1), encoding='utf-8')
+        _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}), authorized=[])
+        router = chat.model_router
+        candidate = router._candidates_for_role(chat, 'peter')[0]
+        router.turn.tools_observed_on = ('old-turn', 'builtin:primary',
+                                        chat.cfg.provider['base_url'], chat.cfg.provider['model'])
+        options = dict(role='peter', messages=[], tools=chat.tool_schemas(), has_images=False,
+                       require_explicit_capabilities=True)
+        self.assertEqual(router.verify_candidate(chat, candidate, observed_tool_request='new-turn', **options)[1],
+                         'tools_capability_unknown')
+        self.assertTrue(router.verify_candidate(chat, candidate, observed_tool_request='old-turn', **options)[0])
 
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}

@@ -268,11 +268,10 @@
       if (item) gBrain.append(item);
     }
 
-    // Group 3: 管理 (context / diagnostics remain in DOM for tests & accessible via Unified Config tabs, hidden from sidebar clutter)
+    // Group 3: 管理 (上下文仍从统一配置打开，诊断有直接入口)
     const ctxBtn = take('context', '上下文层');
-    const diagBtn = take('diagnostics', '原始诊断');
+    const diagBtn = take('diagnostics', '诊断');
     if (ctxBtn) ctxBtn.hidden = true;
-    if (diagBtn) diagBtn.hidden = true;
     for (const item of [
       createExtNavButton('workspace-work', 'briefcase', '开发工作区'),
       createExtNavButton('workspace-budget', 'wallet', '账本预算'),

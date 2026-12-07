@@ -191,7 +191,9 @@ class P7S4ConsoleTests(unittest.TestCase):
             publish_maintenance(self.hub)
         self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['event_ids'], ['untouched'])
         self.assertTrue(p7_console.feedback_view(self.hub)['sync_pending'])
-        self.assertEqual(sum('未写入删除记录' in call.args[1] for call in self.hub.push.call_args_list), 1)
+        self.hub.push.assert_not_called()
+        notices = self.hub.chat.user_notices.maintenance_items()
+        self.assertEqual(sum('未写入删除记录' in row['text'] for row in notices), 1)
         self.assertEqual(self.cons._load_state()['processed_feedback_ids'], {'untouched': True})
         self.assertEqual(sum(r['event_type'] == 'feedback_purged' for r in self.ledger.read_all()), 1)
 

@@ -822,6 +822,20 @@
       .then(function () { if (button) button.disabled = false; });
   }
 
+  window.diagnosticsRenderStatus = function (status) {
+    var runtime = status.runtime_status || {};
+    $('runtime-status').textContent = runtime.message || $('service-status').textContent;
+    $('runtime-details').hidden = !runtime.state || runtime.state === 'healthy';
+    $('runtime-detail-text').textContent = $('runtime-details').hidden ? '' :
+      [runtime.time, runtime.module + ' · ' + runtime.classification + ' · ' + runtime.code,
+        runtime.action].filter(Boolean).join('\n');
+    var attention = $('diagnostics-attention');
+    var count = Number.isInteger(status.maintenance_attention) ? status.maintenance_attention : 0;
+    attention.hidden = count <= 0;
+    var label = count > 0 ? '诊断，' + count + ' 项待处理' : '诊断';
+    attention.parentElement.setAttribute('aria-label', label);
+    attention.parentElement.title = label;
+  };
   window.diagnosticsLoad = load;
   if ($('diag-refresh')) $('diag-refresh').onclick = load;
   if ($('diag-copy')) $('diag-copy').onclick = copyReport;

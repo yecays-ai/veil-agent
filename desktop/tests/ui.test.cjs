@@ -442,13 +442,14 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
   assert.match(page, /待人工/);
 });
 
-test('model settings UI supports relay model fetching and custom capabilities (M1)', async () => {
+test('model settings fetch relay models without a text-only input dropdown', async () => {
   const [html, js, main] = await Promise.all([read('chat.html'), read('chat-model-settings.js'), read('main.cjs')]);
   assert.match(html, /id="endpoint-fetch"/);
   assert.match(html, /id="model-fetch-btn"/);
   assert.match(html, /id="model-fetch-filter"/);
   assert.match(html, /id="model-reasoning-field"/);
-  assert.match(html, /id="model-modalities"/);
+  assert.doesNotMatch(html, /id="(?:builtin-)?model-modalities"/);
+  assert.doesNotMatch(js, /\$\('(?:builtin-)?model-modalities'\)/);
   assert.match(js, /\/api\/models\/fetch/);
   assert.match(js, /window\.syncModelsView=/);
   assert.match(main, /'\/api\/models\/fetch'/);

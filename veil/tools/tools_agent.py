@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
-from veil.core.agent_types import identity_text, UserError
+from veil.core.agent_types import character_name, identity_text, UserError
 from veil.tools import approvals
 from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
@@ -195,8 +195,8 @@ def _rename_noreplace(source, destination):
         raise OSError(code, os.strerror(code), str(source), str(destination))
 
 
-def display_call(name, summary, state, reason=None):
-    line = identity_text(f'🔧 {{character_name}} 用了 {name}：{summary}（{state}）', None)
+def display_call(cfg, name, summary, state, reason=None):
+    line = f'🔧 {character_name(cfg)} 用了 {name}：{summary}（{state}）'
     return f'{line}：{reason}' if reason else line
 
 

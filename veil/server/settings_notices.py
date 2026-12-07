@@ -5,16 +5,17 @@ from datetime import datetime, timedelta
 from contextlib import nullcontext
 from decimal import Decimal
 
-from veil.core.agent_types import identity_text, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
+from veil.core.agent_types import identity_text, user_name, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
 
 
 def notify_user_action(hub, text):
     """Record one neutral setting fact; a notice failure never undoes the setting."""
-    notices = getattr(getattr(hub, 'chat', None), 'user_notices', None)
+    chat = getattr(hub, 'chat', None)
+    notices = getattr(chat, 'user_notices', None)
     if notices is None:
         return
     try:
-        notices.add(text)
+        notices.add(identity_text(text, getattr(chat, 'cfg', None)))
     except Exception:
         pass
 
@@ -28,7 +29,7 @@ def set_activity(hub, enabled, *, notify=True):
             return True
         hub.activity_transition(enabled)
         if notify:
-            notify_user_action(hub, '用户刚刚开启了「自主活动」。' if enabled else '用户刚刚关闭了「自主活动」。')
+            notify_user_action(hub, '{user_name}刚刚开启了「自主活动」。' if enabled else '{user_name}刚刚关闭了「自主活动」。')
         return True
 
 
@@ -48,7 +49,7 @@ def set_glance(hub, enabled, *, notify=True):
                     hub.glance.set_enabled(previous)
                     raise
             if notify:
-                notify_user_action(hub, '用户刚刚开启了「瞄一眼」。' if after else '用户刚刚关闭了「瞄一眼」。')
+                notify_user_action(hub, '{user_name}刚刚开启了「瞄一眼」。' if after else '{user_name}刚刚关闭了「瞄一眼」。')
         return True
 
 
@@ -62,9 +63,9 @@ def set_quiet_hours(hub, enabled):
         if after != previous:
             bounds = hub.autonomy.quiet_text() or ''
             if after:
-                notify_user_action(hub, f'用户刚刚开启了夜间静音（{bounds}）。')
+                notify_user_action(hub, f'{{user_name}}刚刚开启了夜间静音（{bounds}）。')
             else:
-                notify_user_action(hub, '用户刚刚关闭了夜间静音。')
+                notify_user_action(hub, '{user_name}刚刚关闭了夜间静音。')
         return result
 
 
@@ -73,6 +74,7 @@ def budget_changes(chat, before, values):
     notices = getattr(chat, 'user_notices', None)
     if notices is None:
         return
+    actor = user_name(getattr(chat, 'cfg', None))
     for key, new in values.items():
         old_raw = before.get(key)
         try:
@@ -83,12 +85,12 @@ def budget_changes(chat, before, values):
             continue
         try:
             if key == 'daily_max_runs':
-                text = (f'用户把每日唤醒次数设为 {int(new)} 次。' if old is None
-                        else f'用户把每日唤醒次数从 {int(old)} 次改成 {int(new)} 次。')
+                text = (f'{actor}把每日唤醒次数设为 {int(new)} 次。' if old is None
+                        else f'{actor}把每日唤醒次数从 {int(old)} 次改成 {int(new)} 次。')
             else:
                 label = '自主活动日预算' if key == 'autonomy' else '瞄一眼日预算'
-                text = (f'用户把{label}设为 ¥{format_cny(new)}。' if old is None
-                        else f'用户把{label}从 ¥{format_cny(old)} 改成 ¥{format_cny(new)}。')
+                text = (f'{actor}把{label}设为 ¥{format_cny(new)}。' if old is None
+                        else f'{actor}把{label}从 ¥{format_cny(old)} 改成 ¥{format_cny(new)}。')
             notices.add(text)
         except (ArithmeticError, ValueError, UserError):
             continue
@@ -98,13 +100,13 @@ def mcp_changes(hub, before, after):
     """Only report saved on/off facts, never commands, credentials, or connection tests."""
     if before['enabled'] != after['enabled']:
         state = '开启' if after['enabled'] else '关闭'
-        notify_user_action(hub, f'用户刚刚{state}了 MCP 总开关。')
+        notify_user_action(hub, f'{{user_name}}刚刚{state}了 MCP 总开关。')
     previous = {service['id']: service['enabled'] for service in before['services']}
     for service in after['services']:
         service_id, enabled = service['id'], service['enabled']
         if previous.get(service_id, False) != enabled:
             state = '开启' if enabled else '关闭'
-            notify_user_action(hub, f'用户刚刚{state}了 MCP 服务「{service_id}」。')
+            notify_user_action(hub, f'{{user_name}}刚刚{state}了 MCP 服务「{service_id}」。')
 
 
 def post_category_budget(routes, body):
@@ -154,6 +156,12 @@ def _push_receipt(hub, row):
     hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
 
 
+def chat_status(hub):
+    notices = getattr(hub.chat, 'user_notices', None)
+    return {'runtime_status': hub.runtime_status(),
+            'maintenance_attention': notices.maintenance_attention() if notices is not None else 0}
+
+
 def start_maintenance(hub):
     from veil.brain.brain_health import start_health_scheduler
 
@@ -174,9 +182,7 @@ def publish_maintenance(hub):
     now = datetime.now().astimezone()
 
     def emit(source, state, text):
-        row = chat.user_notices.maintenance_transition(source, state, '维护：' + text)
-        if row:
-            _push_receipt(hub, row)
+        chat.user_notices.maintenance_transition(source, state, '维护：' + text)
 
     def health():
         settings = load_health_settings(root, role)
@@ -590,7 +596,10 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     router = getattr(chat, 'model_router', None)
     if router is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
         return None
-    role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+    # A glance is about the current moment. A delayed replay is a different action.
+    if chat.glance_mode:
+        return None
+    role = 'autonomy' if autonomy else 'peter'
     task = chat.long_tasks.read() if autonomy else None
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     origin_request = retry_of_request_id or request_id
@@ -638,8 +647,8 @@ def paused_task_due(chat, task, output):
                 extra_context=extra,
             )
     except (TooLong, RequestFailed, UserError) as exc:
-        router.release_resuming_paused_task(task_id)
-        output(ChatOutput(str(exc), is_error=True))
+        # Keep the reason with the task, not in the conversation.
+        router.release_resuming_paused_task(task_id, failure=exc)
     except BaseException:
         router.release_resuming_paused_task(task_id)
         raise

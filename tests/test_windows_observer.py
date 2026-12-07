@@ -105,7 +105,7 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(backend.read_calls, 0)
         self.assertEqual(backend.capture_calls, 0)
 
-    def test_sparse_uia_attaches_one_ephemeral_image_for_existing_model_request(self):
+    def test_repeated_sparse_uia_observation_can_attach_a_new_ephemeral_image(self):
         backend = FakeBackend(controls=[
             {'type': 'TextControl', 'name': 'One visible label', 'value': '',
              'enabled': True, 'offscreen': False},
@@ -128,17 +128,10 @@ class WindowsObserverTests(unittest.TestCase):
         second, second_state, _ = tools.invoke('windows_observe', {
             'window_id': 'w-' + '1' * 24,
         })
-        self.assertEqual(second_state, '成功')  # no error: the controls come back, just without a picture
-        self.assertIn('only one screenshot', str(second))
+        self.assertEqual(second_state, '成功')
         self.assertIn('One visible label', str(second))
-        self.assertIsNone(getattr(second, 'image_data_uri', None))
-        self.assertEqual(backend.capture_calls, 1)
-
-        tools.begin_request()
-        third, third_state, _ = tools.invoke('windows_observe', {
-            'window_id': 'w-' + '1' * 24,
-        })
-        self.assertEqual(third_state, '成功')
+        self.assertEqual(observation_image_message(second)['content'][1]['image_url']['url'], PNG_DATA_URI)
+        self.assertNotIn(PNG_DATA_URI, str(second))
         self.assertEqual(backend.capture_calls, 2)
 
     def test_observation_waits_for_a_briefly_busy_desktop_gate(self):
