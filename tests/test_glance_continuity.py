@@ -144,7 +144,7 @@ class GlanceContinuityTests(unittest.TestCase):
                 shown = hub.snapshot(0)['glance_activity'][0]
                 self.assertEqual(shown['result'], expected)
                 self.assertEqual('屏幕消息已显示' in shown['result_reason'], state == '成功')
-                self.assertIn('后续使用的模型不支持图片', shown['result_reason'])
+                self.assertIn('这条模型线路未启用图片输入，后续请求没有发出', shown['result_reason'])
                 self.assertNotIn('image_unsupported', shown['result_reason'])
                 stored = json.loads((self.store.root / glance.last_path).read_text(encoding='utf-8'))
                 self.assertEqual(stored['activity'], row)

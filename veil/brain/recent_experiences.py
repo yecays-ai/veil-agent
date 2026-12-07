@@ -115,7 +115,7 @@ def glance_activity_outcome(activity, cfg):
         if labels:
             result = '部分完成'
         for code, message in (
-            ('image_unsupported', '后续使用的模型不支持图片'),
+            ('image_unsupported', '这条模型线路未启用图片输入，后续请求没有发出'),
             ('image_capability_unknown', '未确认模型支持图片，后续请求没有发出'),
             ('tools_capability_unknown', '未确认模型支持工具，后续请求没有发出'),
         ):
