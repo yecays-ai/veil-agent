@@ -11,7 +11,7 @@ from threading import RLock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from veil.brain.experience_feedback import FEEDBACK_TOMBSTONES, ExperienceFeedbackLedger, prune_feedback_state
+from veil.brain.experience_feedback import FEEDBACK_TOMBSTONES, ExperienceFeedbackLedger, prune_feedback_state, purge_targets
 from veil.brain.storage.brain_lock import write_lock
 
 
@@ -300,21 +300,24 @@ def _purge_feedback(hub, event_ids, *, note):
     if previous is None or (previous and previous.get('action') != 'purge'):
         return {'ok': False, 'status_code': 503, 'error': '反馈同步状态待人工核实'}
     requested = set(event_ids or ())
-    event_ids = [row['event_id'] for row in ledger.read_all(strict=ledger.path.exists())
-                 if row.get('event_id') in requested and row.get('event_type') not in FEEDBACK_TOMBSTONES]
-    if not event_ids:
+    rows = ledger.read_all(strict=ledger.path.exists())
+    event_ids = [row['event_id'] for row in rows if row.get('event_id') in requested
+                 and row.get('event_type') not in FEEDBACK_TOMBSTONES]
+    already = requested & purge_targets(rows, ledger.role).keys()
+    if not event_ids and not already:
         return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录', 'changed': 0}
-    ids = set(event_ids).union(previous.get('event_ids') or ())
-    # Save the authorized scope before the destructive write. Recovery will only
-    # touch projections for IDs that actually have a committed tombstone.
-    try:
-        _save_sync_pending(path, {**previous, 'at': _now(), 'action': 'purge',
-                                  'event_ids': sorted(ids), 'next_at': ''})
-    except OSError:
-        return {'ok': False, 'status_code': 503, 'error': '反馈同步状态写入失败，未执行删除'}
-    markers = ledger.purge_events(event_ids, note=note)
+    markers = []
+    if event_ids:
+        ids = set(event_ids).union(previous.get('event_ids') or ())
+        # Save only authorized scope before the destructive write.
+        try:
+            _save_sync_pending(path, {**previous, 'at': _now(), 'action': 'purge',
+                                      'event_ids': sorted(ids), 'next_at': ''})
+        except OSError:
+            return {'ok': False, 'status_code': 503, 'error': '反馈同步状态写入失败，未执行删除'}
+        markers = ledger.purge_events(event_ids, note=note)
     result = _recover_feedback_state(hub, force=True)
-    if not markers:
+    if not markers and not already:
         return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录',
                 'changed': 0}
     state_error = result.get('error', '')

@@ -1129,6 +1129,13 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     safety = role / f'{name}.pre-restore.{stamp}'
                     shutil.copy2(dst, safety)
                     companion_safety[name] = safety
+            state_path = role / 'cognitive-consolidation-state.json'
+            if purged and state_path.name not in companions_meta and state_path.exists():
+                state = json.loads(state_path.read_text(encoding='utf-8'))
+                if prune_feedback_state(state, purged.keys()):
+                    temporary = role / f'.{state_path.name}.restore-{uuid.uuid4().hex}'
+                    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                    os.replace(temporary, state_path)
             reconcile = reconcile_companion_state(role)
         except Exception:
             pre_restore = Path(db_result['pre_restore']) if db_result.get('pre_restore') else None

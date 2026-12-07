@@ -537,6 +537,8 @@ def feedback_backup_plan(root, role, ids, scopes, previous=None):
                           for name, raw in changes.items()})
             item.update(before=source, after=_digest(after), generation=generation,
                         affected=bool(changes), files=len(changes))
+            if changes:
+                item['original_entries'] = sorted(_digest([name, entry]) for name, entry in members.items())
         except (BackupError, OSError, ValueError, RuntimeError) as exc:
             item['blocked'] = ('访问失败' if isinstance(exc, OSError) else
                                '格式、角色归属或校验未通过' if kind else '副本无法读取或格式不受支持')
@@ -567,7 +569,10 @@ def _rewrite_copy(path, staged, item, role, markers):
     members, changes, source, _ = _contents(path, item['format'], role, markers)
     if source != item['before'] or not changes:
         raise cold.BackupError('已批准的来源已变更。')
-    cold._check_free_space(path.parent, sum(entry['size'] for entry in members.values() if entry))
+    size = sum(entry['size'] for entry in members.values() if entry)
+    # Cold restore holds its own staging and final files at the same time.
+    multiplier = {'cold': 3, 'bundle': 2}.get(item['format'], 1)
+    cold._check_free_space(path.parent, size * multiplier)
 
     # A named stage is published only after the complete result verifies. The
     # reserved build name lets a restarted apply reclaim a copy interrupted earlier.
@@ -611,6 +616,13 @@ def _rewrite_copy(path, staged, item, role, markers):
         shutil.rmtree(building)
 
 
+def _original_remaining(path, item):
+    # Each unlink is atomic. An interrupted deletion can leave a subset of
+    # entries, but no entry may be new or have changed content.
+    approved = set(item.get('original_entries') or ())
+    return all(_digest([name, entry]) in approved for name, entry in _members(path).items())
+
+
 def _approved_copies(paths, plan, phase):
     from veil.system.backup_restore import BackupError
 
@@ -634,7 +646,8 @@ def _approved_copies(paths, plan, phase):
                 or current not in (before, after, None)):
             raise BackupError(f"{item['alias']} 校验变化，停止并保留现场。")
         if erasing.is_symlink() or (erasing.exists() and
-                                  (original.exists() or current != after)):
+                                  (original.exists() or current != after
+                                   or not _original_remaining(erasing, item))):
             raise BackupError(f"{item['alias']} 旧副本清除状态待核实。")
         if current is None and not (item['affected'] and original.exists() and staged.exists()):
             raise BackupError(f"{item['alias']} 缺少来源或已校验暂存。")
@@ -662,7 +675,7 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
     verb = 'REWRITE' if phase == 'apply' else 'ERASE'
     token = f'{verb} {approval}'
     action = '替换净化副本并保留旧原件' if phase == 'apply' else '不可逆地清除已核对的旧原件'
-    if confirm(f'{action}。核对计划中的范围和外部限制。输入 {token} 确认：') != token:
+    if confirm(f'{action}。请输入 {verb} 和你已审核的计划中的 approval 值：') != token:
         raise cold.BackupError('未授权该阶段，未写入。')
 
     with cold._cold_lock(root, create_session=True):
@@ -708,6 +721,8 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
                         raise cold.BackupError('清除前代次或哈希变化，已停止。')
                     os.replace(original, erasing)
                     _sync_backup_directory(original.parent)
+                if erasing.exists() and not _original_remaining(erasing, item):
+                    raise cold.BackupError('清除中的旧副本内容已变化，保留现场。')
                 if erasing.is_dir():
                     shutil.rmtree(erasing)
                 elif erasing.exists():
@@ -724,7 +739,7 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
                 'unrecognized': skipped, 'out_of_scope': _OUTSIDE}
 
 
-def apply_restore_feedback_tombstones(stage, sources, manifest):
+def apply_restore_feedback_tombstones(stage, sources, manifest, *, replace):
     """Reconcile verified cold-restore staging, carrying forward role-local deletions."""
     from veil.system.backup_restore import BackupError, _sha256
 
@@ -733,9 +748,14 @@ def apply_restore_feedback_tombstones(stage, sources, manifest):
         return False
     entries = {entry['path']: entry for entry in manifest['files']}
     changed = False
-    for role in sorted(data.iterdir()):
-        if not role.is_dir() or role.is_symlink():
-            continue
+    role_dirs = {path.name for path in data.iterdir() if path.is_dir()}
+    if replace:
+        for origin in sources:
+            source_data = Path(origin) / 'data'
+            if source_data.is_dir():
+                role_dirs.update(path.name for path in source_data.iterdir() if path.is_dir())
+    for role_name in sorted(role_dirs):
+        role = data / role_name
         markers = {}
         journal = role / FEEDBACK_FILENAME
         for origin in [*sources, stage]:
@@ -747,8 +767,12 @@ def apply_restore_feedback_tombstones(stage, sources, manifest):
                 markers.update(purge_targets(_read_jsonl_safe(feedback, strict=True), role.name))
         if not markers:
             continue
+        if not role.exists():
+            role.mkdir()
+            manifest['directories'].append('payload/' + role.relative_to(stage).as_posix())
         files = {file for file in role.iterdir() if file.is_file() and _archive_member(file.name)}
-        files.add(journal)
+        if replace:
+            files.add(journal)
         for file in sorted(files):
             raw = file.read_bytes() if file.exists() else b''
             if _archive_member(file.name) == FEEDBACK_FILENAME:

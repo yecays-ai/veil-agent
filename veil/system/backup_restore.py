@@ -714,7 +714,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     safety = None
     marker_written = False
     try:
-        with _cold_lock(target) as locks:
+        with _cold_lock(target, create_session=True) as locks:
             source_payload = backup / "payload"
             for relative in manifest["directories"]:
                 _safe_manifest_path(relative)
@@ -727,11 +727,11 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 if staged.stat().st_size != entry["size"] or _sha256(staged) != entry["sha256"]:
                     raise BackupError("备份在校验后发生变化，恢复已取消。")
 
-            sources = [target] if replace else []
+            sources = [target]
             if original_safety is not None:
                 sources.append(original_safety)
             try:
-                feedback_changed = apply_restore_feedback_tombstones(stage, sources, manifest)
+                feedback_changed = apply_restore_feedback_tombstones(stage, sources, manifest, replace=replace)
             except (ValueError, OSError) as exc:
                 raise BackupError("反馈删除依据或派生状态无法核验，恢复未安装。") from exc
             if feedback_changed:
@@ -762,15 +762,17 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
 
                 moved = []
                 installed = []
-                for lock in reversed(locks):
-                    lock.close()
-                locks.clear()
                 try:
                     try:
                         if not target.exists():
                             target.mkdir()
                         _write_recovery_marker(target, backup, safety, original_safety)
                         marker_written = True
+                        # Startup now sees the restore marker even after the lock
+                        # is released so Windows can move the locked directory.
+                        for lock in reversed(locks):
+                            lock.close()
+                        locks.clear()
                         for name in existing_components:
                             component = target / name
                             saved = safety / name
@@ -816,7 +818,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                         raise
                 finally:
                     data = target / "data"
-                    if data.is_dir() and not data.is_symlink():
+                    if not locks and data.is_dir() and not data.is_symlink():
                         try:
                             locks.extend(_acquire_cold_locks(target, create_session=True))
                         except (OSError, BackupError) as exc:

@@ -191,6 +191,14 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             return remove_tree(path, *args, **kwargs)
         with mock.patch.object(backup_restore.shutil, 'rmtree', side_effect=interrupt_erase):
             cli('finalize', args, erase, success=False)
+        interrupted = next(self.backups.glob('.*.erasing'))
+        unrelated = interrupted / 'not-in-approved-original.txt'
+        unrelated.write_text('new unrelated file', encoding='utf-8')
+        cli('finalize', args, erase, success=False)
+        self.assertEqual(unrelated.read_text(encoding='utf-8'), 'new unrelated file')
+        unrelated.unlink()
+        if (interrupted / 'README.txt').exists():
+            (interrupted / 'README.txt').unlink()  # an already-erased entry remains absent
         receipt = cli('finalize', args, erase)
         self.assertEqual(receipt['originals_remaining'], 0)
         self.assertTrue(receipt['out_of_scope'])
@@ -221,6 +229,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         backup = self._create()
         target_role = self.target / 'data' / role.name
         target_role.mkdir(parents=True)
+        future_role = self.target / 'data' / 'later-role'
+        future_role.mkdir()
+        future_marker = json.dumps({'event_id': 'later-marker', 'role': future_role.name,
+                                    'event_type': 'feedback_purged', 'removed_event_id': 'later-removed'})
+        (future_role / journal.name).write_text(future_marker + '\n', encoding='utf-8')
         (target_role / journal.name).write_text(
             json.dumps({'event_id': 'marker', 'role': role.name, 'event_type': 'feedback_purged',
                         'removed_event_id': 'removed'}) + '\n', encoding='utf-8')
@@ -229,6 +242,27 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual(json.loads((target_role / 'cognitive-consolidation-state.json').read_text(encoding='utf-8'))
                          ['processed_feedback_ids'], {'keep': True})
         self.assertIn('synthetic old body', (backup / 'payload/data/fixture' / journal.name).read_text(encoding='utf-8'))
+        self.assertEqual(json.loads((future_role / journal.name).read_text(encoding='utf-8'))['event_id'], 'later-marker')
+
+    def test_non_replacing_restore_uses_existing_feedback_deletion_evidence(self):
+        source_role = self.source / 'data/fixture'
+        state = {'pending_commit': {'sent_batch': {'feedback_items': [
+            {'event_id': 'purged', 'note': 'synthetic deleted body'},
+            {'event_id': 'keep', 'note': 'unrelated synthetic body'},
+        ]}}}
+        (source_role / 'cognitive-consolidation-state.json').write_text(json.dumps(state), encoding='utf-8')
+        backup = self._create()
+        target = self.target / 'data/fixture'
+        target.mkdir(parents=True)
+        journal = target / 'experience-feedback.jsonl'
+        marker = {'role': 'fixture', 'event_type': 'feedback_purged', 'removed_event_id': 'purged'}
+        journal.write_text(json.dumps(marker) + '\n', encoding='utf-8')
+        before = journal.read_bytes()
+        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        self.assertEqual(journal.read_bytes(), before)
+        restored = (target / 'cognitive-consolidation-state.json').read_text(encoding='utf-8')
+        self.assertNotIn('synthetic deleted body', restored)
+        self.assertIn('unrelated synthetic body', restored)
 
     def test_create_manifest_covers_local_state_and_omits_only_runtime_files(self):
         backup, count = backup_restore.create_backup(self.source, self.backups)
