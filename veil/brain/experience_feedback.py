@@ -231,7 +231,7 @@ class ExperienceFeedbackLedger:
         self.role_dir.mkdir(parents=True, exist_ok=True)
         markers = []
         with write_lock(self.store, self.role), self._mutex:
-            rows = _read_jsonl_safe(self.path)
+            rows = _read_jsonl_safe(self.path, strict=self.path.exists())
             targets = [row for row in rows if str(row.get('event_id') or '') in wanted
                        and row.get('event_type') not in FEEDBACK_TOMBSTONES]
             if not targets:
@@ -483,12 +483,31 @@ def _feedback_projection_pending(role_dir, markers):
                 and prune_feedback_state(json.loads(state.read_text(encoding='utf-8')), markers.keys())))
 
 
-def feedback_backup_plan(root, role, ids, scopes):
+def _feedback_approval(plan):
+    from veil.system.backup_restore import BackupError
+
+    if not isinstance(plan, dict):
+        raise BackupError('计划格式无效。')
+    approval = plan.get('approval')
+    if not approval or _digest({key: value for key, value in plan.items() if key != 'approval'}) != approval:
+        raise BackupError('计划校验未通过。')
+    return approval
+
+
+def feedback_backup_plan(root, role, ids, scopes, previous=None):
     from veil.system.backup_restore import BackupError
 
     role_dir, markers = _backup_markers(root, role, ids)
     paths, skipped, work = _backup_paths(scopes, role_dir)
     projection_pending = _feedback_projection_pending(role_dir, markers)
+    carried = {}
+    if previous is not None:
+        token = _feedback_approval(previous)[:32]
+        if (previous['role_root'] != _digest(str(root)) or previous['role'] != role
+                or previous['objects'] != sorted(markers) or previous['deletions'] != _digest(markers)):
+            raise BackupError('旧计划针对不同角色、反馈或删除证据。')
+        carried = {item['location']: {**item, 'work_id': item.get('work_id', token)}
+                   for item in previous['copies'] if item.get('affected')}
     report = {'role': role, 'objects': sorted(markers), 'role_root': _digest(str(root)),
               'deletions': _digest(markers), 'copies': [], 'unrecognized': skipped,
               'out_of_scope': _OUTSIDE, 'online': '删除记录已核实',
@@ -497,7 +516,16 @@ def feedback_backup_plan(root, role, ids, scopes):
         kind = _copy_kind(path)
         item = {'alias': f'copy-{index}', 'location': _digest(str(path)), 'format': kind}
         if path in work:
-            item.update(blocked='存在未完成的旧计划，请使用原计划继续', pending_plans=sorted(work[path]))
+            prior = carried.get(item['location'])
+            if prior and work[path] == {prior['work_id']}:
+                try:
+                    _approved_copies([path], {'copies': [prior], 'approval': previous['approval']},
+                                     'plan')
+                    item = {**prior, 'alias': item['alias']}
+                except (BackupError, OSError, ValueError):
+                    item['blocked'] = '已暂停的副本代次发生变化，需要核实'
+            else:
+                item.update(blocked='存在未完成的旧计划，请带上原计划重新清点', pending_plans=sorted(work[path]))
             report['copies'].append(item)
             continue
         try:
@@ -589,9 +617,12 @@ def _approved_copies(paths, plan, phase):
     items = plan['copies']
     if [_digest(str(path)) for path in paths] != [item['location'] for item in items]:
         raise BackupError('当前副本集合与计划不同，请重新核实。')
-    suffix = '.veil-feedback-' + plan['approval'][:32]
     results = []
     for path, item in zip(paths, items):
+        work_id = item.get('work_id', plan['approval'][:32])
+        if not isinstance(work_id, str) or not re.fullmatch(r'[0-9a-f]{32}', work_id):
+            raise BackupError('计划中的暂存标识无效。')
+        suffix = '.veil-feedback-' + work_id
         staged, original, erasing = (path.with_name('.' + path.name + suffix + '.' + kind)
                                      for kind in ('stage', 'original', 'erasing'))
         existing = {p: _digest(_members(p)) for p in (path, staged, original)
@@ -603,7 +634,7 @@ def _approved_copies(paths, plan, phase):
                 or current not in (before, after, None)):
             raise BackupError(f"{item['alias']} 校验变化，停止并保留现场。")
         if erasing.is_symlink() or (erasing.exists() and
-                                  (phase != 'finalize' or original.exists() or current != after)):
+                                  (original.exists() or current != after)):
             raise BackupError(f"{item['alias']} 旧副本清除状态待核实。")
         if current is None and not (item['affected'] and original.exists() and staged.exists()):
             raise BackupError(f"{item['alias']} 缺少来源或已校验暂存。")
@@ -621,9 +652,8 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
     import shutil
     from veil.system import backup_restore as cold
 
-    payload = dict(plan)
-    approval = payload.pop('approval', None)
-    if not approval or _digest(payload) != approval or phase not in ('apply', 'finalize'):
+    approval = _feedback_approval(plan)
+    if phase not in ('apply', 'finalize'):
         raise cold.BackupError('计划或阶段无效。')
     items = plan['copies']
     if (not items or plan.get('projection_pending') or any(item.get('blocked') for item in items)
@@ -643,7 +673,8 @@ def execute_feedback_backup_plan(root, plan, scopes, phase, confirm):
         if _feedback_projection_pending(role_dir, markers):
             raise cold.BackupError('请先完成在线反馈派生状态的同步。')
         paths, skipped, work = _backup_paths(scopes, role_dir)
-        if any(ids != {approval[:32]} for ids in work.values()):
+        approved_work = {item['location']: item.get('work_id', approval[:32]) for item in items}
+        if any(tokens != {approved_work.get(_digest(str(path)))} for path, tokens in work.items()):
             raise cold.BackupError('本机范围存在另一份待完成的授权计划。')
         if skipped != plan['unrecognized']:
             raise cold.BackupError('当前不可识别项数量变动，请重新清点。')

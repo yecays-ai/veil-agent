@@ -143,7 +143,8 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         interrupted_build = cold.with_name(f'.{cold.name}.veil-feedback-{plan["approval"][:32]}.building')
         interrupted_build.mkdir()
         (interrupted_build / 'incomplete-fixture').write_text('unfinished generated copy', encoding='utf-8')
-        new_backup = self._create()
+        new_backup = self.backups / 'VEIL-Agent-Backup-later-discovery'
+        backup_restore.shutil.copytree(cold, new_backup)
         cli('apply', args, rewrite, success=False)
         new_backup.rename(self.base / 'unapproved-copy')
 
@@ -160,6 +161,17 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
         interrupted_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
         self.assertTrue(any(row.get('pending_plans') for row in interrupted_plan['copies']))
+        (self.base / 'unapproved-copy').rename(new_backup)
+        cli('finalize', args, erase, success=False)
+        expanded = cli('plan', ['--role', role.name, '--event-id', 'remove-this', *args])
+        self.assertEqual(len(expanded['copies']), len(plan['copies']) + 1)
+        self.assertEqual(sum(row['affected'] for row in expanded['copies']),
+                         sum(row['affected'] for row in plan['copies']) + 1)
+        self.assertTrue(any(row.get('work_id') for row in expanded['copies']))
+        plan_file.write_text(json.dumps(expanded), encoding='utf-8')
+        cli('apply', args, rewrite, success=False)
+        rewrite, erase = 'REWRITE ' + expanded['approval'], 'ERASE ' + expanded['approval']
+        self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
         held = next(self.backups.glob('.*.original'))
         with self.assertRaises((ValueError, backup_restore.BackupError)):
             if (held / 'bundle-manifest.json').exists():

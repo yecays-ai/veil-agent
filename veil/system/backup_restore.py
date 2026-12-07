@@ -978,7 +978,7 @@ def _parser():
     purge.add_argument("--scope", action="append", required=True, help="明确授权读取的本机备份或集合，可重复")
     purge.add_argument("--role")
     purge.add_argument("--event-id", action="append")
-    purge.add_argument("--plan", help="apply / finalize 使用的本机审核计划")
+    purge.add_argument("--plan", help="已审核的计划，或重新清点时需接续的旧计划")
     return parser
 
 
@@ -990,14 +990,14 @@ def _run_feedback_purge(args):
         raise BackupError("角色项目位置不能是链接。")
     root = root.resolve()
     try:
+        plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig")) if args.plan else None
         if args.phase == "plan":
-            if not args.role or not args.event_id or args.plan:
+            if not args.role or not args.event_id:
                 raise BackupError("只读清点需要 --role 和 --event-id。")
-            result = feedback_backup_plan(root, args.role, args.event_id, args.scope)
+            result = feedback_backup_plan(root, args.role, args.event_id, args.scope, previous=plan)
         else:
             if not args.plan or args.role or args.event_id:
                 raise BackupError("写入阶段只接受已审核 --plan 的对象范围。")
-            plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig"))
             result = execute_feedback_backup_plan(root, plan, args.scope, args.phase,
                                                   lambda message: input(message))
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, EOFError) as exc:
