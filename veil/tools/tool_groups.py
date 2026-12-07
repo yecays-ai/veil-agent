@@ -44,7 +44,7 @@ GROUP_TOOL_NAMES = {
     'lab': frozenset({'run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
-    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history'}),
+    'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'desktop_files': frozenset({'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'desktop_read_image',
                                 'desktop_create_file', 'desktop_move_to_trash', 'desktop_icons_read'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (

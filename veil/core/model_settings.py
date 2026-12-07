@@ -323,7 +323,8 @@ class ModelSettings:
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
         data = {'endpoints': [], 'models': [], 'use': {}, 'limits': {},
-                'request_options': {}, 'presets': {}, 'builtin_overrides': {}, 'output_limits': {}}
+                'request_options': {}, 'presets': {}, 'builtin_overrides': {}, 'output_limits': {},
+                'authorized_models': []}
         for field, kind in (('endpoints', list), ('models', list), ('use', dict), ('limits', dict)):
             if field in raw and not isinstance(raw[field], kind):
                 raise SettingsError(f'模型配置 models.json 的 {field} 格式错误；原文件已保留。')
@@ -363,7 +364,22 @@ class ModelSettings:
         data['presets'] = self._presets(raw.get('presets', {}))
         data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}))
         data['output_limits'] = self._output_limits(raw.get('output_limits', {}))
+        data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
         return data
+
+    def _authorized_models(self, data, raw):
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise SettingsError('授权候选模型列表格式无效；原文件已保留。')
+        seen, result = set(), []
+        for item in raw:
+            if not isinstance(item, str) or self._provider(data, item) is None:
+                raise SettingsError('授权候选模型不存在或无效；原文件已保留。')
+            if item not in seen:
+                seen.add(item)
+                result.append(item)
+        return result
 
     @staticmethod
     def _output_limits(raw):
@@ -379,7 +395,8 @@ class ModelSettings:
 
     def _builtin_overrides(self, raw):
         fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities'}
+                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities',
+                  'supports_tools'}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
@@ -404,6 +421,8 @@ class ModelSettings:
             if (not isinstance(modalities, list) or not modalities or 'text' not in modalities
                     or any(item not in ('text', 'image') for item in modalities) or len(set(modalities)) != len(modalities)):
                 raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
+            if 'supports_tools' in value and type(value['supports_tools']) is not bool:
+                raise SettingsError('工具能力标记只能是布尔值。')
             for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
                 merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
             if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
@@ -530,6 +549,10 @@ class ModelSettings:
                     or any(value not in ('text', 'image') for value in modalities)):
                 raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             model['input_modalities'] = modalities
+        if 'supports_tools' in item and item['supports_tools'] is not None:
+            if type(item['supports_tools']) is not bool:
+                raise SettingsError('工具能力标记只能是布尔值。')
+            model['supports_tools'] = item['supports_tools']
         return model
 
     @staticmethod
@@ -565,6 +588,8 @@ class ModelSettings:
             provider['reasoning_field'] = model['reasoning_field']
         if model.get('input_modalities'):
             provider['input_modalities'] = model['input_modalities']
+        if 'supports_tools' in model:
+            provider['supports_tools'] = model['supports_tools']
         if model['billing'] == 'call':
             provider['cny_per_call'] = Decimal(model['cny_per_call'])
             for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
@@ -654,6 +679,60 @@ class ModelSettings:
                 return None
             return self.chosen(role)
 
+    def primary_id(self, role='peter'):
+        with self.lock:
+            model_id = self.selected(role)
+            if model_id == FOLLOW_CHAT:
+                model_id = self.selected('peter')
+            return model_id if self._provider(self.data, model_id) is not None else None
+
+    def is_authorized(self, model_id, *, role='peter'):
+        with self.lock:
+            if self.blocked or not isinstance(model_id, str):
+                return False
+            if self._provider(self.data, model_id) is None:
+                return False
+            return model_id == self.primary_id(role) or model_id in self.data.get('authorized_models', ())
+
+    def authorized_candidates(self, role='peter'):
+        """Ordered authorized candidates for role: configured primary first, then explicit authorized_models."""
+        with _ENV_LOCK, self.lock:
+            if self.blocked:
+                raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
+            env = self._env_values()
+            primary = self.primary_id(role)
+            ordered = ([primary] if primary else []) + list(self.data.get('authorized_models', ()))
+            seen, items = set(), []
+            for model_id in ordered:
+                if not model_id or model_id in seen:
+                    continue
+                provider = self._provider(self.data, model_id)
+                if provider is None:
+                    continue
+                seen.add(model_id)
+                name = (model_id[len(BUILTIN_PREFIX):] if model_id.startswith(BUILTIN_PREFIX)
+                        else provider.get('endpoint_name', ''))
+                items.append({
+                    'id': model_id, 'name': name, 'provider': provider,
+                    'is_default': model_id == primary, 'authorized': True,
+                    'key_set': self._key_available(provider, env),
+                })
+            return items
+
+    def set_authorized_models(self, model_ids):
+        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+            if self.blocked or self.journal.exists():
+                raise SettingsError('模型设置保存未完成；请重启恢复后再修改授权候选。')
+            if self._current_bytes() != self._source_bytes:
+                raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
+            authorized = self._authorized_models(self.data, model_ids)
+            data = {**self.data, 'authorized_models': authorized}
+            self._write(data)
+            self.data = data
+            self._source_bytes = self._current_bytes()
+            self.revision += 1
+            return list(authorized)
+
     def _public_use(self, role):
         if role == 'autonomy':
             return self.selected(role) if 'autonomy' in self.data['use'] else FOLLOW_CHAT
@@ -696,6 +775,7 @@ class ModelSettings:
                                'max_output_tokens': effective.get('max_output_tokens'),
                                'reasoning_field': effective.get('reasoning_field', ''),
                                'input_modalities': effective.get('input_modalities', ['text']),
+                               'supports_tools': effective.get('supports_tools'),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
                                'output_cny_per_million': str(effective['output_cny_per_million']),
@@ -721,6 +801,7 @@ class ModelSettings:
                     'request_options': self.data['request_options'], 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'],
                     'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
+                    'authorized_models': list(self.data['authorized_models']),
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
     # ---- changes from the settings page -------------------------------
@@ -790,6 +871,9 @@ class ModelSettings:
                     if ('input_modalities' not in item and 'input_modalities' in previous
                             and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
                         item = {**item, 'input_modalities': previous['input_modalities']}
+                    if ('supports_tools' not in item and 'supports_tools' in previous
+                            and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
+                        item = {**item, 'supports_tools': previous['supports_tools']}
                     models.append(self._model(item, endpoint_ids))
                 if len({item['id'] for item in models}) != len(models):
                     raise SettingsError('两个模型不能使用相同 ID。')
@@ -808,7 +892,13 @@ class ModelSettings:
                 new_keys[self.builtins[name]['api_key_env']] = _key(key)
             data = {'endpoints': endpoints, 'models': models, 'use': {}, 'limits': limits,
                     'request_options': request_options, 'presets': presets,
-                    'builtin_overrides': builtin_overrides, 'output_limits': output_limits}
+                    'builtin_overrides': builtin_overrides, 'output_limits': output_limits,
+                    'authorized_models': []}
+            if 'authorized_models' in payload:
+                data['authorized_models'] = self._authorized_models(data, payload.get('authorized_models'))
+            else:
+                data['authorized_models'] = [mid for mid in self.data['authorized_models']
+                                             if self._provider(data, mid) is not None]
             use = payload.get('use') if isinstance(payload.get('use'), dict) else self.data['use']
             for role in ROLES:
                 model_id = use.get(role, self.data['use'].get(role))

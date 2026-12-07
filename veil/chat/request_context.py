@@ -1030,7 +1030,10 @@ class InitialRequest:
         if (self.capability_state is not None
                 and self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit):
             self.capability_state['content'] = chat.current_capability_snapshot(self.tool_schema, include_names=False)
-        if self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit:
+        if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
+                and not chat.model_router.has_wider_candidate(
+                    chat, [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
+                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy)):
             if not autonomy and persist_user and self.mids:
                 chat.fail_incoming(self.mids, reason='too_long')
             necessary_components = [

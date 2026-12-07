@@ -542,3 +542,108 @@ def calendar_due(chat, due, output):
             else:
                 output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
     chat.life_records.complete_due_reminder(due)
+
+
+def turn_spend_marker(chat):
+    try:
+        day, _, pending = chat.budget.totals()
+        return day + pending
+    except UserError:
+        return None
+
+
+def stop_turn(hub):
+    with hub.cond:
+        if hub.chat is None:
+            return False
+        active = hub.busy and not hub.autonomy_busy
+        if active:
+            hub.chat.user_stop.set()
+        router = getattr(hub.chat, 'model_router', None)
+        try:
+            cancelled = router is not None and router.cancel_paused_task('user_stop')
+        except UserError:
+            cancelled = False
+        if not active:
+            return cancelled
+        if hub.pending is not None:
+            hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
+        hub.push('notice', '已叫停，等这一步说完就停。')
+        return True
+
+def claim_due_scheduled_work(chat):
+    due = chat.claim_due_reply_later()
+    if due is not None:
+        return 'reply_later_due', due
+    router = getattr(chat, 'model_router', None)
+    try:
+        due_paused = router.claim_due_paused_task(chat) if router is not None else None
+    except UserError:
+        return None  # A manual request surfaces the routing error.
+    if due_paused is not None:
+        return 'paused_task_resume', due_paused
+    return None
+
+
+def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_request_id=None, spend_before=None):
+    """Persist an interrupted task when all authorized model candidates are unavailable."""
+    router = getattr(chat, 'model_router', None)
+    if router is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
+        return None
+    role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+    task = chat.long_tasks.read() if autonomy else None
+    task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
+    origin_request = retry_of_request_id or request_id
+    goal = chat.investigation.goal_for(text) if not autonomy else str(text or '')[:500]
+    try:
+        day, _, pending = chat.budget.totals()
+        cost = max(Decimal(0), (day + pending) - spend_before) if spend_before is not None else Decimal(0)
+    except UserError:
+        cost = Decimal(0)
+    record = router.save_paused_task(
+        chat, role=role, autonomy=autonomy, request_id=origin_request, goal=goal,
+        input_text=text, completed_results=list(getattr(chat, 'last_tool_summaries', None) or ()),
+        failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
+        cost_cny=format_cny(cost), task_id=task_id,
+    )
+    if not autonomy:
+        chat._capture_work_checkpoint(False)
+    return record
+
+
+def paused_task_due(chat, task, output):
+    """Resume a paused task after cooldown recovery without replaying completed/unknown tools."""
+    router = getattr(chat, 'model_router', None)
+    if router is None or not isinstance(task, dict):
+        return
+    task_id = task.get('id')
+    if chat.user_stop.is_set() or router.is_paused_task_cancelled(task_id):
+        router.cancel_paused_task('user_stop', task_id=task_id)
+        return
+    extra = router.resume_context(task)
+    try:
+        if task.get('autonomy'):
+            with chat.budget.autonomous(chat.cfg.id):
+                reply = chat.send(
+                    task.get('input_text') or task.get('goal') or 'continue',
+                    autonomy=True, persist_user=False,
+                    retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                    extra_context=extra,
+                )
+        else:
+            reply = chat.send(
+                task.get('input_text') or task.get('goal') or 'continue',
+                persist_user=False, force_reply=True,
+                retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                extra_context=extra,
+            )
+    except (TooLong, RequestFailed, UserError) as exc:
+        router.release_resuming_paused_task(task_id)
+        output(ChatOutput(str(exc), is_error=True))
+    except BaseException:
+        router.release_resuming_paused_task(task_id)
+        raise
+    else:
+        router.complete_paused_task(task_id)
+        if not task.get('autonomy'):
+            chat.emit_reply_bubbles(output, reply)

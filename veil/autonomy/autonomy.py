@@ -1331,8 +1331,8 @@ class AutonomyController:
                 record['finished_at'] = now()
                 record['cost_cny'] = str(max(after - before, 0)) if before is not None else '0'
                 # Ticket 152: which model actually served this wake, for later comparison.
-                provider = getattr(self.chat.cfg, 'provider', None) or {}
-                record['model'] = str(provider.get('label') or provider.get('model') or '')
+                actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
+                record['model'] = str(actual.get('label') or actual.get('model') or '')
                 deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
                 if deferred:
                     record['deferred_thought'] = '；'.join(deferred)[:500]

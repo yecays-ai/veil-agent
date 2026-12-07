@@ -126,6 +126,9 @@ def toml_provider(raw):
                 or any(item not in ('text', 'image') for item in modalities)
                 or 'text' not in modalities):
             raise ValueError('input_modalities')
+    if 'supports_tools' in provider and provider['supports_tools'] is not None:
+        if type(provider['supports_tools']) is not bool:
+            raise ValueError('supports_tools')
     return provider
 
 
