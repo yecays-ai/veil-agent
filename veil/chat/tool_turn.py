@@ -22,6 +22,7 @@ from veil.core.agent_types import (identity_text,
     BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError,
     _ToolExecution, now,
 )
+from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 from veil.tools.tool_aliases import alias_system_messages
@@ -56,7 +57,7 @@ class ToolTurn:
             history_events=chat.history_events,
             regeneration_parent_message_id=None if self.autonomy else chat.regeneration_parent_message_id,
             retry_of_request_id=self.retry_of_request_id, task_id=self.replay_task_id,
-            current_rows=self.replay_rows)
+            current_rows=self.replay_rows, model_switched=lambda: self.model_switched)
         chat._trace_request_id, chat._trace_started = self.request_id, time.monotonic()
         self.snapshot_step_no = 1
         self.final = ''
@@ -87,6 +88,9 @@ class ToolTurn:
         self.result_call_ids = self.context.result_call_ids
         self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
         self.force_text_only_reply = False
+        self.active_candidate_id = None
+        self.active_cfg = chat.cfg
+        self.model_switched = False
 
     def take_snapshot(self, sent_messages, sent_tools):
         self.snapshot_step_no += 1
@@ -107,7 +111,7 @@ class ToolTurn:
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
-        if self.autonomy and row.get('side_effect'):
+        if row.get('side_effect'):
             self.replay_rows.append(row)
         if row['canonical_name'] == 'mcp__printer__print_note' and (publish := getattr(chat, 'publish_timeline', None)):
             for receipt in visible_tool_timeline([row], ''):
@@ -135,8 +139,8 @@ class ToolTurn:
             'completion_tokens': completion_tokens, 'cached_tokens': cached_tokens,
             'finish_reason': finish_reason or '', 'latency_seconds': latency_seconds,
             'empty_memory_notices_omitted': self.empty_memory_notices_omitted,
-            'model': chat.cfg.provider['model'],
-            'model_input_limit': chat.cfg.provider['max_input_tokens'],
+            'model': self.active_cfg.provider['model'],
+            'model_input_limit': self.active_cfg.provider['max_input_tokens'],
             'estimated_input_tokens': estimated_tokens,
             'estimated_input_bytes': self.context.request_bytes(offered),
             'actual_input_tokens': actual_tokens, 'actual_input_bytes': actual_bytes,
@@ -210,13 +214,15 @@ class ToolTurn:
 
     def reserve_next_step(self, messages, step, *, text_only=False):
         chat = self.chat
+        base_cfg = self.active_cfg
+        override = getattr(chat, '_turn_model_override', None)
+        if isinstance(override, dict) and isinstance(override.get('provider'), dict):
+            base_cfg = replace(base_cfg, provider=dict(override['provider']),
+                               provider_name=override.get('channel') or base_cfg.provider_name)
         if text_only:
-            cfg = chat.cfg
-            return chat.budget.reserve(cfg, messages=messages)[0], cfg
+            return chat.budget.reserve(base_cfg, messages=messages)[0], base_cfg
         tools = None if step + 1 >= self.max_steps - 1 else chat.tool_schemas()
-        cfg = chat.cfg
-        if tools is not None:
-            cfg = replace(cfg, max_output_tokens=cfg.tools.get('max_output_tokens', cfg.max_output_tokens))
+        cfg = replace(base_cfg, max_output_tokens=base_cfg.tools.get('max_output_tokens', base_cfg.max_output_tokens)) if tools is not None else base_cfg
         return chat.budget.reserve(cfg, messages=messages, tools=tools)[0], cfg
 
     def run(self):
@@ -315,96 +321,69 @@ class ToolTurn:
                     self.final = ''
             return None
         reservation = self.request_id if step == 0 else self.next_reservation
-        model_messages, sent_bytes = self.prepare_model_step(self.offered)
-        try:
-            reservation = chat.budget.ensure_reserve(
-                reservation, step_cfg, messages=model_messages, tools=self.offered)
-        except BudgetExceeded as exc:
-            if self.continuation_prefix:
-                self.final = self.report_continuation_failure(str(exc))
+        role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
+        has_images = self.has_user_uploaded_photo or self.has_transient_glance or messages_have_images(self.loop_messages)
+        chat._active_turn_routing_ctx = {'messages': self.loop_messages, 'tools': self.offered, 'has_images': has_images}
+
+        def image_fallback(attempt_res, cand_cfg, exc):
+            recovered_images, rejected_glance = self.context.recover_rejected_images(
+                self.offered, can_replace_history=not self.has_user_uploaded_photo, glance=self.has_transient_glance,
+                has_image=chat._message_has_image, degrade_image=chat._degrade_message_images,
+                resolve_name=chat._resolve_tool_name, is_rejected=lambda: True)
+            if not recovered_images:
                 return None
-            raise
-        chat.budget.mark_dispatched(reservation)
-        call_started = time.monotonic()
+            if rejected_glance:
+                chat.last_transient_image_rejected = True
+            chat.budget.settle_upper_bound(attempt_res, accounting='image-input-rejected')
+            retry_msgs, retry_bytes = self.prepare_model_step(self.offered)
+            retry_res = chat.budget.reserve(cand_cfg, messages=retry_msgs, tools=self.offered)[0]
+            chat.budget.mark_dispatched(retry_res)
+            started = time.monotonic()
+            try:
+                resp = chat.model_router._call_with_candidate(
+                    chat, cand_cfg, retry_msgs, tools=self.offered, detail=True, message_output=True)
+            except (KeyboardInterrupt, EOFError, ModelStopped, UserError):
+                raise
+            except RequestNotSent:
+                chat.budget.release_not_sent(retry_res)
+                raise
+            except Exception as retry_exc:
+                raise chat._request_failed(retry_exc, self.request_id, autonomy=self.autonomy) from retry_exc
+            return resp, cand_cfg, self.active_candidate_id, retry_res, retry_bytes, round(time.monotonic() - started, 3)
+
         try:
-            response = chat._model_call(model_messages, tools=self.offered, message_output=True,
-                                        max_tokens=step_cfg.max_output_tokens, detail=True)
+            response, step_cfg, cand_id, reservation, sent_bytes, call_latency = chat.model_router.dispatch_step(
+                chat, role=role, messages=self.loop_messages, tools=self.offered,
+                initial_reservation=reservation, has_images=has_images, autonomy=self.autonomy,
+                request_id=self.request_id, active_candidate_id=self.active_candidate_id,
+                detail=True, message_output=True,
+                prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
+                image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
+            )
         except ModelStopped:
-            # Lan pressed stop while the relay was still answering: the request is abandoned and
-            # its reservation stays charged (the provider may already have it).
             if not self.autonomy:
                 chat.investigation.interrupt('user_stop', self.request_id, self.checkpoint_resuming)
                 self.checkpoint_interrupted = True
-            if self.continuation_prefix:
-                self.final = self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-            else:
-                self.final = self.end_turn_here()
+            self.final = (self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
+                          if self.continuation_prefix else self.end_turn_here())
             return None
         except (KeyboardInterrupt, EOFError):
             if self.continuation_prefix:
                 self.final = self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                 return None
             raise
-        except RequestNotSent:
-            chat.budget.release_not_sent(reservation)
+        except (RequestNotSent, BudgetExceeded, RequestFailed) as exc:
             if self.continuation_prefix:
-                self.final = self.report_continuation_failure('回复续接未发送，已保留此前生成的内容。')
+                msg = '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent) else str(exc)
+                self.final = self.report_continuation_failure(msg)
                 return None
             raise
-        except UserError as exc:
-            if self.continuation_prefix:
-                self.final = self.report_continuation_failure(str(exc))
-                return None
-            raise
-        except Exception as exc:
-            recovered_images, rejected_glance = self.context.recover_rejected_images(
-                self.offered, can_replace_history=not self.has_user_uploaded_photo, glance=self.has_transient_glance,
-                has_image=chat._message_has_image, degrade_image=chat._degrade_message_images,
-                resolve_name=chat._resolve_tool_name, is_rejected=lambda: chat._is_image_input_rejection(exc))
-            if recovered_images:
-                if rejected_glance:
-                    chat.last_transient_image_rejected = True
-                # The rejected dispatch already left the machine and reported no usage, so it
-                # keeps its conservative charge; the retry must reserve its own budget identity.
-                chat.budget.settle_upper_bound(reservation, accounting='image-input-rejected')
-                model_messages, sent_bytes = self.prepare_model_step(self.offered)
-                reservation = chat.budget.reserve(
-                    step_cfg, messages=model_messages, tools=self.offered)[0]
-                chat.budget.mark_dispatched(reservation)
-                try:
-                    response = chat._model_call(model_messages, tools=self.offered, message_output=True,
-                                                max_tokens=step_cfg.max_output_tokens, detail=True)
-                except (KeyboardInterrupt, EOFError):
-                    if self.continuation_prefix:
-                        self.final = self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-                        return None
-                    raise
-                except ModelStopped:
-                    if not self.autonomy:
-                        chat.investigation.interrupt('user_stop', self.request_id, self.checkpoint_resuming)
-                        self.checkpoint_interrupted = True
-                    if self.continuation_prefix:
-                        self.final = self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-                    else:
-                        self.final = self.end_turn_here()
-                    return None
-                except RequestNotSent:
-                    chat.budget.release_not_sent(reservation)
-                    raise
-                except UserError:
-                    raise
-                except Exception as retry_exc:
-                    raise chat._request_failed(retry_exc, self.request_id, autonomy=self.autonomy) from retry_exc
-            else:
-                # Only the provider call is recoverable. Ledger, storage and tool
-                # integrity failures below must still stop the session.
-                if self.continuation_prefix:
-                    failure = chat._request_failed(exc, self.request_id, autonomy=self.autonomy)
-                    self.final = self.report_continuation_failure(str(failure))
-                    return None
-                raise chat._request_failed(exc, self.request_id, autonomy=self.autonomy) from exc
+        if self.active_candidate_id is not None and cand_id != self.active_candidate_id:
+            self.model_switched = True
+        self.active_candidate_id = cand_id
+        self.active_cfg = step_cfg
+        self.context.provider = step_cfg.provider
         self.ephemeral_image_bindings.clear()
-        call_latency = round(time.monotonic() - call_started, 3)
         message, prompt, completion, cached, *finish = response
         usage_status = self.context.observe_usage(prompt, sent_bytes, self.offered)
         cached_value = getattr(cached, 'tokens', None) if not isinstance(cached, int) else cached
@@ -455,7 +434,7 @@ class ToolTurn:
         disposition = self._check_after_request(step, message)
         if disposition is not None:
             return disposition
-        reasoning = message_field(message, reasoning_field_for(chat.cfg.provider))
+        reasoning = message_field(message, reasoning_field_for(self.active_cfg.provider))
         thought = (reasoning.strip()[:MAX_THOUGHT_CHARS]
                    if isinstance(reasoning, str) and reasoning.strip() else '')
         if thought:
@@ -1128,23 +1107,20 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         except (RequestNotSent, TooLong):
             chat.budget.release_not_sent(reservation)
             raise
-        reservation = chat.budget.ensure_reserve(reservation, chat.cfg, messages=messages)
-        chat.budget.mark_dispatched(reservation)
-        try:
-            reply, prompt, completion, cached = ask()
-        except RequestNotSent:
-            chat.budget.release_not_sent(reservation)
-            raise
-        except UserError:
-            raise
-        except Exception as exc:
+        def prepare(_cand_cfg):
+            nonlocal step, sent_bytes
+            step += 1
+            sent_bytes = request_byte_size(messages)
+            snapshots.tool_step(step, messages, tool_schema)
+            return messages, sent_bytes
+
+        def image_fallback(attempt_res, cand_cfg, exc):
             has_non_user_images = (
                 bool(valid_transient)
                 or (not has_user_uploaded_photo and any(chat._message_has_image(m) for m in history))
             )
-            if not has_non_user_images or not chat._is_image_input_rejection(exc):
-                # The provider may have received the request even though its response was lost.
-                raise chat._request_failed(exc, request_id, autonomy=autonomy) from exc
+            if not has_non_user_images:
+                return None
             for msg in history:
                 chat._degrade_message_images(msg)
             if valid_transient and not has_user_uploaded_photo:
@@ -1157,30 +1133,41 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                             'Earlier photos or transient screenshots are shown as placeholders; '
                             'you have not visually seen them in this request.'),
             })
-            # The rejected dispatch really left the machine. Without reported usage it keeps
-            # its conservative reservation, and the degraded retry reserves again.
-            chat.budget.settle_upper_bound(reservation, accounting='image-input-rejected')
-            reservation = chat.budget.reserve(chat.cfg, messages=messages)[0]
-            chat.budget.mark_dispatched(reservation)
+            chat.budget.settle_upper_bound(attempt_res, accounting='image-input-rejected')
+            retry_res = chat.budget.reserve(cand_cfg, messages=messages)[0]
+            chat.budget.mark_dispatched(retry_res)
+            retry_msgs, retry_bytes = prepare(cand_cfg)
             try:
-                reply, prompt, completion, cached = ask()
+                resp = chat.model_router._call_with_candidate(
+                    chat, cand_cfg, retry_msgs, tools=None, detail=False, message_output=False)
             except RequestNotSent:
-                chat.budget.release_not_sent(reservation)
+                chat.budget.release_not_sent(retry_res)
                 raise
             except UserError:
                 raise
             except Exception as retry_exc:
                 raise chat._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
+            return resp, cand_cfg, None, retry_res, retry_bytes, 0.0
+
+        role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+        has_images = has_user_uploaded_photo or bool(valid_transient) or messages_have_images(messages)
+        est_tokens = estimate_request_tokens(messages, calibration=calibration, image_tokens=image_tokens)
+        response, active_cfg, _, reservation, sent_bytes, _ = chat.model_router.dispatch_step(
+            chat, role=role, messages=messages, tools=None, initial_reservation=reservation,
+            has_images=has_images, autonomy=autonomy, request_id=request_id,
+            detail=False, message_output=False, prepare_messages=prepare, image_fallback=image_fallback,
+            precomputed_tokens=est_tokens,
+        )
+        reply, prompt, completion, cached = response
         usage_status = usage_status_for(prompt, sent_bytes)
         can_claim = callable(claim) and not chat.user_stop.is_set()
         steered = claim() if can_claim else None
-        # A response that already won the model/exit race remains saveable.
         stopped = can_claim and chat.user_stop.is_set()
         if steered is None and not stopped:
             if not isinstance(reply, str) or not reply.strip():
                 try:
                     chat.budget.settle(
-                        reservation, chat.cfg, prompt, completion, cached,
+                        reservation, active_cfg, prompt, completion, cached,
                         input_bytes=sent_bytes, tolerate_over_bound=True,
                         usage_status=usage_status,
                     )
@@ -1188,7 +1175,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                     raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
                 raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
             break
-        chat.budget.settle(reservation, chat.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+        chat.budget.settle(reservation, active_cfg, prompt, completion, cached, input_bytes=sent_bytes,
                            tolerate_over_bound=True, usage_status=usage_status)
         if steered is not None:
             append_input(steered)
@@ -1196,5 +1183,5 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', chat.cfg))
         if attempt:
             raise RequestFailed('已保留补充，没有发送旧回复。')
-        reservation = chat.budget.reserve(chat.cfg, messages=messages)[0]
-    return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status)
+        reservation = chat.budget.reserve(active_cfg, messages=messages)[0]
+    return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status, active_cfg)

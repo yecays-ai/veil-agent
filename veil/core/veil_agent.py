@@ -51,6 +51,7 @@ from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
+from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MAX_RUN_BUDGET_REQUEST, MILLION
 from veil.core.character_config import (
@@ -286,6 +287,7 @@ class Chat(MessageDelivery):
         self.budget.cfg = cfg
         self.pending_model, self._model_revision = None, getattr(getattr(cfg, 'models', None), 'revision', None)
         self.model_lock = threading.Lock()
+        self.model_router, self._turn_model_override, self.last_actual_model, self._active_turn_routing_ctx = ModelRouter(store, cfg.id), None, None, None
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
@@ -537,6 +539,8 @@ class Chat(MessageDelivery):
         if self.workbench_ready() and self.tool_mode and not self.glance_mode:
             from veil.tools.executor_opencode import TOOL_SCHEMA as WORKBENCH_TOOL
             schemas.append({'type': 'function', 'function': dict(WORKBENCH_TOOL['function'])})
+        if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
+            schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
         if self.maintenance is not None and not self.glance_mode:
             from veil.system.maintenance import TOOL_SCHEMA as MAINTENANCE_TOOL
             schema = {'type': 'function', 'function': dict(MAINTENANCE_TOOL['function'])}
@@ -575,11 +579,7 @@ class Chat(MessageDelivery):
             'send_message', 'recall_message', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
             'capability_history', 'autonomy_history', 'search_chat_history', 'profile_append', 'profile_replace',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-            'request_approval',
-            'expand_capability', 'stickers', 'maintenance', 'mcp_status',
-            'delegate',
-            # Retired P7 calls must not become aliases for live tools.
-            'experience_reflect',
+            'request_approval', 'expand_capability', 'stickers', 'maintenance', 'mcp_status', 'model_routing', 'delegate', 'experience_reflect',
         })
         schemas, self.active_tool_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)
@@ -900,7 +900,7 @@ class Chat(MessageDelivery):
         return None
 
     def start_new_conversation(self):
-        # Cancel uncommitted incoming messages so the new conversation starts cleanly.
+        self.model_router.cancel_paused_task('new_conversation')
         uncommitted = self.recover_uncommitted_incoming()
         if uncommitted:
             self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')],
@@ -1634,16 +1634,7 @@ class Chat(MessageDelivery):
         return RequestFailed(f'请求失败，未自动重试；输入已保存，本次保留预留费用。（{kind}，'
                              f'模型 {self.cfg.provider.get("model")}；详情在 data/{self.cfg.id}/provider-errors.jsonl）')
 
-    @staticmethod
-    def _is_image_input_rejection(exc):
-        status = getattr(exc, 'status_code', None)
-        detail = str(getattr(exc, 'message', None) or exc).casefold()
-        mentions_image = any(term in detail for term in (
-            'image', 'vision', 'multimodal', '图片', '图像', '视觉'))
-        rejected = any(term in detail for term in (
-            'not support', 'unsupported', 'does not support', 'invalid type', 'not allowed',
-            'unrecognized', 'unknown content', 'not implemented'))
-        return mentions_image and (status in (400, 413, 415, 422) or rejected)
+    _is_image_input_rejection = staticmethod(is_image_input_rejection)
 
     def switch_model(self, name, provider):
         """Ticket 134: Lan picked another model for Peter; it answers from his next request on."""
@@ -1887,8 +1878,8 @@ class Chat(MessageDelivery):
                              for message in runtime_context])
         from veil.system.request_snapshots import TurnSnapshots
         snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
-        tool_summaries = []
-        usage = None
+        tool_summaries, usage = [], None
+        spend_before = settings_notices.turn_spend_marker(self)
         if self.tool_mode:
             snapshots.step(1, context.messages, context.tool_schema, sent=False)
         try:
@@ -1917,9 +1908,9 @@ class Chat(MessageDelivery):
         except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded, EmptyReplyError) as exc:
             self._capability_request_active = False
             if not autonomy:
-                reason = ('user_stop' if self.user_stop.is_set() else
-                          'context_limit' if isinstance(exc, TooLong) else 'tool_failure')
+                reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
                 self.investigation.interrupt(reason, request_id, bool(context.resume_context))
+            settings_notices.record_paused_task(self, exc, request_id=request_id, text=text, autonomy=autonomy, retry_of_request_id=retry_of_request_id, spend_before=spend_before)
             if not self.last_send_persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:
@@ -1935,7 +1926,7 @@ class Chat(MessageDelivery):
             self._capability_request_active = False
             raise
         finally:
-            self._turn_captures = {}
+            self._turn_captures, self._turn_model_override, self._active_turn_routing_ctx = {}, None, None
         self._capability_request_active = False
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
@@ -2068,7 +2059,7 @@ class Chat(MessageDelivery):
             tool_cfg = (replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
                             'max_output_tokens', self.cfg.max_output_tokens))
                         if self.tool_mode else self.cfg)
-            request_id, _ = self.budget.reserve(tool_cfg, messages=context.messages, tools=context.tool_schema)
+            request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
             if not autonomy and persist_user:
                 rows = context.rows
                 processing_batch = next((row.get('message_id') for row in rows if row.get('message_id')), uuid.uuid4().hex)
@@ -2124,8 +2115,8 @@ class Chat(MessageDelivery):
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if not self.tool_mode:
-                reservation, prompt, completion, cached, sent_bytes, usage_status = usage
-                self.budget.settle(reservation, self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
+                self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
         if opening_turn:
             self.opening_pending = False
@@ -2220,6 +2211,9 @@ class Chat(MessageDelivery):
                 result, state, summary = self.expand_capability(call.function.arguments)
             elif call.function.name == 'mcp_status':
                 result, state, summary = self.mcp_services.status_tool(call.function.arguments)
+            elif call.function.name == 'model_routing':
+                ctx = self._active_turn_routing_ctx or {}
+                result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'), has_images=bool(ctx.get('has_images')))
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'
                 state, summary = '成功', 'capability_history'
@@ -2983,6 +2977,9 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 continue
             if action == 'reply_later_due':
                 settings_notices.reply_later_due(chat, raw_text.payload, output)
+                continue
+            if action == 'paused_task_resume':
+                settings_notices.paused_task_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_reminder_due':
                 settings_notices.calendar_due(chat, raw_text.payload, output)

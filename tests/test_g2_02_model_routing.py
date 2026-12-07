@@ -1,0 +1,524 @@
+"""G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
+from datetime import datetime, timedelta
+from decimal import Decimal
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+from openai import OpenAI
+
+from veil.core.agent_types import BudgetExceeded, RequestFailed, UserError
+from veil.core.budget import Budget
+from veil.core.character_config import load_character
+from veil.core.model_routing import ModelRouter
+from veil.core.veil_agent import Chat, make_model
+from veil.server import settings_notices
+from veil.system import ledger_recovery
+from veil.system.ledger_recovery import Store
+
+
+CHARACTER_TOML = '''name = "Peter"
+provider = "primary"
+persona = "persona/test.md"
+max_output_tokens = 128
+
+[providers.primary]
+label = "Primary Model"
+model = "fake-primary"
+base_url = "https://primary.example.invalid/v1"
+api_key_env = "PRIMARY_KEY"
+max_input_tokens = 16000
+input_cny_per_million = "2"
+cached_input_cny_per_million = "1"
+output_cny_per_million = "8"
+supports_tools = true
+input_modalities = ["text", "image"]
+
+[providers.backup]
+label = "Backup Model"
+model = "fake-backup"
+base_url = "https://backup.example.invalid/v1"
+api_key_env = "BACKUP_KEY"
+max_input_tokens = 16000
+input_cny_per_million = "1"
+cached_input_cny_per_million = "0.5"
+output_cny_per_million = "4"
+supports_tools = true
+input_modalities = ["text", "image"]
+
+[providers.keyed_unauth]
+label = "Keyed Unauthorized"
+model = "fake-unauth"
+base_url = "https://unauth.example.invalid/v1"
+api_key_env = "UNAUTH_KEY"
+max_input_tokens = 16000
+input_cny_per_million = "1"
+cached_input_cny_per_million = "0.5"
+output_cny_per_million = "4"
+supports_tools = true
+input_modalities = ["text", "image"]
+
+[providers.unknown_caps]
+label = "Unknown Caps"
+model = "fake-unknown-caps"
+base_url = "https://unknown.example.invalid/v1"
+api_key_env = "UNKNOWN_KEY"
+max_input_tokens = 16000
+input_cny_per_million = "1"
+cached_input_cny_per_million = "0.5"
+output_cny_per_million = "4"
+
+[providers.expensive]
+label = "Expensive Model"
+model = "fake-expensive"
+base_url = "https://expensive.example.invalid/v1"
+api_key_env = "EXPENSIVE_KEY"
+max_input_tokens = 16000
+input_cny_per_million = "9000"
+cached_input_cny_per_million = "4500"
+output_cny_per_million = "9000"
+supports_tools = true
+input_modalities = ["text", "image"]
+
+[tools]
+enabled = true
+max_steps = 6
+max_output_tokens = 128
+'''
+
+
+def _completion_json(model, content='', tool_calls=None, prompt_tokens=100, completion_tokens=20):
+    msg = {'role': 'assistant', 'content': content}
+    if tool_calls:
+        msg['tool_calls'] = tool_calls
+    return {
+        'id': 'cmpl-fake',
+        'object': 'chat.completion',
+        'created': 0,
+        'model': model,
+        'choices': [{'index': 0, 'finish_reason': 'tool_calls' if tool_calls else 'stop', 'message': msg}],
+        'usage': {'prompt_tokens': prompt_tokens, 'completion_tokens': completion_tokens,
+                  'total_tokens': prompt_tokens + completion_tokens},
+    }
+
+
+def _tool_call(call_id, name, arguments):
+    return {
+        'id': call_id,
+        'type': 'function',
+        'function': {'name': name, 'arguments': json.dumps(arguments, ensure_ascii=False)},
+    }
+
+
+class FakeProviderHarness:
+    """Isolated per-model OpenAI HTTP transport; zero network calls."""
+
+    def __init__(self, handlers):
+        self.handlers = handlers
+        self.calls = []
+
+    def transport(self, request):
+        body = json.loads(request.content.decode('utf-8'))
+        model = body['model']
+        entry = {'url': str(request.url), 'model': model, 'messages': body['messages'],
+                 'tools': body.get('tools'), 'auth': request.headers.get('authorization', '')}
+        self.calls.append(entry)
+        handler = self.handlers[model]
+        return handler(entry)
+
+    def openai_factory(self, **kwargs):
+        return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(self.transport)))
+
+
+class FakeTools:
+    """Minimal workspace tool stub recording side-effect invocations."""
+
+    def __init__(self):
+        self.tools = [
+            SimpleNamespace(name='write_file', description='Write a workspace file.',
+                            inputSchema={'type': 'object', 'properties': {
+                                'path': {'type': 'string'}, 'content': {'type': 'string'}},
+                                'required': ['path', 'content']}),
+        ]
+        self.capability_event = None
+        self.capability_event_model = None
+        self.description = 'Tools available.'
+        self.invocations = []
+        self.next_state = '成功'
+
+    def preview_summary(self, name, args):
+        return str(args.get('path') or name)
+
+    def invoke(self, name, args, approval=None, **_kwargs):
+        self.invocations.append((name, dict(args)))
+        if self.next_state == '结果未知':
+            return 'Write timed out after dispatch; outcome unknown.', '结果未知', str(args.get('path') or name)
+        return f"Wrote {args.get('path')}", '成功', str(args.get('path') or name)
+
+
+class G202ModelRoutingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'characters' / 'test').mkdir(parents=True)
+        (self.root / 'persona').mkdir()
+        (self.root / 'persona' / 'test.md').write_text('Test persona: concise companion.', encoding='utf-8')
+        (self.root / 'characters' / 'test' / 'character.toml').write_text(CHARACTER_TOML, encoding='utf-8')
+        (self.root / '.env').write_text(
+            'PRIMARY_KEY=sk-primary-test\n'
+            'BACKUP_KEY=sk-backup-test\n'
+            'UNAUTH_KEY=sk-unauth-test\n'
+            'UNKNOWN_KEY=sk-unknown-test\n'
+            'EXPENSIVE_KEY=sk-expensive-test\n',
+            encoding='utf-8',
+        )
+        self.now_dt = datetime.fromisoformat('2026-12-07T15:00:00+08:00')
+
+    def _clock(self):
+        return self.now_dt
+
+    def _advance(self, seconds):
+        self.now_dt += timedelta(seconds=seconds)
+
+    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None):
+        cfg = load_character(self.root, 'test')
+        if authorized is not None:
+            cfg.models.set_authorized_models(list(authorized))
+        store = Store(self.root / 'data')
+        budget = Budget(store, daily=daily, monthly=Decimal('300'), clock=lambda: self.now_dt.isoformat())
+        budget.bind_model_settings(cfg.models)
+        if daily != Decimal('10'):
+            cfg.models.save({'limits': {'daily_cny': str(daily), 'monthly_cny': '300'}})
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            clients, model = make_model(self.root, cfg)
+            self.addCleanup(clients.close)
+            chat = Chat(cfg, store, budget, model, tools=tools or FakeTools(), output=lambda *_: None)
+            chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
+        return cfg, store, budget, chat, clients
+
+    def test_1_transient_rate_limit_bounded_retry_with_independent_ledger_entries(self):
+        attempts = {'primary': 0}
+
+        def primary_handler(_req):
+            attempts['primary'] += 1
+            if attempts['primary'] == 1:
+                return httpx.Response(429, headers={'Retry-After': '0.1'},
+                                      json={'error': {'message': 'rate limited'}})
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Recovered after 429.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary_handler})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Hi after rate limit')
+
+        self.assertEqual(reply, 'Recovered after 429.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary'])
+        costs = store.read('costs.jsonl')
+        dispatches = [r['id'] for r in costs if r.get('type') == 'dispatch']
+        self.assertEqual(len(dispatches), 2)
+        self.assertEqual(len(set(dispatches)), 2)
+        settles = {r['id']: r for r in costs if r.get('type') == 'settle'}
+        self.assertEqual(settles[dispatches[0]]['accounting'], 'failover-rate_limit')
+        self.assertGreater(Decimal(settles[dispatches[0]]['amount']), Decimal(0))
+        self.assertEqual(settles[dispatches[1]]['prompt_tokens'], 100)
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_2_failover_to_backup_persists_cooldown_across_restart_without_probing(self):
+        def primary_handler(_req):
+            return httpx.Response(503, json={'error': {'message': 'temporarily unavailable'}})
+
+        def backup_handler(req):
+            # Persona and user input must survive failover intact.
+            text = json.dumps(req['messages'], ensure_ascii=False)
+            assert 'Test persona: concise companion.' in text
+            assert 'Need continuity' in text
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Served by backup.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Need continuity')
+
+        self.assertEqual(reply, 'Served by backup.')
+        # Primary tried twice (1 + 1 retry), then switched to backup.
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        self.assertEqual(chat.last_actual_model['model'], 'fake-backup')
+
+        # Simulate restart: cooldown persists on disk, no paid probe sent to primary.
+        harness.calls.clear()
+        _, _, _, restarted_chat, _ = self._make_chat(harness, authorized=None)
+        self.assertTrue(restarted_chat.model_router.candidate_health('builtin:primary')['in_cooldown'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply2 = restarted_chat.send('Need continuity again')
+        self.assertEqual(reply2, 'Served by backup.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
+
+    def test_3_auth_error_never_blind_retried_and_local_unverified_ledger_stops_dispatch(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _r: httpx.Response(401, json={'error': {'message': 'bad key sk-secret123'}}),
+            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Backup ok.')),
+        })
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Auth failover')
+        self.assertEqual(reply, 'Backup ok.')
+        # 401 on primary: called ONCE (no blind retry), then failed over to authorized backup.
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
+
+        # Now mark ledger unverified: must stop before ANY dispatch or failover.
+        ledger_recovery.mark_unverified(store.root, 'test_corrupt_ledger', 'test', 'costs.jsonl')
+        harness.calls.clear()
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(BudgetExceeded):
+                chat.send('Should not dispatch')
+        self.assertEqual(harness.calls, [])
+
+    def test_4_unauthorized_keyed_revoked_and_unknown_capability_rejected(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'down'}}),
+            'fake-unauth': lambda _r: httpx.Response(200, json=_completion_json('fake-unauth', 'SHOULD NOT RUN')),
+            'fake-unknown-caps': lambda _r: httpx.Response(200, json=_completion_json('fake-unknown-caps', 'SHOULD NOT RUN')),
+            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Authorized backup ok.')),
+        })
+        # Authorize unknown_caps (tools capability unknown!) and backup; leave keyed_unauth unauthorized!
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:unknown_caps', 'builtin:backup'])
+
+        # Peter tries to select keyed_unauth -> rejected (key != authorized).
+        res_unauth, state_unauth, _ = chat.model_router.invoke_tool(
+            chat, {'action': 'select', 'model_id': 'builtin:keyed_unauth'})
+        self.assertEqual(state_unauth, '被拒绝')
+        self.assertIn('not an authorized candidate', res_unauth)
+
+        # Peter tries to select unknown_caps while tools are active -> rejected (unknown != supported).
+        res_unk, state_unk, _ = chat.model_router.invoke_tool(
+            chat, {'action': 'select', 'model_id': 'builtin:unknown_caps'},
+            tools=chat.tool_schemas())
+        self.assertEqual(state_unk, '被拒绝')
+        self.assertIn('tools_capability_unknown', res_unk)
+
+        # Failover skips keyed_unauth AND unknown_caps, lands on compatible authorized backup.
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Run with tools')
+        self.assertEqual(reply, 'Authorized backup ok.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+
+        # Revoke backup after selecting it -> pre-dispatch catches revocation immediately.
+        _, state_sel, _ = chat.model_router.invoke_tool(
+            chat, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat.tool_schemas())
+        self.assertEqual(state_sel, '成功')
+        cfg.models.set_authorized_models([])  # revoked!
+        harness.calls.clear()
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('After revocation')
+        # Backup was NOT called because authorization was revoked before dispatch; primary still in cooldown.
+        self.assertEqual(harness.calls, [])
+
+    def test_5_budget_insufficient_skips_expensive_or_blocks_all(self):
+        harness = FakeProviderHarness({
+            'fake-expensive': lambda _r: httpx.Response(200, json=_completion_json('fake-expensive', 'Too pricey')),
+            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Cheap backup ok.')),
+        })
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], daily=Decimal('1'))
+        cfg.models.use('peter', 'builtin:expensive')
+        chat._apply_pending_model(('expensive', cfg.models.chosen('peter')[2]))
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Stay under 1 CNY')
+        self.assertEqual(reply, 'Cheap backup ok.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
+
+        # With tiny budget where even backup cannot fit -> BudgetExceeded, zero calls.
+        harness.calls.clear()
+        cfg.models.save({'limits': {'daily_cny': '0.0001', 'monthly_cny': '300'}})
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(BudgetExceeded):
+                chat.send('No budget left')
+        self.assertEqual(harness.calls, [])
+
+    def test_6_mid_turn_switch_preserves_receipts_and_blocks_replay_of_succeeded_and_unknown_tools(self):
+        tools = FakeTools()
+        step_counter = {'primary': 0, 'backup': 0}
+
+        def primary_handler(_req):
+            step_counter['primary'] += 1
+            if step_counter['primary'] == 1:
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call('c1', 'write_file', {'path': 'note.txt', 'content': 'v1'})]))
+            return httpx.Response(503, json={'error': {'message': 'primary down mid-turn'}})
+
+        def backup_handler(req):
+            step_counter['backup'] += 1
+            if step_counter['backup'] == 1:
+                # Verify backup sees the step-0 tool receipt in loop_messages!
+                tool_msgs = [m for m in req['messages'] if m.get('role') == 'tool']
+                assert any('Wrote note.txt' in str(m.get('content', '')) for m in tool_msgs)
+                # Backup finishes cleanly from step 1 without re-running write_file.
+                return httpx.Response(200, json=_completion_json('fake-backup', 'Finished on backup after note.txt.'))
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Done.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], tools=tools)
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Write note.txt and report')
+
+        self.assertEqual(reply, 'Finished on backup after note.txt.')
+        self.assertEqual(len(tools.invocations), 1)
+        tool_rows = store.read('test/tools.jsonl')
+        write_rows = [r for r in tool_rows if r.get('tool') == 'write_file' and r.get('state') == '成功']
+        self.assertEqual(len(write_rows), 1)
+        origin_req = write_rows[0]['request_id']
+
+        # Now verify G2-01 unknown-outcome tool is NOT bypassed when model changes on retry/resume!
+        tools2 = FakeTools()
+        tools2.next_state = '结果未知'
+        calls_unknown = {'primary': 0, 'backup': 0}
+
+        def primary_unknown(_req):
+            calls_unknown['primary'] += 1
+            if calls_unknown['primary'] == 1:
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call('u1', 'write_file', {'path': 'uncertain.txt', 'content': 'x'})]))
+            return httpx.Response(503, json={'error': {'message': 'down'}})
+
+        def backup_tries_replay(req):
+            calls_unknown['backup'] += 1
+            if calls_unknown['backup'] == 1:
+                # Backup attempts to replay the unknown-outcome write_file!
+                return httpx.Response(200, json=_completion_json(
+                    'fake-backup', tool_calls=[_tool_call('u2', 'write_file', {'path': 'uncertain.txt', 'content': 'x'})]))
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Blocked replay as expected.'))
+
+        harness2 = FakeProviderHarness({'fake-primary': primary_unknown, 'fake-backup': backup_tries_replay})
+        _, _, _, chat2, _ = self._make_chat(harness2, authorized=['builtin:backup'], tools=tools2)
+        # Clear primary cooldown from earlier subtest.
+        chat2.model_router.record_success('builtin:primary', 0.1)
+        with patch('openai.OpenAI', side_effect=harness2.openai_factory):
+            reply_u = chat2.send('Write uncertain.txt', retry_of_request_id=origin_req)
+        self.assertEqual(reply_u, 'Blocked replay as expected.')
+        # write_file only ran ONCE; backup's replay attempt was blocked by tool_replay_guard!
+        self.assertEqual(len(tools2.invocations), 1)
+
+    def test_7_all_candidates_fail_saves_paused_task_restart_resumes_and_cancel_stops(self):
+        tools = FakeTools()
+        state = {'phase': 'fail_step1', 'primary_calls': 0, 'backup_calls': 0}
+
+        def primary_handler(_req):
+            state['primary_calls'] += 1
+            if state['phase'] == 'fail_step1' and state['primary_calls'] == 1:
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call('p1', 'write_file', {'path': 'saved.txt', 'content': 'ok'})]))
+            if state['phase'] == 'fail_step1':
+                return httpx.Response(503, json={'error': {'message': 'primary down'}})
+            # After recovery: try to replay write_file once, then finish!
+            if state['primary_calls'] == 4:
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call('p2', 'write_file', {'path': 'saved.txt', 'content': 'ok'})]))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Resumed and completed original task.'))
+
+        def backup_handler(_req):
+            state['backup_calls'] += 1
+            return httpx.Response(503, json={'error': {'message': 'backup also down'}})
+
+        harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], tools=tools)
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Save saved.txt then summarize')
+
+        paused = chat.model_router.paused_task()
+        self.assertIsNotNone(paused)
+        self.assertEqual(paused['status'], 'waiting')
+        self.assertEqual(len(paused['completed_results']), 1)
+        self.assertEqual(paused['completed_results'][0]['tool'], 'write_file')
+        self.assertGreater(Decimal(paused['cost_cny']), Decimal(0))
+        origin_req = paused['request_id']
+
+        # Before cooldown expires: claim_due_paused_task does NOT spin-loop or probe.
+        calls_before = len(harness.calls)
+        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertEqual(len(harness.calls), calls_before)
+
+        # Simulate process restart + cooldown expiry + provider recovery.
+        state['phase'] = 'recovered'
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None, tools=tools)
+        due = restarted.model_router.claim_due_paused_task(restarted)
+        self.assertIsNotNone(due)
+        self.assertEqual(due['request_id'], origin_req)
+
+        outputs = []
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            settings_notices.paused_task_due(restarted, due, outputs.append)
+
+        self.assertEqual(restarted.model_router.paused_task()['status'], 'completed')
+        # Completed write_file from step 0 was NOT re-executed on resume!
+        self.assertEqual(len(tools.invocations), 1)
+        self.assertTrue(any('Resumed and completed original task.' in str(o) for o in outputs))
+
+        # Verify user cancel stops a waiting paused task permanently.
+        restarted.model_router.save_paused_task(
+            restarted, role='peter', autonomy=False, request_id='req-cancel',
+            goal='test cancel', input_text='test cancel', completed_results=[],
+            failure_reason='all down',
+        )
+        self.assertTrue(restarted.model_router.cancel_paused_task('user_cancelled'))
+        self._advance(3600)
+        self.assertIsNone(restarted.model_router.claim_due_paused_task(restarted))
+        self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
+
+    def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
+        step = {'primary': 0, 'backup': 0}
+
+        def primary_handler(req):
+            step['primary'] += 1
+            if step['primary'] == 1:
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call('m1', 'model_routing', {'action': 'inspect'})]))
+            if step['primary'] == 2:
+                # Inspect result must include configured, active, authorized candidates, capabilities, health, pricing.
+                tool_text = next(m['content'] for m in reversed(req['messages']) if m.get('role') == 'tool')
+                data = json.loads(tool_text)
+                ids = [c['id'] for c in data['candidates']]
+                assert 'builtin:primary' in ids and 'builtin:backup' in ids
+                assert 'builtin:keyed_unauth' not in ids
+                return httpx.Response(200, json=_completion_json(
+                    'fake-primary', tool_calls=[_tool_call(
+                        'm2', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup', 'reason': 'lower cost'})]))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Next turn back on default.'))
+
+        def backup_handler(_req):
+            step['backup'] += 1
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Answered from selected backup.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply1 = chat.send('Inspect models and pick backup for this turn')
+        self.assertEqual(reply1, 'Answered from selected backup.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        # Long-term default in models.json is UNCHANGED!
+        self.assertEqual(cfg.models.selected('peter'), 'builtin:primary')
+        self.assertIsNone(chat._turn_model_override)
+
+        # Next turn automatically uses the long-term default again.
+        harness.calls.clear()
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply2 = chat.send('Next turn')
+        self.assertEqual(reply2, 'Next turn back on default.')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
+
+
+if __name__ == '__main__':
+    unittest.main()

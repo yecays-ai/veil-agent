@@ -13,7 +13,7 @@ from veil import prompts
 
 MAX_EVIDENCE = 16
 FRESH_FOR = timedelta(minutes=15)
-INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure'}
+INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
 
 
 def _signature(name, arguments):
@@ -113,7 +113,7 @@ class InvestigationCheckpoint:
 
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
                           regeneration_parent_message_id, retry_of_request_id, task_id=None,
-                          current_rows=()):
+                          current_rows=(), model_switched=None):
         """Check tool receipts across retries and regenerations before repeating an action."""
         regeneration_checkpoint = None
         prior_actions = {}
@@ -174,6 +174,20 @@ class InvestigationCheckpoint:
                                                               or verified_for_recovery))):
                         evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
                         return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
+            if not autonomy and side_effect and current_rows:
+                arguments_hash = tool_arguments_hash(json.dumps(arguments))
+                switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
+                blocked_states = (('成功', '进行中', '结果未知', '已停止', '部分完成')
+                                  if switched else ('进行中', '结果未知'))
+                latest = {}
+                for idx, row in enumerate(current_rows):
+                    latest[row.get('call_id') or f'_row_{idx}'] = row
+                for row in reversed(list(latest.values())):
+                    if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
+                            and row.get('arguments_hash') == arguments_hash
+                            and row.get('state') in blocked_states):
+                        return ('This side effect already completed or has an unconfirmed outcome in this '
+                                'turn; verify or reuse the recorded receipt instead of replaying it.')
             if side_effect and prior_actions:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 for row in prior_actions.values():
