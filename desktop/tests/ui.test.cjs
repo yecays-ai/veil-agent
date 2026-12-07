@@ -372,9 +372,8 @@ test('the recall summary keeps the relationship base separate from selected reca
   assert.match(details({}), /关系底色：未记录/);
 });
 
-// Ticket 432: the diagnostics page is its own read-only view; it must not grow a
-// second copy of the activity/context pages and must never inject ledger text as HTML.
-test('development diagnostics page reads only, labels unconfirmed links and copies a server report (ticket 432)', async () => {
+// Diagnostics owns maintenance handoffs. Render ledger text without injecting HTML.
+test('diagnostics labels unconfirmed links and copies a server report', async () => {
   const [html, js, page, main, preload] = await Promise.all([
     read('chat.html'), read('chat.js'), read('diagnostics-page.js'), read('main.cjs'), read('desktop-preload.cjs')]);
   assert.match(html, /data-page-view="diagnostics"/);

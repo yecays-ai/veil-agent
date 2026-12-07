@@ -489,6 +489,7 @@ const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/ver
   '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
   '/api/memory/event/split', '/api/memory/event/move', '/api/experience-memory',
   '/api/work-checkpoint'];
+const DIAGNOSTICS_POSTS = ['/api/diagnostics/handoff', '/api/diagnostics/verify-tool'];
 function allowedChatRequest(pathname, method) {
   if (method === 'GET') {
     let url;
@@ -599,7 +600,7 @@ function allowedChatRequest(pathname, method) {
   }
   return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
     '/api/transcribe', '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
-    '/api/message/action', ...MEMORY_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
+    '/api/message/action', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
     '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/memory-weights', '/api/brain/memory-proposal', '/api/brain/memory-reevaluate',
@@ -611,6 +612,7 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
   const detachedAllowed = !detachedView || detachedView === 'chat' ||
     (detachedView === 'activity' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/pending-approvals')) || (body && ['/api/activity', '/api/glance', '/api/quiet-hours', '/api/pending-approvals'].includes(pathname)))) ||
+    (detachedView === 'diagnostics' && body && DIAGNOSTICS_POSTS.includes(pathname)) ||
     (detachedView === 'context' && !body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/request-snapshot'))) ||
     (detachedView === 'mcp' && ((!body && pathname?.startsWith('/api/events?')) || pathname === '/api/mcp' || (!body && pathname === '/api/mcp?retry=1'))) ||
     (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview' || pathname?.startsWith('/api/brain/memory-') || pathname?.startsWith('/api/brain/experience-') || pathname?.startsWith('/api/brain/p7-recall'))) ||

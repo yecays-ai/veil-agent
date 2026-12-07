@@ -159,7 +159,7 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
   assert.equal(allowed('/api/not-peter', 'GET'), false);
 });
-test('memory IPC keeps main/chat/detached flows and rejects retired routes', async () => {
+test('chat IPC scopes memory and maintenance actions to their supported windows', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
   const start = source.indexOf('const MEMORY_POSTS');
   const end = source.indexOf("ipcMain.handle('chat:copy-text'", start);
@@ -190,6 +190,18 @@ test('memory IPC keeps main/chat/detached flows and rejects retired routes', asy
       ['/api/memory/lock', { id: 'memory', locked: true }],
     ]) assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
   }
+  const diagnosticsActions = [
+    ['/api/diagnostics/handoff', { id: 'known-fixture' }],
+    ['/api/diagnostics/verify-tool', { request_id: 'wake', call_id: 'tool', outcome: 'not_executed', evidence: 'fixture' }],
+  ];
+  for (const [route, body] of diagnosticsActions) {
+    for (const view of [null, 'chat', 'diagnostics'])
+      assert.equal((await handler({ view, trusted: true }, route, body)).status, 200);
+    for (const view of ['memory', 'context', 'workspace-events'])
+      assert.equal((await handler({ view, trusted: true }, route, body)).status, 403);
+    assert.equal((await handler({ view: 'diagnostics', trusted: false }, route, body)).status, 403);
+  }
+  assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/overview', {})).status, 403);
   assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');
   const count = forwarded.length;
   for (const view of [null, 'chat', 'memory', 'workspace-events', 'context']) {
