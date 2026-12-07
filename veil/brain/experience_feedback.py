@@ -338,7 +338,7 @@ def _contents(path, kind, role, markers):
         roles = ({row.get('role') for row in _read_jsonl_safe(feedback, strict=True)}
                  if feedback.is_file() else set())
         roles.discard(None)
-        declared = manifest.get('role')
+        declared = manifest.get('role_id')
         if not declared and len(roles) != 1:
             raise cold.BackupError('旧 Brain bundle 无法核实角色。')
         if len(roles) > 1 or (declared and roles and roles != {declared}):

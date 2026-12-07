@@ -950,7 +950,7 @@ def backup_bundle(role_dir: str | Path, out_dir: str | Path) -> dict[str, Any]:
     manifest = {
         'version': 1,
         'generation': generation,
-        'role': role.name,
+        'role_id': role.name,
         'created_at': datetime.now().astimezone().isoformat(timespec='seconds'),
         'db': {
             'file': 'brain.db',
