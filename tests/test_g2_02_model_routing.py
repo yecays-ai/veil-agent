@@ -477,6 +477,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNone(restarted.model_router.claim_due_paused_task(restarted))
         self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
 
+        # Verify cancelling after claim (before paused_task_due calls chat.send) stops execution.
+        restarted.model_router.save_paused_task(
+            restarted, role='peter', autonomy=False, request_id='req-cancel-race',
+            goal='test cancel race', input_text='test cancel race', completed_results=[],
+            failure_reason='all down',
+        )
+        self._advance(3600)
+        claimed = restarted.model_router.claim_due_paused_task(restarted)
+        self.assertIsNotNone(claimed)
+        restarted.model_router.cancel_paused_task('user_stop')
+        calls_before_cancel = len(harness.calls)
+        settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
+        self.assertEqual(len(harness.calls), calls_before_cancel)
+
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}
 

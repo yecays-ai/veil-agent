@@ -355,7 +355,7 @@ class ToolTurn:
             response, step_cfg, cand_id, reservation, sent_bytes, call_latency = chat.model_router.dispatch_step(
                 chat, role=role, messages=self.loop_messages, tools=self.offered,
                 initial_reservation=reservation, has_images=has_images, autonomy=self.autonomy,
-                request_id=self.request_id, active_candidate_id=self.active_candidate_id,
+                request_id=self.request_id, active_candidate_id=getattr(chat, '_active_turn_candidate_id', self.active_candidate_id),
                 detail=True, message_output=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
                 image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
@@ -381,6 +381,7 @@ class ToolTurn:
         if self.active_candidate_id is not None and cand_id != self.active_candidate_id:
             self.model_switched = True
         self.active_candidate_id = cand_id
+        chat._active_turn_candidate_id = cand_id
         self.active_cfg = step_cfg
         self.context.provider = step_cfg.provider
         self.ephemeral_image_bindings.clear()

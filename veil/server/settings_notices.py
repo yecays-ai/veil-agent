@@ -594,6 +594,10 @@ def paused_task_due(chat, task, output):
     router = getattr(chat, 'model_router', None)
     if router is None or not isinstance(task, dict):
         return
+    task_id = task.get('id')
+    if chat.user_stop.is_set() or router.is_paused_task_cancelled(task_id):
+        router.cancel_paused_task('user_stop')
+        return
     extra = router.resume_context(task)
     try:
         if task.get('autonomy'):
@@ -612,8 +616,12 @@ def paused_task_due(chat, task, output):
                 extra_context=extra,
             )
     except (TooLong, RequestFailed, UserError) as exc:
+        router.release_resuming_paused_task(task_id)
         output(ChatOutput(str(exc), is_error=True))
+    except BaseException:
+        router.release_resuming_paused_task(task_id)
+        raise
     else:
-        router.complete_paused_task(task.get('id'))
+        router.complete_paused_task(task_id)
         if not task.get('autonomy'):
             chat.emit_reply_bubbles(output, reply)

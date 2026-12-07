@@ -308,7 +308,12 @@ class ModelRouter:
         return totals
 
     def _candidate_cfg(self, chat, candidate, *, tools=None):
-        if candidate.get('is_default'):
+        same_live = (
+            candidate.get('is_default')
+            and candidate['provider'].get('model') == chat.cfg.provider.get('model')
+            and candidate['provider'].get('base_url') == chat.cfg.provider.get('base_url')
+        )
+        if same_live:
             out_tokens = (chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens)
                           if tools is not None and isinstance(chat.cfg.tools, dict)
                           else chat.cfg.max_output_tokens)
@@ -402,15 +407,21 @@ class ModelRouter:
         spend_map = self._today_spend_by_model(chat.budget)
         default_item = next((c for c in candidates if c['is_default']), candidates[0] if candidates else None)
         override = getattr(chat, '_turn_model_override', None)
-        active = override if isinstance(override, dict) else (
-            {'id': default_item['id'], 'channel': default_item['name'],
-             'model': default_item['provider'].get('model', ''),
-             'label': default_item['provider'].get('label') or default_item['provider'].get('model', ''),
-             'temporary': False, 'reason': ''}
-            if default_item else {'id': '', 'channel': chat.cfg.provider_name,
-                                  'model': chat.cfg.provider.get('model', ''), 'label': '',
-                                  'temporary': False, 'reason': ''}
-        )
+        live_actual = getattr(chat, 'last_actual_model', None)
+        if isinstance(override, dict):
+            active = {k: v for k, v in override.items() if k != 'provider'}
+        elif isinstance(live_actual, dict) and live_actual.get('id'):
+            active = {**live_actual, 'temporary': bool(default_item and live_actual.get('id') != default_item['id']),
+                      'reason': 'failover' if default_item and live_actual.get('id') != default_item['id'] else ''}
+        elif default_item:
+            active = {'id': default_item['id'], 'channel': default_item['name'],
+                      'model': default_item['provider'].get('model', ''),
+                      'label': default_item['provider'].get('label') or default_item['provider'].get('model', ''),
+                      'temporary': False, 'reason': ''}
+        else:
+            active = {'id': '', 'channel': chat.cfg.provider_name,
+                      'model': chat.cfg.provider.get('model', ''), 'label': '',
+                      'temporary': False, 'reason': ''}
         rows = []
         for item in candidates:
             provider = item['provider']
@@ -467,6 +478,7 @@ class ModelRouter:
             return json.dumps(data, ensure_ascii=False, separators=(',', ':')), '成功', 'model_routing'
         if action == 'reset':
             chat._turn_model_override = None
+            chat._active_turn_candidate_id = None
             return 'Temporary model override cleared; using the configured default model.', '成功', 'model_routing'
         model_id = args.get('model_id')
         if not isinstance(model_id, str) or not model_id.strip():
@@ -795,7 +807,9 @@ class ModelRouter:
                 raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{reasons_text}）')
             err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{reasons_text}）')
         err.failed_candidates = failed_reasons
-        err.all_candidates_unavailable = True
+        err.all_candidates_unavailable = not (
+            failed_reasons and all(r.get('reason') == 'provider_error' for r in failed_reasons)
+        )
         raise err
 
     # ---- Paused task persistence & scheduled resume --------------------
@@ -868,6 +882,32 @@ class ModelRouter:
                 return False
             task['status'] = 'cancelled'
             task['cancel_reason'] = str(reason or 'user_cancelled')[:100]
+            task['updated_at'] = self._now().isoformat()
+            state['paused_task'] = task
+            self._save(state)
+            return True
+
+    def is_paused_task_cancelled(self, task_id=None):
+        with self.store.mutex, self.lock:
+            task = self._read().get('paused_task')
+            if not isinstance(task, dict):
+                return True
+            if task_id and task.get('id') != task_id:
+                return True
+            return task.get('status') in ('cancelled', 'completed', 'exhausted')
+
+    def release_resuming_paused_task(self, task_id=None):
+        """Return an interrupted resuming task to waiting/exhausted so it never sticks in resuming."""
+        with self.store.mutex, self.lock:
+            state = self._read()
+            task = state.get('paused_task')
+            if not isinstance(task, dict) or task.get('status') != 'resuming':
+                return False
+            if task_id and task.get('id') != task_id:
+                return False
+            attempts = int(task.get('resume_attempts') or 0)
+            max_attempts = int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)
+            task['status'] = 'exhausted' if attempts >= max_attempts else 'waiting'
             task['updated_at'] = self._now().isoformat()
             state['paused_task'] = task
             self._save(state)

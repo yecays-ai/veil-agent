@@ -1864,6 +1864,7 @@ class Chat(MessageDelivery):
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event)
         context.fit(autonomy=autonomy, persist_user=persist_user)
+        spend_before = settings_notices.turn_spend_marker(self)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
         self._turn_recall_request_id = context.bind_recall_request(request_id)
         if self.last_send_persisted and callable(on_input_committed):
@@ -1879,7 +1880,6 @@ class Chat(MessageDelivery):
         from veil.system.request_snapshots import TurnSnapshots
         snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
         tool_summaries, usage = [], None
-        spend_before = settings_notices.turn_spend_marker(self)
         if self.tool_mode:
             snapshots.step(1, context.messages, context.tool_schema, sent=False)
         try:
@@ -1926,7 +1926,7 @@ class Chat(MessageDelivery):
             self._capability_request_active = False
             raise
         finally:
-            self._turn_captures, self._turn_model_override, self._active_turn_routing_ctx = {}, None, None
+            self._turn_captures, self._turn_model_override, self._active_turn_routing_ctx, self._active_turn_candidate_id = {}, None, None, None
         self._capability_request_active = False
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
@@ -1939,7 +1939,7 @@ class Chat(MessageDelivery):
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
-        self.last_send_persisted = False
+        self.last_send_persisted, self.last_actual_model, self._active_turn_candidate_id = False, None, None
         self.last_transient_image_rejected = False
         self.sent_messages = []
         self.send_message_count = 0
