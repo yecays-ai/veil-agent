@@ -573,6 +573,74 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIn({'id': 'builtin:primary', 'reason': 'tools_capability_unknown'},
                       result.exception.failed_candidates)
 
+    def test_glance_finishes_after_confirmed_bubble_and_screen_delivery(self):
+        for explicit_continue in (False, True):
+            with self.subTest(explicit_continue=explicit_continue):
+                self._check_glance_delivery(explicit_continue)
+
+    def _check_glance_delivery(self, explicit_continue):
+        character = self.root / 'characters' / 'test' / 'character.toml'
+        character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
+                             + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n',
+                             encoding='utf-8')
+        tools = FakeTools()
+        tools.tools.append(SimpleNamespace(name='screen_pop', description='Show the payload.',
+                                           inputSchema={'type': 'object', 'properties': {'text': {'type': 'string'}}}))
+        shown = []
+
+        def show(args, **_kwargs):
+            shown.append(args['text'])
+            return 'shown', '成功', 'danmaku'
+
+        tools.invoke_screen_pop = show
+
+        def primary(req):
+            if any(msg.get('role') == 'tool' for msg in req['messages']):
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Glance complete.'))
+            args = {'text': 'Back at the desk'}
+            if explicit_continue:
+                args['done'] = False
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call('screen', 'ambush_your_screen', {'text': 'A little wave'}),
+                _tool_call('bubble', 'bubble_up', args),
+            ]))
+
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        chat.glance_mode = True
+        chat.autonomy_run_id = f'glance:test-{explicit_continue}'
+        order = chat.model_router._ordered_candidates
+        def continuation_requires_proof(*args, **kwargs):
+            candidates = order(*args, **kwargs)
+            return [(candidate, True) for candidate, _ in candidates] if harness.calls else candidates
+        chat.model_router._ordered_candidates = continuation_requires_proof
+        chat.autonomy_message_output = lambda *_: None
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
+            reply = chat.send('Take a brief look.', autonomy=True)
+        self.assertEqual(shown, ['A little wave'])
+        self.assertEqual(len(harness.calls), 2 if explicit_continue else 1)
+        self.assertEqual(reply, 'Glance complete.' if explicit_continue else '这次的弹幕或聊天消息已送达。')
+        self.assertIsNone(chat.model_router.paused_task())
+        self.assertEqual(budget.totals()[2], Decimal(0))
+        self.assertEqual([row['state'] for row in chat.last_tool_summaries], ['成功', '成功'])
+        self.assertEqual(sum(row.get('content') == 'Back at the desk' for row in store.read(chat.path)),
+                         2 if explicit_continue else 1)
+
+    def test_local_capability_rejection_does_not_schedule_paid_retry(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness)
+        record = chat.model_router.save_paused_task(
+            chat, role='peter', autonomy=False, request_id='blocked',
+            goal='test', input_text='test', completed_results=[],
+            failure_reason='unknown tool capability',
+            failed_candidates=[{'id': 'builtin:primary', 'reason': 'tools_capability_unknown'}],
+        )
+        self.assertEqual(record['status'], 'exhausted')
+        self._advance(3600)
+        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertEqual(harness.calls, [])
+        self.assertEqual(chat.model_router.paused_task()['resume_attempts'], 0)
+
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}
 

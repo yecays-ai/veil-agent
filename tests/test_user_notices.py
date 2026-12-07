@@ -159,6 +159,26 @@ class UserNoticeTests(NoticeFixture):
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])
 
+    def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
+        notices = self.chat.user_notices
+        notices.maintenance_transition('experience_review', [8, 7], '有记忆需要检查')
+        data = notices._read()
+        item = data['maintenance']['experience_review']
+        data['items'].append({
+            'id': item['id'], 'kind': 'maintenance', 'state': 'pending', 'wake_attempted': True,
+            'text': item['text'], 'timeline': {
+                'role': 'system', 'time': item['at'], 'content': item['text'],
+            },
+        })
+        notices._write(data)
+        restored = UserNotices(self.store.root, self.cfg.id)
+        self.assertEqual(restored.with_history([]), [])
+        self.assertEqual(restored.chat_context(), '')
+        self.assertEqual(restored.maintenance_attention(), 1)
+        self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
+        restored.take_maintenance(item['id'])
+        self.assertEqual(restored.maintenance_attention(), 0)
+
     def test_fast_decision_does_not_overtake_request_receipt(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         approvals = self.chat.pending_approvals

@@ -802,6 +802,8 @@ class ToolTurn:
         chat = self.chat
         batch_new_info = False
         step_all_send_message = True
+        step_all_glance_delivery = True
+        step_has_screen_delivery = False
         step_explicit_continue = False
         batch_summary_start = len(self.summaries)
         for call_index, call in enumerate(message.tool_calls):
@@ -817,6 +819,8 @@ class ToolTurn:
             canonical_name = chat._resolve_tool_name(call.function.name, self.offered)
             if canonical_name != 'send_message':
                 step_all_send_message = False
+            if canonical_name not in ('send_message', 'screen_pop'):
+                step_all_glance_delivery = False
             checkpoint_name = canonical_name or call.function.name
             mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                         else call.function.name if call.function.name.startswith('mcp__') else None)
@@ -910,6 +914,8 @@ class ToolTurn:
             elif not duplicate_result and not same_failure:
                 batch_new_info = True
             state = execution.state
+            if canonical_name == 'screen_pop' and state == '成功':
+                step_has_screen_delivery = True
             raw_execution_result = execution.result
             if canonical_name == 'send_message' and state == '成功' and chat.sent_messages:
                 self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
@@ -973,6 +979,16 @@ class ToolTurn:
                 self.final = 'Autonomous activity yielded after this step to let chat or a control action proceed.'
                 break
         batch_rows = self.summaries[batch_summary_start:]
+        if (self.autonomy and chat.glance_mode and step_all_glance_delivery and batch_rows
+                and all(item.get('state') == '成功' for item in batch_rows)
+                and (step_has_screen_delivery or self.mixed_sent_messages)
+                and not step_explicit_continue and not chat.autonomy_interrupted
+                and not chat.autonomy_step_limited and not self.pending_image_messages):
+            # Delivery was acknowledged by the tools. Don't buy another inference just to say so.
+            chat.budget.release_not_sent(self.next_reservation)
+            chat.reply_displayed = True
+            self.final = '这次的弹幕或聊天消息已送达。'
+            return False
         return self._finish_tool_batch(step, batch_rows, batch_new_info, step_all_send_message, step_explicit_continue)
 
     def _finish_tool_batch(self, step, batch_rows, batch_new_info, step_all_send_message, step_explicit_continue):

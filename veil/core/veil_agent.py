@@ -2939,7 +2939,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
                             'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
                 except (TooLong, RequestFailed, UserError) as exc:
-                    output(ChatOutput(str(exc), is_error=True))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
                 continue
             if action == 'system_notice':
                 settings_notices.deliver(chat, raw_text.payload, output)
@@ -3057,7 +3057,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     output(ChatOutput(str(exc), request_id=message_id, is_error=True))
                     continue
                 except RequestFailed as exc:
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
                     notify_dropped()
                     continue
                 except EmptyReplyError as exc:

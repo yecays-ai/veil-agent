@@ -1530,12 +1530,7 @@ async function poll(){
     $('ended').style.display=stopped?'block':'none';
     $('service-status').textContent=stopped?'服务：已停止':stopping?'服务：正在退出':'服务：运行中';
     $('service-status-detail').textContent='服务运行状态：'+(stopped?'已停止':stopping?'已收到，保存并关闭中':'运行中');
-    const runtime=s.runtime_status||{};
-    $('runtime-status').textContent=runtime.message||$('service-status').textContent;
-    $('runtime-details').hidden=!runtime.state||runtime.state==='healthy';
-    $('runtime-detail-text').textContent=runtime.state&&runtime.state!=='healthy'
-      ?[runtime.time,runtime.module+' · '+runtime.classification+' · '+runtime.code,runtime.action].filter(Boolean).join('\n')
-      :'';
+    window.diagnosticsRenderStatus?.(s);
     activityEnabled=s.activity_enabled===true;
     const nextDate=s.next_wake_at?new Date(s.next_wake_at):null;
     const next=nextDate&&Number.isFinite(nextDate.getTime())?nextDate.toLocaleString():'';

@@ -154,6 +154,12 @@ def _push_receipt(hub, row):
     hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
 
 
+def chat_status(hub):
+    notices = getattr(hub.chat, 'user_notices', None)
+    return {'runtime_status': hub.runtime_status(),
+            'maintenance_attention': notices.maintenance_attention() if notices is not None else 0}
+
+
 def start_maintenance(hub):
     from veil.brain.brain_health import start_health_scheduler
 
@@ -174,9 +180,7 @@ def publish_maintenance(hub):
     now = datetime.now().astimezone()
 
     def emit(source, state, text):
-        row = chat.user_notices.maintenance_transition(source, state, '维护：' + text)
-        if row:
-            _push_receipt(hub, row)
+        chat.user_notices.maintenance_transition(source, state, '维护：' + text)
 
     def health():
         settings = load_health_settings(root, role)
@@ -590,7 +594,10 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     router = getattr(chat, 'model_router', None)
     if router is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
         return None
-    role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+    # A glance is about the current moment. A delayed replay is a different action.
+    if chat.glance_mode:
+        return None
+    role = 'autonomy' if autonomy else 'peter'
     task = chat.long_tasks.read() if autonomy else None
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     origin_request = retry_of_request_id or request_id
@@ -638,8 +645,8 @@ def paused_task_due(chat, task, output):
                 extra_context=extra,
             )
     except (TooLong, RequestFailed, UserError) as exc:
-        router.release_resuming_paused_task(task_id)
-        output(ChatOutput(str(exc), is_error=True))
+        # Keep the reason with the task, not in the conversation.
+        router.release_resuming_paused_task(task_id, failure_reason=str(exc))
     except BaseException:
         router.release_resuming_paused_task(task_id)
         raise

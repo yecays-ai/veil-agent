@@ -101,6 +101,15 @@ def _retry_after_seconds(exc):
         return None
 
 
+def _can_auto_resume(failures):
+    # A clock tick cannot fix absent permissions, configuration or tool declarations.
+    return not failures or any(
+        item.get('reason', '') in ('rate_limit', 'timeout', 'unavailable')
+        or str(item.get('reason', '')).startswith('in_cooldown:')
+        for item in failures if isinstance(item, dict)
+    )
+
+
 def classify_provider_error(exc):
     """Return (kind, retryable_same_candidate, allow_failover, retry_after_seconds)."""
     if isinstance(exc, (BudgetExceeded, TooLong, ModelStopped, KeyboardInterrupt, EOFError)):
@@ -377,7 +386,8 @@ class ModelRouter:
         )
 
     def verify_candidate(self, chat, candidate, *, role, messages, tools, has_images,
-                         require_explicit_capabilities, check_key=True, precomputed_tokens=None):
+                         require_explicit_capabilities, check_key=True, precomputed_tokens=None,
+                         allow_observed_tools=False):
         """Re-verify ledger, authorization, key, cooldown, capabilities, context fit, and budget."""
         # 1. Ledger integrity: never dispatch when ledger cannot be verified.
         chat.budget._require_verified()
@@ -401,7 +411,9 @@ class ModelRouter:
         if tools:
             if caps['tools'] is False:
                 return False, 'tools_unsupported', None
-            if require_explicit_capabilities and caps['tools'] is not True:
+            if (require_explicit_capabilities and caps['tools'] is not True
+                    and not (allow_observed_tools and getattr(self.turn, 'tools_observed_on', None) == (
+                        model_id, cand_cfg.provider.get('base_url'), cand_cfg.provider.get('model')))):
                 return False, 'tools_capability_unknown', None
         if has_images:
             if caps['image'] is False:
@@ -727,6 +739,9 @@ class ModelRouter:
                 chat, candidate, role=role, messages=messages, tools=tools,
                 has_images=has_images, require_explicit_capabilities=require_explicit,
                 check_key=has_real_models, precomputed_tokens=precomputed_tokens,
+                # A successful tool call only proves support for the active route of this turn.
+                allow_observed_tools=(cand_id == active_candidate_id and candidate is ordered[0][0]
+                                      and not getattr(self.turn, 'paused_task_id', None)),
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})
@@ -824,6 +839,9 @@ class ModelRouter:
                     break
                 else:
                     latency = round(time.monotonic() - started, 3)
+                    if tools and getattr(response[0], 'tool_calls', None):
+                        self.turn.tools_observed_on = (cand_id, cand_cfg.provider.get('base_url'),
+                                                       cand_cfg.provider.get('model'))
                     self.record_success(cand_id, latency)
                     chat.last_actual_model = {
                         'id': cand_id, 'channel': cand_cfg.provider_name,
@@ -862,6 +880,10 @@ class ModelRouter:
             if failed_reasons and all(r['reason'] == 'context_too_long' for r in failed_reasons):
                 raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{reasons_text}）')
             err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{reasons_text}）')
+            if failed_reasons and not _can_auto_resume(failed_reasons):
+                err.chat_message = '当前没有可用的模型。请在模型设置检查授权和工具支持。'
+            else:
+                err.chat_message = '当前模型暂时不可用，可以稍后再点「请求回复」。'
         err.failed_candidates = failed_reasons
         err.all_candidates_unavailable = not (
             failed_reasons and all(r.get('reason') == 'provider_error' for r in failed_reasons)
@@ -896,7 +918,8 @@ class ModelRouter:
             same_task = existing is not None
             attempts = int(existing.get('resume_attempts', 0)) if same_task else 0
             max_attempts = int(existing.get('max_resume_attempts', DEFAULT_MAX_RESUME_ATTEMPTS)) if same_task else DEFAULT_MAX_RESUME_ATTEMPTS
-            status = 'exhausted' if attempts >= max_attempts else 'waiting'
+            status = ('exhausted' if attempts >= max_attempts or not _can_auto_resume(failed_candidates)
+                      else 'waiting')
             compact_results = [
                 {'tool': str(r.get('tool') or '')[:60], 'path': str(r.get('path') or '')[:160],
                  'state': str(r.get('state') or '')[:20]}
@@ -963,7 +986,7 @@ class ModelRouter:
             task = self._find_task(self._read(), task_id)
             return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
 
-    def _finish_claim(self, task_id, completed):
+    def _finish_claim(self, task_id, completed, failure_reason=None):
         with self.store.mutex, self.lock:
             state = self._read()
             task = self._find_task(state, task_id)
@@ -974,13 +997,15 @@ class ModelRouter:
             task['status'] = ('completed' if completed else 'exhausted'
                               if task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
             task['updated_at'] = self._now().isoformat()
+            if failure_reason is not None:
+                task['failure_reason'] = _redact(failure_reason)
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             self._save(state)
             return True
 
-    def release_resuming_paused_task(self, task_id=None):
-        return self._finish_claim(task_id, False)
+    def release_resuming_paused_task(self, task_id=None, *, failure_reason=None):
+        return self._finish_claim(task_id, False, failure_reason)
 
     def complete_paused_task(self, task_id=None):
         return self._finish_claim(task_id, True)
@@ -1013,7 +1038,8 @@ class ModelRouter:
                 task['updated_at'] = self._now().isoformat()
                 self._save(state)
                 return None
-            if int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS):
+            if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
+                    or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
                 self._save(state)

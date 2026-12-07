@@ -1346,11 +1346,9 @@ class Hub(ScreenPopMixin):
                     return
                 if request_id:
                     self.emitted_error_requests.add(request_id)
-            self.push('error', text + ' 可点“请求回复”继续；已送达的消息和已确认的工具结果会保留。',
+            self.push('error', text,
                       **({'request_id': request_id} if request_id else {}))
-        elif text.startswith('接上了'):
-            self.push('notice', text.split('。')[0] + '。')   # drop the terminal-only command hints
-        else:
+        elif not text.startswith('接上了'):
             self.push('notice', text, **({'life_id': life_id} if isinstance(life_id, str) else {}),
                       **({'calendar_undo_id': calendar_undo_id} if isinstance(calendar_undo_id, str) else {}),
                       **({'calendar_can_remind': True} if calendar_can_remind is True else {}))
@@ -1988,7 +1986,7 @@ class Hub(ScreenPopMixin):
         autonomy = self.autonomy.status() if self.autonomy else {}
         glance = self.glance.status() if self.glance else {}
         activity_enabled = self.activity.enabled()
-        runtime_status = self.runtime_status()
+        status = settings_notices.chat_status(self)
         with self.cond:
             return {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
                     'transcribing_voice': self.transcribing_voice,
@@ -1998,7 +1996,7 @@ class Hub(ScreenPopMixin):
                     'activity_enabled': activity_enabled,
                     'current_capabilities': current_capabilities,
                     'capability_record': capability_record,
-                    'runtime_status': runtime_status,
+                    **status,
                     'tool_activity': tool_activity,
                     'live_context': live_context,
                     'memory_available': self.memory_tools is not None,
