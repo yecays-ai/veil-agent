@@ -215,7 +215,7 @@ class ToolTurn:
     def reserve_next_step(self, messages, step, *, text_only=False):
         chat = self.chat
         base_cfg = self.active_cfg
-        override = getattr(chat, '_turn_model_override', None)
+        override = getattr(chat.model_router.turn, 'override', None)
         if isinstance(override, dict) and isinstance(override.get('provider'), dict):
             base_cfg = replace(base_cfg, provider=dict(override['provider']),
                                provider_name=override.get('channel') or base_cfg.provider_name)
@@ -294,7 +294,8 @@ class ToolTurn:
         self.context.fit_history(self.offered)
         self.sync_trim_note()
         estimated_input_tokens = self.context.request_size(self.offered)
-        if estimated_input_tokens > chat.cfg.provider['max_input_tokens']:
+        if (estimated_input_tokens > chat.cfg.provider['max_input_tokens']
+                and not chat.model_router.has_wider_candidate(chat, self.loop_messages, self.offered, autonomy=self.autonomy)):
             trigger = ('local_preflight_before_first_model_call' if step == 0
                        else 'local_preflight_after_tool_step')
             self.log_context_estimate(self.offered, step, estimated_input_tokens,
@@ -323,39 +324,22 @@ class ToolTurn:
         reservation = self.request_id if step == 0 else self.next_reservation
         role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
         has_images = self.has_user_uploaded_photo or self.has_transient_glance or messages_have_images(self.loop_messages)
-        chat._active_turn_routing_ctx = {'messages': self.loop_messages, 'tools': self.offered, 'has_images': has_images}
+        chat.model_router.turn.tool_request = {'messages': self.loop_messages, 'tools': self.offered, 'has_images': has_images}
 
-        def image_fallback(attempt_res, cand_cfg, exc):
+        def image_fallback():
             recovered_images, rejected_glance = self.context.recover_rejected_images(
                 self.offered, can_replace_history=not self.has_user_uploaded_photo, glance=self.has_transient_glance,
                 has_image=chat._message_has_image, degrade_image=chat._degrade_message_images,
                 resolve_name=chat._resolve_tool_name, is_rejected=lambda: True)
-            if not recovered_images:
-                return None
             if rejected_glance:
                 chat.last_transient_image_rejected = True
-            chat.budget.settle_upper_bound(attempt_res, accounting='image-input-rejected')
-            retry_msgs, retry_bytes = self.prepare_model_step(self.offered)
-            retry_res = chat.budget.reserve(cand_cfg, messages=retry_msgs, tools=self.offered)[0]
-            chat.budget.mark_dispatched(retry_res)
-            started = time.monotonic()
-            try:
-                resp = chat.model_router._call_with_candidate(
-                    chat, cand_cfg, retry_msgs, tools=self.offered, detail=True, message_output=True)
-            except (KeyboardInterrupt, EOFError, ModelStopped, UserError):
-                raise
-            except RequestNotSent:
-                chat.budget.release_not_sent(retry_res)
-                raise
-            except Exception as retry_exc:
-                raise chat._request_failed(retry_exc, self.request_id, autonomy=self.autonomy) from retry_exc
-            return resp, cand_cfg, self.active_candidate_id, retry_res, retry_bytes, round(time.monotonic() - started, 3)
+            return recovered_images
 
         try:
             response, step_cfg, cand_id, reservation, sent_bytes, call_latency = chat.model_router.dispatch_step(
                 chat, role=role, messages=self.loop_messages, tools=self.offered,
                 initial_reservation=reservation, has_images=has_images, autonomy=self.autonomy,
-                request_id=self.request_id, active_candidate_id=getattr(chat, '_active_turn_candidate_id', self.active_candidate_id),
+                request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
                 image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
@@ -381,7 +365,7 @@ class ToolTurn:
         if self.active_candidate_id is not None and cand_id != self.active_candidate_id:
             self.model_switched = True
         self.active_candidate_id = cand_id
-        chat._active_turn_candidate_id = cand_id
+        chat.model_router.turn.candidate_id = cand_id
         self.active_cfg = step_cfg
         self.context.provider = step_cfg.provider
         self.ephemeral_image_bindings.clear()
@@ -1102,8 +1086,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                 append_input(prepared)
             if not autonomy and chat.user_stop.is_set():
                 raise RequestNotSent('已停止：本轮没有发送模型请求。')
-            if estimate_request_tokens(messages, calibration=calibration,
-                                       image_tokens=image_tokens) > limit:
+            if (estimate_request_tokens(messages, calibration=calibration, image_tokens=image_tokens) > limit
+                    and not chat.model_router.has_wider_candidate(chat, messages, None, autonomy=autonomy)):
                 raise TooLong('当前输入及必要上下文超过长度上限，未发送请求。')
         except (RequestNotSent, TooLong):
             chat.budget.release_not_sent(reservation)
@@ -1115,7 +1099,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             snapshots.tool_step(step, messages, tool_schema)
             return messages, sent_bytes
 
-        def image_fallback(attempt_res, cand_cfg, exc):
+        def image_fallback():
             has_non_user_images = (
                 bool(valid_transient)
                 or (not has_user_uploaded_photo and any(chat._message_has_image(m) for m in history))
@@ -1134,21 +1118,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
                             'Earlier photos or transient screenshots are shown as placeholders; '
                             'you have not visually seen them in this request.'),
             })
-            chat.budget.settle_upper_bound(attempt_res, accounting='image-input-rejected')
-            retry_res = chat.budget.reserve(cand_cfg, messages=messages)[0]
-            chat.budget.mark_dispatched(retry_res)
-            retry_msgs, retry_bytes = prepare(cand_cfg)
-            try:
-                resp = chat.model_router._call_with_candidate(
-                    chat, cand_cfg, retry_msgs, tools=None, detail=False, message_output=False)
-            except RequestNotSent:
-                chat.budget.release_not_sent(retry_res)
-                raise
-            except UserError:
-                raise
-            except Exception as retry_exc:
-                raise chat._request_failed(retry_exc, request_id, autonomy=autonomy) from retry_exc
-            return resp, cand_cfg, None, retry_res, retry_bytes, 0.0
+            return True
 
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         has_images = has_user_uploaded_photo or bool(valid_transient) or messages_have_images(messages)

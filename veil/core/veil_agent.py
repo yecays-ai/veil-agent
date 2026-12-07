@@ -51,7 +51,7 @@ from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
-from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
+from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection, request_failed
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MAX_RUN_BUDGET_REQUEST, MILLION
 from veil.core.character_config import (
@@ -287,7 +287,7 @@ class Chat(MessageDelivery):
         self.budget.cfg = cfg
         self.pending_model, self._model_revision = None, getattr(getattr(cfg, 'models', None), 'revision', None)
         self.model_lock = threading.Lock()
-        self.model_router, self._turn_model_override, self.last_actual_model, self._active_turn_routing_ctx = ModelRouter(store, cfg.id), None, None, None
+        self.model_router, self.last_actual_model = ModelRouter(store, cfg.id), None
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
@@ -1547,23 +1547,25 @@ class Chat(MessageDelivery):
         except (OSError, UserError):
             pass
 
-    def _model_call(self, *args, **kwargs):
+    def _model_call(self, *args, _candidate_provider=None, _candidate_max_tokens=None, **kwargs):
         """Call the model, but give up waiting as soon as Lan presses stop (ticket: stop during a slow relay).
 
         The request runs on a helper thread and is abandoned (its answer is dropped) on stop; its
         reservation stays charged because the provider may have received it. The turn already holds
         the model-settings locks, so the helper calls the lock-free request function directly."""
-        if getattr(self.model, '__dict__', {}).get('raw') is not None:
+        raw = getattr(self.model, '__dict__', {}).get('raw')
+        fn = raw or self.model
+        if raw is not None:
             kwargs['_purpose'] = ('glance' if self.glance_mode else
                                   'autonomy' if self.autonomy_mode else 'peter')
+            kwargs['_provider'] = dict(self.cfg.provider if _candidate_provider is None else _candidate_provider)
+            if _candidate_max_tokens is not None:
+                kwargs.setdefault('max_tokens', _candidate_max_tokens)
         if self.autonomy_mode:
-            response = self.model(*args, **kwargs)
+            response = fn(*args, **kwargs)
             if self.autonomy_run_id and not self.glance_mode:
                 self._confirm_turn_receipts(args, kwargs)
             return response
-        fn = getattr(self.model, '__dict__', {}).get('raw') or self.model
-        if fn is not self.model:
-            kwargs['_provider'] = dict(self.cfg.provider)
         box, done = {}, threading.Event()
 
         def run():
@@ -1594,45 +1596,8 @@ class Chat(MessageDelivery):
             except UserError:
                 pass
 
-    def _request_failed(self, exc, request_id='', autonomy=False):
-        """Ticket 135: say which kind of provider failure it was and keep the provider's own words
-        in a local file (keys redacted) so a wrong relay setting can be diagnosed.
-
-        Ticket 432: also record the request id and the wake id, so a failure can be
-        joined to the turn that caused it instead of being guessed from its time.
-        The wake id is taken only from a request that really is autonomous: a chat
-        request must never inherit the run id that happens to be set right now."""
-        status = getattr(exc, 'status_code', None)
-        kind = (f'接口返回 HTTP {status}' if isinstance(status, int)
-                else '超时' if 'Timeout' in type(exc).__name__
-                else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
-        detail = str(getattr(exc, 'message', None) or exc)
-        lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
-        input_limit = any(marker in lowered for marker in (
-            'context_length_exceeded', 'maximum context length', 'context window exceeded',
-            'prompt is too long', 'input token count exceeds', 'input tokens exceed',
-            '上下文长度超过', '超过最大上下文', '输入 token 超过'))
-        if input_limit:
-            kind = '模型输入上下文上限'
-        detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
-        run_id = str(getattr(self, 'autonomy_run_id', '') or '') if autonomy else ''
-        source = ('glance' if run_id.startswith('glance:') else
-                  'autonomy' if run_id else 'chat')
-        try:
-            self.store.append(f'{self.cfg.id}/provider-errors.jsonl', {
-                'time': now(), 'model': self.cfg.provider.get('model'),
-                'base_url': self.cfg.provider.get('base_url'), 'status': status,
-                'input_context_limit': input_limit,
-                'type': type(exc).__name__, 'detail': detail,
-                'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id})
-            if input_limit:
-                self.store.append(f'{self.cfg.id}/memory/_agent/diagnostics.jsonl', {
-                    'time': now(), 'code': 'provider_input_context_limit',
-                    'model': self.cfg.provider.get('model'), 'status': status})
-        except (OSError, UserError):
-            pass
-        return RequestFailed(f'请求失败，未自动重试；输入已保存，本次保留预留费用。（{kind}，'
-                             f'模型 {self.cfg.provider.get("model")}；详情在 data/{self.cfg.id}/provider-errors.jsonl）')
+    def _request_failed(self, exc, request_id='', autonomy=False, *, provider=None):
+        return request_failed(self, exc, request_id, autonomy, provider=provider)
 
     _is_image_input_rejection = staticmethod(is_image_input_rejection)
 
@@ -1849,8 +1814,11 @@ class Chat(MessageDelivery):
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
-              system_event=False):
+              system_event=False, paused_task_id=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
+        if paused_task_id and self.model_router.is_paused_task_cancelled(paused_task_id):
+            raise RequestNotSent('已取消，未恢复暂停任务。')
+        self.model_router.turn.paused_task_id = paused_task_id
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
         if self.memory and opening_turn and self.opening_refresh_needed:
             self.memory.refresh_opening()
@@ -1926,7 +1894,8 @@ class Chat(MessageDelivery):
             self._capability_request_active = False
             raise
         finally:
-            self._turn_captures, self._turn_model_override, self._active_turn_routing_ctx, self._active_turn_candidate_id = {}, None, None, None
+            self._turn_captures = {}
+            vars(self.model_router.turn).clear()
         self._capability_request_active = False
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
@@ -1939,7 +1908,7 @@ class Chat(MessageDelivery):
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
-        self.last_send_persisted, self.last_actual_model, self._active_turn_candidate_id = False, None, None
+        self.last_send_persisted, self.last_actual_model = False, None
         self.last_transient_image_rejected = False
         self.sent_messages = []
         self.send_message_count = 0
@@ -2212,7 +2181,7 @@ class Chat(MessageDelivery):
             elif call.function.name == 'mcp_status':
                 result, state, summary = self.mcp_services.status_tool(call.function.arguments)
             elif call.function.name == 'model_routing':
-                ctx = self._active_turn_routing_ctx or {}
+                ctx = getattr(self.model_router.turn, 'tool_request', {})
                 result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'), has_images=bool(ctx.get('has_images')))
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'

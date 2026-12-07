@@ -552,12 +552,34 @@ def turn_spend_marker(chat):
         return None
 
 
+def stop_turn(hub):
+    with hub.cond:
+        if hub.chat is None:
+            return False
+        active = hub.busy and not hub.autonomy_busy
+        if active:
+            hub.chat.user_stop.set()
+        router = getattr(hub.chat, 'model_router', None)
+        try:
+            cancelled = router is not None and router.cancel_paused_task('user_stop')
+        except UserError:
+            cancelled = False
+        if not active:
+            return cancelled
+        if hub.pending is not None:
+            hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
+        hub.push('notice', '已叫停，等这一步说完就停。')
+        return True
+
 def claim_due_scheduled_work(chat):
     due = chat.claim_due_reply_later()
     if due is not None:
         return 'reply_later_due', due
     router = getattr(chat, 'model_router', None)
-    due_paused = router.claim_due_paused_task(chat) if router is not None else None
+    try:
+        due_paused = router.claim_due_paused_task(chat) if router is not None else None
+    except UserError:
+        return None  # A manual request surfaces the routing error.
     if due_paused is not None:
         return 'paused_task_resume', due_paused
     return None
@@ -596,7 +618,7 @@ def paused_task_due(chat, task, output):
         return
     task_id = task.get('id')
     if chat.user_stop.is_set() or router.is_paused_task_cancelled(task_id):
-        router.cancel_paused_task('user_stop')
+        router.cancel_paused_task('user_stop', task_id=task_id)
         return
     extra = router.resume_context(task)
     try:
@@ -605,14 +627,14 @@ def paused_task_due(chat, task, output):
                 reply = chat.send(
                     task.get('input_text') or task.get('goal') or 'continue',
                     autonomy=True, persist_user=False,
-                    retry_of_request_id=task.get('request_id') or None,
+                    retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
                     extra_context=extra,
                 )
         else:
             reply = chat.send(
                 task.get('input_text') or task.get('goal') or 'continue',
                 persist_user=False, force_reply=True,
-                retry_of_request_id=task.get('request_id') or None,
+                retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
                 extra_context=extra,
             )
     except (TooLong, RequestFailed, UserError) as exc:

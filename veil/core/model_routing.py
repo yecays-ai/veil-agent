@@ -127,6 +127,47 @@ def classify_provider_error(exc):
     return 'provider_error', False, False, None
 
 
+def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None):
+    """Ticket 135: say which kind of provider failure it was and keep the provider's own words
+    in a local file (keys redacted) so a wrong relay setting can be diagnosed.
+
+    Ticket 432: also record the request id and the wake id, so a failure can be
+    joined to the turn that caused it instead of being guessed from its time.
+    The wake id is taken only from a request that really is autonomous: a chat
+    request must never inherit the run id that happens to be set right now."""
+    provider = chat.cfg.provider if provider is None else provider
+    status = getattr(exc, 'status_code', None)
+    kind = (f'接口返回 HTTP {status}' if isinstance(status, int)
+            else '超时' if 'Timeout' in type(exc).__name__
+            else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
+    detail = str(getattr(exc, 'message', None) or exc)
+    lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
+    input_limit = any(marker in lowered for marker in (
+        'context_length_exceeded', 'maximum context length', 'context window exceeded',
+        'prompt is too long', 'input token count exceeds', 'input tokens exceed',
+        '上下文长度超过', '超过最大上下文', '输入 token 超过'))
+    if input_limit:
+        kind = '模型输入上下文上限'
+    detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
+    run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
+    source = ('glance' if run_id.startswith('glance:') else
+              'autonomy' if run_id else 'chat')
+    try:
+        chat.store.append(f'{chat.cfg.id}/provider-errors.jsonl', {
+            'time': now(), 'model': provider.get('model'),
+            'base_url': provider.get('base_url'), 'status': status,
+            'input_context_limit': input_limit,
+            'type': type(exc).__name__, 'detail': detail,
+            'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id})
+        if input_limit:
+            chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
+                'time': now(), 'code': 'provider_input_context_limit',
+                'model': provider.get('model'), 'status': status})
+    except (OSError, UserError):
+        pass
+    return RequestFailed(f'请求失败，未自动重试；输入已保存，本次保留预留费用。（{kind}，'
+                         f'模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
+
 def capabilities_of(provider):
     """Return explicit capability flags; unknown stays 'unknown' and is never treated as supported."""
     if not isinstance(provider, dict):
@@ -189,25 +230,30 @@ class ModelRouter:
         self.lock = threading.RLock()
         self.clock = clock
         self._sleep = sleep or time.sleep
+        self._claimed_task_id = None
+        self.turn = threading.local()
 
     def _now(self):
         return _now_dt(self.clock)
 
     def _default_state(self):
-        return {'version': 1, 'candidates': {}, 'paused_task': None}
+        return {'version': 1, 'candidates': {}, 'paused_tasks': []}
 
     def _read(self):
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
         except FileNotFoundError:
             return self._default_state()
-        except (OSError, ValueError, UnicodeError):
-            return self._default_state()
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
         if not isinstance(raw, dict):
-            return self._default_state()
+            raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
         candidates = raw.get('candidates') if isinstance(raw.get('candidates'), dict) else {}
-        paused = raw.get('paused_task') if isinstance(raw.get('paused_task'), dict) else None
-        return {'version': 1, 'candidates': candidates, 'paused_task': paused}
+        paused = raw.get('paused_tasks')
+        if not isinstance(paused, list):
+            old = raw.get('paused_task')
+            paused = [old] if isinstance(old, dict) else []
+        return {'version': 1, 'candidates': candidates, 'paused_tasks': paused}
 
     def _save(self, state):
         atomic_write_bytes(self.path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
@@ -358,8 +404,10 @@ class ModelRouter:
             if require_explicit_capabilities and caps['tools'] is not True:
                 return False, 'tools_capability_unknown', None
         if has_images:
+            if caps['image'] is False:
+                return False, 'image_unsupported', None
             if require_explicit_capabilities and caps['image'] is not True:
-                return False, ('image_unsupported' if caps['image'] is False else 'image_capability_unknown'), None
+                return False, 'image_capability_unknown', None
         # 6. Necessary context fit.
         if messages is not None:
             if precomputed_tokens is not None and candidate.get('is_default'):
@@ -401,7 +449,7 @@ class ModelRouter:
         candidates = self._candidates_for_role(chat, role)
         spend_map = self._today_spend_by_model(chat.budget)
         default_item = next((c for c in candidates if c['is_default']), candidates[0] if candidates else None)
-        override = getattr(chat, '_turn_model_override', None)
+        override = getattr(self.turn, 'override', None)
         live_actual = getattr(chat, 'last_actual_model', None)
         if isinstance(override, dict):
             active = {k: v for k, v in override.items() if k != 'provider'}
@@ -472,8 +520,8 @@ class ModelRouter:
             data = self.inspect_state(chat, role=role)
             return json.dumps(data, ensure_ascii=False, separators=(',', ':')), '成功', 'model_routing'
         if action == 'reset':
-            chat._turn_model_override = None
-            chat._active_turn_candidate_id = None
+            self.turn.override = None
+            self.turn.candidate_id = None
             return 'Temporary model override cleared; using the configured default model.', '成功', 'model_routing'
         model_id = args.get('model_id')
         if not isinstance(model_id, str) or not model_id.strip():
@@ -495,7 +543,7 @@ class ModelRouter:
         if not ok:
             return f'Model {model_id!r} cannot be selected right now ({reason}).', '被拒绝', 'model_routing'
         reason_text = str(args.get('reason') or '').strip()[:200]
-        chat._turn_model_override = {
+        self.turn.override = {
             'id': candidate['id'],
             'channel': candidate['name'],
             'model': candidate['provider'].get('model', ''),
@@ -526,7 +574,7 @@ class ModelRouter:
         candidates = self._candidates_for_role(chat, role)
         by_id = {c['id']: c for c in candidates}
         ordered = []
-        override = getattr(chat, '_turn_model_override', None)
+        override = getattr(self.turn, 'override', None)
         if isinstance(override, dict) and override.get('id'):
             # Include override id even if revoked so pre-dispatch verification explicitly catches & logs it.
             if override['id'] in by_id:
@@ -559,25 +607,10 @@ class ModelRouter:
         return reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key
 
     def _call_with_candidate(self, chat, cand_cfg, model_messages, *, tools, detail, message_output):
-        saved_provider = dict(chat.cfg.provider)
-        saved_name = chat.cfg.provider_name
-        saved_out = chat.cfg.max_output_tokens
-        chat.cfg.provider.clear()
-        chat.cfg.provider.update(cand_cfg.provider)
-        chat.cfg.provider_name = cand_cfg.provider_name
-        chat.cfg.max_output_tokens = cand_cfg.max_output_tokens
-        try:
-            if tools is None and not message_output and not detail:
-                return chat._model_call(model_messages)
-            return chat._model_call(
-                model_messages, tools=tools, message_output=message_output,
-                max_tokens=cand_cfg.max_output_tokens, detail=detail,
-            )
-        finally:
-            chat.cfg.provider.clear()
-            chat.cfg.provider.update(saved_provider)
-            chat.cfg.provider_name = saved_name
-            chat.cfg.max_output_tokens = saved_out
+        options = {'_candidate_provider': cand_cfg.provider, '_candidate_max_tokens': cand_cfg.max_output_tokens}
+        if tools is not None or message_output or detail:
+            options.update(tools=tools, message_output=message_output, detail=detail, max_tokens=cand_cfg.max_output_tokens)
+        return chat._model_call(model_messages, **options)
 
     def _log_provider_error(self, chat, cand_cfg, cand_id, exc, request_id, autonomy):
         status = getattr(exc, 'status_code', None)
@@ -602,6 +635,21 @@ class ModelRouter:
                 })
         except (OSError, UserError):
             pass
+
+    def has_wider_candidate(self, chat, messages, tools, *, autonomy):
+        role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+        for candidate, explicit in self._ordered_candidates(chat, role):
+            if (candidate['is_default'] or candidate['provider'].get('max_input_tokens', 0)
+                    <= chat.cfg.provider['max_input_tokens']):
+                continue
+            ok, _, _ = self.verify_candidate(
+                chat, candidate, role=role, messages=messages, tools=tools,
+                has_images=messages_have_images(messages), require_explicit_capabilities=explicit,
+                check_key=self._should_check_key(chat),
+            )
+            if ok:
+                return True
+        return False
 
     def reserve_for_turn(self, chat, tool_cfg, context, *, autonomy):
         """Reserve initial turn budget, falling back to an authorized candidate if default exceeds budget."""
@@ -640,7 +688,8 @@ class ModelRouter:
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
                       message_output=True, prepare_messages=None, image_fallback=None,
-                      precomputed_tokens=None):
+                      precomputed_tokens=None, remaining_attempts=MAX_TOTAL_ATTEMPTS,
+                      remaining_wait_seconds=MAX_TOTAL_WAIT_SECONDS):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -655,6 +704,7 @@ class ModelRouter:
         last_cand_cfg = None
         last_reservation = None
         failed_reasons = []
+        image_rejected = False
 
         def release_unused():
             nonlocal unused_reservation
@@ -666,7 +716,7 @@ class ModelRouter:
                 unused_reservation = None
 
         for candidate, require_explicit in ordered:
-            if total_attempts >= MAX_TOTAL_ATTEMPTS:
+            if total_attempts >= remaining_attempts:
                 break
             cand_id = candidate['id']
             ok, reason, cand_cfg = self.verify_candidate(
@@ -682,8 +732,10 @@ class ModelRouter:
                 prepare_messages(cand_cfg) if callable(prepare_messages) else (messages, 0)
             )
             candidate_attempts = 0
-            while total_attempts < MAX_TOTAL_ATTEMPTS and candidate_attempts <= MAX_CANDIDATE_RETRIES:
-                if not autonomy and chat.user_stop.is_set():
+            while total_attempts < remaining_attempts and candidate_attempts <= MAX_CANDIDATE_RETRIES:
+                paused_id = getattr(self.turn, 'paused_task_id', None)
+                if ((not autonomy or paused_id) and chat.user_stop.is_set()
+                        or (paused_id and self.is_paused_task_cancelled(paused_id))):
                     release_unused()
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
                 if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
@@ -727,21 +779,21 @@ class ModelRouter:
                     # Local/ledger/missing-usage error: keep reservation occupied, do NOT retry or failover.
                     raise
                 except Exception as exc:
-                    if callable(image_fallback) and chat._is_image_input_rejection(exc):
-                        recovered = image_fallback(attempt_res, cand_cfg, exc)
-                        if recovered is not None:
-                            return recovered
-                    kind, retryable, allow_failover, retry_after = classify_provider_error(exc)
+                    if has_images and chat._is_image_input_rejection(exc):
+                        kind, retryable, allow_failover, retry_after = 'image_unsupported', False, True, None
+                        image_rejected = True
+                    else:
+                        kind, retryable, allow_failover, retry_after = classify_provider_error(exc)
                     self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
                     last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
                     can_retry_same = (
                         retryable
                         and candidate_attempts <= MAX_CANDIDATE_RETRIES
-                        and total_attempts < MAX_TOTAL_ATTEMPTS
+                        and total_attempts < remaining_attempts
                     )
                     if can_retry_same:
                         delay = retry_after if retry_after is not None else DEFAULT_RETRY_BASE_SECONDS * candidate_attempts
-                        remaining_wait = MAX_TOTAL_WAIT_SECONDS - total_waited
+                        remaining_wait = remaining_wait_seconds - total_waited
                         if delay <= remaining_wait and remaining_wait > 0:
                             # Charge the failed dispatched attempt conservatively before reserving a retry.
                             chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
@@ -761,7 +813,7 @@ class ModelRouter:
                         break
                     # Before trying another candidate, settle this dispatched failed attempt at upper bound
                     # so its unknown cost stays charged and the next candidate gets an independent reservation.
-                    has_more = total_attempts < MAX_TOTAL_ATTEMPTS and candidate is not ordered[-1][0]
+                    has_more = total_attempts < remaining_attempts and candidate is not ordered[-1][0]
                     if has_more:
                         chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
                         last_reservation = None
@@ -777,21 +829,26 @@ class ModelRouter:
                     return response, cand_cfg, cand_id, attempt_res, sent_bytes, latency
 
         release_unused()
+        # A provider rejecting images does not give us permission to drop the user's photo.
+        # The caller may replace only optional old/transient images, after image-capable alternatives.
+        if (total_attempts < remaining_attempts and has_images and callable(image_fallback)
+                and (image_rejected or any(item['reason'] == 'image_unsupported' for item in failed_reasons))
+                and image_fallback()):
+            if last_reservation:
+                chat.budget.settle_upper_bound(last_reservation, accounting='image-input-rejected')
+            return self.dispatch_step(
+                chat, role=role, messages=messages, tools=tools, initial_reservation=None,
+                has_images=messages_have_images(messages), autonomy=autonomy, request_id=request_id,
+                active_candidate_id=active_candidate_id, detail=detail, message_output=message_output,
+                prepare_messages=prepare_messages, remaining_attempts=remaining_attempts-total_attempts,
+                remaining_wait_seconds=remaining_wait_seconds-total_waited,
+            )
         # All candidates failed or were unavailable.
         if last_exc is not None and isinstance(last_exc, BudgetExceeded) and all(
                 item['reason'] == 'budget_insufficient' for item in failed_reasons):
             raise last_exc
         if last_exc is not None and last_cand_cfg is not None:
-            saved_p, saved_n = dict(chat.cfg.provider), chat.cfg.provider_name
-            chat.cfg.provider.clear()
-            chat.cfg.provider.update(last_cand_cfg.provider)
-            chat.cfg.provider_name = last_cand_cfg.provider_name
-            try:
-                err = chat._request_failed(last_exc, request_id, autonomy=autonomy)
-            finally:
-                chat.cfg.provider.clear()
-                chat.cfg.provider.update(saved_p)
-                chat.cfg.provider_name = saved_n
+            err = chat._request_failed(last_exc, request_id, autonomy=autonomy, provider=last_cand_cfg.provider)
         else:
             reasons_text = ', '.join(f"{r['id']}:{r['reason']}" for r in failed_reasons) or 'no_candidates'
             if failed_reasons and all(r['reason'] == 'missing_key' for r in failed_reasons):
@@ -811,7 +868,7 @@ class ModelRouter:
 
     def paused_task(self):
         with self.store.mutex, self.lock:
-            return self._read().get('paused_task')
+            return self._find_task(self._read())
 
     def _earliest_resume_after(self, chat, role):
         now_dt = self._now()
@@ -829,12 +886,10 @@ class ModelRouter:
                          cost_cny='0', task_id=''):
         with self.store.mutex, self.lock:
             state = self._read()
-            existing = state.get('paused_task')
-            same_task = (
-                isinstance(existing, dict)
-                and existing.get('request_id') == request_id
-                and existing.get('status') in ('waiting', 'resuming')
-            )
+            pending = state['paused_tasks']
+            existing = next((task for task in pending if task['request_id'] == str(request_id or '')
+                             and task['status'] in ('waiting', 'resuming')), None)
+            same_task = existing is not None
             attempts = int(existing.get('resume_attempts', 0)) if same_task else 0
             max_attempts = int(existing.get('max_resume_attempts', DEFAULT_MAX_RESUME_ATTEMPTS)) if same_task else DEFAULT_MAX_RESUME_ATTEMPTS
             status = 'exhausted' if attempts >= max_attempts else 'waiting'
@@ -843,8 +898,12 @@ class ModelRouter:
                  'state': str(r.get('state') or '')[:20]}
                 for r in (completed_results or ())[:16] if isinstance(r, dict)
             ]
-            if same_task and existing.get('completed_results') and not compact_results:
-                compact_results = list(existing['completed_results'])
+            if same_task:
+                for item in compact_results:
+                    if item not in existing['completed_results']:
+                        existing['completed_results'].append(item)
+                compact_results = existing['completed_results']
+                cost_cny = format_cny(Decimal(existing['cost_cny']) + Decimal(cost_cny))
             now_iso = self._now().isoformat()
             record = {
                 'id': existing['id'] if same_task else uuid.uuid4().hex,
@@ -865,62 +924,62 @@ class ModelRouter:
                 'resume_attempts': attempts,
                 'max_resume_attempts': max_attempts,
             }
-            state['paused_task'] = record
+            if same_task:
+                pending[pending.index(existing)] = record
+            else:
+                pending[:] = [task for task in pending if task['status'] in ('waiting', 'resuming')]
+                pending.append(record)
             self._save(state)
             return record
 
-    def cancel_paused_task(self, reason='user_cancelled'):
+    @staticmethod
+    def _find_task(state, task_id=None):
+        tasks = state['paused_tasks']
+        if task_id:
+            return next((task for task in tasks if task['id'] == task_id), None)
+        return next((task for task in tasks if task['status'] == 'resuming'),
+                    next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
+
+    def cancel_paused_task(self, reason='user_cancelled', task_id=None):
         with self.store.mutex, self.lock:
             state = self._read()
-            task = state.get('paused_task')
-            if not isinstance(task, dict) or task.get('status') not in ('waiting', 'resuming'):
-                return False
-            task['status'] = 'cancelled'
-            task['cancel_reason'] = str(reason or 'user_cancelled')[:100]
-            task['updated_at'] = self._now().isoformat()
-            state['paused_task'] = task
-            self._save(state)
-            return True
+            targets = state['paused_tasks'] if reason == 'new_conversation' else [self._find_task(state, task_id)]
+            changed = False
+            for task in targets:
+                if task and task['status'] in ('waiting', 'resuming'):
+                    task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
+                                updated_at=self._now().isoformat())
+                    changed = True
+            if changed:
+                self._save(state)
+            return changed
 
     def is_paused_task_cancelled(self, task_id=None):
         with self.store.mutex, self.lock:
-            task = self._read().get('paused_task')
-            if not isinstance(task, dict):
-                return True
-            if task_id and task.get('id') != task_id:
-                return True
-            return task.get('status') in ('cancelled', 'completed', 'exhausted')
+            task = self._find_task(self._read(), task_id)
+            return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
+
+    def _finish_claim(self, task_id, completed):
+        with self.store.mutex, self.lock:
+            state = self._read()
+            task = self._find_task(state, task_id)
+            if task_id == self._claimed_task_id:
+                self._claimed_task_id = None
+            if not task or task['status'] != 'resuming':
+                return False
+            task['status'] = ('completed' if completed else 'exhausted'
+                              if task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
+            task['updated_at'] = self._now().isoformat()
+            if not completed and task['status'] == 'waiting':
+                task['resume_after'] = (self._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
+            self._save(state)
+            return True
 
     def release_resuming_paused_task(self, task_id=None):
-        """Return an interrupted resuming task to waiting/exhausted so it never sticks in resuming."""
-        with self.store.mutex, self.lock:
-            state = self._read()
-            task = state.get('paused_task')
-            if not isinstance(task, dict) or task.get('status') != 'resuming':
-                return False
-            if task_id and task.get('id') != task_id:
-                return False
-            attempts = int(task.get('resume_attempts') or 0)
-            max_attempts = int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)
-            task['status'] = 'exhausted' if attempts >= max_attempts else 'waiting'
-            task['updated_at'] = self._now().isoformat()
-            state['paused_task'] = task
-            self._save(state)
-            return True
+        return self._finish_claim(task_id, False)
 
     def complete_paused_task(self, task_id=None):
-        with self.store.mutex, self.lock:
-            state = self._read()
-            task = state.get('paused_task')
-            if not isinstance(task, dict):
-                return False
-            if task_id and task.get('id') != task_id:
-                return False
-            task['status'] = 'completed'
-            task['updated_at'] = self._now().isoformat()
-            state['paused_task'] = task
-            self._save(state)
-            return True
+        return self._finish_claim(task_id, True)
 
     def claim_due_paused_task(self, chat):
         """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
@@ -930,20 +989,25 @@ class ModelRouter:
         """
         with self.store.mutex, self.lock:
             state = self._read()
-            task = state.get('paused_task')
-            if not isinstance(task, dict) or task.get('status') != 'waiting':
+            previous = next((item for item in state['paused_tasks'] if item['status'] == 'resuming'), None)
+            if previous is not None:
+                if previous['id'] == self._claimed_task_id:
+                    return None
+                previous['status'] = 'waiting'
+                self._save(state)
+            now_dt = self._now()
+            task = next((item for item in state['paused_tasks']
+                         if item['status'] == 'waiting'
+                         and (not item.get('autonomy') or not callable(getattr(chat, 'activity_enabled', None))
+                              or chat.activity_enabled())
+                         and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
+            if task is None:
                 return None
             if chat.user_stop.is_set():
                 task['status'] = 'cancelled'
                 task['cancel_reason'] = 'user_stop'
                 task['updated_at'] = self._now().isoformat()
                 self._save(state)
-                return None
-            if task.get('autonomy') and callable(getattr(chat, 'activity_enabled', None)) and not chat.activity_enabled():
-                return None
-            now_dt = self._now()
-            resume_after = _parse_iso(task.get('resume_after'))
-            if resume_after and now_dt < resume_after:
                 return None
             if int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS):
                 task['status'] = 'exhausted'
@@ -971,8 +1035,8 @@ class ModelRouter:
             task['resume_attempts'] = int(task.get('resume_attempts') or 0) + 1
             task['status'] = 'resuming'
             task['updated_at'] = now_dt.isoformat()
-            state['paused_task'] = task
             self._save(state)
+            self._claimed_task_id = task['id']
             return dict(task)
 
     def resume_context(self, task):

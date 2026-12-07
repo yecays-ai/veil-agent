@@ -491,6 +491,65 @@ class G202ModelRoutingTests(unittest.TestCase):
         settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
 
+    def test_two_paused_tasks_survive_restart_and_stop_during_send(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness)
+        for request in ('first', 'second'):
+            chat.model_router.save_paused_task(
+                chat, role='peter', autonomy=False, request_id=request, goal=request,
+                input_text=request, completed_results=[], failure_reason='relay offline')
+        self._advance(3600)
+        first = chat.model_router.claim_due_paused_task(chat)
+        self.assertEqual(first['request_id'], 'first')
+        # Disappear after claiming but before sending; restart must not strand the claim.
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        claimed = restarted.model_router.claim_due_paused_task(restarted)
+        self.assertEqual(claimed['id'], first['id'])
+        send = restarted.send
+
+        def stop_after_selecting_resume(*args, **kwargs):
+            restarted.model_router.cancel_paused_task('user_stop', task_id=claimed['id'])
+            restarted.user_stop.set()
+            return send(*args, **kwargs)
+
+        with patch.object(restarted, 'send', side_effect=stop_after_selecting_resume):
+            settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
+        self.assertEqual(harness.calls, [])
+        second = restarted.model_router.claim_due_paused_task(restarted)
+        self.assertEqual(second['request_id'], 'second')
+
+    def test_corrupt_routing_state_is_not_overwritten_or_dispatched(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness)
+        router = chat.model_router
+        router.path.parent.mkdir(exist_ok=True, parents=True)
+        router.path.write_text('{bad state', encoding='utf-8')
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaisesRegex(UserError, '模型切换记录无法读取'):
+                chat.send('hello')
+        self.assertEqual(router.path.read_text(encoding='utf-8'), '{bad state')
+        self.assertEqual(harness.calls, [])
+
+    def test_user_photo_switches_provider_without_dropping_the_image(self):
+        def reject(_req):
+            return httpx.Response(400, json={'error': {'message': 'image input unsupported'}})
+
+        def respond(req):
+            self.assertTrue(any(part.get('type') == 'image_url'
+                                for msg in req['messages'] if isinstance(msg['content'], list)
+                                for part in msg['content']))
+            return httpx.Response(200, json=_completion_json('fake-backup', 'I can see the photo.'))
+
+        harness = FakeProviderHarness({'fake-primary': reject, 'fake-backup': respond})
+        _, _, _, chat, _ = self._make_chat(harness)
+        with patch.object(chat, '_photo_content', return_value=[
+                {'type': 'text', 'text': 'photo'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]), \
+                patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = chat.send('Look at this', media={'filename': 'fake.png', 'mime': 'image/png'})
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-backup'])
+        self.assertEqual(reply, 'I can see the photo.')
+
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}
 
@@ -524,7 +583,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
         # Long-term default in models.json is UNCHANGED!
         self.assertEqual(cfg.models.selected('peter'), 'builtin:primary')
-        self.assertIsNone(chat._turn_model_override)
+        self.assertIsNone(getattr(chat.model_router.turn, 'override', None))
 
         # Next turn automatically uses the long-term default again.
         harness.calls.clear()
