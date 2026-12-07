@@ -291,7 +291,7 @@ class Chat(MessageDelivery):
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
-        self.user_notices = UserNotices(store.root, cfg.id)
+        self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()

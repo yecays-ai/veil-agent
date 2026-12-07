@@ -43,7 +43,8 @@ def _now():
 
 
 class UserNotices:
-    def __init__(self, data_root, character_id):
+    def __init__(self, data_root, character_id, *, cfg=None):
+        self.cfg = cfg
         self.path = Path(data_root) / character_id / 'user-notices.json'
         self.lock = threading.RLock()
         self._offered = ('', ())
@@ -193,7 +194,7 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return (identity_text('System notice: settings saved by {user_name}.\n', None)
+        return (identity_text('System notice: settings saved by {user_name}.\n', self.cfg)
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):

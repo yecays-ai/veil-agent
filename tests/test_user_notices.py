@@ -81,6 +81,21 @@ class NoticeFixture(unittest.TestCase):
 
 
 class UserNoticeTests(NoticeFixture):
+    def test_configured_lan_is_named_in_the_real_settings_notice(self):
+        cfg = replace(self.cfg, user_name='Lan')
+        self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
+        self.hub.chat = self.chat
+        self.assertEqual(self.hub.snapshot(0)['user_name'], 'Lan')
+        self.assertTrue(settings_notices.set_activity(self.hub, False))
+        self.backdate(31)
+        self.wake_once()
+
+        messages = self.model.call_args.args[0]
+        notice = messages[-1]['content']
+        self.assertIn('settings saved by Lan.', notice)
+        self.assertIn('Lan刚刚关闭了「自主活动」。', notice)
+        self.assertNotIn('用户', notice)
+
     def test_three_changes_wake_once_as_system_even_when_autonomy_is_off(self):
         self.activity.set(False)
         for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
