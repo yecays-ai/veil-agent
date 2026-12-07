@@ -9,6 +9,7 @@ from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_h
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
+from veil.chat.stickers import sticker_write_requested
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
     LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs, autonomous_receipt_metadata,
@@ -817,7 +818,7 @@ class ToolTurn:
             checkpoint_name = canonical_name or call.function.name
             mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                         else call.function.name if call.function.name.startswith('mcp__') else None)
-            mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
+            classified_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
             args = {}
             try:
                 args = json.loads(call.function.arguments or '{}')
@@ -829,12 +830,16 @@ class ToolTurn:
                            else call.function.name)
             except (ValueError, TypeError, AttributeError):
                 summary = call.function.name
+            if checkpoint_name == 'stickers':
+                classified_side_effect = sticker_write_requested(args)
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             record_investigation = not (self.autonomy or private_print)
-            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
-            target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
+            side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            # Sticker saves match by exact arguments, not a shared tool summary.
+            target = chat.long_tasks.checkpoint_target(
+                checkpoint_name, args, checkpoint_name if checkpoint_name == 'stickers' else summary)
             replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
-                                             side_effect if self.autonomy else mcp_side_effect, target)
+                                             side_effect if self.autonomy else classified_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
@@ -847,7 +852,7 @@ class ToolTurn:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, classified_side_effect, checkpoint_name)
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id,
@@ -860,12 +865,12 @@ class ToolTurn:
                     if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
-                                                  self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
+                                                  self.checkpoint_resuming, classified_side_effect, checkpoint_name)
                     raise
             if record_investigation and not replay_block:
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
-                                          self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
+                                          self.checkpoint_resuming, classified_side_effect, checkpoint_name)
             args_hash = tool_arguments_hash(call.function.arguments)
             result_hash = stable_hash(execution.result)
             result_key = (canonical_name or call.function.name, args_hash)

@@ -332,6 +332,43 @@ class ConversationConsistencyTests(unittest.TestCase):
                          ['save a fact'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
 
+    def test_request_reply_rechecks_stickers_without_saving_twice(self):
+        from veil.chat.stickers import StickerLibrary
+
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"/></svg>'
+        save = {'pack': 'demo', 'add': 'dot', 'svg': svg}
+        listing = {'pack': 'demo'}
+        look = {'pack': 'demo', 'look': 'dot'}
+        calls = iter([
+            _tool_message(('save', 'stickers', save), ('list', 'stickers', listing), ('look', 'stickers', look)),
+            RuntimeError('provider unavailable'),
+            _tool_message(('retry-save', 'stickers', save),
+                          ('retry-list', 'stickers', listing), ('retry-look', 'stickers', look)),
+            _text_message('I checked the pack'),
+        ])
+        prompts = []
+
+        def model(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            result = next(calls)
+            if isinstance(result, Exception):
+                raise result
+            return result, 10, 2, 0
+
+        chat, _, shown = self.make_chat(model)
+        chat.sticker_library = StickerLibrary(self.root / 'stickers')
+        inputs = iter(['check my stickers', ChatAction('request_reply', {}), '/quit'])
+        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+
+        results = {row['tool_call_id']: row['content'] for row in prompts[-1] if row['role'] == 'tool'}
+        self.assertIn('Pack demo, 1 stickers.', results['retry-list'])
+        self.assertIn('SVG source of demo/dot:', results['retry-look'])
+        self.assertIn('side effect was already completed', results['retry-save'])
+        self.assertEqual(chat.sticker_library.names('demo'), ('demo', ['dot']))
+        successful = [row['side_effect'] for row in self.store.read('test/tools.jsonl')
+                      if row.get('tool') == 'stickers' and row.get('state') == '成功']
+        self.assertEqual(successful, [True, False, False, False, False])
+
     def test_reopened_request_reply_does_not_replay_when_old_checkpoint_is_unrelated(self):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))

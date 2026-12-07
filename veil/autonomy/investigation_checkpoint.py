@@ -8,6 +8,7 @@ import uuid
 from veil.core.agent_types import UserError, now, timeline_time
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
+from veil.chat.stickers import sticker_write_requested
 from veil import prompts
 
 
@@ -146,6 +147,11 @@ class InvestigationCheckpoint:
 
         def replay_guard(name, arguments, canonical_name, side_effect, target=None):
             nonlocal autonomous_receipts
+            if canonical_name == 'stickers':
+                # Listing or viewing can always be repeated, even if an old checkpoint mislabeled it.
+                side_effect = sticker_write_requested(arguments)
+                if not side_effect:
+                    return None
             if side_effect is None:
                 side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
             if autonomy and side_effect:
@@ -241,7 +247,8 @@ class InvestigationCheckpoint:
             from veil.chat.chat_search import safe_tool_activity_detail
             from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:
-                side_effect = canonical not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+                side_effect = (sticker_write_requested(arguments) if canonical == 'stickers'
+                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search'})
                 if canonical in WINDOWS_INTERACTION_TOOL_NAMES and canonical not in READ_ONLY_TOOLS:
                     side_effect = True
                 if canonical.startswith('mcp__'):
