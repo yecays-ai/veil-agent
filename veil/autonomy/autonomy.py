@@ -1062,6 +1062,8 @@ class AutonomyController:
                                      if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
                 'successful_tool_count': sum(1 for item in previous.get('tools', [])
                                              if item.get('state') == '成功'),
+                'unconfirmed_tools': [item for item in previous.get('tools', [])
+                                      if item.get('state') in ('结果未确认', '结果未知')][-2:],
                 'saved_files': previous.get('lab_files_changed', []),
             }
             if previous.get('deferred_thought'):
