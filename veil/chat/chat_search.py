@@ -589,7 +589,7 @@ def autonomy_tool_refs(row):
     for key in ('tool_target', 'result_id'):
         fields = []
         for field in str(row.get(key) or '').split(', '):
-            if not _AUTONOMY_ID_FIELD.fullmatch(field):
+            if not _AUTONOMY_ID_FIELD.fullmatch(field) or len(', '.join([*fields, field])) > 140:
                 break
             fields.append(field)
         if fields:
@@ -597,14 +597,51 @@ def autonomy_tool_refs(row):
     return refs
 
 
-def autonomy_tool_evidence(item):
-    """Format one completed tool action for brief summaries without leaking raw text."""
-    tool = str(item.get('tool') or '')
-    path = str(item.get('path') or '')
-    base = f'{tool} {path}'.strip() if path and path != tool else tool
+def short_activity_text(value, limit=180):
+    text = ' '.join(str(value or '').split())
+    raw = text.encode('utf-8')
+    if len(raw) <= limit:
+        return text
+    return raw[:limit - 3].decode('utf-8', 'ignore') + '…'
+
+
+def autonomy_tool_evidence(item, limit=120):
+    """Keep complete locators, with the first target and result ahead of extra IDs."""
     refs = autonomy_tool_refs(item)
-    parts = [refs[key] for key in ('tool_target', 'result_id') if refs.get(key)]
-    return f'{base} [{" -> ".join(parts)}]' if parts else base
+    groups = [refs[key].split(', ') for key in ('tool_target', 'result_id') if key in refs]
+    if not groups:
+        return ''
+    kept = [[group[0]] for group in groups]
+
+    def locators():
+        return ' -> '.join(', '.join(group) for group in kept)
+
+    for group, output in zip(groups, kept):
+        for field in group[1:]:
+            output.append(field)
+            if len(locators()) > limit:
+                output.pop()
+                break
+    label = refs.get('canonical_tool') or str(item.get('tool') or '')
+    value = locators()
+    formatted = f'{label} [{value}]'
+    return formatted if len(formatted.encode('utf-8')) <= limit else value
+
+
+def completed_autonomy_evidence(completed, lab_files):
+    with_locators, brief = [], []
+    for item in completed:
+        if value := autonomy_tool_evidence(item):
+            with_locators.append(value)
+        else:
+            name, path = item['tool'], item['path']
+            brief.append(name if name.startswith('mcp__') or name == path else f'{name} {path}'.strip())
+    brief.extend('saved ' + path for path in lab_files)
+    evidence = []
+    for value in with_locators + [short_activity_text(value, 35) for value in brief]:
+        if value and len(', '.join([*evidence, value]).encode('utf-8')) <= 120:
+            evidence.append(value)
+    return ', '.join(evidence)
 
 
 def visible_tool_timeline(rows, after):

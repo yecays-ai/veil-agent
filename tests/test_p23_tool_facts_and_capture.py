@@ -806,7 +806,7 @@ max_result_bytes = 500
             'reason': '',
             'tools': [{
                 'tool': tool,
-                'path': tool,
+                'path': 'https://example.test/' + 'a' * 36 + '?query=PRIVATE_URL',
                 'state': '成功',
                 'canonical_tool': tool,
                 'tool_target': 'thread_id=42, query=PRIVATE_SEARCH',
@@ -872,7 +872,7 @@ max_result_bytes = 500
         self.assertEqual(unknown_row['tool_actions'][0]['state'], '结果未知')
         self.assertEqual(unknown_row['tool_actions'][0]['tool_target'], 'thread_id=99')
         self.assertNotIn('result_id', unknown_row['tool_actions'][0])
-        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_DRAFT'):
+        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_DRAFT', 'PRIVATE_URL'):
             self.assertNotIn(secret, history_output)
 
         # 2) Returning-to-chat summary via activities_since()
@@ -883,7 +883,7 @@ max_result_bytes = 500
         self.assertIn('thread_id=42', since_garden)
         self.assertIn('id=88, thread_id=42, floor=7', since_garden)
         self.assertLessEqual(len(since_garden), 300)
-        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE'):
+        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_URL'):
             self.assertNotIn(secret, since_garden)
 
         since_legacy = activities_since(
@@ -899,6 +899,33 @@ max_result_bytes = 500
         self.assertNotIn('completed tool actions:', since_unknown)
         self.assertNotIn('create_reply', since_unknown)
         self.assertNotIn('PRIVATE_DRAFT', since_unknown)
+
+
+    def test_autonomy_summary_preserves_complete_locators_with_long_tool_names_and_ids(self):
+        from veil.autonomy.autonomy import _activity_summary
+        from veil.chat.chat_search import autonomy_tool_evidence
+
+        target = 'thread_id=12345678901234567890'
+        result = 'result_id=123'  # Unrecognised keys must never be shown.
+        fields = [key + '=98765432109876543210' for key in ('id', 'reply_id', 'thread_id', 'bottle_id', 'post_id')]
+        result_ids = ', '.join(fields)
+        self.assertGreater(len(result_ids), 120)
+        tool = 'mcp__test__' + 'x' * 90
+        item = {'tool': tool, 'canonical_tool': tool, 'path': 'https://example.test/?query=PRIVATE',
+                'state': '成功', 'tool_target': f'{target}, {result}', 'result_id': result_ids}
+        overview = autonomy_tool_evidence(item)
+        self.assertLessEqual(len(overview.encode('utf-8')), 120)
+        self.assertIn(target, overview)
+        self.assertIn(fields[0], overview)
+        self.assertNotIn('PRIVATE', overview)
+        self.assertTrue(all(field in fields for field in overview.split(' -> ')[1].split(', ')))
+        activity = {'started_at': '2026-12-07T09:00:00+08:00', 'decision': '', 'reason': '',
+                    'tools': [item], 'lab_files_changed': [], 'result': '完成', 'result_reason': '',
+                    'current_focus': '', 'next_step': ''}
+        history = _activity_summary(activity)['tool_actions'][0]
+        self.assertEqual(history['tool_target'], target)
+        self.assertEqual(history['result_id'], ', '.join(fields[:4]))
+        self.assertNotIn('PRIVATE', history['path'])
 
 
 if __name__ == '__main__':
