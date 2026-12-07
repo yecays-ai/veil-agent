@@ -574,6 +574,7 @@ class ModelRouter:
         candidates = self._candidates_for_role(chat, role)
         by_id = {c['id']: c for c in candidates}
         ordered = []
+        resuming = bool(getattr(self.turn, 'paused_task_id', None))
         override = getattr(self.turn, 'override', None)
         if isinstance(override, dict) and override.get('id'):
             # Include override id even if revoked so pre-dispatch verification explicitly catches & logs it.
@@ -587,10 +588,13 @@ class ModelRouter:
                 }, True))
         if active_candidate_id and active_candidate_id in by_id:
             if not any(c['id'] == active_candidate_id for c, _ in ordered):
-                ordered.append((by_id[active_candidate_id], not by_id[active_candidate_id]['is_default']))
+                item = by_id[active_candidate_id]
+                ordered.append((item, bool(ordered) or resuming or not item['is_default']))
         for item in candidates:
             if not any(c['id'] == item['id'] for c, _ in ordered):
-                ordered.append((item, not item['is_default']))
+                # Legacy capability metadata is optional only for the user's original route.
+                explicit = bool(ordered) or resuming or not item['is_default']
+                ordered.append((item, explicit))
         return ordered
 
     def _same_reservation(self, chat, reservation_id, cand_cfg):

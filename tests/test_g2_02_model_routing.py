@@ -550,6 +550,29 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-backup'])
         self.assertEqual(reply, 'I can see the photo.')
 
+    def test_legacy_default_is_not_an_unverified_automatic_fallback(self):
+        def select_backup(_req):
+            return httpx.Response(200, json=_completion_json(
+                'fake-primary', tool_calls=[_tool_call(
+                    'pick', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup'})]))
+
+        def unavailable(_req):
+            return httpx.Response(503, json={'error': {'message': 'backup unavailable'}})
+
+        harness = FakeProviderHarness({'fake-primary': select_backup, 'fake-backup': unavailable})
+        # A pre-existing default can answer normally; missing metadata is not auto-switch evidence.
+        (self.root / 'characters' / 'test' / 'character.toml').write_text(
+            CHARACTER_TOML.replace('supports_tools = true\n', '', 1), encoding='utf-8')
+        _, _, _, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed) as result:
+                chat.send('Pick the backup and use the tools in the same turn')
+        models = [x['model'] for x in harness.calls]
+        self.assertEqual(models.count('fake-primary'), 1)
+        self.assertIn('fake-backup', models)
+        self.assertIn({'id': 'builtin:primary', 'reason': 'tools_capability_unknown'},
+                      result.exception.failed_candidates)
+
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}
 
