@@ -308,12 +308,7 @@ class ModelRouter:
         return totals
 
     def _candidate_cfg(self, chat, candidate, *, tools=None):
-        same_live = (
-            candidate.get('is_default')
-            and candidate['provider'].get('model') == chat.cfg.provider.get('model')
-            and candidate['provider'].get('base_url') == chat.cfg.provider.get('base_url')
-        )
-        if same_live:
+        if candidate.get('is_default'):
             out_tokens = (chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens)
                           if tools is not None and isinstance(chat.cfg.tools, dict)
                           else chat.cfg.max_output_tokens)
