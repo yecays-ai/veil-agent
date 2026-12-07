@@ -256,8 +256,11 @@ class InvestigationCheckpoint:
             if task and task['status'] in ('active', 'interrupted') and request_id != task['request_id'] and not resuming:
                 return
             if not task or task['status'] == 'completed':
+                previous_work = task.get('work') if isinstance(task, dict) else None
                 task = {'id': uuid.uuid4().hex, 'goal': goal[:2000], 'request_id': request_id,
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
+                if isinstance(previous_work, dict):
+                    task['work'] = previous_work
             from veil.chat.chat_search import safe_tool_activity_detail
             from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:

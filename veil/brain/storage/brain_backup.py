@@ -307,29 +307,39 @@ def _in(ids):
     return '(' + ','.join('?' for _ in ids) + ')' if ids else '(NULL)'
 
 
-def _copy_missing(connection, table, column, ids, *, ignore=False, exclude=()):
+def _copy_missing(connection, table, column, ids, *, ignore=False, exclude=(), exclude_memory_ids=()):
     ids = list(ids)
     if not ids:
         return 0
     columns = [name for name in _table_columns(connection, table) if name not in exclude]
     select = ', '.join(columns)
     verb = 'INSERT OR IGNORE' if ignore else 'INSERT'
+    where = f'{column} IN {_in(ids)}'
+    params = list(ids)
+    excluded = list(exclude_memory_ids)
+    if excluded:
+        for ref_col in ('memory_id', 'target_id'):
+            if ref_col in columns and ref_col != column:
+                where += f' AND ({ref_col} IS NULL OR {ref_col} NOT IN {_in(excluded)})'
+                params.extend(excluded)
     connection.execute(
-        '%s INTO main.%s(%s) SELECT %s FROM old.%s WHERE %s IN %s'
-        % (verb, table, select, select, table, column, _in(ids)), ids)
+        '%s INTO main.%s(%s) SELECT %s FROM old.%s WHERE %s'
+        % (verb, table, select, select, table, where), params)
     return connection.execute('SELECT changes()').fetchone()[0]
 
 
-def _copy_missing_rows(connection, table, columns, *, exclude_seq=False):
+def _copy_missing_rows(connection, table, columns, *, exclude_seq=False, exclude_memory_ids=()):
     if not _copyable(connection, table):
         return 0
     cols = [name for name in columns if not (exclude_seq and name == 'seq')]
     col_list = ', '.join(cols)
+    excluded = set(exclude_memory_ids)
+    ref_indices = [cols.index(name) for name in ('memory_id', 'target_id') if excluded and name in cols]
     existing = {tuple(row) for row in connection.execute('SELECT %s FROM main.%s' % (col_list, table))}
     copied = 0
     for row in connection.execute('SELECT %s FROM old.%s' % (col_list, table)):
         values = tuple(row)
-        if values in existing:
+        if values in existing or any(values[idx] in excluded for idx in ref_indices):
             continue
         connection.execute(
             'INSERT INTO main.%s(%s) VALUES(%s)' % (table, col_list, ', '.join('?' for _ in cols)),
@@ -373,14 +383,17 @@ def _backfill_from_backup(backup_db, target_db):
             target, 'versions', 'memory_id', missing_memory_ids, exclude=('seq',))
         counts['vectors'] = _copy_missing(
             target, 'vectors', 'memory_id', missing_memory_ids, ignore=True)
-        for table in ('sidecar_state', 'sidecar_events', 'relations', 'sources', 'quotes',
-                      'memory_delivery_receipts'):
+        for table in ('sidecar_state', 'sidecar_events', 'relations', 'sources', 'quotes'):
             if _copyable(target, table):
-                counts[table] = _copy_missing(target, table, 'memory_id', missing_memory_ids, ignore=True)
+                counts[table] = _copy_missing(
+                    target, table, 'memory_id', missing_memory_ids, ignore=True,
+                    exclude_memory_ids=tombstone_ids)
         counts['events'] = _copy_missing(target, 'events', 'event_id', missing_event_ids)
         for table in ('event_stages', 'event_sources'):
             if _copyable(target, table):
-                counts[table] = _copy_missing(target, table, 'event_id', missing_event_ids, ignore=True)
+                counts[table] = _copy_missing(
+                    target, table, 'event_id', missing_event_ids, ignore=True,
+                    exclude_memory_ids=tombstone_ids)
         if shared_memory_ids:
             version_cols = [name for name in _table_columns(target, 'versions') if name != 'seq']
             existing_versions = {tuple(row) for row in target.execute(
@@ -399,17 +412,21 @@ def _backfill_from_backup(backup_db, target_db):
             for table in ('event_stages', 'event_sources'):
                 if _copyable(target, table):
                     counts['updated_' + table] = _copy_missing(
-                        target, table, 'event_id', shared_event_ids, ignore=True)
+                        target, table, 'event_id', shared_event_ids, ignore=True,
+                        exclude_memory_ids=tombstone_ids)
         if _copyable(target, 'sidecar_events'):
             counts['sidecar_events'] = counts.get('sidecar_events', 0) + _copy_missing_rows(
-                target, 'sidecar_events', _table_columns(target, 'sidecar_events'), exclude_seq=True)
+                target, 'sidecar_events', _table_columns(target, 'sidecar_events'),
+                exclude_seq=True, exclude_memory_ids=tombstone_ids)
         if _copyable(target, 'write_journal'):
             counts['write_journal'] = _copy_missing_rows(
-                target, 'write_journal', _table_columns(target, 'write_journal'), exclude_seq=True)
+                target, 'write_journal', _table_columns(target, 'write_journal'),
+                exclude_seq=True, exclude_memory_ids=tombstone_ids)
         if _copyable(target, 'experience_recoveries'):
             recovery_keys = [row[0] for row in target.execute(
-                'SELECT source_key FROM old.experience_recoveries WHERE source_key NOT IN '
-                '(SELECT source_key FROM main.experience_recoveries)')]
+                'SELECT source_key, memory_id FROM old.experience_recoveries WHERE source_key NOT IN '
+                '(SELECT source_key FROM main.experience_recoveries)')
+                if row[1] not in tombstone_ids]
             counts['experience_recoveries'] = _copy_missing(
                 target, 'experience_recoveries', 'source_key', recovery_keys, ignore=True)
         if _copyable(target, 'event_ledger'):
@@ -420,6 +437,8 @@ def _backfill_from_backup(backup_db, target_db):
             copied = 0
             for row in target.execute('SELECT %s FROM old.event_ledger' % ', '.join(cols)):
                 item = dict(zip(cols, row))
+                if item.get('memory_id') in tombstone_ids:
+                    continue
                 if item.get('event_id') not in relevant_e and item.get('memory_id') not in relevant_m:
                     continue
                 if target.execute(

@@ -183,6 +183,17 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(kept['status'], 'open')
         self.assertEqual(kept['id'], saved['id'])
 
+    def test_new_investigation_task_preserves_open_work_checkpoint(self):
+        self.make([evidence()], status='completed')
+        saved = self.checkpoint.capture_work()
+        self.assertIsNotNone(saved)
+        self.checkpoint.record('new investigation goal', 'req-2', 'read_text_file',
+                               {'path': 'notes.txt'}, '成功', 'notes.txt', 'ok')
+        reloaded = self.checkpoint.work_view()
+        self.assertIsNotNone(reloaded)
+        self.assertEqual(reloaded['id'], saved['id'])
+        self.assertEqual(reloaded['status'], 'open')
+
     def test_peter_config_enables_the_checkpoint(self):
         import tomllib
         root = Path(__file__).resolve().parents[1]
