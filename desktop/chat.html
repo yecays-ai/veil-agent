@@ -32,16 +32,32 @@
   </header>
   <nav class="navigation" aria-label="主要页面">
     <div class="sidebar-person"><button id="avatar-change" class="avatar-btn" type="button" aria-label="更换头像" title="点击更换头像"><img class="peter-avatar" src="assets/pep.png" alt=""></button><input id="avatar-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden><span><b><span data-identity-text="{character_name}">角色</span></b></span><button id="sidebar-toggle" type="button" aria-label="展开侧栏" title="展开侧栏"><span data-lucide="panel-left-open"></span></button></div>
-    <button class="nav-item active" data-page="chat" aria-current="page" title="拖出成独立窗口"><span data-lucide="message-square"></span><span class="nav-label">聊天</span></button>
-    <button class="nav-item" data-page="peter" title="拖出成独立窗口"><span data-lucide="user"></span><span class="nav-label"><span data-identity-text="{character_name}">角色</span></span></button>
-    <button id="activity-tab" class="nav-item" data-page="activity" title="拖出成独立窗口"><span data-lucide="activity"></span><span class="nav-label">自主活动</span></button>
-    <button class="nav-item" data-page="context" title="拖出成独立窗口"><span data-lucide="layers"></span><span class="nav-label">上下文</span></button>
-    <button class="nav-item" data-page="instructions" title="拖出成独立窗口"><span data-lucide="list-tree"></span><span class="nav-label">指令</span></button>
-    <button class="nav-item" data-page="memory" title="拖出成独立窗口"><span data-lucide="brain"></span><span class="nav-label">记忆</span></button>
-    <button class="nav-item" data-page="life" title="拖出成独立窗口"><span data-lucide="calendar-heart"></span><span class="nav-label">生活记录</span></button>
-    <button class="nav-item" data-page="mcp" title="拖出成独立窗口"><span data-lucide="plug"></span><span class="nav-label">MCP</span></button>
-    <button class="nav-item" data-page="diagnostics" title="维护用：版本、模块状态、最近异常"><span data-lucide="stethoscope"></span><span class="nav-label">诊断</span></button>
-    <button class="nav-item" data-page="more" title="拖出成独立窗口"><span data-lucide="more-horizontal"></span><span class="nav-label">设置</span></button>
+    <div class="workspace-brand">VEIL</div>
+    <div class="workspace-nav-group">
+      <div class="workspace-nav-title">日常</div>
+      <button class="nav-item active" data-page="chat" aria-current="page" title="拖出成独立窗口"><span data-lucide="message-square"></span><span class="nav-label">聊天</span></button>
+      <button class="nav-item" data-page="life" title="拖出成独立窗口"><span data-lucide="calendar-heart"></span><span class="nav-label">生活记录</span></button>
+      <button id="activity-tab" class="nav-item" data-page="activity" title="拖出成独立窗口"><span data-lucide="activity"></span><span class="nav-label">自主活动</span></button>
+    </div>
+    <div class="workspace-nav-group">
+      <div class="workspace-nav-title">VEIL BRAIN</div>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="brain-home" aria-label="记忆概览"><span data-lucide="radar"></span><span class="nav-label">记忆概览</span></button>
+      <button class="nav-item" data-page="memory" title="拖出成独立窗口"><span data-lucide="book-open"></span><span class="nav-label">记忆库</span></button>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="workspace-events" aria-label="事件故事"><span data-lucide="calendar"></span><span class="nav-label">事件故事</span></button>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="brain-cognition" aria-label="关系成长"><span data-lucide="sparkles"></span><span class="nav-label">关系成长</span></button>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="brain-recall" aria-label="召回与快照"><span data-lucide="stethoscope"></span><span class="nav-label">召回与快照</span></button>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="brain-health" aria-label="健康检查"><span data-lucide="shield"></span><span class="nav-label">健康检查</span></button>
+      <button class="nav-item" data-page="peter" title="拖出成独立窗口"><span data-lucide="user"></span><span class="nav-label" data-identity-text="{character_name} 档案">角色 档案</span></button>
+    </div>
+    <div class="workspace-nav-group">
+      <div class="workspace-nav-title">管理</div>
+      <button class="nav-item workspace-nav-item" type="button" data-workspace-page="workspace-budget" aria-label="账本预算"><span data-lucide="wallet"></span><span class="nav-label">账本预算</span></button>
+      <button class="nav-item" data-page="mcp" title="拖出成独立窗口"><span data-lucide="plug"></span><span class="nav-label">工具与 MCP</span></button>
+      <button class="nav-item" data-page="instructions" title="拖出成独立窗口"><span data-lucide="list-tree"></span><span class="nav-label">指令集</span></button>
+      <button class="nav-item" data-page="more" title="拖出成独立窗口"><span data-lucide="sliders-horizontal"></span><span class="nav-label">统一配置</span></button>
+      <button class="nav-item" data-page="context" title="拖出成独立窗口" hidden><span data-lucide="layers"></span><span class="nav-label">上下文层</span></button>
+      <button class="nav-item" data-page="diagnostics" title="维护用：版本、模块状态、最近异常" hidden><span data-lucide="stethoscope"></span><span class="nav-label">原始诊断</span></button>
+    </div>
     <div class="sidebar-foot"><span>下次唤醒</span><b id="sidebar-next-wake">读取中…</b></div>
   </nav>
   <div id="toasts" role="status" aria-live="polite"></div>
@@ -83,18 +99,24 @@
   </section>
 
   <section id="activity-view" class="page" data-page-view="activity" hidden>
-    <div class="page-heading activity-heading"><div><h2><span data-identity-text="{character_name} · 活动记录">角色 · 活动记录</span></h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
+    <div class="page-heading activity-heading workspace-activity-heading"><div><h2><span data-identity-text="{character_name} · 活动记录">角色 · 活动记录</span></h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
     <section id="pending-approvals-block" class="surface activity-pending" hidden><div class="section-heading"><div><h3>需要你决定</h3></div><span id="pending-approvals-count" class="muted"></span></div><div id="pending-approvals-list"></div></section>
-    <article class="surface activity-overview"><div><span class="status-dot is-pending" id="activity-work-dot"></span><strong id="activity-work-status">等待工具调用</strong></div><span id="activity-count">0 条记录</span></article>
-    <div class="activity-runtime"><div><span class="label">自主活动</span><strong id="activity-status">状态同步中</strong></div><div><span class="label">下次唤醒</span><strong id="next-wake">正在读取…</strong><span id="next-wake-reason" hidden></span></div><button id="activity-toggle" disabled>读取中…</button></div>
-    <div class="activity-runtime"><div><span class="label">今天已醒</span><strong id="wakes-today">正在读取…</strong></div><div><span class="label">夜间安静</span><strong id="quiet-status">正在读取…</strong></div><button id="quiet-toggle" disabled>读取中…</button></div>
-    <div class="activity-runtime"><div><span class="label">主动瞄一眼</span><strong id="glance-status">状态同步中</strong></div><div><span class="label">下次瞄一眼</span><strong id="glance-next">等待同步…</strong></div><button id="glance-toggle" disabled>读取中…</button></div>
-    <div class="activity-filters" role="group" aria-label="筛选活动记录">
-      <button class="active" data-activity-filter="all">全部</button><button data-activity-filter="tool">工具调用</button><button data-activity-filter="memory">记忆活动</button><button data-activity-filter="autonomy">自主活动</button><button data-activity-filter="glance">瞄一眼</button><button data-activity-filter="long_task">长期任务</button>
+    <div class="workspace-activity-split">
+      <div class="workspace-activity-controls">
+        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">自主活动</span><strong id="activity-status">状态同步中</strong></div><div><span class="label">下次唤醒</span><strong id="next-wake">正在读取…</strong><span id="next-wake-reason" hidden></span></div><button id="activity-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
+        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">今天已醒</span><strong id="wakes-today">正在读取…</strong></div><div><span class="label">夜间安静</span><strong id="quiet-status">正在读取…</strong></div><button id="quiet-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
+        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">主动瞄一眼</span><strong id="glance-status">状态同步中</strong></div><div><span class="label">下次瞄一眼</span><strong id="glance-next">等待同步…</strong></div><button id="glance-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
+        <div class="activity-service-card"><span id="service-status-detail">服务：连接中…</span><span id="service-status" hidden>服务：连接中…</span><button id="exit-service" disabled>退出 Agent 服务</button></div>
+      </div>
+      <article class="veil-card workspace-feed">
+        <div class="activity-feed-head"><h3>近期轨迹</h3><article class="surface activity-overview"><div><span class="status-dot is-pending" id="activity-work-dot"></span><strong id="activity-work-status">等待工具调用</strong></div><span id="activity-count">0 条记录</span></article></div>
+        <div class="activity-filters" role="group" aria-label="筛选活动记录">
+          <button class="active" data-activity-filter="all">全部</button><button data-activity-filter="tool">工具调用</button><button data-activity-filter="memory">记忆活动</button><button data-activity-filter="autonomy">自主活动</button><button data-activity-filter="glance">瞄一眼</button><button data-activity-filter="long_task">长期任务</button>
+        </div>
+        <section id="activity-timeline" class="activity-timeline" aria-live="polite"><p class="muted">还没有记录</p></section>
+      </article>
     </div>
-    <section id="activity-timeline" class="activity-timeline" aria-live="polite"><p class="muted">还没有记录</p></section>
     <div id="activity-history" hidden></div><span id="last-activity-time" hidden></span><span id="last-activity-summary" hidden></span><pre id="activity-record" hidden></pre><details id="activity-details" hidden></details>
-    <div class="runtime-row"><span id="service-status-detail">服务：连接中…</span><span id="service-status" hidden>服务：连接中…</span><button id="exit-service" disabled>退出 Agent 服务</button></div>
   </section>
   <section id="context-view" class="page" data-page-view="context" hidden>
     <div class="page-heading"><div><h2>实时上下文</h2></div></div>
@@ -371,7 +393,6 @@
   <script src="peter-page.js"></script>
   <script src="diagnostics-page.js"></script>
   <script src="fold-settings.js"></script>
-  <script src="workspace-inventory.js"></script>
   <script src="workspace-budget.js"></script>
   <script src="workspace-memory-editors.js"></script>
   <script src="workspace-brain-diagnostics.js"></script>

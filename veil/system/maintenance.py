@@ -312,40 +312,6 @@ def _event(task, stage, note):
     task['history'] = task['history'][-MAX_HISTORY:]
 
 
-def _section(task, status_text):
-    ticket = task['ticket']
-    return (f'<!-- maintenance:{ticket}:start -->\n'
-            f'## 工单 {ticket}（{status_text}）\n'
-            f'- 目标：{task["goal"]}\n'
-            f'- 分支：`{task["branch"]}`，使用独立 worktree；正式运行目录未改动。\n'
-            f'- 状态：{task["stage"]}；{task["next_step"]}\n'
-            f'- PR：{task["pull_request"].get("url") or "尚未创建"}；验收：{task["acceptance"]["status"]}。\n'
-            f'<!-- maintenance:{ticket}:end -->')
-
-
-def _replace_section(path, ticket, block):
-    try:
-        text = Path(path).read_text(encoding='utf-8')
-    except FileNotFoundError:
-        text = ''
-    start, end = f'<!-- maintenance:{ticket}:start -->', f'<!-- maintenance:{ticket}:end -->'
-    history = ''
-    if Path(path).name == 'HANDOFF.md':
-        text, marker, archived = text.partition('\n## 历史交接\n')
-        if marker:
-            if start in archived and end in archived:
-                before, _, rest = archived.partition(start)
-                archived = before.rstrip() + '\n\n' + rest.split(end, 1)[1].lstrip('\n')
-            history = marker + archived
-    if start in text and end in text:
-        text = text.split(start, 1)[0].rstrip() + '\n\n' + block + '\n' + text.split(end, 1)[1].lstrip('\n')
-    else:
-        text = text.rstrip() + '\n\n' + block + '\n'
-    if history:
-        text = text.rstrip() + '\n\n' + history.lstrip('\n')
-    Path(path).write_text(text, encoding='utf-8', newline='\n')
-
-
 @dataclass
 class AcceptanceResult:
     url: str
@@ -710,21 +676,6 @@ class MaintenanceManager:
             self._git('worktree', 'add', '-b', branch, str(worktree), base)
         return 'created'
 
-    def _write_documents(self, task, status_text='施工中'):
-        worktree = Path(task['worktree'])
-        ticket = task['ticket']
-        path = worktree / 'docs' / 'tickets' / f'{ticket}-{_slug(task["title"])}.md'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            acceptance = task.get('acceptance_note') or identity_text('1. {user_name} uses the test instance and confirms the result.', self.cfg)
-            path.write_text(
-                f'# 工单 {ticket}：{task["title"]}\n\n## 目标\n\n{task["goal"]}\n\n'
-                f'## 当前状态\n\n分支 `{task["branch"]}`，从 `main` 的 `{task["base_main"][:8]}` 建立；'
-                '开发在独立 worktree 中进行，正式运行目录未改动。\n\n'
-                f'## 验收步骤\n\n{acceptance}\n', encoding='utf-8', newline='\n')
-        _replace_section(worktree / 'STATUS.md', ticket, _section(task, status_text))
-        _replace_section(worktree / 'HANDOFF.md', ticket, _section(task, status_text))
-
     def _forbidden_changes(self, worktree):
         bad = []
         for line in self._git('status', '--porcelain', cwd=worktree).splitlines():
@@ -951,7 +902,6 @@ class MaintenanceManager:
                          running_version=running, acceptance=str(args.get('acceptance') or '')[:2000],
                          hours=self.hours)
         task['authorization']['develop_deliver'] = {'scope': scope, 'at': _now()}
-        self._write_documents(task)
         self.store.save(task)
         return (f'维护任务 {task["task_id"]} 已开始。工单 {ticket}，分支 {branch}，独立 worktree 已建立，'
                 f'基于 main {base[:8]}。正式运行版本 {running[:8]}。{warning}\n'
@@ -1110,7 +1060,6 @@ class MaintenanceManager:
         task['next_step'] = 'Commit and push the development branch, then create or update the PR.'
         _event(task, 'delivering', 'started commit and push')
         self.store.save(task)
-        self._write_documents(task, '待检查')
         commit = self._commit(task, f"工单 {task['ticket']}: {task['title']}")
         if commit:
             task['git']['last_commit'] = commit

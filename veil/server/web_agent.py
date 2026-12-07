@@ -484,9 +484,9 @@ class Hub(ScreenPopMixin):
                 'recall': diagnostics.get(row.get('request_id')),
             })
         voice_style = getattr(chat, 'voice_style', None)
-        checkpoint = getattr(chat, 'work_checkpoint', None)
+        checkpoint = getattr(chat, 'investigation', None)
         try:
-            checkpoint_view = checkpoint.view() if checkpoint is not None else None
+            checkpoint_view = checkpoint.work_view() if checkpoint is not None else None
         except UserError:
             checkpoint_view = None
         return {'turns': turns, 'tool_inventory': self.tool_inventory(key),

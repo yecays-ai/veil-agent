@@ -74,14 +74,15 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch(cons._load_state(), cons.settings())
             self.assertIsNone(cons._previous_night_note({'last_success_at': f'{previous}T23:45:00+08:00'}, batch))
             self.assertIsNone(cons._previous_night_note({}, {'new_memories': [], 'autonomy_items': []}))
-            failed = {'recent_ui_runs': [{'started_at': f'{previous}T23:45:00+08:00',
-                                           'status': 'budget_exhausted'}]}
-            self.assertIn('budget', cons._previous_night_note(failed, batch)['summary'])
+            cons._append_run({'started_at': f'{previous}T23:45:00+08:00',
+                              'status': 'budget_exhausted'})
+            self.assertIn('budget', cons._previous_night_note({}, batch)['summary'])
+            (Path(tmp) / cons.runs_path()).unlink(missing_ok=True)
             result = cons.run_once(trigger='scheduled')
             self.assertEqual(result['status'], 'completed', result)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]['previous_night']['date'], previous.isoformat())
-            self.assertIn('reason is not known', calls[0]['previous_night']['summary'])
+            self.assertIn('memory budget was unavailable', calls[0]['previous_night']['summary'])
 
     def test_rewrite_conflict_keeps_material_for_next_scheduled_dream(self):
         with tempfile.TemporaryDirectory() as tmp:

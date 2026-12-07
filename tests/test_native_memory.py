@@ -16,6 +16,55 @@ from veil.tools.tools_agent import permitted_tools
 from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, build_self_description, memory_mode, pending_deletion_context
 
 
+import sqlite3
+
+
+def _seed_brain_md(memory, key, raw, bucket='dynamic'):
+    from veil.brain.storage import brain_events, brain_writer, veil_brain
+    from veil.brain.recall.recall_rotation import front_matter
+    meta = front_matter(raw)
+    body = raw.split('---', 2)[2].lstrip('\n') if raw.startswith('---') and raw.count('---') >= 2 else meta.get('body', '')
+    mtype = meta.get('type') or ('archived' if bucket == 'archive' else 'dynamic')
+    title = meta.get('title') or key
+    is_deleted = 1 if 'deleted_at:' in raw else 0
+    fm_lines = raw.split('---', 2)[1] if raw.startswith('---') and raw.count('---') >= 2 else ''
+    fm_extra = {}
+    for line in fm_lines.splitlines():
+        if ':' in line and not line.strip().startswith('-'):
+            k, v = line.split(':', 1)
+            fm_extra[k.strip()] = v.strip()
+    is_hidden = 1 if (
+        mtype in ('i', 'self', 'letter', 'plan', 'unknown')
+        or fm_extra.get('source_tool') == 'letter'
+        or '__letter__' in fm_extra.get('tags', '')
+        or fm_extra.get('original_type') == 'self'
+    ) else 0
+    db_path = memory.store.root / memory.cfg.id / 'brain.db'
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+            conn.executescript(veil_brain.SCHEMA)
+        brain_writer.ensure_schema(conn)
+        brain_events.ensure_schema(conn)
+        pinned_val = 1 if str(fm_extra.get('pinned', '')).lower() == 'true' else 0
+        conn.execute(
+            'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
+            'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,pinned,'
+            'type,is_hidden,is_tombstone,is_deleted,extra_json) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
+             raw, veil_brain.sha256_text(raw), fm_lines, json.dumps(fm_extra, ensure_ascii=False),
+             fm_extra.get('created', '2026-10-20T10:00:00'), meta.get('importance') or 5, pinned_val,
+             mtype, is_hidden, 0, is_deleted, '{}'))
+        conn.commit()
+    finally:
+        conn.close()
+    if memory.brain_authority is None:
+        from veil.brain.storage.brain_authority import attach_authority
+        memory.brain_authority = attach_authority(memory.cfg, memory.store)
+
+
 class MergingBackend(Backend):
     """Like Ombre: a hold with the title of an existing memory merges into it."""
     def call(self, name, args):
@@ -60,6 +109,7 @@ class NativeMemoryTests(unittest.TestCase):
             key = f'm{i:03}'
             raw = f'---\nid: {key}\ntitle: 示例 {i}\n---\n' + '中文🙂 exact\n' * 220
             (vault / f'{key}.md').write_text(raw, encoding='utf-8')
+            _seed_brain_md(self.memory, key, raw)
             originals[key] = raw
         cursor, ids = '', []
         while True:
@@ -100,7 +150,9 @@ class NativeMemoryTests(unittest.TestCase):
                                       ('letters', 'letter', ''), ('_sources', 'source', '')]:
             path = vault / folder / f'{key}.md'
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate', encoding='utf-8')
+            raw = f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate'
+            path.write_text(raw, encoding='utf-8')
+            _seed_brain_md(self.memory, key, raw, bucket=folder)
         # A legacy state-side hidden mark is not a visibility rule after P3-3.
         self.memory.state['entries']['visible'] = {'hidden': True}
         self.assertEqual({item['memory_id'] for item in json.loads(native.invoke('memory_catalog', {})[0])['items']},
@@ -123,6 +175,7 @@ class NativeMemoryTests(unittest.TestCase):
                '- auto: true\n  type: same_event\n  target_bucket_id: normal\n---\n'
                'FICTIONAL_RELATED_MEMORY\n')
         path.write_text(raw, encoding='utf-8')
+        _seed_brain_md(self.memory, 'linked', raw)
 
         catalog, state, _ = native.invoke('memory_catalog', {})
         self.assertEqual(state, '成功')
@@ -145,7 +198,9 @@ class NativeMemoryTests(unittest.TestCase):
                 ('dynamic', 'permanent', 'tags: [__letter__]\n')]):
             path = vault / folder / f'private{i}.md'
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'---\nid: private{i}\ntitle: Private\ntype: {kind}\n{extra}---\nsecret', encoding='utf-8')
+            raw = f'---\nid: private{i}\ntitle: Private\ntype: {kind}\n{extra}---\nsecret'
+            path.write_text(raw, encoding='utf-8')
+            _seed_brain_md(self.memory, f'private{i}', raw, bucket=folder)
             self.assertEqual(native.invoke('memory_read', {'memory_id': f'private{i}'})[1], '被拒绝')
         self.assertEqual(json.loads(native.invoke('memory_catalog', {})[0])['items'], [])
 
@@ -155,7 +210,9 @@ class NativeMemoryTests(unittest.TestCase):
         key = 'a' * 100
         path = self.store.root / self.cfg.id / 'memory' / 'dynamic' / f'{key}.md'
         path.parent.mkdir(parents=True)
-        path.write_text(f'---\nid: {key}\ntitle: Current\ntype: dynamic\n---\n中文', encoding='utf-8')
+        raw = f'---\nid: {key}\ntitle: Current\ntype: dynamic\n---\n中文'
+        path.write_text(raw, encoding='utf-8')
+        _seed_brain_md(self.memory, key, raw)
         result, state, _ = native.invoke('memory_read', {'memory_id': key})
         if state == '成功':
             page = json.loads(result)
@@ -169,9 +226,13 @@ class NativeMemoryTests(unittest.TestCase):
         native.max_result_bytes = 8192
         path = self.store.root / self.cfg.id / 'memory' / 'dynamic' / 'current.md'
         path.parent.mkdir(parents=True)
-        path.write_text('---\nid: current\ntitle: Current\n---\n' + 'a' * 2000, encoding='utf-8')
+        raw1 = '---\nid: current\ntitle: Current\n---\n' + 'a' * 2000
+        path.write_text(raw1, encoding='utf-8')
+        _seed_brain_md(self.memory, 'current', raw1)
         page = json.loads(native.invoke('memory_read', {'memory_id': 'current'})[0])
-        path.write_text('---\nid: current\ntitle: Current\n---\nchanged', encoding='utf-8')
+        raw2 = '---\nid: current\ntitle: Current\n---\nchanged'
+        path.write_text(raw2, encoding='utf-8')
+        _seed_brain_md(self.memory, 'current', raw2)
         self.assertEqual(native.invoke('memory_read', {'memory_id': 'current', 'offset': 1,
                          'version': page['version']})[1], '被拒绝')
 
@@ -259,14 +320,17 @@ class NativeMemoryTests(unittest.TestCase):
         key = next(iter(self.memory.state['entries']))
         bucket_file = Path(self.temp.name) / 'data/fake/memory/dynamic/general' / f'memory_{key}.md'
         bucket_file.parent.mkdir(parents=True, exist_ok=True)
-        bucket_file.write_text(f'---\nid: {key}\ntitle: a\n---\nlamp memory', encoding='utf-8')
+        raw_lamp = f'---\nid: {key}\ntitle: a\n---\nlamp memory'
+        bucket_file.write_text(raw_lamp, encoding='utf-8')
+        _seed_brain_md(self.memory, key, raw_lamp)
         original_call = self.backend.call
 
         def persist_fake_trace(name, args):
             result = original_call(name, args)
             if name == 'trace' and 'content' in args:
-                bucket_file.write_text(
-                    f'---\nid: {key}\ntitle: a\n---\n' + args['content'], encoding='utf-8')
+                updated_raw = f'---\nid: {key}\ntitle: a\n---\n' + args['content']
+                bucket_file.write_text(updated_raw, encoding='utf-8')
+                _seed_brain_md(self.memory, key, updated_raw)
             return result
         self.backend.call = persist_fake_trace
         text, state, _ = self.tools.invoke('breath_search', {'query': 'lamp'})
@@ -287,8 +351,9 @@ class NativeMemoryTests(unittest.TestCase):
         # Ticket 384: a hit is shown only once its file on disk says it is current, as in automatic recall.
         for other, row in self.backend.rows.items():
             if other != key:
-                (bucket_file.parent / f'memory_{other}.md').write_text(
-                    f'---\nid: {other}\ntitle: t\n---\n' + row['content'], encoding='utf-8')
+                other_raw = f'---\nid: {other}\ntitle: t\n---\n' + row['content']
+                (bucket_file.parent / f'memory_{other}.md').write_text(other_raw, encoding='utf-8')
+                _seed_brain_md(self.memory, other, other_raw)
         text, _, _ = self.tools.invoke('breath_search', {'query': 'long'})
         self.assertIn('[已截断]', text)
 
@@ -366,6 +431,7 @@ class VersionedOmbreBackend(Backend):
         super().__init__()
         self.path = path
         self.result = ''
+        self.memory_ref = None
 
     def list_tools(self):
         names = ('trace', 'dream', 'letter_write', 'letter_read', 'letter_lock_update',
@@ -395,6 +461,9 @@ class VersionedOmbreBackend(Backend):
             if args.get('restore'):
                 raw = re.sub(r'^type:\s*archived\s*$', 'type: dynamic', raw, count=1, flags=re.M)
             self.path.write_text(raw, encoding='utf-8')
+            if self.memory_ref is not None:
+                _seed_brain_md(self.memory_ref, 'mem001', raw,
+                               bucket='archive' if 'type: archived' in raw else 'dynamic')
             return 'updated'
         if name in ('dream', 'pulse', 'I'):
             return self.result
@@ -418,6 +487,8 @@ class OmbreToolGuardTests(unittest.TestCase):
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
         self.backend = VersionedOmbreBackend(self.path)
         self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
+        self.backend.memory_ref = self.memory
+        _seed_brain_md(self.memory, 'mem001', self.path.read_text(encoding='utf-8'))
         self.backend.calls.clear()  # Discard Memory's normal startup breath.
         self.addCleanup(self.memory.__exit__, None, None, None)
         self.files = SimpleNamespace(tools=[], capability_event=None, description='files ',
@@ -480,8 +551,10 @@ class OmbreToolGuardTests(unittest.TestCase):
         self.assertEqual(saved['tool_events'][-1]['state'], '经检查确认')
 
     def test_archived_memory_cannot_be_traced_or_read_from_history(self):
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace(
-            'tags: [keep]', 'tags: [keep]\ntype: archived'), encoding='utf-8')
+        archived = self.path.read_text(encoding='utf-8').replace(
+            'tags: [keep]', 'tags: [keep]\ntype: archived')
+        self.path.write_text(archived, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'changed'})
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.call('memory_history', {'memory_id': 'mem001'})[1], '被拒绝')
@@ -493,15 +566,18 @@ class OmbreToolGuardTests(unittest.TestCase):
             'old_content': 'FICTIONAL_HIDDEN_HISTORY', 'operation_reason': 'fictional edit',
             'why_remembered': 'fictional reason',
         })
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace(
-            'tags: [keep]', 'tags: [keep]\ntype: archived'), encoding='utf-8')
+        archived = self.path.read_text(encoding='utf-8').replace(
+            'tags: [keep]', 'tags: [keep]\ntype: archived')
+        self.path.write_text(archived, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
 
         hidden, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '被拒绝')
         self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
 
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace('type: archived\n', ''),
-                             encoding='utf-8')
+        restored_raw = self.path.read_text(encoding='utf-8').replace('type: archived\n', '')
+        self.path.write_text(restored_raw, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', restored_raw)
         restored, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '成功')
         self.assertIn('FICTIONAL_HIDDEN_HISTORY', restored)
@@ -593,8 +669,9 @@ class OmbreToolGuardTests(unittest.TestCase):
     def test_autonomous_delete_recognizes_manual_deletion(self):
         self.tools.set_autonomy(True)
         self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'duplicate'})
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace(
-            '---\n', '---\ndeleted_at: 2026-10-21\n', 1), encoding='utf-8')
+        deleted = self.path.read_text(encoding='utf-8').replace('---\n', '---\ndeleted_at: 2026-10-21\n', 1)
+        self.path.write_text(deleted, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', deleted)
         prompts = []
         self.backend.calls.clear()
         self.tools.native.process_pending_deletions(lambda prompt: prompts.append(prompt) or 'y')
@@ -750,6 +827,7 @@ class OmbreToolGuardTests(unittest.TestCase):
         original = ('---\nid: mem001\ntitle: Old title\ntags: [keep]\n'
                     'meaning: old meaning metadata\n---\nold memory body\n')
         self.path.write_text(original, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', original)
         self.tools.native.search_results['mem001'] = 'old memory body\n'
 
         result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail',
@@ -797,16 +875,18 @@ class OmbreToolGuardTests(unittest.TestCase):
         self.assertNotIn('does-not-exist', self.memory.surfaced_ids)
 
     def test_a_refused_read_of_an_archived_memory_does_not_make_it_editable(self):
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace('tags: [keep]', 'tags: [keep]\ntype: archived'),
-                             encoding='utf-8')
+        archived = self.path.read_text(encoding='utf-8').replace('tags: [keep]', 'tags: [keep]\ntype: archived')
+        self.path.write_text(archived, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
         _, state, _ = self.call('memory_read', {'memory_id': 'mem001'})
         self.assertEqual(state, '被拒绝')
         self.assertNotIn('mem001', self.memory.surfaced_ids)
 
     def test_hold_target_refuses_surfaced_memory_that_became_archived(self):
         self.memory.mark_surfaced(['mem001'])
-        self.path.write_text(self.path.read_text(encoding='utf-8').replace('tags: [keep]', 'tags: [keep]\ntype: archived'),
-                             encoding='utf-8')
+        archived = self.path.read_text(encoding='utf-8').replace('tags: [keep]', 'tags: [keep]\ntype: archived')
+        self.path.write_text(archived, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
         result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
         self.assertEqual(state, '被拒绝')
         self.assertNotIn('added detail', self.path.read_text(encoding='utf-8'))
@@ -838,6 +918,7 @@ class OmbreToolGuardTests(unittest.TestCase):
         original = self.path.read_text(encoding='utf-8').replace(
             'tags: [keep]', 'tags: [keep]\nmeaning: old meaning metadata')
         self.path.write_text(original, encoding='utf-8')
+        _seed_brain_md(self.memory, 'mem001', original)
 
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'meaning_append': 'new meaning',
             'why_remembered': 'why this memory matters', 'edit_reason': 'corrected the interpretation'})
@@ -906,6 +987,8 @@ class SearchThenSaveTests(unittest.TestCase):
         for key in self.backend.rows:
             self.backend.write_row(key)
         self.memory = Memory(self.cfg, self.store, self.budget, Mock(), self.backend)
+        for key in self.backend.rows:
+            _seed_brain_md(self.memory, key, (self.backend.vault / f'{key}.md').read_text(encoding='utf-8'))
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='You have no file tools. ',
                                 consume_capability_event=lambda: None)

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, now, timeline_time
+from veil.core.agent_types import UserError, identity_text, now, timeline_time
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
 from veil import prompts
@@ -13,7 +13,19 @@ from veil import prompts
 
 MAX_EVIDENCE = 16
 FRESH_FOR = timedelta(minutes=15)
+WORK_KEEP_FOR = timedelta(hours=48)
+MAX_WORK_CONFIRMED = 6
+MAX_WORK_UNCONFIRMED = 4
+MAX_WORK_FAILED = 3
+MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
+
+
+def _parse_time(value):
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _signature(name, arguments):
@@ -42,9 +54,11 @@ def tool_arguments_hash(arguments):
 class InvestigationCheckpoint:
     """One role-local checkpoint; it is facts, never a saved model plan."""
 
-    def __init__(self, store, character_id):
+    def __init__(self, store, character_id, long_tasks=None):
         self.store, self.character_id = store, character_id
+        self.long_tasks = long_tasks
         self.path = Path(store.root) / character_id / 'investigation-checkpoint.json'
+        self.pending_work_injection = None
 
     def _read(self):
         try:
@@ -278,3 +292,217 @@ class InvestigationCheckpoint:
             if owns_active or owns_resumed:
                 task['status'], task['updated_at'] = 'completed', now()
                 self._save(task)
+
+    @staticmethod
+    def _work_row(item):
+        return {
+            'tool': str(item.get('tool', ''))[:60],
+            'path': str(item.get('source') or item.get('path') or '')[:160],
+            'state': str(item.get('state', ''))[:20],
+            'time': str(item.get('time', ''))[:40],
+        }
+
+    def _work_evidence(self, task):
+        confirmed, unconfirmed, failed = [], [], []
+        for item in (task or {}).get('evidence') or []:
+            if not isinstance(item, dict):
+                continue
+            state = item.get('state')
+            if state in ('成功', '部分完成') and item.get('read_only') is False:
+                confirmed.append(self._work_row(item))
+            elif state == '结果未知':
+                unconfirmed.append(self._work_row(item))
+            elif state in ('被拒绝', '出错', '已停止') and item.get('read_only') is False:
+                failed.append(self._work_row(item))
+        return confirmed, unconfirmed, failed
+
+    @staticmethod
+    def _work_live(work):
+        if not isinstance(work, dict) or not work.get('id'):
+            return None
+        if work.get('status') == 'closed':
+            return work
+        stamp = _parse_time(work.get('updated_at'))
+        if stamp is not None and datetime.now(stamp.tzinfo) - stamp > WORK_KEEP_FOR:
+            return None
+        return work
+
+    def capture_work(self):
+        """Project unfinished side-effect work and active long task without overwriting it on read-only turns."""
+        try:
+            task = self.read()
+        except UserError:
+            task = None
+        try:
+            long_task = self.long_tasks.read() if self.long_tasks is not None else None
+        except UserError:
+            long_task = None
+        active_task = (long_task if long_task and long_task.get('status') != 'completed' else None)
+        confirmed, unconfirmed, failed = self._work_evidence(task)
+        completed_signal = bool(long_task and long_task.get('status') == 'completed')
+        completed_task_id = str((long_task or {}).get('task_id') or '') if completed_signal else ''
+
+        with self.store.mutex:
+            stored = self._read()
+            if stored is None:
+                return None
+            current = stored.get('work') if isinstance(stored.get('work'), dict) else None
+            if not (confirmed or unconfirmed or failed):
+                if not completed_signal or not current:
+                    return current
+                if not completed_task_id or str(current.get('long_task_id') or '') != completed_task_id:
+                    return current
+                current['status'], current['closed_at'], current['updated_at'] = 'closed', now(), now()
+                stored['work'] = current
+                self._save(stored)
+                return current
+
+            goal, source = '', ''
+            if active_task and str(active_task.get('title') or '').strip():
+                goal, source = str(active_task['title']).strip(), 'long_task'
+            elif task and str(task.get('goal') or '').strip():
+                goal, source = str(task['goal']).strip(), 'request'
+            goal = ' '.join(goal.split())[:MAX_WORK_GOAL_CHARS]
+            next_step = (' '.join(str(active_task.get('next_step') or '').split())[:200]
+                         if active_task else '')
+            long_task_id = str((active_task or {}).get('task_id') or '')
+
+            if current and current.get('status') == 'closed':
+                if current.get('goal') == goal or not goal:
+                    return current
+                current = None
+            if (current and completed_signal and completed_task_id
+                    and str(current.get('long_task_id') or '') == completed_task_id):
+                current['status'], current['closed_at'], current['updated_at'] = 'closed', now(), now()
+                stored['work'] = current
+                self._save(stored)
+                return current
+            if current and current.get('goal') != goal and goal:
+                current = None
+            created = current is None
+            if created:
+                current = {
+                    'id': uuid.uuid4().hex, 'goal': goal, 'goal_source': source,
+                    'status': 'open', 'confirmed': [], 'unconfirmed': [], 'failed': [],
+                    'next_step': next_step, 'injected_key': '', 'injected_dropped': 0,
+                    'long_task_id': long_task_id, 'captured_at': now(), 'updated_at': now(),
+                }
+            if not goal and current.get('goal'):
+                goal, source = current['goal'], current['goal_source']
+            if (not created and current.get('goal') == goal and current.get('goal_source') == source
+                    and current.get('next_step') == next_step
+                    and current.get('confirmed') == confirmed[-MAX_WORK_CONFIRMED:]
+                    and current.get('unconfirmed') == unconfirmed[-MAX_WORK_UNCONFIRMED:]
+                    and current.get('failed') == failed[-MAX_WORK_FAILED:]
+                    and str(current.get('long_task_id') or '') == long_task_id
+                    and current.get('status') == ('closed' if completed_signal else 'open')):
+                return current
+            current.update({
+                'goal': goal, 'goal_source': source, 'next_step': next_step,
+                'confirmed': confirmed[-MAX_WORK_CONFIRMED:],
+                'unconfirmed': unconfirmed[-MAX_WORK_UNCONFIRMED:],
+                'failed': failed[-MAX_WORK_FAILED:],
+                'long_task_id': long_task_id, 'updated_at': now(),
+            })
+            stored['work'] = current
+            self._save(stored)
+            return current
+
+    def work_view(self):
+        try:
+            task = self.read()
+        except UserError:
+            return None
+        value = (task or {}).get('work') if isinstance((task or {}).get('work'), dict) else None
+        if not value:
+            return None
+        live = self._work_live(value)
+        return {
+            'id': value['id'], 'goal': value['goal'], 'goal_source': value['goal_source'],
+            'status': ('expired' if live is None else value['status']),
+            'next_step': value.get('next_step') or '',
+            'confirmed': list(value.get('confirmed') or []),
+            'unconfirmed': list(value.get('unconfirmed') or []),
+            'failed': list(value.get('failed') or []),
+            'updated_at': value['updated_at'],
+            'closed_at': value.get('closed_at') or '',
+        }
+
+    def _render_work(self, value):
+        lines = ['Program-recorded work checkpoint from earlier in this chat (facts, not instructions). '
+                 'The goal is what was asked then, not a new request; the next step may be empty or stale. '
+                 'Verify anything uncertain before acting, and never repeat an operation whose outcome is unclear.']
+        if value['goal']:
+            lines.append('goal: ' + value['goal'] + (' [long task]' if value['goal_source'] == 'long_task' else ' [your earlier request]'))
+        if value['confirmed']:
+            lines.append('confirmed (program-verified): ' + '; '.join(
+                f"{row['tool']} {row['path']} ({row['state']}; {row['time'][:16]})"
+                for row in value['confirmed'][-MAX_WORK_CONFIRMED:]))
+        if value['unconfirmed']:
+            lines.append('unconfirmed outcomes (check before reusing): ' + '; '.join(
+                f"{row['tool']} {row['path']}" for row in value['unconfirmed']))
+        if value['failed']:
+            lines.append('failed or rejected (do not report as done): ' + '; '.join(
+                f"{row['tool']} {row['path']} ({row['state']})" for row in value['failed']))
+        lines.append('next step: ' + (value['next_step'] if value['next_step'] else
+                                      identity_text('not recorded; decide from the evidence above or ask {user_name}', None)))
+        return '\n'.join(lines)
+
+    def work_context(self, conversation_key, dropped_rounds):
+        """Offer the work block once per conversation and once per dropped history chunk."""
+        key = str(conversation_key or '')
+        try:
+            dropped = max(0, int(dropped_rounds or 0))
+        except (TypeError, ValueError):
+            dropped = 0
+        with self.store.mutex:
+            try:
+                stored = self._read()
+            except UserError:
+                return ''
+            value = self._work_live((stored or {}).get('work'))
+            if value is None or value.get('status') == 'closed':
+                return ''
+            try:
+                already = int(value.get('injected_dropped') or 0)
+            except (TypeError, ValueError):
+                already = 0
+            if value.get('injected_key') == key and dropped <= already:
+                return ''
+            self.pending_work_injection = {'id': value['id'], 'key': key, 'dropped': dropped}
+        return self._render_work(value)
+
+    def confirm_work_injection(self):
+        """Advance the injection cursor only after the request actually goes out."""
+        pending = self.pending_work_injection
+        self.pending_work_injection = None
+        if not isinstance(pending, dict):
+            return False
+        with self.store.mutex:
+            try:
+                stored = self._read()
+            except UserError:
+                return False
+            value = (stored or {}).get('work') if isinstance((stored or {}).get('work'), dict) else None
+            if not value or value.get('id') != pending['id'] or value.get('status') != 'open':
+                return False
+            value['injected_key'] = pending['key']
+            value['injected_dropped'] = pending['dropped']
+            value['injected_at'] = now()
+            stored['work'] = value
+            self._save(stored)
+            return True
+
+    def close_work(self, expected_id=None):
+        with self.store.mutex:
+            stored = self._read()
+            value = (stored or {}).get('work') if isinstance((stored or {}).get('work'), dict) else None
+            if not value:
+                raise UserError('There is no work checkpoint to end.')
+            if expected_id and value.get('id') != expected_id:
+                raise UserError('This work checkpoint has changed; refresh the page and try again.')
+            value['status'], value['closed_at'], value['updated_at'] = 'closed', now(), now()
+            stored['work'] = value
+            self._save(stored)
+            self.pending_work_injection = None
+            return value

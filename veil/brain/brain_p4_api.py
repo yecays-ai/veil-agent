@@ -47,135 +47,6 @@ def _brain_db_path(hub):
     return None
 
 
-def _weights_for(hub):
-    """The live MemoryWeights object, or one built from the role store when Memory is absent."""
-    chat = getattr(hub, 'chat', None)
-    memory = getattr(chat, 'memory', None)
-    live = getattr(memory, 'weights', None)
-    if live is not None:
-        return live
-    cfg = getattr(chat, 'cfg', None)
-    store = getattr(memory, 'store', None) or getattr(chat, 'store', None)
-    if cfg is None or store is None:
-        return None
-    try:
-        from veil.brain.memory_weights import MemoryWeights
-        return MemoryWeights(cfg, store, brain_authority=getattr(memory, 'brain_authority', None))
-    except Exception:
-        return None
-
-
-def _proposal_map(db, memory_ids):
-    """One bounded query for the newest proposal of every memory shown on this page."""
-    ids = [mid for mid in memory_ids if mid]
-    if not ids:
-        return {}
-    try:
-        conn = _ro_connect(db)
-    except sqlite3.Error:
-        return {}
-    marks = ','.join('?' * len(ids))
-    try:
-        # Bounded by the page: the newest row per memory, any pending row, and status counts.
-        latest = conn.execute(
-            'SELECT p.* FROM memory_importance_proposals p WHERE p.memory_id IN (%s) '
-            'AND p.rowid IN (SELECT MAX(rowid) FROM memory_importance_proposals '
-            'WHERE memory_id IN (%s) GROUP BY memory_id)' % (marks, marks),
-            [*ids, *ids]).fetchall()
-        pending = conn.execute(
-            "SELECT p.* FROM memory_importance_proposals p WHERE p.memory_id IN (%s) "
-            "AND p.status='pending'" % marks, ids).fetchall()
-        counts = {}
-        for row in conn.execute(
-                'SELECT memory_id, status, COUNT(*) AS n FROM memory_importance_proposals '
-                'WHERE memory_id IN (%s) GROUP BY memory_id, status' % marks, ids):
-            counts.setdefault(row['memory_id'], {})[row['status']] = row['n']
-    except sqlite3.Error:
-        return {}
-    finally:
-        conn.close()
-    mapping = {}
-    for row in latest:
-        mapping[row['memory_id']] = {
-            'pending': None, 'latest': _proposal_item(row),
-            'applied': counts.get(row['memory_id'], {}).get('applied', 0),
-            'rejected': counts.get(row['memory_id'], {}).get('rejected', 0),
-            'reverted': counts.get(row['memory_id'], {}).get('reverted', 0),
-        }
-    for row in pending:
-        entry = mapping.setdefault(row['memory_id'], {
-            'pending': None, 'latest': None,
-            'applied': counts.get(row['memory_id'], {}).get('applied', 0),
-            'rejected': counts.get(row['memory_id'], {}).get('rejected', 0),
-            'reverted': counts.get(row['memory_id'], {}).get('reverted', 0),
-        })
-        entry['pending'] = _proposal_item(row)
-    return mapping
-
-
-def _proposal_item(row):
-    return {
-        'proposal_id': row['proposal_id'], 'memory_id': row['memory_id'],
-        'created_at': row['created_at'], 'status': row['status'],
-        'current_importance': row['current_importance'],
-        'proposed_importance': row['proposed_importance'], 'delta': row['delta'],
-        'confidence': row['confidence'], 'trigger': row['trigger'],
-        'policy_version': row['policy_version'],
-        'reasons': _json_load(row['reasons_json'], []),
-        'evidence': _json_load(row['evidence_json'], []),
-        'metrics': _json_load(row['metrics_json'], {}),
-        'auto_applied': bool(row['auto_applied']), 'applied_at': row['applied_at'] or '',
-        'version_seq': row['version_seq'], 'decided_at': row['decided_at'] or '',
-        'decided_by': row['decided_by'] or '', 'note': row['note'] or '',
-    }
-
-
-def memory_weights_status(hub):
-    weights = _weights_for(hub)
-    if weights is None:
-        return {'available': False, 'error': '记忆权重模块未就绪'}
-    try:
-        return weights.status()
-    except Exception as exc:
-        return {'available': False, 'error': type(exc).__name__}
-
-
-def set_memory_weights(hub, values):
-    weights = _weights_for(hub)
-    if weights is None:
-        return {'ok': False, 'error': '记忆权重模块未就绪', 'status_code': 503}
-    try:
-        result = weights.update_settings(values if isinstance(values, dict) else {})
-    except Exception as exc:
-        return {'ok': False, 'error': type(exc).__name__, 'status_code': 500}
-    return {**result, 'status': weights.status()}
-
-
-def memory_proposals(hub, *, memory_id='', status='', limit=50):
-    weights = _weights_for(hub)
-    if weights is None:
-        return {'items': [], 'source': 'unavailable'}
-    try:
-        items = weights.proposals(memory_id=memory_id, status=status, limit=limit)
-    except Exception:
-        items = []
-    return {'items': items, 'source': 'brain.db', 'limit': limit}
-
-
-def decide_memory_proposal(hub, proposal_id, action, note=''):
-    weights = _weights_for(hub)
-    if weights is None:
-        return {'ok': False, 'error': '记忆权重模块未就绪', 'status_code': 503}
-    return weights.decide(proposal_id, action, note=note)
-
-
-def reevaluate_memory(hub, memory_id):
-    weights = _weights_for(hub)
-    if weights is None:
-        return {'ok': False, 'error': '记忆权重模块未就绪', 'status_code': 503}
-    return weights.reevaluate(str(memory_id or ''))
-
-
 def _consolidator_for(hub):
     """The live CognitiveConsolidator, or one built from the role store when absent."""
     chat = getattr(hub, 'chat', None)
@@ -231,16 +102,6 @@ def run_consolidation(hub, *, force=False):
     except Exception as exc:
         return {'ok': False, 'error': type(exc).__name__, 'status_code': 500}
     return {**result, 'consolidation': cons.status()}
-
-
-def decide_consolidation_experience(hub, candidate_id, action, note=''):
-    cons = _consolidator_for(hub)
-    if cons is None:
-        return {'ok': False, 'error': '认知巩固模块未就绪', 'status_code': 503}
-    try:
-        return cons.decide_experience_candidate(candidate_id, action, note=note)
-    except Exception as exc:
-        return {'ok': False, 'error': type(exc).__name__, 'status_code': 500}
 
 
 def compute_line_diff(old_text, new_text):
@@ -327,14 +188,6 @@ def library(hub, query_params):
             for er in conn.execute('SELECT event_id, title, memory_id FROM events WHERE memory_id IS NOT NULL'):
                 event_by_mem[er['memory_id']] = {'event_id': er['event_id'], 'title': er['title'] or er['event_id']}
 
-        weights = _weights_for(hub)
-        activation = {}
-        if weights is not None:
-            try:
-                activation = weights.activation_map([r['id'] for r in rows])
-            except Exception:
-                activation = {}
-        proposals = _proposal_map(db, [r['id'] for r in rows])
         titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in rows}
         continued_by = {}
         parsed_links = {}
@@ -397,8 +250,6 @@ def library(hub, query_params):
                 continue
             if kind == 'fragment' and not (len(body) < 40 and not pinned and not why and not ev_info):
                 continue
-            if kind == 'proposal' and not (proposals.get(mid, {}).get('pending')):
-                continue
 
             if source != 'all' and src_kind != source:
                 continue
@@ -411,23 +262,11 @@ def library(hub, query_params):
             # Hash the stored body exactly as the edit endpoint does; a stripped copy would
             # produce a permanent 409 for memories whose stored body ends with whitespace.
             sha = r['body_sha256'] or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
-            activation_row = activation.get(mid)
             items.append({
                 'memory_id': mid,
                 'title': title,
                 'created': r['created'] or '',
-                # memories.last_active starts as the creation timestamp; only an activation row
-                # proves the memory was actually delivered.
-                'last_active': (activation_row or {}).get('last_active') or '',
-                'activation': activation_row or {
-                    'last_active': '', 'last_delivery_at': '',
-                    'first_delivery_at': '', 'deliveries': 0, 'distinct_days': 0,
-                    'distinct_sessions': 0, 'score': 0.0, 'display': 0, 'stored_score': 0.0,
-                    'protected': bool(pinned) or (_as_number(r['importance']) or 5) >= 7,
-                    'decayed': False, 'last_request_id': '',
-                },
-                'reeval': proposals.get(mid) or {'pending': None, 'latest': None,
-                                                 'applied': 0, 'rejected': 0, 'reverted': 0},
+                'last_active': '',
                 'updated_at': updated_at,
                 'kind': r['type'] or '',
                 'bucket': r['bucket'] or 'dynamic',
@@ -504,16 +343,6 @@ def _overview_database(db):
             tomb_cnt = conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0] if 'tombstones' in tables else 0
             counts['tombstones'] = tomb_cnt
 
-            day_added = {}
-            day_updated = {}
-            for i in range(6, -1, -1):
-                key = (now_dt - timedelta(days=i)).strftime('%Y-%m-%d')
-                day_added[key] = 0
-                day_updated[key] = 0
-
-            week_added_buckets = [0, 0, 0, 0]
-            week_upd_buckets = [0, 0, 0, 0]
-
             for r in mem_rows:
                 if r['is_tombstone'] or r['is_deleted']:
                     continue
@@ -529,50 +358,6 @@ def _overview_database(db):
                 t = r['type'] or 'memory'
                 counts['by_bucket'][b] = counts['by_bucket'].get(b, 0) + 1
                 counts['by_type'][t] = counts['by_type'].get(t, 0) + 1
-
-                cdt = _parse_dt(r['created'])
-                if cdt:
-                    dk = cdt.strftime('%Y-%m-%d')
-                    if dk in day_added:
-                        day_added[dk] += 1
-                        counts['week_added'] += 1
-                    diff_days = (now_dt.date() - cdt.date()).days
-                    if 0 <= diff_days < 28:
-                        week_added_buckets[3 - (diff_days // 7)] += 1
-
-            if 'versions' in tables:
-                # Filter by the reporting window (28 days covers both charts); the newest-400 cap
-                # silently undercounted a busy week.
-                window_start = (now_dt - timedelta(days=27)).strftime('%Y-%m-%d')
-                for vr in conn.execute(
-                        "SELECT memory_id, time, operation_reason FROM versions "
-                        "WHERE substr(time, 1, 10) >= ?", (window_start,)):
-                    vdt = _parse_dt(vr['time'])
-                    if vdt:
-                        dk = vdt.strftime('%Y-%m-%d')
-                        if dk in day_updated:
-                            day_updated[dk] += 1
-                            counts['week_updated'] += 1
-                        diff_days = (now_dt.date() - vdt.date()).days
-                        if 0 <= diff_days < 28:
-                            week_upd_buckets[3 - (diff_days // 7)] += 1
-
-            day_keys = sorted(day_added.keys())
-            # Build 7d series using real created & version counts (do not fabricate missing snapshots)
-            for idx, dk in enumerate(day_keys):
-                label = '今天' if idx == len(day_keys) - 1 else dk[5:].replace('-', '/')
-                trend_7d.append({
-                    'label': label,
-                    'date': dk,
-                    'added': day_added[dk],
-                    'updated': day_updated[dk],
-                })
-            for w in range(4):
-                trend_30d.append({
-                    'label': f'第{w + 1}周',
-                    'added': week_added_buckets[w],
-                    'updated': week_upd_buckets[w],
-                })
 
             if 'events' in tables:
                 for er in conn.execute('SELECT event_id, payload_json FROM events'):
@@ -710,14 +495,31 @@ def overview(hub):
     store = getattr(chat, 'store', None)
     db = _brain_db_path(hub)
 
-    counts, trend_7d, trend_30d, activities = _overview_database(db)
+    counts, _t7, _t30, activities = _overview_database(db)
+    growth = growth_analysis(hub, range_key='30d')
+    g_days = growth.get('days') or []
+    last7 = g_days[-7:]
+    trend_7d = [
+        {'label': d['label'], 'date': d['date'], 'added': d['added'], 'updated': d['updated']}
+        for d in last7
+    ]
+    counts['week_added'] = sum(d['added'] for d in last7)
+    counts['week_updated'] = sum(d['updated'] for d in last7)
+    last28 = g_days[-28:]
+    trend_30d = []
+    for w in range(4):
+        chunk = last28[w * 7:(w + 1) * 7]
+        trend_30d.append({
+            'label': f'第{w + 1}周',
+            'added': sum(d['added'] for d in chunk),
+            'updated': sum(d['updated'] for d in chunk),
+        })
 
     # 6-layer statuses (enabled / ready / running)
     experience = getattr(chat, 'experience', None)
     exp_status = experience.status() if experience is not None else {'enabled': False, 'available': False}
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
-    frozen = bool(store and cfg and (Path(store.root) / cfg.id / 'brain-write-freeze').exists())
     learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
     cognition_budget = _compute_cognition_budget(learned_status)
     saved_switches = _load_layer_switches(store, cfg)
@@ -731,12 +533,12 @@ def overview(hub):
             'name': '核心记忆存储',
             'enabled': True,
             'ready': db is not None and db.is_file(),
-            'running': not frozen,
+            'running': True,
             'protected': True,
             'protected_reason': '核心记忆存储底座，关闭将导致记忆读写不可用',
-            'tone': 'warn' if frozen else 'good',
-            'status_text': '已冻结写入' if frozen else '受保护 · 运行中',
-            'detail': '主记忆库' + (' · 当前处于写入冻结态' if frozen else ' · 读写正常'),
+            'tone': 'good',
+            'status_text': '受保护 · 运行中',
+            'detail': '主记忆库 · 读写正常',
         },
         {
             'id': 'vector',

@@ -162,16 +162,22 @@ class BrainOnlyTests(unittest.TestCase):
     def test_recall_judge_scans_brain_visibility_and_ignores_legacy_hidden(self):
         visible = self.memory.call('hold', {'content': 'visible blue lamp', 'title': 'Lamp'}).split('→')[1]
         legacy = self.memory.call('hold', {'content': 'hidden blue lamp', 'title': 'Hidden'}).split('→')[1]
+        import struct
+        blob = struct.pack('<2f', 1.0, 0.0)
         connection = sqlite3.connect(str(self.db))
         try:
             connection.execute('UPDATE memories SET is_hidden=1 WHERE id=?', (legacy,))
+            for mid in (visible, legacy):
+                connection.execute(
+                    'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
+                    'VALUES(?,?,?,?,?)', (mid, 2, blob, 'x', 'now'))
             connection.commit()
         finally:
             connection.close()
         judge = RecallJudge(self.memory, self.cfg, Mock(), load_settings({}))
-        judge._scan()
-        self.assertIsNotNone(judge._eligible(visible))
-        self.assertIsNotNone(judge._eligible(legacy))
+        ids = {key for key, _ in judge._vector_candidates([1.0, 0.0], set())}
+        self.assertIn(visible, ids)
+        self.assertIn(legacy, ids)
 
 
 class BrainInitializationTests(unittest.TestCase):

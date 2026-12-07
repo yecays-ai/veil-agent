@@ -57,17 +57,39 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.assertFalse(self.memory.is_hidden('legacy'))
         self.assertIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
 
+    def _update_brain_row(self, memory_id, **fields):
+        import sqlite3
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        try:
+            cols = ', '.join(f'{k} = ?' for k in fields)
+            conn.execute(f'UPDATE memories SET {cols} WHERE id = ?', (*fields.values(), memory_id))
+            conn.commit()
+        finally:
+            conn.close()
+
     def test_archived_tombstone_and_deleted_still_fail_closed(self):
-        path = self.backend.vault / 'legacy.md'
-        for metadata in ('type: archived', 'deleted_at: 2026-10-21', 'tombstone: true'):
-            with self.subTest(metadata=metadata):
-                path.write_text(f'---\nid: legacy\n{metadata}\n---\n'
-                                'FICTIONAL_LEGACY_HIDDEN_MARKER', encoding='utf-8')
+        for label, fields in (
+            ('type: archived', {'type': 'archived', 'is_deleted': 0, 'is_tombstone': 0}),
+            ('deleted_at: 2026-10-21', {'type': 'dynamic', 'is_deleted': 1, 'is_tombstone': 0}),
+            ('tombstone: true', {'type': 'dynamic', 'is_deleted': 0, 'is_tombstone': 1}),
+        ):
+            with self.subTest(metadata=label):
+                self._update_brain_row('legacy', **fields)
                 self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
 
     def test_deletion_pending_state_is_still_excluded(self):
+        import sqlite3
         self.memory.state['entries']['legacy'] = {'title': 'old', 'hidden': True,
                                                   'deleted': True, 'delete_pending': True}
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        try:
+            conn.execute(
+                "INSERT INTO delete_requests(request_id, memory_id, reason, status, created_at, raw_json) "
+                "VALUES ('req-1', 'legacy', 'test', 'pending', '2026-10-21T00:00:00', '{}')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
         self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
         self.assertTrue(self.memory.is_hidden('legacy'))
 
@@ -81,17 +103,14 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.assertIn('FICTIONAL_VISIBLE_MARKER', sent)
 
     def test_nested_relation_type_does_not_make_visibility_unknown(self):
-        raw = ('---\nid: linked\ntype: dynamic\nrelation_links:\n- auto: true\n'
-               "  label: ''\n  type: same_event\n  target_bucket_id: normal\n---\nFICTIONAL_LINKED\n")
-        with patch.object(self.memory, 'raw_content_for', return_value=raw):
-            self.assertTrue(self.memory.refresh_visibility('linked'))
+        self.backend.rows['linked'] = {'content': 'FICTIONAL_LINKED', 'type': 'dynamic'}
+        self.backend.write_row('linked')
+        self.assertTrue(self.memory.refresh_visibility('linked'))
         self.assertEqual(self.memory.notices(), [])
 
     def test_unreadable_legacy_metadata_is_still_withheld(self):
-        path = self.backend.vault / 'legacy.md'
-        path.write_text('---\nid: legacy\ntombstone: unknown\n---\n'
-                        'FICTIONAL_LEGACY_HIDDEN_MARKER', encoding='utf-8')
-        with patch.object(self.memory, 'raw_content_for', return_value=None):
+        from veil.brain.storage.brain_read import BrainRead
+        with patch.object(BrainRead, 'memory', side_effect=RuntimeError('unreadable')):
             self.assertNotIn('FICTIONAL_VISIBLE_MARKER', self.context())
         self.assertTrue(self.memory.notices())
 

@@ -57,29 +57,38 @@ class BrainRetrievalTests(unittest.TestCase):
         }
         for key, text in rows.items():
             (memory / 'dynamic' / (key + '.md')).write_text(text, encoding='utf-8')
-        (memory / 'archive' / 'old.md').write_text(
-            frontmatter(id='old', title='Archived one', type='archived') + '归档的记忆。\n',
-            encoding='utf-8')
-        connection = sqlite3.connect(str(memory / 'embeddings.db'))
+        self.db = self.root / 'brain.db'
+        connection = sqlite3.connect(str(self.db))
         try:
-            connection.execute('CREATE TABLE embeddings (bucket_id TEXT PRIMARY KEY, embedding TEXT NOT NULL, '
-                               'updated_at TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT \'\', '
-                               'meaning_embedding TEXT)')
+            connection.executescript(veil_brain.SCHEMA)
             def vector(first, second=0.0):
                 values = [0.0] * 1024
                 values[0], values[1] = first, second
                 return struct.pack('<1024f', *values)
+            rows = [
+                ('blue', 'dynamic', 'dynamic/blue.md', 'Her favorite color', '她最喜欢的颜色是蓝色。', '2026-10-19T10:00:00+08:00', 8, None, 0, 0),
+                ('fight', 'dynamic', 'dynamic/fight.md', 'An argument', '我们因为记忆系统吵了一架。', '2026-10-20T10:00:00+08:00', 6, None, 0, 0),
+                ('dead', 'dynamic', 'dynamic/dead.md', 'Tombstoned', '她最喜欢的颜色其实不该出现。', '2026-10-21T10:00:00+08:00', 10, None, 1, 0),
+                ('hidden', 'dynamic', 'dynamic/hidden.md', 'Hidden note', '隐藏的记忆，关于颜色和约定。', '2026-10-22T10:00:00+08:00', 5, 'dynamic', 0, 0),
+                ('old', 'archive', 'archive/old.md', 'Archived one', '归档的记忆。', '2026-10-23T10:00:00+08:00', 5, 'archived', 0, 0),
+            ]
+            for mid, bucket, rel, title, body, created, imp, mtype, tomb, dele in rows:
+                connection.execute(
+                    'INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
+                    'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
+                    'type,is_tombstone,is_deleted,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (mid, bucket, rel, title, title, body, veil_brain.sha256_text(body),
+                     body, veil_brain.sha256_text(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
             for memory_id, blob in (('blue', vector(1.0)), ('fight', vector(0.9, 1.0)),
                                     ('dead', vector(1.0)), ('hidden', vector(1.0)),
                                     ('old', vector(1.0))):
-                connection.execute('INSERT INTO embeddings(bucket_id, embedding, updated_at, content_hash) '
-                                   'VALUES(?,?,?,?)', (memory_id, blob, '2026-10-19T10:00:00+08:00', 'x'))
+                connection.execute(
+                    'INSERT INTO vectors(memory_id,dim,vector,vector_sha256,updated_at,content_hash) '
+                    'VALUES(?,?,?,?,?,?)',
+                    (memory_id, 1024, blob, veil_brain.sha256_bytes(blob), '2026-10-19T10:00:00+08:00', 'x'))
             connection.commit()
         finally:
             connection.close()
-        self.db = self.root / 'brain.db'
-        self.importer = veil_brain.run_import(self.source, self.db)
-        self.assertEqual(self.importer.problems, [])
         self.embedder = FakeEmbedder()
 
     def search(self, query, limit=8):

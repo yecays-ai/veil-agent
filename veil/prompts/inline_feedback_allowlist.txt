@@ -2,42 +2,42 @@
 # NOT preset prompts: these are short program messages. New prompt prose belongs in
 # veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
-4127627e9424 feedback:runtime veil/brain/memory_agent.py:796 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
-45240802e8c9 feedback:runtime veil/brain/memory_agent.py:2087  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
-1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:340 This tool is not authorized for the current role. Choose an available tool; perm
-819880ff86d9 feedback:runtime veil/brain/memory_native.py:774 This delete operation or argument combination is not available. Use the supporte
-a6282cef9663 feedback:runtime veil/brain/memory_native.py:792 {user_name} locked this memory on the memory page, so you cannot change or delet
-2887c0f920ed feedback:runtime veil/brain/memory_native.py:827  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
-99d7b27f3b9a feedback:runtime veil/brain/memory_native.py:864 This memory update is still unconfirmed after its earlier connection failure. It
-ae73c331c20c feedback:runtime veil/brain/memory_native.py:1005 The deletion was not confirmed; this memory remains unavailable. Check its state
-5769618de057 feedback:runtime veil/brain/memory_native.py:1068  on the memory page, so you cannot change, merge or archive it. Save what is new
-6b2eac58245e feedback:runtime veil/brain/memory_native.py:1122 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
-df0562a45219 feedback:runtime veil/brain/memory_native.py:1126 Every merge_id must be a memory you were shown (automatic recall or breath_searc
-1acb926da4af feedback:runtime veil/brain/memory_native.py:1137 A source memory changed after search, so nothing was updated. Run breath_search
-8b9f0aff0d51 feedback:runtime veil/brain/memory_native.py:1235 link_to must be a memory you were shown: an automatic recall, a breath_search re
-3a265e1d39cd feedback:runtime veil/brain/memory_native.py:1247 This save is still unconfirmed after its earlier connection failure. It was not
-b4d5ca4417bc feedback:runtime veil/brain/memory_native.py:1253 The memory service was closed before this save was submitted. No memory was save
-f6ba72405a98 feedback:runtime veil/brain/memory_native.py:1255 The save result is unconfirmed. Do not claim the memory was saved; it was not se
-66d97036ada9 feedback:runtime veil/brain/memory_native.py:1263 The save was confirmed, but its local memory index could not be updated. Do not
-b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:1286 target_id must be a memory you were shown: an automatic recall or a breath_searc
-d4cca9895e89 feedback:runtime veil/brain/memory_native.py:1317 . If what happened then still matters, put it back. If leaving it out is right,
-e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:1341 The rewrite could not be verified. Check this memory before continuing; its prev
-a545e3fc81d4 feedback:runtime veil/brain/recall/recall_judge.py:290 , EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.sta
+bb84931ad9f8 feedback:runtime veil/autonomy/investigation_checkpoint.py:432 Program-recorded work checkpoint from earlier in this chat (facts, not instructi
+4127627e9424 feedback:runtime veil/brain/memory_agent.py:661 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
+45240802e8c9 feedback:runtime veil/brain/memory_agent.py:1827  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
+1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:331 This tool is not authorized for the current role. Choose an available tool; perm
+819880ff86d9 feedback:runtime veil/brain/memory_native.py:767 This delete operation or argument combination is not available. Use the supporte
+a6282cef9663 feedback:runtime veil/brain/memory_native.py:785 {user_name} locked this memory on the memory page, so you cannot change or delet
+2887c0f920ed feedback:runtime veil/brain/memory_native.py:820  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
+99d7b27f3b9a feedback:runtime veil/brain/memory_native.py:862 This memory update is still unconfirmed after its earlier connection failure. It
+ae73c331c20c feedback:runtime veil/brain/memory_native.py:1012 The deletion was not confirmed; this memory remains unavailable. Check its state
+5769618de057 feedback:runtime veil/brain/memory_native.py:1075  on the memory page, so you cannot change, merge or archive it. Save what is new
+6b2eac58245e feedback:runtime veil/brain/memory_native.py:1129 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
+df0562a45219 feedback:runtime veil/brain/memory_native.py:1133 Every merge_id must be a memory you were shown (automatic recall or breath_searc
+1acb926da4af feedback:runtime veil/brain/memory_native.py:1144 A source memory changed after search, so nothing was updated. Run breath_search 
+8b9f0aff0d51 feedback:runtime veil/brain/memory_native.py:1242 link_to must be a memory you were shown: an automatic recall, a breath_search re
+3a265e1d39cd feedback:runtime veil/brain/memory_native.py:1254 This save is still unconfirmed after its earlier connection failure. It was not 
+b4d5ca4417bc feedback:runtime veil/brain/memory_native.py:1260 The memory service was closed before this save was submitted. No memory was save
+f6ba72405a98 feedback:runtime veil/brain/memory_native.py:1262 The save result is unconfirmed. Do not claim the memory was saved; it was not se
+66d97036ada9 feedback:runtime veil/brain/memory_native.py:1270 The save was confirmed, but its local memory index could not be updated. Do not 
+b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:1293 target_id must be a memory you were shown: an automatic recall or a breath_searc
+d4cca9895e89 feedback:runtime veil/brain/memory_native.py:1324 . If what happened then still matters, put it back. If leaving it out is right, 
+e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:1352 The rewrite could not be verified. Check this memory before continuing; its prev
 cfe98342767c feedback:runtime veil/chat/delivery.py:60 You may send at most 10 messages since {user_name} last wrote. A card with words
 2125a923bf4f feedback:runtime veil/chat/delivery.py:79 You may send at most 10 messages since {user_name} last wrote. This card was not
 42e2b840e69c feedback:runtime veil/chat/delivery.py:92 {user_name} is composing a message right now, so this message was held instead o
 3fc28b0a767d feedback:runtime veil/chat/delivery.py:134  That was your 10th message since {user_name} last wrote, so your turn ends here
 e6f1b3b18571 feedback:runtime veil/chat/delivery.py:311 You may send at most 10 messages since {user_name} last wrote. A sticker with wo
-dbf73d3cae82 feedback:runtime veil/chat/delivery.py:356 You may send at most 10 messages since {user_name} last wrote. This message was
+dbf73d3cae82 feedback:runtime veil/chat/delivery.py:356 You may send at most 10 messages since {user_name} last wrote. This message was 
 92403f59f44d feedback:runtime veil/chat/delivery.py:389 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
 daae71b821e8 feedback:runtime veil/chat/request_context.py:404 VEIL runtime fact: the selected model rejected visual image input. {character_na
-182c2bc0ba9a feedback:runtime veil/chat/tool_turn.py:485 Your last response hit the output token limit. NONE of the tool calls in that re
-8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:517 Your reply reached the output limit. Continue from the exact end of your previou
-b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:551 {user_name} pressed Request Reply. This one request must produce actual message
-b34be3ac1986 feedback:runtime veil/chat/tool_turn.py:1138 Runtime fact: the selected model does not support image input. Earlier photos or
-1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:629 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
-f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1226 Internal recall candidates for your recall_message tool only. Never show these I
-46f9d438331d feedback:runtime veil/core/veil_agent.py:2495 ; VEIL will commit, push and create/update the PR after your report. Do not run
-eaff14068bdb feedback:runtime veil/core/veil_agent.py:2497 . Host Git metadata is intentionally hidden; the container has a disposable snap
-41590b0a0670 feedback:runtime veil/tools/executor_opencode.py:1062 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
-2bd781f4790b feedback:runtime veil/tools/executor_opencode.py:1161 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr
+182c2bc0ba9a feedback:runtime veil/chat/tool_turn.py:456 Your last response hit the output token limit. NONE of the tool calls in that re
+8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:488 Your reply reached the output limit. Continue from the exact end of your previou
+b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:522 {user_name} pressed Request Reply. This one request must produce actual message 
+b34be3ac1986 feedback:runtime veil/chat/tool_turn.py:1117 Runtime fact: the selected model does not support image input. Earlier photos or
+1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:627 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
+f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1224 Internal recall candidates for your recall_message tool only. Never show these I
+46f9d438331d feedback:runtime veil/core/veil_agent.py:2459 ; VEIL will commit, push and create/update the PR after your report. Do not run 
+eaff14068bdb feedback:runtime veil/core/veil_agent.py:2461 . Host Git metadata is intentionally hidden; the container has a disposable snap
+41590b0a0670 feedback:runtime veil/tools/executor_opencode.py:1060 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
+2bd781f4790b feedback:runtime veil/tools/executor_opencode.py:1159 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr

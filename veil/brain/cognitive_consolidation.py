@@ -44,8 +44,7 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.consolidation_state import (
     MAX_ANALYZED_FEEDBACK, MAX_PROCESSED_FEEDBACK, MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
-    _KIND_DOMAINS, _VALID_EVIDENCE_TIERS, _VALID_EXP_DOMAINS, _VALID_EXP_TYPES, _empty_state,
-    _merge_governance_state, _normalise_experience, _parse_dt, _redact_run_for_log,
+    _empty_state, _parse_dt, _redact_run_for_log,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
@@ -66,19 +65,13 @@ MAX_RESPONSE_CHARS = 32_000
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
 MAX_PROCESSED_BATCHES = 500
-MAX_EXPERIENCE_CANDIDATES = 200
 MAX_COGNITION_UPDATES = 4
 DREAM_WINDOW = timedelta(hours=8)
-MAX_EXPERIENCE_PER_RUN = 4
 MAX_COMMIT_ATTEMPTS = 3
 MAX_PENDING_COGNITION = 60
 
 _CODE_FENCE = chr(96) * 3
 _VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
-_VALID_EXP_KINDS = frozenset({
-    'behavioral_pattern', 'tool_lesson', 'communication_pattern', 'autonomy_lesson',
-})
-_VALID_EXP_STATUSES = frozenset({'uncertain', 'confirmed', 'outdated', 'vetoed'})
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
@@ -263,41 +256,6 @@ def parse_consolidation_output(raw_text):
             'claim_status': claim_status,
         })
 
-    experiences = []
-    raw_exps = parsed.get('experience_candidates', [])
-    if not isinstance(raw_exps, list):
-        raise ValueError('invalid_experience_candidates')
-    for row in raw_exps[:MAX_EXPERIENCE_PER_RUN]:
-        if not isinstance(row, dict):
-            continue
-        kind = str(row.get('kind') or '').strip()
-        trigger_cond = str(row.get('trigger_condition') or '').strip()
-        guidance = str(row.get('guidance') or '').strip()
-        reason = str(row.get('reason') or '').strip()
-        refs = row.get('evidence_refs')
-        if kind not in _VALID_EXP_KINDS or not trigger_cond or not guidance or not reason:
-            continue
-        if not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
-            continue
-        supersedes = str(row.get('supersedes_id') or '').strip()
-        exp_type = str(row.get('experience_type') or 'unknown_legacy').strip()
-        domain = str(row.get('domain') or '').strip()
-        exceptions = row.get('exceptions')
-        tier = str(row.get('origin_evidence_tier') or 'L4_self_eval').strip()
-        experiences.append({
-            'kind': kind,
-            'trigger_condition': trigger_cond[:240],
-            'guidance': guidance[:400],
-            'reason': reason[:360],
-            'evidence_refs': [r.strip() for r in refs[:12]],
-            'supersedes_id': supersedes[:64],
-            'experience_type': exp_type if exp_type in _VALID_EXP_TYPES else 'unknown_legacy',
-            'domain': domain if domain in _VALID_EXP_DOMAINS else _KIND_DOMAINS.get(kind, ''),
-            'exceptions': [str(item).strip()[:120] for item in exceptions[:4]
-                           if isinstance(item, str) and item.strip()] if isinstance(exceptions, list) else [],
-            'origin_evidence_tier': tier if tier in _VALID_EVIDENCE_TIERS else 'L4_self_eval',
-        })
-
     # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
     moves, closures = [], []
     for key, out, fields in (('event_moves', moves, ('memory_ref', 'to_event_ref')),
@@ -316,7 +274,6 @@ def parse_consolidation_output(raw_text):
 
     return {
         'cognition_updates': updates,
-        'experience_candidates': experiences,
         'event_moves': moves,
         'event_closures': closures,
     }
@@ -485,10 +442,6 @@ class CognitiveConsolidator:
             active_set = set(active_autonomy_ids)
             state['processed_autonomy'] = {k: v for k, v in pa.items() if k in active_set}
 
-        ui_runs = state.get('recent_ui_runs')
-        if isinstance(ui_runs, list) and len(ui_runs) > 16:
-            state['recent_ui_runs'] = ui_runs[-16:]
-
         pend_cogs = state.get('pending_cognition_updates')
         if isinstance(pend_cogs, list) and len(pend_cogs) > MAX_PENDING_COGNITION:
             open_items = [p for p in pend_cogs if isinstance(p, dict) and p.get('status') == 'pending']
@@ -503,10 +456,37 @@ class CognitiveConsolidator:
             self._write_state_locked(state)
 
     def _write_state_locked(self, state):
-        """Write state while preserving every newer veto/restore decision on disk."""
-        disk = _load_json_dict(self._state_file())
-        state = _merge_governance_state(state, disk)
         self.store.replace(self.state_path(), discard_purged_feedback(state, self.feedback_ledger))
+
+    @staticmethod
+    def _build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
+                          batch_key='', inputs=None, results=None, cost_cny=0.0,
+                          original_cost_cny=None, resumed_from_pending_commit=None,
+                          prompt_tokens=None, completion_tokens=None,
+                          cached_tokens=None, cache_status=None, duration_ms=None):
+        rec = {
+            'run_id': run_id,
+            'started_at': started_at,
+            'finished_at': finished_at,
+            'trigger': trigger,
+            'status': status,
+            'reason': reason,
+            'batch_key': batch_key,
+            'policy_version': POLICY_VERSION,
+            'inputs': inputs if inputs is not None else {},
+            'results': results if results is not None else {},
+            'cost_cny': cost_cny,
+        }
+        if original_cost_cny is not None:
+            rec['original_cost_cny'] = original_cost_cny
+        if resumed_from_pending_commit is not None:
+            rec['resumed_from_pending_commit'] = resumed_from_pending_commit
+        for key, val in (('prompt_tokens', prompt_tokens), ('completion_tokens', completion_tokens),
+                         ('cached_tokens', cached_tokens), ('cache_status', cache_status),
+                         ('duration_ms', duration_ms)):
+            if val is not None:
+                rec[key] = val
+        return rec
 
     def _append_run(self, record):
         self.store.append(self.runs_path(), _redact_run_for_log(record))
@@ -575,20 +555,16 @@ class CognitiveConsolidator:
                     state['cooldown_until'] = (now_dt + timedelta(minutes=backoff_min)).isoformat(timespec='seconds')
             state['totals']['runs'] += 1
             state['totals']['failed'] += 1
-            rec = {
-                'run_id': str(in_flight.get('run_id') or uuid.uuid4().hex[:12]),
-                'started_at': str(in_flight.get('started_at') or stamp),
-                'finished_at': stamp,
-                'trigger': str(in_flight.get('trigger') or 'scheduled'),
-                'status': state['last_status'],
-                'reason': state['last_reason'],
-                'batch_key': str(in_flight.get('batch_key') or ''),
-                'policy_version': POLICY_VERSION,
-                'inputs': in_flight.get('inputs') or {},
-                'results': {},
-                'cost_cny': 0.0,
-            }
-            state.setdefault('recent_ui_runs', []).append(rec)
+            rec = self._build_run_record(
+                run_id=str(in_flight.get('run_id') or uuid.uuid4().hex[:12]),
+                started_at=str(in_flight.get('started_at') or stamp),
+                finished_at=stamp,
+                trigger=str(in_flight.get('trigger') or 'scheduled'),
+                status=state['last_status'],
+                reason=state['last_reason'],
+                batch_key=str(in_flight.get('batch_key') or ''),
+                inputs=in_flight.get('inputs') or {},
+            )
             self._save_state(state)
             self._append_run(rec)
             return True
@@ -1729,9 +1705,10 @@ class CognitiveConsolidator:
         dates += [item.get('started_at') for item in batch['autonomy_items']]
         if not any(stamp is not None and stamp < end for stamp in map(_parse_dt, dates)):
             return None
-        runs = [row for row in (state.get('recent_ui_runs') or [])
+        runs = [row for row in self.recent_runs(limit=30)
                 if isinstance(row, dict) and (start := _parse_dt(row.get('started_at'))) is not None
                 and previous <= start < end]
+        runs.reverse()
         success = _parse_dt(state.get('last_success_at'))
         if any(row.get('status') == 'completed' for row in runs) or (success and previous <= success < end):
             return None
@@ -1809,33 +1786,29 @@ class CognitiveConsolidator:
             attempts = int(pending.get('attempts') or 0)
             if attempts >= MAX_COMMIT_ATTEMPTS:
                 stamp = self._now()
-                abandoned = {
-                    'run_id': str(pending.get('run_id') or ''),
-                    'started_at': str(pending.get('started_at') or stamp),
-                    'finished_at': stamp,
-                    'trigger': str(pending.get('trigger') or 'manual'),
-                    'status': 'apply_abandoned',
-                    'reason': 'max_commit_attempts_exceeded',
-                    'batch_key': str(pending.get('batch_key') or ''),
-                    'policy_version': POLICY_VERSION,
-                    'inputs': dict((pending.get('sent_batch') or {}).get('inputs_summary') or {}),
-                    'results': {},
-                    'cost_cny': 0.0,
-                    'resumed_from_pending_commit': resumed,
-                }
+                abandoned = self._build_run_record(
+                    run_id=str(pending.get('run_id') or ''),
+                    started_at=str(pending.get('started_at') or stamp),
+                    finished_at=stamp,
+                    trigger=str(pending.get('trigger') or 'manual'),
+                    status='apply_abandoned',
+                    reason='max_commit_attempts_exceeded',
+                    batch_key=str(pending.get('batch_key') or ''),
+                    inputs=dict((pending.get('sent_batch') or {}).get('inputs_summary') or {}),
+                    resumed_from_pending_commit=resumed,
+                )
                 state['pending_commit'] = None
                 state['in_flight'] = None
                 state['last_run_at'] = stamp
                 state['last_status'] = 'apply_abandoned'
                 state['last_reason'] = 'max_commit_attempts_exceeded'
-                state.setdefault('recent_ui_runs', []).append(abandoned)
                 self._save_state(state)
                 self._append_run(abandoned)
                 return {'ok': False, **abandoned}
             pending['attempts'] = attempts + 1
             state['pending_commit'] = pending
             self._save_state(state)
-            parsed = pending.get('parsed') or {'cognition_updates': [], 'experience_candidates': []}
+            parsed = pending.get('parsed') or {'cognition_updates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
             run_id = str(pending.get('run_id') or 'cons-resume')
             started_at = str(pending.get('started_at') or self._now())
@@ -1874,21 +1847,15 @@ class CognitiveConsolidator:
                     state['cooldown_until'] = (
                         now_dt + timedelta(minutes=backoff_min)
                     ).isoformat(timespec='seconds')
-                fail_rec = {
-                    'run_id': run_id, 'started_at': started_at, 'finished_at': finished_at,
-                    'trigger': trigger, 'status': 'apply_failed', 'reason': type(exc).__name__,
-                    'batch_key': sent_batch['batch_key'], 'policy_version': POLICY_VERSION,
-                    'inputs': inputs_summary, 'results': {},
-                    'cost_cny': 0.0 if resumed else orig_cost,
-                    'original_cost_cny': orig_cost,
-                    'resumed_from_pending_commit': resumed,
-                    'prompt_tokens': prompt_tok,
-                    'completion_tokens': completion_tok,
-                    'cached_tokens': cached_tok,
-                    'cache_status': cache_status,
-                    'duration_ms': duration_ms,
-                }
-                state.setdefault('recent_ui_runs', []).append(fail_rec)
+                fail_rec = self._build_run_record(
+                    run_id=run_id, started_at=started_at, finished_at=finished_at,
+                    trigger=trigger, status='apply_failed', reason=type(exc).__name__,
+                    batch_key=sent_batch['batch_key'], inputs=inputs_summary,
+                    cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
+                    resumed_from_pending_commit=resumed,
+                    prompt_tokens=prompt_tok, completion_tokens=completion_tok,
+                    cached_tokens=cached_tok, cache_status=cache_status, duration_ms=duration_ms,
+                )
                 self._save_state(state, lock=False)
                 self._append_run(fail_rec)
                 return {'ok': False, **fail_rec}
@@ -1914,27 +1881,15 @@ class CognitiveConsolidator:
             state['budget_exhausted_snapshot'] = None
             state['totals']['runs'] += 1
             state['totals']['completed'] += 1
-            run_record = {
-                'run_id': run_id,
-                'started_at': started_at,
-                'finished_at': finished_at,
-                'trigger': trigger,
-                'status': 'completed',
-                'reason': '',
-                'batch_key': sent_batch['batch_key'],
-                'policy_version': POLICY_VERSION,
-                'inputs': inputs_summary,
-                'results': applied,
-                'cost_cny': 0.0 if resumed else orig_cost,
-                'original_cost_cny': orig_cost,
-                'resumed_from_pending_commit': resumed,
-                'prompt_tokens': prompt_tok,
-                'completion_tokens': completion_tok,
-                'cached_tokens': cached_tok,
-                'cache_status': cache_status,
-                'duration_ms': duration_ms,
-            }
-            state.setdefault('recent_ui_runs', []).append(run_record)
+            run_record = self._build_run_record(
+                run_id=run_id, started_at=started_at, finished_at=finished_at,
+                trigger=trigger, status='completed', reason='',
+                batch_key=sent_batch['batch_key'], inputs=inputs_summary, results=applied,
+                cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
+                resumed_from_pending_commit=resumed,
+                prompt_tokens=prompt_tok, completion_tokens=completion_tok,
+                cached_tokens=cached_tok, cache_status=cache_status, duration_ms=duration_ms,
+            )
             self._save_state(
                 state,
                 active_memory_ids=sent_batch.get('active_memory_ids'),
@@ -2059,19 +2014,17 @@ class CognitiveConsolidator:
                             state['cooldown_until'] = (
                                 now_dt + timedelta(minutes=backoff_min)
                             ).isoformat(timespec='seconds')
-                    run_record = {
-                        'run_id': run_id, 'started_at': started_at, 'finished_at': finished_at,
-                        'trigger': trigger, 'status': fail_status, 'reason': fail_reason,
-                        'batch_key': sent_batch['batch_key'], 'policy_version': POLICY_VERSION,
-                        'inputs': inputs_summary, 'results': {},
-                        'cost_cny': round(float(model_res.get('cost_cny') or 0.0), 6),
-                        'prompt_tokens': model_res.get('prompt_tokens'),
-                        'completion_tokens': model_res.get('completion_tokens'),
-                        'cached_tokens': model_res.get('cached_tokens'),
-                        'cache_status': model_res.get('cache_status'),
-                        'duration_ms': duration_ms,
-                    }
-                    state.setdefault('recent_ui_runs', []).append(run_record)
+                    run_record = self._build_run_record(
+                        run_id=run_id, started_at=started_at, finished_at=finished_at,
+                        trigger=trigger, status=fail_status, reason=fail_reason,
+                        batch_key=sent_batch['batch_key'], inputs=inputs_summary,
+                        cost_cny=round(float(model_res.get('cost_cny') or 0.0), 6),
+                        prompt_tokens=model_res.get('prompt_tokens'),
+                        completion_tokens=model_res.get('completion_tokens'),
+                        cached_tokens=model_res.get('cached_tokens'),
+                        cache_status=model_res.get('cache_status'),
+                        duration_ms=duration_ms,
+                    )
                     self._save_state(state)
                     self._append_run(run_record)
                 return {'ok': False, **run_record}
@@ -2111,101 +2064,13 @@ class CognitiveConsolidator:
         finally:
             self._run_lock.release()
 
-    # ------------------------------------------------------------------ P7 unified interface
+    # ------------------------------------------------------------------ legacy read-only history
     def all_experience_candidates(self):
-        """Every retained candidate (newest first), without the legacy 200-row console cap."""
+        """Read-only historical experience rows (newest first) for export and inspection."""
         with self.mutex:
             state = self._load_state()
             rows = list(state.get('experience_candidates') or [])
-        return [_normalise_experience(row) for row in reversed(rows) if isinstance(row, dict)]
-
-    def experience_candidates_page(self, *, page=1, limit=100):
-        """Bounded page over the full retained candidate set, including old/history rows."""
-        rows = self.all_experience_candidates()
-        total = len(rows)
-        page = max(1, int(page or 1))
-        limit = max(1, min(500, int(limit or 100)))
-        start = (page - 1) * limit
-        pages = max(1, (total + limit - 1) // limit)
-        return {
-            'items': rows[start:start + limit],
-            'page': page,
-            'limit': limit,
-            'total': total,
-            'pages': pages,
-        }
-
-    def decide_experience_candidate(self, candidate_id, action, note=''):
-        """Lan sovereignty over P7 experience candidates: confirm | veto | outdated | restore | lock | unlock."""
-        action = str(action or '').strip()
-        if action not in ('confirm', 'veto', 'outdated', 'restore', 'lock', 'unlock'):
-            return {'ok': False, 'error': 'unknown_action', 'status_code': 400}
-        cid = str(candidate_id or '').strip()
-        if not cid:
-            return {'ok': False, 'error': 'missing_id', 'status_code': 400}
-        with self.mutex, write_lock(self.store, self.cfg.id):
-            state = self._load_state()
-            rows = state.get('experience_candidates') or []
-            target = next((r for r in rows if isinstance(r, dict) and r.get('id') == cid), None)
-            if target is None:
-                return {'ok': False, 'error': 'candidate_not_found', 'status_code': 404}
-            if action == 'confirm' and target.get('status') == 'vetoed':
-                return {
-                    'ok': False,
-                    'error': '已否决的经验候选不能直接确认，请使用显式恢复操作。',
-                    'status_code': 409,
-                }
-            if action in ('confirm', 'restore') and target.get('experience_type') == 'unverified_improvement':
-                return {
-                    'ok': False,
-                    'error': '待验证改进方案在获得客观实证并生成新版本前，不能直接确认注入。',
-                    'status_code': 409,
-                }
-            mapping = {'confirm': 'confirmed', 'veto': 'vetoed', 'outdated': 'outdated', 'restore': 'confirmed'}
-            now_stamp = self._now()
-            if action in ('lock', 'unlock'):
-                target['locked'] = action == 'lock'
-                target['decision'] = action
-                target['decided_by'] = 'lan'
-                target['decided_at'] = now_stamp
-                target['updated_at'] = now_stamp
-                self._save_state(state, lock=False)
-                return {'ok': True, 'candidate': _normalise_experience(target)}
-            target['status'] = mapping[action]
-            target['decision'] = action
-            target['decided_by'] = 'lan'
-            target['decided_at'] = now_stamp
-            target['updated_at'] = now_stamp
-            if action in ('confirm', 'restore'):
-                target['promoted_by'] = 'lan'
-            if note:
-                target['note'] = _clip(note, 200)
-            vetoed_ledger = state.setdefault('vetoed_experiences', [])
-            if action == 'veto':
-                g = str(target.get('guidance') or '').strip()
-                if g and not any(_matches_governed_claim(g, v) for v in vetoed_ledger if isinstance(v, str)):
-                    vetoed_ledger.append(g)
-            elif action == 'restore':
-                g = str(target.get('guidance') or '').strip()
-                if g:
-                    state['vetoed_experiences'] = [
-                        v for v in vetoed_ledger
-                        if not (isinstance(v, str) and _matches_governed_claim(g, v))
-                    ]
-            if action in ('confirm', 'restore') and target.get('supersedes'):
-                old_id = target['supersedes']
-                old_row = next(
-                    (r for r in rows if isinstance(r, dict) and r.get('id') == old_id
-                     and r.get('status') in ('confirmed', 'uncertain')),
-                    None,
-                )
-                if old_row is not None:
-                    old_row['status'] = 'outdated'
-                    old_row['superseded_by'] = cid
-                    old_row['updated_at'] = now_stamp
-            self._save_state(state, lock=False)
-            result = {'ok': True, 'candidate': dict(target)}
-        return result
+        return [dict(row) for row in reversed(rows) if isinstance(row, dict)]
 
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         values = self.settings()
@@ -2237,17 +2102,19 @@ class CognitiveConsolidator:
             nights = max(1, -(-int(values['interval_hours']) // 24))
             eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
 
-        exps = list(state.get('experience_candidates') or [])
+        exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
         exp_counts = {
             'total': len(exps),
-            'confirmed': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'confirmed'),
-            'uncertain': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'uncertain'),
-            'outdated': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'outdated'),
-            'vetoed': sum(1 for e in exps if isinstance(e, dict) and e.get('status') == 'vetoed'),
+            'confirmed': sum(1 for e in exps if e.get('status') == 'confirmed'),
+            'uncertain': sum(1 for e in exps if e.get('status') == 'uncertain'),
+            'outdated': sum(1 for e in exps if e.get('status') == 'outdated'),
+            'vetoed': sum(1 for e in exps if e.get('status') == 'vetoed'),
         }
-        exp_page = self.experience_candidates_page(page=experience_page, limit=experience_limit)
-        ui_runs = list(reversed([r for r in (state.get('recent_ui_runs') or []) if isinstance(r, dict)]))
-        shown_runs = ui_runs[:max(1, min(16, int(runs_limit or 12)))] if ui_runs else self.recent_runs(limit=runs_limit)
+        page = max(1, int(experience_page or 1))
+        limit = max(1, min(500, int(experience_limit or 100)))
+        start = (page - 1) * limit
+        pages = max(1, (len(exps) + limit - 1) // limit)
+        shown_runs = self.recent_runs(limit=max(1, min(16, int(runs_limit or 12))))
         return {
             'available': True,
             'policy_version': POLICY_VERSION,
@@ -2276,16 +2143,15 @@ class CognitiveConsolidator:
             'p7_interface': {
                 'counts': exp_counts,
             },
-            'experience_candidates': exp_page['items'],
+            'experience_candidates': exps[start:start + limit],
             'experience_paging': {
-                'page': exp_page['page'], 'limit': exp_page['limit'],
-                'total': exp_page['total'], 'pages': exp_page['pages'],
+                'page': page, 'limit': limit,
+                'total': len(exps), 'pages': pages,
             },
             'recent_runs': shown_runs,
             'guards': {
                 'default_disabled': True,
                 'reuses_s3_governance': True,
-                'reuses_s6_1_weights': True,
                 'filters_unclean_and_unaudited_autonomy': True,
                 'respects_lan_locks_and_vetoes': True,
                 'durable_pending_commit_resume': True,

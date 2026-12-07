@@ -27,7 +27,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.experience_provider import EvidenceValidator
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Chat, Store, load_character

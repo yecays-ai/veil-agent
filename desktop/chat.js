@@ -1553,18 +1553,18 @@ async function poll(){
     void loadPendingApprovals();
     renderLiveContext(s.live_context);
     renderModels(s.models);
-    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';
+    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';$('activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
     $('activity-toggle').disabled=stopping||stopped||exiting;
     $('wakes-today').textContent=Number.isInteger(s.wakes_today)&&Number.isInteger(s.daily_max_runs)?s.wakes_today+' / '+s.daily_max_runs+' 次':'未提供';
     quietEnabled=s.quiet_enabled===true;
     $('quiet-status').textContent=!s.quiet_hours?'未配置':(quietEnabled?'已开启（'+s.quiet_hours+'）':'已关闭（'+s.quiet_hours+' 也会醒）');
-    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';
+    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';$('quiet-toggle').setAttribute('aria-pressed',String(quietEnabled));
     $('quiet-toggle').disabled=!s.quiet_hours||stopping||stopped||exiting;
     const glanceEnabled=s.glance_enabled===true;
     $('glance-status').textContent=!glanceEnabled?'已暂停':!activityEnabled?'全局自主活动暂停中':s.autonomy_busy?'正在瞄一眼':'已开启（15–40 分钟）';
     const glanceNext=s.glance_next_at?new Date(s.glance_next_at):null;
     $('glance-next').textContent=glanceNext&&Number.isFinite(glanceNext.getTime())?glanceNext.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):(!glanceEnabled?'未排定':!activityEnabled?'恢复后重新计时':'等待电脑前活动');
-    $('glance-toggle').textContent=glanceEnabled?'暂停瞄一眼':'开启瞄一眼';
+    $('glance-toggle').textContent=glanceEnabled?'暂停瞄一眼':'开启瞄一眼';$('glance-toggle').setAttribute('aria-pressed',String(glanceEnabled));
     $('glance-toggle').disabled=stopping||stopped||exiting;
     $('exit-service').disabled=stopping||stopped||exiting;
     applyIdentity(s);document.title=characterName();$('title').textContent=characterName();$('header-model-name').textContent=characterName();
@@ -1932,7 +1932,7 @@ $('activity-toggle').onclick=async()=>{
     if(!r.ok)throw new Error(r.status);
     activityEnabled=!activityEnabled;
     $('activity-status').textContent='自主活动'+(activityEnabled?'已开启':'已暂停');
-    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';
+    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';$('activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
   }catch(e){$('activity-status').textContent='状态没存上，检查 Agent 连接';add('error','状态没存上，检查连接')}
   finally{$('activity-toggle').disabled=stopping||stopped||exiting}
 };
@@ -1943,7 +1943,7 @@ $('quiet-toggle').onclick=async()=>{
     const r=await api('/api/quiet-hours',{enabled});
     if(!r.ok)throw new Error(r.status);
     quietEnabled=enabled;
-    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';
+    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';$('quiet-toggle').setAttribute('aria-pressed',String(quietEnabled));
   }catch(e){$('quiet-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
   finally{$('quiet-toggle').disabled=stopping||stopped||exiting}
 };
@@ -1952,7 +1952,7 @@ $('glance-toggle').onclick=async()=>{
   try{
     const enabled=$('glance-toggle').textContent==='开启瞄一眼';
     const r=await api('/api/glance',{enabled});
-    if(!r.ok)throw new Error(r.status);
+    if(!r.ok)throw new Error(r.status);$('glance-toggle').setAttribute('aria-pressed',String(enabled));
   }catch(e){$('glance-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
   finally{$('glance-toggle').disabled=stopping||stopped||exiting}
 };

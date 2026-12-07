@@ -97,6 +97,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
 
         memory.call = search_middle
         memory.cfg.memory['events'] = {'enabled': True}
+        memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
         native = NativeMemoryTools(memory)
         tool_call = SimpleNamespace(id='timeline-1', function=SimpleNamespace(
             name='memory_timeline', arguments='{"event_id": "cat"}'))
@@ -123,7 +124,12 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
             tools=native.tools, invoke=Mock(wraps=native.invoke), description='Native memory tools.',
             capability_event=None, capability_event_model=None, capability_record=None,
             consume_capability_event=Mock())
-        chat.send('I thought she had abandoned the cat', message_id='read-through')
+        from unittest.mock import patch
+        only_s2 = ('[bucket_id:s2] The misunderstanding\n' + self.rows['s2']['content']
+                   + '\n=== ombre:result-ids ===\n```json\n{"bucket_ids": ["s2"]}\n```',
+                   {'channel': 'fake', 'candidate_count': 1})
+        with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=only_s2):
+            chat.send('I thought she had abandoned the cat', message_id='read-through')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         first_request = '\n'.join(
             message.get('content') if isinstance(message.get('content'), str) else ''

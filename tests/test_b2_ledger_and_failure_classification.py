@@ -77,27 +77,6 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                              runtime_monitor=self.monitor)
         self.addCleanup(self.memory.__exit__, None, None, None)
 
-    def test_frozen_brain_rejects_before_any_write(self):
-        brain_authority.freeze(self.store, 'fake')
-        self.addCleanup(brain_authority.unfreeze, self.store, 'fake')
-        authority = self.memory.brain_authority
-        original_write = authority._write
-        authority._write = Mock(wraps=original_write)
-        self.addCleanup(setattr, authority, '_write', original_write)
-        with self.assertRaises(brain_authority.LocalWriteNotSent):
-            authority.call('hold', {'content': 'frozen body', 'title': 'Frozen'})
-        authority._write.assert_not_called()
-        connection = sqlite3.connect(str(authority.db_path))
-        try:
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 0)
-        finally:
-            connection.close()
-        self.assertTrue(self.activity.enabled())
-        brain_authority.unfreeze(self.store, 'fake')
-        text = self.memory.call('hold', {'content': 'after thaw', 'title': 'Thawed'})
-        self.assertTrue(text.startswith('新建→'))
-        self.assertTrue(self.activity.enabled())
-
     def test_local_rejection_is_not_sent_and_keeps_autonomy(self):
         args = {'content': 'rejected body', 'title': 'Rejected'}
         operation, duplicate = self.memory.begin_write(args)

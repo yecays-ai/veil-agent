@@ -21,7 +21,6 @@ class BrainStore:
         self.role = role
         self.db_path = Path(db_path)
         self.root = base.root
-        self.freeze_path = Path(base.root) / role / 'brain-write-freeze'
 
     def __getattr__(self, name):
         return getattr(self.base, name)
@@ -42,8 +41,6 @@ class BrainStore:
             return self._append(path, row)
 
     def _append(self, path, row):
-        if self.freeze_path.exists():
-            raise RuntimeError('memory writes are frozen for cutover')
         name = str(path).replace('\\', '/')
         if name == '%s/memory-versions.jsonl' % self.role:
             return self._append_version(row)
@@ -135,8 +132,6 @@ class BrainStore:
         if name == '%s/%s' % (self.role, brain_events.EVENT_STATE_FILE):
             from veil.brain.storage.brain_lock import write_lock
             with write_lock(self.base, self.role):
-                if self.freeze_path.exists():
-                    raise RuntimeError('memory writes are frozen for cutover')
                 connection = self._connect()
                 try:
                     brain_events.write_state(connection, 'event-dream', dict(value or {}))

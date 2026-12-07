@@ -115,16 +115,6 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(connection.execute('SELECT is_deleted FROM memories').fetchone()[0], 1)
         connection.close()
 
-    def test_freeze_blocks_hold_and_unfreeze_restores(self):
-        brain_authority.freeze(self.store, 'fake')
-        try:
-            with self.assertRaises(RuntimeError):
-                self.authority.call('hold', {'content': 'frozen', 'title': 'F'}, embedder=None)
-        finally:
-            brain_authority.unfreeze(self.store, 'fake')
-        text = self.authority.call('hold', {'content': 'after thaw', 'title': 'T'}, embedder=None)
-        self.assertTrue(text.startswith('新建→'))
-
     def test_hold_works_without_a_configured_budget(self):
         from veil.brain.memory_agent import Memory
         from veil.core.veil_agent import Character, Store

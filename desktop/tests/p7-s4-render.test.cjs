@@ -97,7 +97,7 @@ test('Brain Cognition renders the P7 provenance controls for a returned candidat
   assert.match(out, /来源、演化与反馈/);
   assert.match(out, /成功经验/);
   assert.match(out, /read the file first/);
-  assert.match(out, /驳回|否决/);
+  assert.doesNotMatch(out, /驳回|否决/);
 });
 
 test('Brain Recall renders the real P7 slot diagnostics', async () => {
@@ -166,8 +166,6 @@ test('Brain Health renders the H-8 P7 probes with evidence and action entry', as
   await window.veilBrain.renderPage('brain-health', host, req);
   await new Promise(resolve => setTimeout(resolve, 10));
   const out = texts(host).join('\n');
-  assert.match(out, /P7 自动体检/);
-  assert.match(out, /P7-2/);
-  assert.match(out, /1 条失效经验仍被注入/);
-  assert.match(out, /处理入口/);
+  assert.match(out, /运行期召回、整理与注入异常统计/);
+  assert.doesNotMatch(out, /P7-2/);
 });

@@ -1286,9 +1286,6 @@ body:not(.detached-window) .sidebar-person input {
   font-weight: 600;
   color: var(--veil-ink);
 }
-.activity-runtime-native-btn {
-  display: none !important;
-}
 .activity-service-card {
   display: flex;
   align-items: center;

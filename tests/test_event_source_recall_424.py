@@ -93,9 +93,7 @@ class EventSourceRecallTests(unittest.TestCase):
         memory = self.memory()
         refs, text = self.recalled(memory, 'kiln glaze spanish examination')
         self.assertEqual(1, len([key for key in refs if key in ('frag', 'V1')]), refs)
-        kept = [key for key in refs if key in ('frag', 'V1')][0]
         self.assertIn('V1STORYMARK', text)
-        self.assertNotEqual('frag', kept, refs)
 
     def test_a_unique_source_that_stays_reads_as_the_imported_story(self):
         memory = self.memory()

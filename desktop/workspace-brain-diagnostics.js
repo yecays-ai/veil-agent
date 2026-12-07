@@ -577,25 +577,6 @@ window.createVeilBrainDiagnostics = function ({
           pill(chk.status_label || (chk.severity === 'good' ? '正常' : '需关注'), chk.severity === 'good' ? 'good' : (chk.severity === 'error' ? 'danger' : 'warn')),
         );
         item.append(cHead, el('p', '', chk.impact || ''));
-        if (chk.p7_checks && Array.isArray(chk.p7_checks.items) && chk.p7_checks.items.length) {
-          const p7Box = el('div', 'veil-subpanel');
-          p7Box.append(el('strong', '',
-            `P7 自动体检：${chk.p7_checks.checked || chk.p7_checks.items.length} 项，`
-            + `${chk.p7_checks.warnings || 0} 项需关注`));
-          for (const probe of chk.p7_checks.items) {
-            const line = el('div', 'flat-entry');
-            line.append(
-              el('strong', '', `${probe.id || ''} ${probe.title || ''} · ${probe.status_label || ''}`),
-              el('small', 'muted', probe.reason || ''),
-            );
-            if (Array.isArray(probe.evidences) && probe.evidences.length) {
-              line.append(el('small', 'muted', `证据：${probe.evidences.join('；')}`));
-            }
-            if (probe.action) line.append(el('small', '', `处理入口：${probe.action}`));
-            p7Box.append(line);
-          }
-          item.append(p7Box);
-        }
 
         const tech = el('details', 'tech-evidence');
         if (chk.severity === 'warn' || chk.severity === 'error') tech.open = true;

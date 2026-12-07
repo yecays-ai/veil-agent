@@ -42,10 +42,9 @@ test('Brain relationship tab renders provenance, diff and feedback management', 
   }
 });
 
-test('Brain recall and health tabs render real P7 diagnostics and nine probes', () => {
+test('Brain recall tab renders real P7 diagnostics', () => {
   for (const marker of [
     '/api/brain/p7-recall', 'P7 召回与注入诊断', '反馈链路', '候选召回', '历史注入', '当前状态',
-    'p7_checks', 'P7 自动体检', '处理入口',
   ]) {
     assert.ok(brainSource.includes(marker), marker);
   }

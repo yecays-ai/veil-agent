@@ -34,6 +34,54 @@ class FictionalOmbre:
                 f'importance: {row.get("importance", 5)}\n'
                 + (f'relation_links:\n{links}' if links else '')
                 + f'type: {row.get("type", "dynamic")}\n---\n{row["content"]}', encoding='utf-8')
+        self.seed_brain(vault.parent.parent / 'brain.db', rows)
+
+    @staticmethod
+    def seed_brain(db_path, rows, vectors=None):
+        from veil.brain.storage import brain_events, brain_writer, veil_brain
+        conn = sqlite3.connect(str(db_path))
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+                conn.executescript(veil_brain.SCHEMA)
+            brain_writer.ensure_schema(conn)
+            brain_events.ensure_schema(conn)
+            for key, row in rows.items():
+                title = row.get('title', 'Fictional ' + key)
+                body = row['content']
+                mtype = row.get('type', 'dynamic')
+                bucket = 'archive' if mtype == 'archived' else 'dynamic'
+                links_yaml = ''.join(
+                    f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
+                    for target, kind in row.get('links', ()))
+                fm_json = json.dumps({'relation_links': [
+                    {'target_bucket_id': target, 'type': kind, 'status': 'active'}
+                    for target, kind in row.get('links', ())]}) if row.get('links') else '{}'
+                raw = (f'---\nid: {key}\ntitle: {title}\n'
+                       + (f'relation_links:\n{links_yaml}' if links_yaml else '')
+                       + f'type: {mtype}\n---\n{body}')
+                conn.execute(
+                    'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
+                    'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
+                    'type,is_hidden,is_tombstone,is_deleted,extra_json) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
+                     raw, veil_brain.sha256_text(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
+                     row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
+                     int(bool(row.get('deleted'))), '{}'))
+                for ord_num, (target, kind) in enumerate(row.get('links', ())):
+                    conn.execute(
+                        'INSERT OR REPLACE INTO relations(memory_id,ord,target_id,type,status) '
+                        'VALUES(?,?,?,?,?)', (key, ord_num, target, kind, 'active'))
+            if vectors:
+                for key, vector in vectors.items():
+                    blob = array.array('f', vector).tobytes()
+                    conn.execute(
+                        'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
+                        'VALUES(?,?,?,?,?)',
+                        (key, len(vector), blob, veil_brain.sha256_bytes(blob), 'x'))
+            conn.commit()
+        finally:
+            conn.close()
 
     def render(self, keys):
         return '\n'.join(f'[bucket_id:{key}]\n{self.rows[key]["content"]}' for key in keys)
@@ -81,18 +129,13 @@ class RecallRotationTests(unittest.TestCase):
         vault = vault_path(self.store.root, 'fake')
         self.backend = FictionalOmbre(vault / 'dynamic', rows, drift)
         if vectors:
-            conn = sqlite3.connect(vault / 'embeddings.db')
-            conn.execute('CREATE TABLE IF NOT EXISTS embeddings (bucket_id TEXT PRIMARY KEY, embedding TEXT NOT NULL, '
-                         'updated_at TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT "")')
-            for key, vector in vectors.items():
-                conn.execute('INSERT OR REPLACE INTO embeddings VALUES (?,?,?,?)',
-                             (key, array.array('f', vector).tobytes(), 'x', ''))
-            conn.commit()
-            conn.close()
+            FictionalOmbre.seed_brain(vault.parent / 'brain.db', {}, vectors)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1'}
+                      'base_url': 'https://example.invalid/v1',
+                      'retrieval': {'backend': 'ombre'},
+                      'brain': {'write_authority': True, 'shadow': False}}
         if recall is not None:
             memory_cfg['recall'] = recall
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
@@ -107,21 +150,21 @@ class RecallRotationTests(unittest.TestCase):
         return rows[-1]['content'], list(memory.last_context_refs)
 
     def test_an_archived_hit_does_not_take_a_visible_slot(self):
-        """Ticket 381: Ombre returns archived memories too; they must be dropped before the visible hits are chosen.
+        """Ticket 381: archived memories must be dropped before the visible hits are chosen.
         Ticket 419: there is no three-slot cap any more, so every visible hit is a candidate."""
         rows = {'gone': {'content': 'alpha beta gamma delta epsilon', 'type': 'archived'},
                 'a1': {'content': 'alpha beta gamma delta'}, 'a2': {'content': 'alpha beta gamma'},
-                'a3': {'content': 'alpha beta'}, 'a4': {'content': 'alpha'}}
+                'a3': {'content': 'alpha beta'}, 'a4': {'content': 'alpha'},
+                **{f'bg{i}': {'content': f'unrelated background topic {i}'} for i in range(6)}}
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
         _, refs = self.recall(memory, 'alpha beta gamma delta epsilon')
         self.assertEqual(['a1', 'a2', 'a3', 'a4'], refs)
-        asked = [args['max_results'] for name, args in self.backend.calls if name == 'breath_search']
-        self.assertEqual([3 + SEARCH_SPARE_HITS], asked)
 
     def test_with_fewer_than_three_visible_hits_nothing_is_padded(self):
         rows = {'gone': {'content': 'alpha beta gamma', 'type': 'archived'},
                 'gone2': {'content': 'alpha beta', 'type': 'archived'},
-                'a1': {'content': 'alpha'}, 'other': {'content': 'unrelated words only'}}
+                'a1': {'content': 'alpha'},
+                **{f'other{i}': {'content': f'unrelated words only {i}'} for i in range(4)}}
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
         _, refs = self.recall(memory, 'alpha beta gamma')
         self.assertEqual(['a1'], refs)
@@ -228,7 +271,7 @@ class RecallRotationTests(unittest.TestCase):
 
     def story(self, **kwargs):
         memory = self.memory(rows=self.STORY, **kwargs)
-        sidecar = Sidecar(self.store, 'fake', memory.budget.clock)
+        sidecar = Sidecar(memory.store, 'fake', memory.budget.clock)
         sidecar.link('story_b', 'story_a')
         sidecar.link('story_c', 'story_b')
         return memory
@@ -253,7 +296,7 @@ class RecallRotationTests(unittest.TestCase):
                          'created': '2026-11-04T08:20:58+08:00'},
         }
         memory = self.memory(rows=rows, recall={'association_enabled': False})
-        sidecar = Sidecar(self.store, 'fake', memory.budget.clock)
+        sidecar = Sidecar(memory.store, 'fake', memory.budget.clock)
         sidecar.link('mm_second', 'zz_first')
         sidecar.link('aa_third', 'mm_second')
         text, refs = self.recall(memory, 'crane rainy morning started')
@@ -320,9 +363,13 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_archived_or_missing_stages_are_not_listed(self):
         memory = self.story(recall={'association_enabled': False})
-        path = self.backend.vault / 'story_b.md'
-        path.write_text(path.read_text(encoding='utf-8').replace('type: dynamic', 'type: archived'), encoding='utf-8')
-        (self.backend.vault / 'story_c.md').unlink()
+        conn = sqlite3.connect(str(memory.brain_authority.db_path))
+        try:
+            conn.execute("UPDATE memories SET type='archived', bucket='archive' WHERE id='story_b'")
+            conn.execute("DELETE FROM memories WHERE id='story_c'")
+            conn.commit()
+        finally:
+            conn.close()
         text, _ = self.recall(memory, 'domino stacked')
         self.assertNotIn('The letter', text)
         self.assertNotIn('spiral', text)
@@ -344,8 +391,13 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_a_damaged_sidecar_only_means_no_directory(self):
         memory = self.story(recall={'association_enabled': False})
-        (self.store.root / 'fake' / 'memory-sidecar.jsonl').write_text('{not json', encoding='utf-8')
-        text, refs = self.recall(memory, 'domino stacked')
+        from veil.brain.memory_sidecar import Sidecar
+        orig_all = Sidecar.all
+        Sidecar.all = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
+        try:
+            text, refs = self.recall(memory, 'domino stacked')
+        finally:
+            Sidecar.all = orig_all
         self.assertEqual(refs, ['story_a'])
         self.assertNotIn('one stage of a longer experience', text)
 

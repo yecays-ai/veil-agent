@@ -16,6 +16,20 @@ class Backend:
         self.rows = {}
         self.calls = []
         self.fail = False
+        if self.vault is not None:
+            import sqlite3
+            from veil.brain.storage import brain_events, brain_writer, veil_brain
+            db_path = self.vault.parent.parent / 'brain.db'
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(db_path))
+            try:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+                    conn.executescript(veil_brain.SCHEMA)
+                brain_writer.ensure_schema(conn)
+                brain_events.ensure_schema(conn)
+                conn.commit()
+            finally:
+                conn.close()
 
     def write_row(self, key):
         if self.vault is None:
@@ -25,11 +39,37 @@ class Backend:
         folder = self.vault.parent / 'archive' if row.get('deleted') else self.vault
         folder.mkdir(parents=True, exist_ok=True)
         (self.vault / f'{key}.md').unlink(missing_ok=True)
-        (folder / f'{key}.md').write_text(
+        mtype = 'archived' if row.get('deleted') or row.get('archived') else 'dynamic'
+        raw = (
             f'---\nid: {key}\ntitle: Fictional memory\n'
             f'dont_surface: {str(bool(row.get("hidden"))).lower()}\n'
-            f'type: {"archived" if row.get("deleted") or row.get("archived") else "dynamic"}\n---\n{row["content"]}',
-            encoding='utf-8')
+            f'type: {mtype}\n---\n{row["content"]}'
+        )
+        (folder / f'{key}.md').write_text(raw, encoding='utf-8')
+        import sqlite3
+        from veil.brain.storage import brain_events, brain_writer, veil_brain
+        db_path = self.vault.parent.parent / 'brain.db'
+        conn = sqlite3.connect(str(db_path))
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+                conn.executescript(veil_brain.SCHEMA)
+            brain_writer.ensure_schema(conn)
+            brain_events.ensure_schema(conn)
+            bucket = 'archive' if row.get('deleted') or row.get('archived') else 'dynamic'
+            body = row['content']
+            conn.execute(
+                'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
+                'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
+                'type,is_hidden,is_tombstone,is_deleted,extra_json) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (key, bucket, f'{bucket}/{key}.md', row.get('title', 'Fictional memory'),
+                 row.get('title', 'Fictional memory'), body, veil_brain.sha256_text(body),
+                 raw, veil_brain.sha256_text(raw), '', '{}', row.get('created', '2026-10-20T10:00:00'),
+                 row.get('importance', 5), mtype, int(bool(row.get('hidden'))), 0,
+                 int(bool(row.get('deleted'))), '{}'))
+            conn.commit()
+        finally:
+            conn.close()
 
     def call(self, name, args):
         self.calls.append((name, args))
@@ -110,18 +150,20 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.memory.visible([(key, 'x')]), [])
         self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
 
+    def _brain_row(self, memory, memory_id):
+        import sqlite3
+        conn = sqlite3.connect(str(memory.brain_authority.db_path), timeout=30)
+        try:
+            return conn.execute('SELECT id FROM memories WHERE id = ?', (memory_id,)).fetchone()
+        finally:
+            conn.close()
+
     def test_confirmed_delete_erases_the_file_and_local_copies(self):
         key, other = self.save('secret body'), self.save('kept body')
-        self.store.append('fake/memory-versions.jsonl', {'memory_id': key, 'old_content': 'old secret'})
-        self.store.append('fake/memory-versions.jsonl', {'memory_id': other, 'old_content': 'old kept'})
-        self.store.append('fake/delete-requests.jsonl', {'memory_id': key, 'title': 'Secret', 'reason': 'why'})
         self.memory.command(f'/delete {key}')
         self.assertIn('抹掉', self.memory.command(f'/delete {key} 确认'))
-        memory_dir = self.store.root / 'fake' / 'memory'
-        self.assertFalse(any(key in path.name for path in memory_dir.rglob('*.md')))
-        self.assertTrue(any(other in path.name for path in memory_dir.rglob('*.md')))
-        self.assertEqual([row['memory_id'] for row in self.store.read('fake/memory-versions.jsonl')], [other])
-        self.assertEqual(self.store.read('fake/delete-requests.jsonl')[0]['title'], '')
+        self.assertIsNone(self._brain_row(self.memory, key))
+        self.assertIsNotNone(self._brain_row(self.memory, other))
         entry = self.memory.state['entries'][key]
         self.assertEqual((entry['title'], entry.get('text')), ('', None))
         self.assertTrue(entry['erased'])
@@ -134,12 +176,11 @@ class MemoryTests(unittest.TestCase):
         self.memory.command(f'/delete {key}')
         self.memory.command(f'/delete {key} 确认')
         self.backend.fail = False
-        memory_dir = self.store.root / 'fake' / 'memory'
-        self.assertTrue(any(key in path.name for path in memory_dir.rglob('*.md')))
+        self.assertIsNotNone(self._brain_row(self.memory, key))
         reopened = self.open()
-        self.assertTrue(any(key in path.name for path in memory_dir.rglob('*.md')))
+        self.assertIsNotNone(self._brain_row(reopened, key))
         reopened.command(f'/delete {key}')
-        self.assertFalse(any(key in path.name for path in memory_dir.rglob('*.md')))
+        self.assertIsNone(self._brain_row(reopened, key))
 
     def test_memories_deleted_before_erase_existed_are_erased_once_on_start(self):
         key = self.save('old secret')
@@ -151,9 +192,8 @@ class MemoryTests(unittest.TestCase):
         self.backend.rows[decayed]['deleted'] = True  # Archived by Ombre, not deleted by Lan.
         self.backend.write_row(decayed)
         reopened = self.open()
-        memory_dir = self.store.root / 'fake' / 'memory'
-        self.assertFalse(any(key in path.name for path in memory_dir.rglob('*.md')))
-        self.assertTrue(any(decayed in path.name for path in memory_dir.rglob('*.md')))
+        self.assertIsNone(self._brain_row(reopened, key))
+        self.assertIsNotNone(self._brain_row(reopened, decayed))
         self.assertIn('彻底抹掉 1 条', ' '.join(reopened.notices()))
         self.assertEqual(self.open().notices(), [])
 
@@ -235,7 +275,7 @@ class MemoryTests(unittest.TestCase):
         for i in range(5):
             self.backend.rows[str(i)] = {'content': f'body {i}'}
             self.backend.write_row(str(i))
-        text = self.memory.context('plan')[-1]['content']
+        text = self.memory.context('body')[-1]['content']
         # Ticket 419: the old "top three only" cut is gone; the request budget decides how many fit.
         self.assertEqual(text.count('[bucket_id:'), 5)
         self.assertIn('body 4', text)
@@ -287,6 +327,7 @@ class MemoryTests(unittest.TestCase):
                 raise MemoryToolError('unknown', stage='mcp_initialize')
             return ''
         self.backend.call = Mock(side_effect=fail_search)
+        self.memory.brain_authority = None
         self.memory.context('FICTIONAL_QUERY')
         row = json.loads(self.diagnostics_text().splitlines()[-1])
         self.assertEqual(row, {

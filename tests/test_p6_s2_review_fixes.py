@@ -527,6 +527,12 @@ class TestBackupBundleGuards(unittest.TestCase):
         shutil.copy2(self.db_path, safety)
         candidate = self.root / 'candidate.db'
         shutil.copy2(bundle / 'brain.db', candidate)
+        writer = sqlite3.connect(str(safety), timeout=30)
+        _seed_memory(writer, 'mem-extra-quote', 'extra body')
+        writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
+                       "VALUES('mem-extra-quote', 0, 'user', 'missing quote')")
+        writer.commit()
+        writer.close()
         writer = sqlite3.connect(str(candidate), timeout=30)
         writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
                        "VALUES('mem-backup-001', 0, 'user', 'a kept quote')")
@@ -543,7 +549,7 @@ class TestBackupBundleGuards(unittest.TestCase):
 
         with patch.object(brain_backup, '_table_columns', broken_columns):
             with self.assertRaises(sqlite3.OperationalError):
-                brain_backup._merge_new_rows(safety, candidate)
+                brain_backup._backfill_from_backup(safety, candidate)
         restored = sqlite3.connect(str(candidate))
         try:
             rows = restored.execute(
@@ -678,7 +684,7 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
             c2.execute('DROP TABLE sidecar_events')
             c2.commit()
             c2.close()
-            counts = brain_backup._merge_new_rows(db_live, db_backup)
+            counts = brain_backup._backfill_from_backup(db_backup, db_live)
             self.assertEqual(counts['memories'], 1)
             self.assertNotIn('sidecar_events', counts)
 

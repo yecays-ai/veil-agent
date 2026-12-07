@@ -115,14 +115,12 @@ TRACE = SimpleNamespace(name='trace', inputSchema={
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 
-
 MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema={
     'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
     'properties': {'memory_id': {'type': 'string', 'description':
         'Stable memory ID from breath_search.'}}},
     description='Read the older versions saved before trace edits or hold(target_id) additions; '
                 'hidden memories are unavailable.')
-
 
 MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
     'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
@@ -152,11 +150,9 @@ MEMORY_READ = SimpleNamespace(name='memory_read', description=(
         'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
 
-
 # Ticket 145: Ombre's own docstrings are long Chinese text about its internals and test
 # helpers. Peter gets the same schema with short model-facing descriptions of what VEIL allows.
 OMBRE_DESCRIPTIONS = {'trace': TRACE.description}
-
 
 TRACE_HIDDEN_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision', 'deletion_ai_reason')
 
@@ -257,6 +253,9 @@ def dates_in(text):
     return found
 
 
+
+from veil.brain.storage.brain_authority import has_write_authority
+
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
@@ -343,9 +342,11 @@ class NativeMemoryTools:
                     entries = reader.panel_entries(limit=10000)
                     records = {}
                     for entry in entries:
-                        if entry.get('delete_pending'):
+                        if entry.get('delete_pending') or entry.get('is_hidden'):
                             continue
                         if entry['bucket'] not in ('dynamic', 'permanent'):
+                            continue
+                        if (entry.get('type') or entry['bucket']).casefold() not in ('dynamic', 'permanent', 'feel'):
                             continue
                         records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
                     return records
@@ -454,7 +455,7 @@ class NativeMemoryTools:
 
     def panel_archived(self):
         """Archived memories (merged copies and ones Ombre let fade), never ones Lan deleted."""
-        if getattr(self.memory, 'brain_authority', None) is not None:
+        if has_write_authority(self.memory):
             # P2-B: with Brain authoritative the vault archive is a stale Ombre copy. The list and
             # the unarchive check must come from brain.db or the page shows old rows and refuses
             # memories archived after the switch.
@@ -834,7 +835,7 @@ class NativeMemoryTools:
                 return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
             return identity_text('{user_name} approved and the memory was deleted.', self.memory.cfg), '成功', f'{summary}（已删除）'
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
-        brain_authority = getattr(self.memory, 'brain_authority', None) is not None
+        brain_authority = has_write_authority(self.memory)
         # BrainWriter can compare the hash inside the same write transaction; the Ombre path cannot.
         brain_atomic = bool(expected_sha) and brain_authority
         operation_id = None
@@ -1322,12 +1323,12 @@ class NativeMemoryTools:
         old_document = self.memory.raw_content_for(target_id)
         if old_document is None:
             return 'The complete target memory could not be read, so nothing was changed.', '被拒绝', summary
-        if getattr(self.memory, 'brain_authority', None) is None:
+        if not (write_authority := has_write_authority(self.memory)):
             if not self._save_version(target_id, {'content': content, 'why_remembered': why},
                                       old_document, operation_reason='hold(target_id) 重写'):
                 return 'The complete previous version could not be safely archived, so nothing was changed.', '出错', summary
         trace_args = {'bucket_id': target_id, 'content': content, 'edit_reason': 'hold(target_id) 重写'}
-        if getattr(self.memory, 'brain_authority', None) is not None:
+        if write_authority:
             # P6-S2 review: store the full old Markdown (including front matter) inside the single
             # Brain version row instead of creating a second duplicate version row.
             trace_args['archive_raw'] = True
@@ -1362,7 +1363,7 @@ class NativeMemoryTools:
 
     def _archive(self, memory_id, into, reason):
         """Move a memory to Ombre's archive (not deleted: Lan restores it on the memory page)."""
-        if getattr(self.memory, 'brain_authority', None) is not None:
+        if has_write_authority(self.memory):
             try:
                 self.memory.call('trace', {'bucket_id': memory_id, 'merge_into': into})
             except Exception:
@@ -1381,8 +1382,7 @@ class NativeMemoryTools:
             self.memory.call('trace', {'bucket_id': memory_id, 'delete': True})
         except Exception:
             return False
-        self.memory.bucket_details_cache.pop(memory_id, None)
-        self.search_results.pop(memory_id, None)
+        self.memory.bucket_details_cache.pop(memory_id, None); self.search_results.pop(memory_id, None)
         if self.memory.refresh_visibility(memory_id):
             return False
         try:

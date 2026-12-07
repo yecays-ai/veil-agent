@@ -64,7 +64,6 @@ DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minut
             'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
             'recent_days': 3, 'recent_chars': 1500}
 
-
 # Conservative local filter (same idea as the old veil phone's sensitiveMemoryText), not a promise to catch every secret.
 SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
                     r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
@@ -721,9 +720,9 @@ class ExperienceMemory:
     def run_if_due(self, force=False):
         if self.memory is None:
             return 'off'
-        self._event_maintenance()
         if not self.enabled():
             return 'off'
+        self._event_maintenance()
         try:
             self._apply_deferred()
         except Exception as exc:
@@ -1293,7 +1292,8 @@ class ExperienceMemory:
         document = self.memory.raw_content_for(memory_id)
         if document is None:
             return False
-        if getattr(self.memory, 'brain_authority', None) is None:
+        from veil.brain.storage.brain_authority import has_write_authority
+        if not has_write_authority(self.memory):
             # Legacy fake-backend path only; BrainAuthority.trace writes a single versions row.
             self.store.append(f'{self.cfg.id}/memory-versions.jsonl', {
                 'memory_id': memory_id, 'fields': ['content'], 'operation_reason': '经历整理：按后来的变化重写',

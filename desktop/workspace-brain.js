@@ -187,205 +187,34 @@
     return box;
   }
 
-  function memorySwitchRow(label, checked, detail, onChange) {
-    const item = el('div', 'layer-item');
-    const top = el('div', 'layer-item-top');
-    top.append(el('strong', '', label));
-    const sw = el('button', 'workspace-switch');
-    sw.type = 'button';
-    sw.setAttribute('role', 'switch');
-    sw.setAttribute('aria-checked', String(Boolean(checked)));
-    sw.setAttribute('aria-label', label + '开关');
-    sw.title = checked ? '点击关闭' : '点击启用';
-    sw.addEventListener('click', () => {
-      const next = !Boolean(checked);
-      checked = next;
-      sw.setAttribute('aria-checked', String(next));
-      onChange(next);
-    });
-    top.append(sw);
-    item.append(top);
-    if (detail) item.append(el('small', '', detail));
-    return item;
-  }
-
-  function memoryNumberRow(label, value, options, onChange) {
-    const item = el('div', 'layer-item');
-    item.append(el('strong', '', label));
-    const input = el('input', 'veil-input');
-    input.type = 'number';
-    input.value = String(value);
-    if (options.min !== undefined) input.min = String(options.min);
-    if (options.max !== undefined) input.max = String(options.max);
-    if (options.step !== undefined) input.step = String(options.step);
-    input.style.maxWidth = '140px';
-    input.addEventListener('change', () => {
-      const num = Number(input.value);
-      if (!Number.isFinite(num)) {
-        input.value = String(value);
-        return;
-      }
-      value = num;
-      onChange(num);
-    });
-    item.append(input);
-    if (options.detail) item.append(el('small', '', options.detail));
-    return item;
-  }
-
-  // P6-S6-1: the experimental switches and parameters live in this panel and are persisted in
-  // data/<role>/memory-weights.json. The note states the hard guards so the UI never implies that
-  // a toggle can weaken them.
-  function buildMemoryWeightsPanel(req, host, data) {
-    const draft = { ...(data.settings || {}) };
-    const sub = el('div', 'veil-subpanel');
-    sub.style.marginTop = '10px';
-    const head = el('div', 'veil-card-head');
-    const counters = data.counters || {};
-    head.append(
-      el('strong', '', '记忆权重与保护性衰减'),
-      pill('策略 ' + (data.policy_version || 's6-1'), ''),
-      pill('已跟踪 ' + (counters.tracked_memories || 0) + ' 条', ''),
-    );
-    const grid = el('div', 'six-layer-grid');
-    grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
-    grid.append(
-      memorySwitchRow('送达后激活', draft.activation_enabled === true,
-        '只有真正送达你的回复才更新 last_active 与强化次数；取消、失败、重启不写入。',
-        v => { draft.activation_enabled = v; }),
-      memorySwitchRow('保护性衰减', draft.decay_enabled === true,
-        '只降低 importance<=6 且未置顶记忆的活跃度；importance>=7 与置顶永不衰减，衰减不删除、不隐藏。',
-        v => { draft.decay_enabled = v; }),
-      memorySwitchRow('活跃度参与排序（实验）', draft.ranking_enabled === true,
-        '#455 的 AB-R5b 证据不足，默认关闭；打开后只加在检索分数上，不改重要度。',
-        v => { draft.ranking_enabled = v; }),
-      memorySwitchRow('自动应用安全增量', draft.reeval_auto_apply === true,
-        '手动发起重评后，符合条件的提升最多到 ' + (draft.reeval_max_auto_importance || 7) + '；降权、置顶、锁定与重要记忆仍需确认。',
-        v => { draft.reeval_auto_apply = v; }),
-    );
-    grid.append(
-      memoryNumberRow('衰减半衰期（天）', draft.decay_half_life_days, {
-        min: 7, max: 365, step: 1, detail: '越大，低重要度记忆的活跃度消退越慢。',
-      }, v => { draft.decay_half_life_days = v; }),
-      memoryNumberRow('活跃度排序权重', draft.ranking_weight, {
-        min: 0, max: 0.2, step: 0.01,
-        detail: '现网 importance 静态加分上限为 0.05；默认 0.05，排序开关关闭时不生效。',
-      }, v => { draft.ranking_weight = v; }),
-      memoryNumberRow('自动上限重要度', draft.reeval_max_auto_importance, {
-        min: 5, max: 7, step: 1, detail: '自动提升不会越过这个值，硬上限 7；更高区间需要你确认。',
-      }, v => { draft.reeval_max_auto_importance = v; }),
-    );
-    const actions = el('div', 'workspace-links');
-    const saveBtn = btn('保存并下一轮生效', 'sm primary');
-    const proposalsBtn = btn('重评建议（' + (counters.proposals_pending || 0) + '）', 'sm');
-    const statusLine = el('small', 'muted', '');
-    saveBtn.addEventListener('click', async () => {
-      saveBtn.disabled = true;
-      statusLine.textContent = '正在校验并持久化…';
-      const res = await reqJson(req, '/api/brain/memory-weights', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ values: draft }),
-      });
-      saveBtn.disabled = false;
-      if (!res.ok || !res.data?.ok) {
-        statusLine.textContent = res.data?.error || '保存失败，已保留原设置。';
-        return;
-      }
-      const rejected = res.data.rejected || {};
-      if (Object.keys(rejected).length) {
-        statusLine.textContent = '已保存；被拒绝的参数：' + Object.keys(rejected).join('、');
-      } else {
-        statusLine.textContent = '已保存到 ' + (res.data.persistence_path || '本机数据目录') + '，下一轮生效。';
-      }
-      if (typeof renderBrainHome === 'function') renderBrainHome(host, req);
-    });
-    proposalsBtn.addEventListener('click', () => openMemoryProposals(req, '', () => renderBrainHome(host, req)));
-    actions.append(saveBtn, proposalsBtn);
-    sub.append(head, grid, actions, statusLine);
-    return sub;
-  }
-
   function buildConsolidationPanel(req, host, data) {
     const initial = { ...(data.settings || {}) };
-    const draft = { ...initial };
-    const dirty = {};
-    const expectedRevision = typeof data.settings_revision === 'number' ? data.settings_revision : null;
     const eff = data.effective || {};
     const budget = data.budget || {};
     const totals = data.totals || {};
-    const p7 = data.p7_interface || {};
-    const p7Counts = p7.counts || {};
     const sub = el('div', 'veil-subpanel');
     sub.style.marginTop = '10px';
     const head = el('div', 'veil-card-head');
     const tone = eff.code === 'active' ? 'good' : (eff.code === 'budget_exhausted' || eff.code === 'paused_budget_zero' ? 'warn' : '');
     head.append(
-      el('strong', '', '后台认知巩固与经验提炼（灰度）'),
+      el('strong', '', '后台认知巩固（Dream）'),
       pill('策略 ' + (data.policy_version || 's6-3.v1'), ''),
-      pill(eff.status_text || (draft.enabled ? '已启用' : '已关闭（默认灰度关闭）'), tone),
-    );
-    const mark = (key, value) => {
-      draft[key] = value;
-      dirty[key] = value;
-    };
-    const grid = el('div', 'six-layer-grid');
-    grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
-    grid.append(
-      memorySwitchRow('启用后台认知巩固', draft.enabled === true,
-        '默认关闭供灰度体验；生成认知更新与经验候选，保留锁定/否决和独立费用上限。',
-        v => mark('enabled', v)),
-      memoryNumberRow('执行间隔（小时）', draft.interval_hours ?? 24, {
-        min: 1, max: 168, step: 1, detail: '两次定时巩固之间的最小间隔，支持增量处理与跨日连续。',
-      }, v => mark('interval_hours', v)),
-      memoryNumberRow('每日最多次数', draft.max_runs_per_day ?? 2, {
-        min: 1, max: 12, step: 1, detail: '防止无限循环与重复费用。',
-      }, v => mark('max_runs_per_day', v)),
-      memoryNumberRow('每日费用上限（¥）', draft.daily_budget_cny ?? 0.05, {
-        min: 0, max: 5, step: 0.01, detail: '独立日预算硬上限（对照 AB-E1 约 ¥0.03/夜）；填 0 暂停付费运行。',
-      }, v => mark('daily_budget_cny', v)),
-      memoryNumberRow('单次超时（秒）', draft.timeout_seconds ?? 25, {
-        min: 5, max: 120, step: 1, detail: '后台单次巩固模型请求超时，不阻塞正常聊天。',
-      }, v => mark('timeout_seconds', v)),
+      pill(eff.status_text || (initial.enabled ? '已启用' : '已关闭（默认灰度关闭）'), tone),
     );
     const summaryLine = el('small', 'muted',
-      `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? draft.daily_budget_cny ?? '0.05'}（余额 ¥${budget.remaining_cny ?? '0'}） · `
-      + `今日运行 ${eff.runs_today ?? 0}/${eff.max_runs_per_day ?? draft.max_runs_per_day ?? 2} 次 · `
+      `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? initial.daily_budget_cny ?? '0.05'}（余额 ¥${budget.remaining_cny ?? '0'}） · `
+      + `今日运行 ${eff.runs_today ?? 0}/${eff.max_runs_per_day ?? initial.max_runs_per_day ?? 2} 次 · `
       + `已处理记忆 ${eff.processed_memories ?? 0} 条 / 自主经历 ${eff.processed_autonomy ?? 0} 条 · `
-      + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0} · `
-      + `P7 经验候选 ${p7Counts.total ?? 0} 条`);
+      + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0}`);
     const actions = el('div', 'workspace-links');
-    const saveBtn = btn('保存巩固设置', 'sm primary');
     const runBtn = btn('立即运行一次巩固', 'sm');
     if (initial.enabled !== true) {
       runBtn.disabled = true;
-      runBtn.title = '请先开启「启用后台认知巩固」并保存后再手动运行';
+      runBtn.title = '请先前往预算页开启「启用后台认知巩固」后再手动运行';
     }
     const viewBtn = btn('查看巩固结果与演化', 'sm');
+    const budgetBtn = btn('去预算页编辑巩固设置', 'sm');
     const statusLine = el('small', 'muted', '');
-    saveBtn.addEventListener('click', async () => {
-      if (!Object.keys(dirty).length) {
-        statusLine.textContent = '配置未改动。';
-        return;
-      }
-      saveBtn.disabled = true;
-      statusLine.textContent = '正在保存并持久化巩固配置…';
-      const payload = { values: { ...dirty } };
-      if (expectedRevision !== null) payload.expected_revision = expectedRevision;
-      const res = await reqJson(req, '/api/brain/consolidation/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      saveBtn.disabled = false;
-      if (!res.ok || !res.data?.ok) {
-        statusLine.textContent = res.data?.error || '保存失败，已保留原设置。';
-        if (res.status === 409 && typeof renderBrainHome === 'function') renderBrainHome(host, req);
-        return;
-      }
-      statusLine.textContent = '已保存到 ' + (res.data.persistence_path || '本机数据目录') + '，下次周期生效，重启保留。';
-      if (typeof renderBrainHome === 'function') renderBrainHome(host, req);
-    });
     runBtn.addEventListener('click', async () => {
       runBtn.disabled = true;
       statusLine.textContent = '正在执行增量巩固检查…';
@@ -407,113 +236,10 @@
       if (typeof renderBrainHome === 'function') renderBrainHome(host, req);
     });
     viewBtn.addEventListener('click', () => window.veilWorkspace?.go('brain-cognition'));
-    actions.append(saveBtn, runBtn, viewBtn);
-    sub.append(head, grid, summaryLine, actions, statusLine);
+    budgetBtn.addEventListener('click', () => window.veilWorkspace?.go('workspace-budget'));
+    actions.append(runBtn, viewBtn, budgetBtn);
+    sub.append(head, summaryLine, actions, statusLine);
     return sub;
-  }
-
-  async function openMemoryProposals(req, memoryId, refresh) {
-    const query = '/api/brain/memory-proposals?status=pending'
-      + (memoryId ? '&memory_id=' + encodeURIComponent(memoryId) : '');
-    const res = await reqJson(req, query);
-    const items = (res.data && res.data.items) || [];
-    openBrainModal('重评建议', '证据驱动的长期重要度建议；降权、置顶、锁定与重要记忆都要你确认，每次应用都会留下版本', body => {
-      if (!items.length) {
-        body.append(el('p', '', '当前没有待确认的重评建议。'));
-        return;
-      }
-      for (const p of items) {
-        const card = el('div', 'veil-subpanel');
-        card.append(el('strong', '', (p.title || p.memory_id) + ' · 重要度 ' + p.current_importance + ' → ' + p.proposed_importance));
-        card.append(el('small', 'muted', '置信度 ' + Math.round((p.confidence || 0) * 100) + '% · 触发 ' + (p.trigger || '') + ' · 策略 ' + (p.policy_version || '')));
-        if (Array.isArray(p.reasons) && p.reasons.length) {
-          const ul = el('ul', 'flat-list');
-          for (const r of p.reasons) ul.append(el('li', '', (r.label || r.code) + '：' + (r.detail || '')));
-          card.append(ul);
-        }
-        if (Array.isArray(p.evidence) && p.evidence.length) {
-          const ev = el('details', 'tech-evidence');
-          ev.append(el('summary', '', '查看证据引用'));
-          const ul = el('ul', 'flat-list');
-          for (const e of p.evidence) ul.append(el('li', '', (e.kind || '') + ' · ' + (e.ref || '') + ' · ' + (e.detail || '')));
-          ev.append(ul);
-          card.append(ev);
-        }
-        const actions = el('div', 'workspace-links');
-        const accept = btn('接受并写入版本', 'sm primary');
-        const reject = btn('拒绝', 'sm');
-        const line = el('small', 'muted', '');
-        accept.addEventListener('click', async () => {
-          accept.disabled = true;
-          const out = await reqJson(req, '/api/brain/memory-proposal', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ proposal_id: p.proposal_id, action: 'accept' }),
-          });
-          accept.disabled = false;
-          line.textContent = out.ok && out.data?.ok ? '已应用，可在记忆详情里查看版本或撤回。' : (out.data?.error || '应用失败。');
-          if (out.ok && out.data?.ok) {
-            if (typeof refresh === 'function') refresh();
-            card.remove();
-          }
-        });
-        reject.addEventListener('click', async () => {
-          reject.disabled = true;
-          const out = await reqJson(req, '/api/brain/memory-proposal', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ proposal_id: p.proposal_id, action: 'reject' }),
-          });
-          reject.disabled = false;
-          line.textContent = out.ok && out.data?.ok ? '已拒绝；同类建议近期不会重复。' : (out.data?.error || '拒绝失败。');
-          if (out.ok && out.data?.ok) {
-            if (typeof refresh === 'function') refresh();
-            card.remove();
-          }
-        });
-        actions.append(accept, reject);
-        card.append(actions, line);
-        body.append(card);
-      }
-    });
-  }
-
-  async function renderMemoryReevalHistory(req, item, refresh) {
-    const res = await reqJson(req, '/api/brain/memory-proposals?memory_id=' + encodeURIComponent(item.memory_id) + '&limit=30');
-    const box = el('div', 'veil-subpanel');
-    box.append(el('strong', '', '重评历史'));
-    const items = (res.data && res.data.items) || [];
-    if (!items.length) {
-      box.append(el('p', '', '还没有重评记录。新经历积累到有证据时会自动生成。'));
-      return box;
-    }
-    for (const p of items) {
-      const row = el('div', 'flat-entry');
-      const statusLabel = { applied: '已应用', pending: '待确认', rejected: '已拒绝', reverted: '已撤回', superseded: '已失效' }[p.status] || p.status;
-      row.append(el('strong', '', '重要度 ' + p.current_importance + ' → ' + p.proposed_importance + ' · ' + statusLabel));
-      row.append(el('small', 'muted', (p.created_at || '') + ' · ' + (p.trigger || '') + (p.auto_applied ? ' · 自动' : '')));
-      const ul = el('ul', 'flat-list');
-      for (const r of p.reasons || []) ul.append(el('li', '', (r.label || r.code) + '：' + (r.detail || '')));
-      row.append(ul);
-      if (p.status === 'applied') {
-        const revert = btn('撤回这次重评', 'sm');
-        const line = el('small', 'muted', '');
-        revert.addEventListener('click', async () => {
-          revert.disabled = true;
-          const out = await reqJson(req, '/api/brain/memory-proposal', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ proposal_id: p.proposal_id, action: 'revert', note: '界面撤回' }),
-          });
-          revert.disabled = false;
-          line.textContent = out.ok && out.data?.ok ? '已撤回，重要度回到 ' + out.data.importance + '。' : (out.data?.error || '撤回失败。');
-          if (out.ok && out.data?.ok && typeof refresh === 'function') refresh();
-        });
-        row.append(revert, line);
-      }
-      box.append(row);
-    }
-    return box;
   }
 
   // =========================================================================
@@ -663,14 +389,7 @@
       layerCard.append(assocSub);
     }
 
-    // 2c. P6-S6-1 memory weights: activation, protective decay and versioned re-evaluation.
-    const [weightsRes, consRes] = await Promise.all([
-      reqJson(req, '/api/brain/memory-weights'),
-      reqJson(req, '/api/brain/consolidation'),
-    ]);
-    if (weightsRes.ok && weightsRes.data?.available) {
-      layerCard.append(buildMemoryWeightsPanel(req, host, weightsRes.data));
-    }
+    const consRes = await reqJson(req, '/api/brain/consolidation');
     if (consRes.ok && consRes.data?.available) {
       layerCard.append(buildConsolidationPanel(req, host, consRes.data));
     }
@@ -1241,10 +960,8 @@
       if (item.locked) badgeRow.append(pill('锁定', 'warn'));
       if (item.archived) badgeRow.append(pill('已归档'));
       if (item.vector_state && item.vector_state !== 'ready') badgeRow.append(pill('待补索引', 'warn'));
-      if (item.reeval && item.reeval.pending) badgeRow.append(pill('待重评', 'warn'));
 
       const title = el('h3', 'reader-title', item.title);
-      const act = item.activation || {};
       const meta = el('div', 'reader-meta-grid');
       meta.append(
         el('span', '', `编号: ${item.memory_id}`),
@@ -1253,9 +970,6 @@
         el('span', '', `召回: ${item.recalled ?? 0} 次`),
         el('span', '', `版本: ${item.version_count ?? 0}`),
         el('span', '', `校验: ${shortSha(item.sha256)}`),
-        el('span', '', `最近活跃: ${item.last_active ? formatTime(item.last_active) : '—'}`),
-        el('span', '', `活跃度: ${act.display ?? 0}% · 送达 ${act.deliveries ?? 0} 次 · 跨 ${act.distinct_days ?? 0} 天 / ${act.distinct_sessions ?? 0} 会话`),
-        el('span', '', act.protected ? '保护: 重要或置顶，永不衰减' : (act.decayed ? '活跃度: 已按半衰期衰减' : '活跃度: 未衰减')),
       );
 
       readerPane.append(badgeRow, title, meta);
@@ -1473,84 +1187,6 @@
         actions.append(evJump);
       }
 
-      // P6-S6-1: activation + versioned re-evaluation live next to the existing edit/version tools.
-      const reevalArea = el('div', '');
-      const reevalActions = el('div', 'workspace-links');
-      const reevaluateBtn = btn('重新评估长期重要度', 'sm');
-      const historyBtn = btn('查看重评历史', 'sm');
-      reevalActions.append(reevaluateBtn, historyBtn);
-      reevalArea.append(reevalActions);
-      const pendingProposal = item.reeval && item.reeval.pending;
-      if (pendingProposal) {
-        const p = pendingProposal;
-        const card = el('div', 'veil-subpanel');
-        card.append(el('strong', '', `待你确认的重评：重要度 ${p.current_importance} → ${p.proposed_importance}`));
-        card.append(el('small', 'muted', `置信度 ${Math.round((p.confidence || 0) * 100)}% · 策略 ${p.policy_version || ''}`));
-        const ul = el('ul', 'flat-list');
-        for (const r of p.reasons || []) ul.append(el('li', '', (r.label || r.code) + '：' + (r.detail || '')));
-        card.append(ul);
-        const line = el('small', 'muted', '');
-        const accept = btn('接受并写入版本', 'sm primary');
-        const reject = btn('拒绝', 'sm');
-        accept.addEventListener('click', async () => {
-          accept.disabled = true;
-          const out = await reqJson(req, '/api/brain/memory-proposal', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ proposal_id: p.proposal_id, action: 'accept' }),
-          });
-          accept.disabled = false;
-          if (out.ok && out.data?.ok) {
-            await loadLibrary(item.memory_id);
-          } else {
-            line.textContent = out.data?.error || '应用失败。';
-          }
-        });
-        reject.addEventListener('click', async () => {
-          reject.disabled = true;
-          const out = await reqJson(req, '/api/brain/memory-proposal', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ proposal_id: p.proposal_id, action: 'reject' }),
-          });
-          reject.disabled = false;
-          if (out.ok && out.data?.ok) {
-            await loadLibrary(item.memory_id);
-          } else {
-            line.textContent = out.data?.error || '拒绝失败。';
-          }
-        });
-        card.append(accept, reject, line);
-        reevalArea.append(card);
-      }
-      reevaluateBtn.addEventListener('click', async () => {
-        reevaluateBtn.disabled = true;
-        const out = await reqJson(req, '/api/brain/memory-reevaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id }),
-        });
-        reevaluateBtn.disabled = false;
-        if (out.ok && out.data?.ok) {
-          await loadLibrary(item.memory_id);
-        } else {
-          const reasons = {
-            no_change: '现有证据不足以调整长期重要度。',
-            cooldown: '距离上次重评还不到冷却时间。',
-            pending_exists: '已有一条待你确认的建议。',
-            no_new_evidence: '没有出现新的证据。',
-            memory_missing: '这条记忆不存在或已删除。',
-          };
-          actionStatus.textContent = reasons[out.data?.reason] || out.data?.error || '本次没有可调整的长期重要度证据。';
-        }
-      });
-      historyBtn.addEventListener('click', async () => {
-        const old = reevalArea.querySelector('.reeval-history');
-        if (old) { old.remove(); return; }
-        const box = await renderMemoryReevalHistory(req, item, () => loadLibrary(item.memory_id));
-        box.classList.add('reeval-history');
-        reevalArea.append(box);
-      });
       const raw = el('details', 'tech-evidence');
       const rawText = el('pre', 'reader-prose');
       rawText.style.whiteSpace = 'pre-wrap';
@@ -1573,7 +1209,7 @@
         field.append(el('span', 'muted', label), input);
         editFields.append(field);
       }
-      readerPane.append(editFields, draftArea, actions, actionStatus, reevalArea, extraArea, raw);
+      readerPane.append(editFields, draftArea, actions, actionStatus, extraArea, raw);
     }
 
     async function loadLibrary(focusId) {
