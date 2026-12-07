@@ -116,8 +116,6 @@ def post_category_budget(routes, body):
         before = hub.activity.snapshot()
         values = hub.activity.set_budget_limits(body.get('limits'))
         hub.activity.bind(hub.chat)
-        if hub.glance is not None:
-            hub.glance.invalidate_budget_cache()
     except (UserError, OSError) as exc:
         routes._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
         return

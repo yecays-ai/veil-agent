@@ -1402,7 +1402,7 @@ class GlanceController:
         self._claimed = False
         self._last_lock_check = 0.0
         self._desktop_ready = False
-        self._budget_day = datetime.now().astimezone().date().isoformat()
+        self._budget_day, self._budget_cap = datetime.now().astimezone().date().isoformat(), None
         self._budget_checked_at = 0.0
         self._budget_available_cache = True
         self._input_clock = clock
@@ -1463,23 +1463,20 @@ class GlanceController:
         self._budget_checked_at = 0.0
 
     def _budget_available(self):
-        today = datetime.now().astimezone().date().isoformat()
-        if today == self._budget_day and time.monotonic() - self._budget_checked_at < 30:
+        today, cap = datetime.now().astimezone().date().isoformat(), self.chat.budget.glance_daily
+        if today == self._budget_day and cap == self._budget_cap and time.monotonic() - self._budget_checked_at < 30:
             return today, self._budget_available_cache
-        spent, pending = self.chat.budget.category_totals(
-            self.chat.cfg.id, category='glance')
-        if pending > 0 and spent + pending >= self.chat.budget.glance_daily:
-            # Ticket 211: an old unsettled glance reservation must not keep the budget full.
+        spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
+        if pending > 0 and spent + pending >= cap:
             try:
                 settled = self.chat.budget.settle_stale_glance()
             except (OSError, UserError):
                 settled = 0  # leave it for the next check; never break scheduling
             if settled:
-                spent, pending = self.chat.budget.category_totals(
-                    self.chat.cfg.id, category='glance')
-        self._budget_day = today
+                spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
+        self._budget_day, self._budget_cap = today, cap
         self._budget_checked_at = time.monotonic()
-        self._budget_available_cache = spent + pending < self.chat.budget.glance_daily
+        self._budget_available_cache = spent + pending < cap
         return today, self._budget_available_cache
 
     def due(self):

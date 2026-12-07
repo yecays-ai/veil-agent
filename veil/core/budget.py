@@ -161,7 +161,11 @@ class Budget:
                  autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
         self.cfg = cfg
         self.mutex = threading.RLock()
-        self.store, self.daily, self.monthly, self.clock = store, daily, monthly, clock
+        self.store, self.clock = store, clock
+        self.model_settings = None
+        self.acceptance_limits = None
+        self.daily = daily
+        self.monthly = monthly
         self.autonomy_daily = Decimal(str(autonomy_daily))
         self.glance_daily = Decimal(str(glance_daily))
         self.local = threading.local()
@@ -170,6 +174,37 @@ class Budget:
         # Budget is created under the data-folder lock, so any reservation without a settlement
         # belongs to an earlier process that stopped mid-request.
         self.recover_interrupted()
+
+    def bind_model_settings(self, models, *, acceptance_limits=None):
+        with self.mutex:
+            self.model_settings = models
+            self.acceptance_limits = acceptance_limits
+
+    @property
+    def daily(self):
+        models = getattr(self, 'model_settings', None)
+        if models is None:
+            return self._daily
+        value = models.limits()[0]
+        cap = getattr(self, 'acceptance_limits', None)
+        return min(value, cap[0]) if cap else value
+
+    @daily.setter
+    def daily(self, value):
+        self._daily = Decimal(str(value))
+
+    @property
+    def monthly(self):
+        models = getattr(self, 'model_settings', None)
+        if models is None:
+            return self._monthly
+        value = models.limits()[1]
+        cap = getattr(self, 'acceptance_limits', None)
+        return min(value, cap[1]) if cap else value
+
+    @monthly.setter
+    def monthly(self, value):
+        self._monthly = Decimal(str(value))
 
     @property
     def autonomy_daily(self):

@@ -126,6 +126,7 @@ class ModelSettings:
         self.lock = threading.RLock()
         self.env_lock = _ENV_LOCK
         self.blocked = False
+        self.revision = 0
         self._source_bytes = None
         with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
@@ -147,6 +148,7 @@ class ModelSettings:
             raw = self._migrate_retired_cc_choices(self._read())
             self.data = self._clean(raw)
             self._source_bytes = self._current_bytes()
+            self.revision += 1
         return self.public()
 
 
@@ -661,11 +663,11 @@ class ModelSettings:
         return None if choice is None else choice[0]
 
     def limits(self):
-        with self.lock:
-            limits = self.data['limits']
-            if not limits:
-                return DEFAULT_DAILY, DEFAULT_MONTHLY
-            return Decimal(limits['daily_cny']), Decimal(limits['monthly_cny'])
+        # self.data is replaced atomically on every load/save/use, never mutated in place.
+        limits = self.data['limits']
+        if not limits:
+            return DEFAULT_DAILY, DEFAULT_MONTHLY
+        return Decimal(limits['daily_cny']), Decimal(limits['monthly_cny'])
 
     def _env_values(self):
         try:
@@ -819,6 +821,7 @@ class ModelSettings:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
+                self.revision += 1
                 return self.public()
             record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
                       'models': snapshot_base64(self.path),
@@ -834,6 +837,7 @@ class ModelSettings:
                 raise
             self.data = data
             self._source_bytes = self._current_bytes()
+            self.revision += 1
             try:
                 self.journal.unlink()
                 sync_directory(self.journal.parent)
@@ -858,6 +862,7 @@ class ModelSettings:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
+                self.revision += 1
                 return None, None, None
             if role == 'autonomy' and model_id == FOLLOW_CHAT:
                 data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
@@ -866,6 +871,7 @@ class ModelSettings:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
+                self.revision += 1
                 return None, None, None
             if not self._choice_ok(self.data, role, model_id):
                 raise SettingsError('这个模型已经不在列表里了。')
@@ -874,6 +880,7 @@ class ModelSettings:
             self._write(data)
             self.data = data
             self._source_bytes = self._current_bytes()
+            self.revision += 1
             return self.chosen(role)
 
     def _write(self, data):
