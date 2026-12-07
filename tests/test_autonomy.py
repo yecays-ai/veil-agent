@@ -860,6 +860,43 @@ daily_budget_cny = "2"
         self.assertEqual(restarted.status()['last_activity']['result'], '部分完成')
         self.assertEqual(tools.invoke.call_count, 1)
 
+    def test_unverified_ledger_neither_dispatches_nor_asks_for_budget(self):
+        from veil.system.ledger_recovery import mark_unverified
+
+        self.activity.set(True)
+        mark_unverified(self.store.root, 'synthetic-test', 1, 'synthetic-evidence.jsonl')
+        self.controller.run()
+        self.model.assert_not_called()
+        self.assertIsNone(self.chat.pending_approvals.pending_for('budget', 'autonomy'))
+        self.assertIn('待核实', self.controller.rows[-1]['result_reason'])
+
+    def test_interrupted_write_is_blocked_in_next_actual_wake(self):
+        from test_tools import ToolLoopTests
+        from veil.core.agent_types import _ToolExecution
+
+        helper = ToolLoopTests()
+        controller, model, tools = self.progress_chat(RuntimeError('fictional provider interruption'))
+        controller.chat.cfg.provider['max_input_tokens'] = 12_000
+        tools.preview_summary.side_effect = lambda name, args: args.get('path', name)
+        controller.chat._execute_tool_call = Mock(return_value=_ToolExecution(
+            'uncertain fictional write', '结果未知', 'lab/progress.md'))
+        controller.run()
+        self.assertEqual(controller.chat._execute_tool_call.call_count, 1)
+        self.assertTrue(any(row.get('state') == '结果未知' for row in self.store.read('test/tools.jsonl')))
+
+        chat = controller.chat
+        restarted = AutonomyController(chat, self.hub)
+        repeated = helper.tool_call('append_file', '{"path":"lab/progress.md","content":"fixture"}', 'new-id')
+        model.side_effect = [
+            (helper.message([repeated]), 100, 20, 0),
+            (SimpleNamespace(content='paused pending verification', tool_calls=[]), 100, 20, 0),
+        ]
+        restarted.run()
+        self.assertEqual(chat._execute_tool_call.call_count, 1)
+        self.assertIn('lab/progress.md', str(model.call_args_list[-2].args[0]))
+        self.assertTrue(any(row.get('state') == '被拒绝' and 'do not replay' in row.get('detail', '')
+                            for row in self.store.read('test/tools.jsonl')))
+
     def test_length_stop_keeps_saved_file_and_is_not_a_personal_decision(self):
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()

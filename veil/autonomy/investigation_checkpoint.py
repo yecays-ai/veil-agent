@@ -112,7 +112,8 @@ class InvestigationCheckpoint:
         return text
 
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
-                          regeneration_parent_message_id, retry_of_request_id, task_id=None):
+                          regeneration_parent_message_id, retry_of_request_id, task_id=None,
+                          current_rows=()):
         """Check tool receipts across retries and regenerations before repeating an action."""
         regeneration_checkpoint = None
         prior_actions = {}
@@ -147,21 +148,26 @@ class InvestigationCheckpoint:
             if side_effect is None:
                 side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
             if autonomy and side_effect:
-                from veil.chat.chat_search import autonomous_action_receipts, safe_tool_activity_detail
+                from veil.chat.chat_search import (
+                    autonomous_action_receipts, safe_tool_activity_detail, side_effect_receipts,
+                )
 
                 if autonomous_receipts is None:
                     autonomous_receipts = list(autonomous_action_receipts(self.store, self.character_id))
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 target_hash = stable_hash(LongTaskStore._normalized_target(target)) if target else None
-                for row, uncertain in reversed(autonomous_receipts):
+                current = list(side_effect_receipts(current_rows))
+                active_requests = {row.get('request_id') for row, _ in current}
+                for row, uncertain in reversed(autonomous_receipts + current):
                     if (row.get('canonical_name') or row.get('tool')) not in (canonical_name, name):
                         continue
                     same_args = row.get('arguments_hash') == arguments_hash
                     same_target = target_hash and row.get('target_hash') == target_hash
                     in_task = task_id and row.get('task_id') == task_id
                     from_interruption = interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
-                    if ((uncertain and not row.get('task_id') and (same_args or same_target)) or
-                            (same_args and not uncertain and (in_task or from_interruption
+                    in_request = row.get('request_id') in active_requests
+                    if ((uncertain and (in_request or not row.get('task_id')) and (same_args or same_target)) or
+                            (same_args and not uncertain and (in_task or from_interruption or in_request
                                                               or row.get('verified_by') == 'user'))):
                         evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
                         return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'

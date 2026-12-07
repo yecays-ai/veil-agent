@@ -48,13 +48,15 @@ class ToolTurn:
         self.retry_of_request_id = retry_of_request_id
         self.summaries = []
         chat.last_tool_summaries = self.summaries
+        self.replay_rows = []
         task = chat.long_tasks.read() if self.autonomy else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
         self.replay_guard = chat.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming,
             history_events=chat.history_events,
             regeneration_parent_message_id=None if self.autonomy else chat.regeneration_parent_message_id,
-            retry_of_request_id=self.retry_of_request_id, task_id=self.replay_task_id)
+            retry_of_request_id=self.retry_of_request_id, task_id=self.replay_task_id,
+            current_rows=self.replay_rows)
         chat._trace_request_id, chat._trace_started = self.request_id, time.monotonic()
         self.snapshot_step_no = 1
         self.final = ''
@@ -105,6 +107,8 @@ class ToolTurn:
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
+        if self.autonomy and row.get('side_effect'):
+            self.replay_rows.append(row)
         if row['canonical_name'] == 'mcp__printer__print_note' and (publish := getattr(chat, 'publish_timeline', None)):
             for receipt in visible_tool_timeline([row], ''):
                 publish(receipt)
@@ -937,8 +941,7 @@ class ToolTurn:
             elif execution.state == '成功' and canonical_name in LOOP_MESSAGE_TOOLS:
                 batch_new_info = True
             elif canonical_name not in LOOP_DEDUP_TOOLS:
-                # A dynamic observation or a side-effect tool is not a deterministic
-                # repeat; do not nudge just because its text happens to match.
+                # Matching text from a dynamic tool is insufficient to trigger a nudge.
                 batch_new_info = True
             elif not duplicate_result and not same_failure:
                 batch_new_info = True

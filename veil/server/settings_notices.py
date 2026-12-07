@@ -181,6 +181,7 @@ def publish_maintenance(hub):
     def health():
         settings = load_health_settings(root, role)
         if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
+            emit('health', '', '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。')
             return
         report = load_latest_report(root, role) or {}
         scheduler = load_scheduler_status(root, role) or {}
@@ -223,6 +224,8 @@ def publish_maintenance(hub):
                 emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
             elif last.get('kind') == 'checkpoint':
                 emit('experience', '', '经历整理已写入新的检查点。')
+        elif not state.get('enabled'):
+            emit('experience', '', '自动经历整理已关闭。先前的失败记录仍可回查。')
         recovery = state.get('recovery') or {}
         review = int(recovery.get('needs-review') or 0)
         source = int(recovery.get('needs-source') or 0)
@@ -238,14 +241,12 @@ def publish_maintenance(hub):
         if services is None:
             return
         view = services.view()
-        if not view.get('enabled'):
-            return
         for service in view.get('services') or []:
-            if not service.get('enabled'):
-                continue
             name = service['id']
             key = 'mcp:' + name
-            if service.get('status') == 'error':
+            if not view.get('enabled') or not service.get('enabled'):
+                emit(key, '', f'MCP 服务 {name} 已关闭。')
+            elif service.get('status') == 'error':
                 emit(key, 'error', f'MCP 服务 {name} 仍未连接。请在诊断查看。')
             elif service.get('status') == 'connected' and name in services.recovered:
                 emit(key, '', f'MCP 服务 {name} 已重新连接。此前未核实的操作仍需核实。')
@@ -264,10 +265,11 @@ def publish_maintenance(hub):
             emit('budget', '', '费用账本的待核实标记已解除。')
         ledger = root / role / 'tools.jsonl'
         stat = ledger.stat() if ledger.is_file() else None
-        change = (stat.st_size, stat.st_mtime_ns) if stat else None
+        active_run = getattr(chat, 'autonomy_run_id', None)
+        change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
         cached = getattr(hub, '_maintenance_tool_actions', None)
         if not cached or cached[0] != change:
-            cached = change, list(unresolved_autonomous_actions(chat.store, role))
+            cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
             hub._maintenance_tool_actions = cached
         pending = cached[1]
         emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
@@ -281,6 +283,23 @@ def publish_maintenance(hub):
             elif state.get('state') == 'recovered':
                 emit('runtime', '', '诊断已记录可核实的恢复。')
 
+    def autonomy():
+        controller = getattr(hub, 'autonomy', None)
+        if controller is None:
+            return
+        if not hub.activity.enabled():
+            emit('autonomy', '', '自主活动已关闭。此前的活动结果仍可回查。')
+            return
+        next_at, _ = controller._next_wake_details()
+        last = controller.rows[-1] if controller.rows else {}
+        if (next_at and now > next_at + timedelta(minutes=10)
+                and not hub.busy and not controller.active and not hub.is_user_composing()):
+            emit('autonomy', 'overdue', '已排定的自主活动没有按时启动。请查看诊断和活动记录。')
+        elif last.get('result') == '失败':
+            emit('autonomy', 'failed', '最近一次自主活动失败，详情见活动记录。')
+        elif last.get('result') == '完成':
+            emit('autonomy', '', '已有新的自主活动完成记录。此前未核实的动作仍需核实。')
+
     def service():
         from veil.system.diagnostics import service_error_path
 
@@ -288,7 +307,7 @@ def publish_maintenance(hub):
         if crash.is_file():
             emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
 
-    for publish in (feedback, health, experience, mcp, runtime, service):
+    for publish in (feedback, health, experience, mcp, runtime, autonomy, service):
         try:
             publish()
         except Exception:
@@ -311,7 +330,8 @@ def post_maintenance_action(routes, path, body):
             arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
             if not all(isinstance(value, str) and value for value in arguments):
                 raise UserError('缺少操作标识或核实结果。')
-            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'))
+            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
+                                            active_run=getattr(chat, 'autonomy_run_id', None))
             monitor = getattr(chat, 'runtime_monitor', None)
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')

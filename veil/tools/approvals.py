@@ -265,8 +265,10 @@ def capture_deferred_action(pending_approvals, prompt, run_id=''):
 
 def request_autonomy_budget_shortfall(controller):
     """Record one concrete budget request for the next autonomous wake; the same gap asks once."""
+    from veil.system.ledger_recovery import is_unverified
+
     approvals = getattr(controller.chat, 'pending_approvals', None)
-    if approvals is None:
+    if approvals is None or is_unverified(controller.chat.budget.store.root):
         return
     try:
         if approvals.pending_for('budget', 'autonomy') is not None:
