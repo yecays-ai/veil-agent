@@ -794,6 +794,112 @@ max_result_bytes = 500
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         self.assertIn('step_limit', chat.investigation.resume_context('继续调查'))
 
+    def test_autonomy_history_and_activities_since_keep_tool_refs_and_handle_legacy_and_unknown(self):
+        from dataclasses import replace
+        from veil.autonomy.autonomy import activities_since
+
+        tool = 'mcp__galatea_garden__read_thread'
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': '2026-12-07T09:00:00+08:00',
+            'finished_at': '2026-12-07T09:05:00+08:00',
+            'decision': 'Read a garden thread',
+            'reason': '',
+            'tools': [{
+                'tool': tool,
+                'path': tool,
+                'state': '成功',
+                'canonical_tool': tool,
+                'tool_target': 'thread_id=42, query=PRIVATE_SEARCH',
+                'result_id': 'id=88, thread_id=42, floor=7, title=PRIVATE_TITLE',
+            }],
+            'lab_files_changed': [],
+            'result': '完成',
+            'result_reason': 'done',
+            'current_focus': '',
+            'next_step': '',
+        })
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': '2026-12-07T10:00:00+08:00',
+            'finished_at': '2026-12-07T10:05:00+08:00',
+            'decision': 'Legacy write without refs',
+            'reason': '',
+            'tools': [{'tool': 'write_file', 'path': 'lab/legacy.md', 'state': '成功'}],
+            'lab_files_changed': ['lab/legacy.md'],
+            'result': '完成',
+            'result_reason': 'done',
+            'current_focus': '',
+            'next_step': '',
+        })
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': '2026-12-07T11:00:00+08:00',
+            'finished_at': '2026-12-07T11:05:00+08:00',
+            'decision': 'Reply timed out',
+            'reason': '',
+            'tools': [{
+                'tool': 'mcp__galatea_garden__create_reply',
+                'path': 'mcp__galatea_garden__create_reply',
+                'state': '结果未知',
+                'tool_target': 'thread_id=99, body=PRIVATE_DRAFT',
+            }],
+            'lab_files_changed': [],
+            'result': '部分完成',
+            'result_reason': 'timeout',
+            'current_focus': 'garden reply',
+            'next_step': 'verify reply first',
+        })
+
+        # 1) Peter actively calls the autonomy_history tool in chat
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 3, 'max_output_tokens': 200})
+        seen_tool_results = []
+
+        def model(messages, **_kwargs):
+            results = [m for m in messages if m.get('role') == 'tool']
+            if not results:
+                return self.message([self.tool_call('autonomy_history', '{"count":3}', 'ah-1')]), 80, 20, 0
+            seen_tool_results.extend(results)
+            return self.message(content='Checked history.'), 80, 20, 0
+
+        chat = Chat(cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
+        self.assertEqual(chat.send('Check what you did earlier.'), 'Checked history.')
+        history_output = seen_tool_results[-1]['content']
+        rows = [json.loads(line) for line in history_output.splitlines() if line.startswith('{')]
+        self.assertEqual(len(rows), 3)
+        # Newest first: unknown -> legacy -> garden read
+        unknown_row, legacy_row, garden_row = rows
+        self.assertEqual(garden_row['tool_actions'][0]['tool_target'], 'thread_id=42')
+        self.assertEqual(garden_row['tool_actions'][0]['result_id'], 'id=88, thread_id=42, floor=7')
+        self.assertEqual(legacy_row['tool_actions'][0], {'tool': 'write_file', 'path': 'lab/legacy.md', 'state': 'succeeded'})
+        self.assertEqual(unknown_row['tool_actions'][0]['state'], '结果未知')
+        self.assertEqual(unknown_row['tool_actions'][0]['tool_target'], 'thread_id=99')
+        self.assertNotIn('result_id', unknown_row['tool_actions'][0])
+        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_DRAFT'):
+            self.assertNotIn(secret, history_output)
+
+        # 2) Returning-to-chat summary via activities_since()
+        since_garden = activities_since(
+            self.store, self.cfg, '2026-12-07T08:30:00+08:00', '2026-12-07T09:30:00+08:00',
+        )
+        self.assertIn('completed tool actions:', since_garden)
+        self.assertIn('thread_id=42', since_garden)
+        self.assertIn('id=88, thread_id=42, floor=7', since_garden)
+        self.assertLessEqual(len(since_garden), 300)
+        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE'):
+            self.assertNotIn(secret, since_garden)
+
+        since_legacy = activities_since(
+            self.store, self.cfg, '2026-12-07T09:30:00+08:00', '2026-12-07T10:30:00+08:00',
+        )
+        self.assertIn('write_file lab/legacy.md', since_legacy)
+        self.assertIn('saved lab/legacy.md', since_legacy)
+
+        since_unknown = activities_since(
+            self.store, self.cfg, '2026-12-07T10:30:00+08:00', '2026-12-07T11:30:00+08:00',
+        )
+        self.assertIn('[partial failure]', since_unknown)
+        self.assertNotIn('completed tool actions:', since_unknown)
+        self.assertNotIn('create_reply', since_unknown)
+        self.assertNotIn('PRIVATE_DRAFT', since_unknown)
+
 
 if __name__ == '__main__':
     unittest.main()

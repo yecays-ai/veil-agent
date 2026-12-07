@@ -597,6 +597,16 @@ def autonomy_tool_refs(row):
     return refs
 
 
+def autonomy_tool_evidence(item):
+    """Format one completed tool action for brief summaries without leaking raw text."""
+    tool = str(item.get('tool') or '')
+    path = str(item.get('path') or '')
+    base = f'{tool} {path}'.strip() if path and path != tool else tool
+    refs = autonomy_tool_refs(item)
+    parts = [refs[key] for key in ('tool_target', 'result_id') if refs.get(key)]
+    return f'{base} [{" -> ".join(parts)}]' if parts else base
+
+
 def visible_tool_timeline(rows, after):
     """Only confirmed user-facing output, not internal tool traces."""
     events = {}
