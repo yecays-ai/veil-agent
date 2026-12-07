@@ -1510,7 +1510,8 @@ output_cny_per_million = "8"
             with self.assertRaises(UserError) as result:
                 chat.send('not retried')
             self.assertNotIn('secret', str(result.exception))
-        self.assertEqual(len(requests), 5)
+        # G2-02: HTTP 500 gets 1 bounded transient retry under VEIL budget control (SDK max_retries stays 0).
+        self.assertEqual(len(requests), 6)
 
     def test_real_sdk_accounts_cache_read_input_tokens_from_proxy(self):
         import httpx2

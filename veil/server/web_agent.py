@@ -1435,11 +1435,11 @@ class Hub(ScreenPopMixin):
                     with self.cond:
                         self.busy = True
                     return ChatAction('calendar_reminder_due', due)
-                due = self.chat.claim_due_reply_later()
-                if due is not None:
-                    with self.cond:
+                with self.cond:
+                    scheduled = settings_notices.claim_due_scheduled_work(self.chat)
+                    if scheduled is not None:
                         self.busy = True
-                    return ChatAction('reply_later_due', due)
+                        return ChatAction(*scheduled)
             with self.cond:
                 if (self.chat is not None and self.inbox.empty() and not self.submission_pending
                         and not self.is_user_composing()):
@@ -1863,15 +1863,7 @@ class Hub(ScreenPopMixin):
             return True
 
     def stop_turn(self):
-        # Ticket 138: Lan's stop button. Peter's chat turn ends before its next model step.
-        with self.cond:
-            if not self.busy or self.autonomy_busy or self.chat is None:
-                return False
-            self.chat.user_stop.set()
-            if self.pending is not None:
-                self.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
-            self.push('notice', '已叫停，等这一步说完就停。')
-            return True
+        return settings_notices.stop_turn(self)
 
     def set_typing(self, typing):
         with self.cond:
