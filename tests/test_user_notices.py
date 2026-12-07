@@ -81,6 +81,21 @@ class NoticeFixture(unittest.TestCase):
 
 
 class UserNoticeTests(NoticeFixture):
+    def test_configured_lan_is_named_in_the_real_settings_notice(self):
+        cfg = replace(self.cfg, user_name='Lan')
+        self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
+        self.hub.chat = self.chat
+        self.assertEqual(self.hub.snapshot(0)['user_name'], 'Lan')
+        self.assertTrue(settings_notices.set_activity(self.hub, False))
+        self.backdate(31)
+        self.wake_once()
+
+        messages = self.model.call_args.args[0]
+        notice = messages[-1]['content']
+        self.assertIn('settings saved by Lan.', notice)
+        self.assertIn('Lan刚刚关闭了「自主活动」。', notice)
+        self.assertNotIn('用户', notice)
+
     def test_three_changes_wake_once_as_system_even_when_autonomy_is_off(self):
         self.activity.set(False)
         for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
@@ -158,6 +173,40 @@ class UserNoticeTests(NoticeFixture):
         self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])
+
+    def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
+        notices = self.chat.user_notices
+        notices.maintenance_transition('experience_review', [8, 7], '有记忆需要检查')
+        data = notices._read()
+        item = data['maintenance']['experience_review']
+        data['items'].append({
+            'id': item['id'], 'kind': 'maintenance', 'state': 'pending', 'wake_attempted': True,
+            'text': item['text'], 'timeline': {
+                'role': 'system', 'time': item['at'], 'content': item['text'],
+            },
+        })
+        notices._write(data)
+        restored = UserNotices(self.store.root, self.cfg.id)
+        self.assertEqual(restored.with_history([]), [])
+        self.assertEqual(restored.chat_context(), '')
+        self.assertEqual(restored.maintenance_attention(), 1)
+        self.assertEqual(restored.maintenance_items()[0]['id'], item['id'])
+        restored.take_maintenance(item['id'])
+        self.assertEqual(restored.maintenance_attention(), 0)
+
+    def test_corrupt_maintenance_does_not_break_chat_status(self):
+        notices = self.chat.user_notices
+        for state in ('old list', [1], {'health': 'bad row'}):
+            with self.subTest(state=state):
+                notices._write({'version': 1, 'items': [], 'maintenance': state})
+                self.assertEqual(self.hub.snapshot(0)['maintenance_attention'], 0)
+                self.assertEqual(notices.with_history([]), [])
+
+    def test_startup_console_line_hidden_without_hiding_real_notices(self):
+        self.hub.output('接上了 39 轮。输入 /cost 查花费，/quit 退出。')
+        self.hub.output('接上了之前失败的工作。')
+        self.assertEqual([event['text'] for event in self.hub.events_after(0)],
+                         ['接上了之前失败的工作。'])
 
     def test_fast_decision_does_not_overtake_request_receipt(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)

@@ -653,6 +653,7 @@ max_result_bytes = 200
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
         chat.send('read it')
         self.assertEqual([line.trace for line in output], ['tool'])
+        self.assertEqual(str(output[0]), '🔧 Peter 用了 read_text_file：one.txt（成功）')
 
 
     def test_program_tool_failures_are_actionable_english_for_model_and_user(self):
@@ -1037,6 +1038,7 @@ max_result_bytes = 200
                               and row.get('accounting') != 'request-not-sent']), 2)
 
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
+        self.cfg.name = 'Mira'
         self.budget.daily = Decimal('0.0087')
         first = self.message([self.tool_call('write_file',
             '{"path":"summary.txt","content":"new"}', 'write')])
@@ -1050,7 +1052,8 @@ max_result_bytes = 200
         self.assertEqual(chat.send('write it'), 'The tool-step limit for this request has been reached.')
         tools.invoke.assert_not_called()
         self.assertEqual(model.call_count, 1)
-        self.assertTrue(any('spending limit' in line for line in output))
+        self.assertTrue(any(str(line).startswith('🔧 Mira 用了 write_file：summary.txt（被拒绝）')
+                            and 'spending limit' in line for line in output))
         logs = self.store.read('test/tools.jsonl')
         self.assertEqual(logs[0]['state'], '被拒绝')
 
@@ -1294,6 +1297,7 @@ max_result_bytes = 200
         self.assertEqual(expanded['actual_input_tokens'], round(expanded['actual_input_bytes'] * 0.2))
 
     def test_context_limit_stop_is_an_error_not_a_peter_reply(self):
+        self.cfg.name = 'Mira'
         self.cfg.tools['tool_groups'] = ('social',)
         social_schema = {'type': 'function', 'function': {
             'name': 'mcp__galatea_garden__get_thread', 'description': 'x' * 100_000,
@@ -1317,6 +1321,7 @@ max_result_bytes = 200
         self.assertEqual(assistant_rows, [])
         self.assertEqual(model.call_count, 1)
         chat.mcp_services.invoke.assert_not_called()
+        self.assertTrue(any(str(item).startswith('🔧 Mira 用了 expand_capability：') for item in output))
         stopped = next(row for row in self.store.read('test/context-log.jsonl')
                        if row.get('local_limit_trigger') == 'local_preflight_after_tool_step')
         self.assertGreater(stopped['estimated_input_tokens'], stopped['model_input_limit'])

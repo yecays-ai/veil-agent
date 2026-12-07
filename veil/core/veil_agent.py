@@ -291,7 +291,7 @@ class Chat(MessageDelivery):
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
-        self.user_notices = UserNotices(store.root, cfg.id)
+        self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()
@@ -497,8 +497,8 @@ class Chat(MessageDelivery):
             from veil.life.virtual_cards import CARD_ACTION
             messaging.append(CARD_ACTION)
         if messaging and not self.force_reply:
-            messaging.extend([with_text(STAY_SILENT, 'chat.stay_silent'),
-                              with_text(REPLY_LATER, 'chat.reply_later')])
+            choices = (REPLY_LATER,) if self.autonomy_mode else (STAY_SILENT, REPLY_LATER)
+            messaging.extend(with_text(schema, f'chat.{schema["function"]["name"]}') for schema in choices)
         if messaging and self.sticker_library is not None:
             from veil.chat import stickers
             messaging.append(stickers.tool_schema(self.sticker_library))
@@ -2668,7 +2668,7 @@ class Chat(MessageDelivery):
             # Ticket 415: the failure text can carry program lines; keep the trace
             # one line so it stays readable in the chat's thinking block.
             reason = ' '.join(str(display_detail).split()) if result_state != '成功' else None
-            self._trace(display_call(name, execution.summary, result_state, reason), 'tool')
+            self._trace(display_call(self.cfg, name, execution.summary, result_state, reason), 'tool')
         delivery = {'result_state': result_state} if result_state != execution.state else {}
         summaries.append({'tool': name, 'path': execution.summary,
                           'state': execution.state, **delivery,
@@ -2936,7 +2936,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
                             'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
                 except (TooLong, RequestFailed, UserError) as exc:
-                    output(ChatOutput(str(exc), is_error=True))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
                 continue
             if action == 'system_notice':
                 settings_notices.deliver(chat, raw_text.payload, output)
@@ -3054,7 +3054,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     output(ChatOutput(str(exc), request_id=message_id, is_error=True))
                     continue
                 except RequestFailed as exc:
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
                     notify_dropped()
                     continue
                 except EmptyReplyError as exc:

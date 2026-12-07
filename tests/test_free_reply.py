@@ -137,6 +137,21 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'silent')
         self.assertFalse([row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'assistant'])
 
+    def test_autonomous_request_omits_chat_only_silence_but_can_schedule_later(self):
+        model = Mock(side_effect=[
+            (_tool_message(('later', 'reply_later', {'minutes': 5, 'note': 'check later'})), 10, 2, 0),
+            (_text_message(''), 10, 2, 0),
+        ])
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
+
+        chat.send('wake', autonomy=True)
+
+        offered = {schema['function']['name'] for schema in model.call_args_list[0].kwargs['tools']}
+        self.assertNotIn('stay_silent', offered)
+        self.assertIn('reply_later', offered)
+        rows = self.store.read('test/tools.jsonl')
+        self.assertTrue(any(row['tool'] == 'reply_later' and row['state'] == '成功' for row in rows))
+
     def test_reply_later_persists(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         chat.autonomy_mode = False

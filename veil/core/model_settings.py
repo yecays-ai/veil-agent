@@ -417,10 +417,12 @@ class ModelSettings:
                 raise SettingsError('内置模型输出上限必须在 1 到 65536 tokens 之间。')
             if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
                 raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
-            modalities = merged.get('input_modalities', ['text'])
-            if (not isinstance(modalities, list) or not modalities or 'text' not in modalities
-                    or any(item not in ('text', 'image') for item in modalities) or len(set(modalities)) != len(modalities)):
-                raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
+            if 'input_modalities' in merged:
+                modalities = merged['input_modalities']
+                if (not isinstance(modalities, list) or 'text' not in modalities
+                        or any(item not in ('text', 'image') for item in modalities)
+                        or len(set(modalities)) != len(modalities)):
+                    raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             if 'supports_tools' in value and type(value['supports_tools']) is not bool:
                 raise SettingsError('工具能力标记只能是布尔值。')
             for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
@@ -774,7 +776,7 @@ class ModelSettings:
                                'max_input_tokens': effective['max_input_tokens'],
                                'max_output_tokens': effective.get('max_output_tokens'),
                                'reasoning_field': effective.get('reasoning_field', ''),
-                               'input_modalities': effective.get('input_modalities', ['text']),
+                               'input_modalities': effective.get('input_modalities'),
                                'supports_tools': effective.get('supports_tools'),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),

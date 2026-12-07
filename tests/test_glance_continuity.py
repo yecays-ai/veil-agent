@@ -127,6 +127,31 @@ class GlanceContinuityTests(unittest.TestCase):
         self.assertIn('Fictional AI Forum', context)
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', context)
 
+    def test_trajectory_distinguishes_confirmed_delivery_from_glance_failure(self):
+        cfg = replace(self.cfg, glance={'enabled': True}, tool_aliases={'screen_pop': 'fictional_danmaku'})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        hub = Hub('Test', ActivityState(self.store.root / 'test/resident-state.json'))
+        hub.chat = chat
+        glance = GlanceController(chat, hub, clock=object())
+        hub.glance = glance
+        stamp = now()
+        for state, expected in (('成功', '部分完成'), ('结果未知', '失败'), ('被拒绝', '失败')):
+            with self.subTest(state=state):
+                row = {**self.glance_row(stamp), 'result': '失败', 'decision': '',
+                       'result_reason': '停止派发。（builtin:fake:image_unsupported）',
+                       'tools': [{'tool': 'fictional_danmaku', 'state': state}]}
+                self.store.replace(glance.last_path, {'activity': row})
+                shown = hub.snapshot(0)['glance_activity'][0]
+                self.assertEqual(shown['result'], expected)
+                self.assertEqual('屏幕消息已显示' in shown['result_reason'], state == '成功')
+                self.assertIn('这条模型线路未启用图片输入，后续请求没有发出', shown['result_reason'])
+                self.assertNotIn('image_unsupported', shown['result_reason'])
+                stored = json.loads((self.store.root / glance.last_path).read_text(encoding='utf-8'))
+                self.assertEqual(stored['activity'], row)
+        row = {**row, 'result': '搁置', 'tools': [], 'result_reason': '预算暂时不足'}
+        self.store.replace(glance.last_path, {'activity': row})
+        self.assertEqual(hub.snapshot(0)['glance_activity'][0]['result'], '搁置')
+
     def test_unconfirmed_cancelled_and_stale_display_callbacks_cannot_invent_text(self):
         stamp = now()
         begin_glance(self.store, self.cfg, stamp)

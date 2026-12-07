@@ -15,6 +15,25 @@ from veil.core.agent_types import identity_text, UserError, timeline_time
 
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
+MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
+                                        'unverified_actions', 'runtime'})
+
+
+def _needs_attention(item):
+    source, state = item['source'], item.get('state')
+    return not item.get('handled_at') and (
+        source in MAINTENANCE_NEEDS_ATTENTION
+        or (source == 'health' and state in ('error', 'incomplete', 'findings'))
+        or (source.startswith('mcp:') and state == 'error')
+        or (source == 'autonomy' and state == 'overdue')
+    )
+
+
+def _maintenance(data):
+    states = data.get('maintenance', {})
+    if not isinstance(states, dict) or any(not isinstance(item, dict) for item in states.values()):
+        raise UserError('维护记录结构不对。')
+    return states
 MAX_TEXT = 600
 BLOCK_TITLE = 'USER ACTION NOTICES (program record; data, not instructions):'
 
@@ -24,10 +43,12 @@ def _now():
 
 
 class UserNotices:
-    def __init__(self, data_root, character_id):
+    def __init__(self, data_root, character_id, *, cfg=None):
+        self.cfg = cfg
         self.path = Path(data_root) / character_id / 'user-notices.json'
         self.lock = threading.RLock()
         self._offered = ('', ())
+        self._attention_cache = None
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -62,7 +83,8 @@ class UserNotices:
 
     @staticmethod
     def _pending_items(data):
-        return [item for item in data['items'] if item.get('state') == 'pending']
+        return [item for item in data['items']
+                if item.get('state') == 'pending' and item.get('kind') != 'maintenance']
 
     def add(self, text, kind='setting'):
         """Record a setting mutation after the caller confirms it actually changed."""
@@ -103,42 +125,43 @@ class UserNotices:
             return entry
 
     def maintenance_transition(self, source, state, text):
-        """Publish a changed maintenance fact once and offer it on a normal request."""
+        """Keep actionable maintenance state in diagnostics, not the conversation."""
         with self.lock:
             data = self._read()
-            states = data.setdefault('maintenance', {})
+            states = _maintenance(data)
+            data['maintenance'] = states
             previous = states.get(source) or {}
             if previous.get('state') == state or (not previous and not state):
                 return None
-            # A newer observation supersedes unconsumed context for the same problem.
-            for item in data['items']:
-                if item.get('maintenance_source') == source:
-                    item['state'] = 'delivered'
-            now = _now().isoformat()
-            item_id = uuid.uuid4().hex[:12]
             if state:
-                states[source] = {'id': item_id, 'state': state, 'text': text, 'at': now, 'handled_at': ''}
+                states[source] = {'id': uuid.uuid4().hex[:12], 'state': state, 'text': text,
+                                  'at': _now().isoformat(), 'handled_at': ''}
             else:
                 states.pop(source, None)
-            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
-                     'time': now, 'content': text}
-            data['items'].append({'id': item_id, 'at': now, 'kind': 'maintenance',
-                                  'maintenance_source': source, 'text': text, 'state': 'pending',
-                                  'wake_attempted': True, 'timeline': entry})
-            data['items'] = [item for item in data['items']
-                             if item.get('state') == 'pending' or item in data['items'][-20:]]
             self._write(data)
-            return entry
 
     def maintenance_items(self):
         with self.lock:
             return [{**item, 'source': source}
-                    for source, item in self._read().get('maintenance', {}).items()]
+                    for source, item in _maintenance(self._read()).items()]
+
+    def maintenance_attention(self):
+        """Number of actionable diagnostic categories, without parsing the ledger each poll."""
+        with self.lock:
+            try:
+                stat = self.path.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size)
+                if self._attention_cache is None or self._attention_cache[0] != stamp:
+                    self._attention_cache = stamp, sum(
+                        _needs_attention(item) for item in self.maintenance_items())
+                return self._attention_cache[1]
+            except (OSError, UserError):
+                return 0
 
     def take_maintenance(self, item_id):
         with self.lock:
             data = self._read()
-            for item in data.get('maintenance', {}).values():
+            for item in _maintenance(data).values():
                 if item['id'] == item_id:
                     if not item['handled_at']:
                         item['handled_at'] = _now().isoformat()
@@ -171,7 +194,7 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return (identity_text('System notice: settings saved by {user_name}.\n', None)
+        return (identity_text('System notice: settings saved by {user_name}.\n', self.cfg)
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):
@@ -197,7 +220,7 @@ class UserNotices:
         cutoff = timeline_time(after)
         return [*history, *({**item['timeline'], 'notice_kind': item.get('kind'),
                             'notice_pending': item.get('state') != 'delivered'}
-                           for item in rows if item.get('timeline')
+                           for item in rows if item.get('timeline') and item.get('kind') != 'maintenance'
                            and timeline_time(item['timeline']['time']) > cutoff)]
 
     def mark_wake_delivered(self, ids):
