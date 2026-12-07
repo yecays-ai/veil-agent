@@ -136,7 +136,7 @@ class RuntimeMonitor:
                                      'memory_unavailable',
                                      'The read was not confirmed; retry only from the original user action.'))
 
-    def observe_tool(self, name, state, autonomy=False, checkpoint_verified=False, **_ignored):
+    def observe_tool(self, name, state, autonomy=False, checkpoint_verified=False, side_effect=None, receipt=None, **_ignored):
         if not isinstance(name, str):
             return
         if (state == '成功' and name == 'long_task_update' and checkpoint_verified is True
@@ -150,14 +150,19 @@ class RuntimeMonitor:
             self._save(self._row('file_tools', 'recovered', 'safe_recovery',
                                  'tool_recovered', 'No action is needed.'))
             return
-        if state != '出错':
-            return
         from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
-        side_effect = name in SIDE_EFFECT_TOOLS
-        if side_effect and autonomy:
-            paused = self._pause()
-        else:
-            paused = True
+        side_effect = name in SIDE_EFFECT_TOOLS if side_effect is None else side_effect
+        if state != '出错' and not (side_effect and state in ('结果未知', '部分完成')):
+            return
+        # The replay guard already blocks the affected unknown write.
+        if state != '出错':
+            row = self._row('long_task', 'attention', 'unknown', 'side_effect_result_unknown',
+                            'Inspect the saved tool receipt and target before continuing; do not repeat the operation.')
+            if receipt:
+                row['operation_id'] = receipt
+            self._save(row)
+            return
+        paused = self._pause() if side_effect and autonomy else True
         self._save(self._row(
             'long_task' if side_effect and autonomy else 'file_tools',
             'paused' if side_effect and autonomy and paused else 'attention',
@@ -169,9 +174,18 @@ class RuntimeMonitor:
              if side_effect else
              'Retry only when the user asks or the service becomes available.')))
 
+    def verify_tool_receipt(self, receipt):
+        with self.lock:
+            if self.current.get('operation_id') == receipt:
+                self._save(self._row('long_task', 'recovered', 'safe_recovery',
+                                     'user_verified_tool_receipt', 'The user verified the original tool receipt.'))
+
     def snapshot(self, long_tasks=None, tools=None):
         with self.lock:
             row = {key: value for key, value in self.current.items() if key != 'operation_id'}
+            managed = self.current.get('operation_id', '').startswith('receipt:')
+            if managed:
+                row['receipt_managed'] = True
         task_state = 'not_configured'
         if long_tasks is not None:
             try:

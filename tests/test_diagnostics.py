@@ -161,6 +161,16 @@ class IssueTests(Base):
         self.assertEqual(new['run_id'], 'wake-9')
         self.assertEqual(new['kind'], 'model_error')
 
+    def test_preflight_does_not_confirm_recovery(self):
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': iso(20), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down',
+             'request_id': 'req-1'}])
+        write_rows(diagnostics.context_path(self.root, self.role), [
+            {'time': iso(5), 'request_id': 'req-1', 'sent': True, 'usage_status': 'preflight',
+             'kind': 'chat'}])
+        issue = next(row for row in recent_issues(self.root, self.role) if row.get('request_id') == 'req-1')
+        self.assertEqual(issue['recovery'], 'unknown')
+
     def test_a_later_success_on_the_same_request_confirms_recovery(self):
         write_rows(diagnostics.provider_path(self.root, self.role), [
             {'time': iso(20), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down',

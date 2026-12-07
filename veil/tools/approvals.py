@@ -265,8 +265,10 @@ def capture_deferred_action(pending_approvals, prompt, run_id=''):
 
 def request_autonomy_budget_shortfall(controller):
     """Record one concrete budget request for the next autonomous wake; the same gap asks once."""
+    from veil.system.ledger_recovery import is_unverified
+
     approvals = getattr(controller.chat, 'pending_approvals', None)
-    if approvals is None:
+    if approvals is None or is_unverified(controller.chat.budget.store.root):
         return
     try:
         if approvals.pending_for('budget', 'autonomy') is not None:
@@ -284,8 +286,10 @@ def request_autonomy_budget_shortfall(controller):
         prompt = (f'自主活动预算不足：这次活动约需 ¥{needed.quantize(Decimal("0.01"))}，'
                   f'现在可用 ¥{available.quantize(Decimal("0.01"))}。'
                   f'同意给下一次自主活动一次性 ¥{amount} 的额度吗？')
+        limits = controller.chat.budget
+        policy = '/'.join(str(getattr(limits, key, '')) for key in ('autonomy_daily', 'daily', 'monthly'))
         approvals.add(prompt, controller.chat.autonomy_run_id, kind='budget',
                       amount_cny=amount, target={'activity': 'autonomy'},
-                      dedupe_key=f'autonomy-budget-{_now().date().isoformat()}-{amount}')
+                      dedupe_key=f'autonomy-budget-{policy}:{amount}')
     except (UserError, ArithmeticError, ValueError):
         pass

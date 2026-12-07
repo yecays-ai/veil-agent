@@ -1214,13 +1214,9 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
             return last_run_at, False
         now_ts = time.time()
         min_gap = 6 * 3600 if schedule == 'every_6h' else 20 * 3600
-        latest = load_latest_report(data_root, cfg.id)
-        if latest and latest.get('incomplete'):
-            # An unfinished report must not postpone the next attempt by a whole night.
-            min_gap = min(min_gap, 10 * 60)
-        if latest and latest.get('scanned_at'):
-            dt = _parse_dt(latest['scanned_at'])
-            if dt and (datetime.now() - dt).total_seconds() < min_gap:
+        for stamp in ((load_latest_report(data_root, cfg.id) or {}).get('scanned_at'),
+                      (load_scheduler_status(data_root, cfg.id) or {}).get('time')):
+            if (dt := _parse_dt(stamp)) and 0 <= (datetime.now() - dt).total_seconds() < min_gap:
                 return last_run_at, False
         if now_ts - last_run_at < min_gap:
             return last_run_at, False
@@ -1258,11 +1254,11 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
             'error_type': type(exc).__name__,
             'detail': str(exc)[:300],
         })
-        return last_run_at, False
+        return time.time(), False
 
 
-def start_health_scheduler(hub, *, interval_seconds=600):
-    """Start a low-overhead periodic read-only P5 scheduler daemon if enabled."""
+def start_health_scheduler(hub, *, interval_seconds=600, after_tick=None):
+    """Run the existing health and maintenance cadence without a model wake."""
     def _loop():
         last_run_at = 0.0
         while not getattr(hub, 'stopped', False):
@@ -1270,6 +1266,8 @@ def start_health_scheduler(hub, *, interval_seconds=600):
             if getattr(hub, 'stopped', False):
                 continue
             last_run_at, _ = _run_health_scheduler_tick(hub, last_run_at)
+            if after_tick:
+                after_tick(hub)
 
     thread = threading.Thread(target=_loop, name='veil-p5-health', daemon=True)
     thread.start()

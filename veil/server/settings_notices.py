@@ -1,5 +1,7 @@
 """Coalesce saved setting facts and deliver system-originated turns."""
 import json
+import logging
+from datetime import datetime, timedelta
 from contextlib import nullcontext
 from decimal import Decimal
 
@@ -150,6 +152,251 @@ def connect_approval_timeline(hub, chat, publish_removed=None):
 
 def _push_receipt(hub, row):
     hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
+
+
+def start_maintenance(hub):
+    from veil.brain.brain_health import start_health_scheduler
+
+    return start_health_scheduler(hub, after_tick=publish_maintenance)
+
+
+def publish_maintenance(hub):
+    """Project existing maintenance facts after the scheduled tick; never request a wake."""
+    from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
+    from veil.brain.experience_memory import TICK_SECONDS
+    from veil.brain.p7_console import recover_feedback_state
+    from veil.chat.chat_search import unresolved_autonomous_actions, verify_saved_lab_writes
+    from veil.system.ledger_recovery import is_unverified
+    from veil.system.runtime_monitor import RuntimeMonitor
+
+    chat = hub.chat
+    root, role = chat.store.root, chat.cfg.id
+    now = datetime.now().astimezone()
+
+    def emit(source, state, text):
+        row = chat.user_notices.maintenance_transition(source, state, '维护：' + text)
+        if row:
+            _push_receipt(hub, row)
+
+    def health():
+        settings = load_health_settings(root, role)
+        if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
+            message = '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。'
+            emit('health', '', message)
+            emit('recall_health', '', message)
+            return
+        report = load_latest_report(root, role) or {}
+        scheduler = load_scheduler_status(root, role) or {}
+        stamp = report.get('scanned_at') or ''
+        current = runtime_identity()
+        h8 = next((check for check in report.get('checks') or [] if check.get('id') == 'H-8'), {})
+        if h8.get('runtime') == current and h8.get('scope') == 'current+retained-history':
+            if h8.get('severity') in ('error', 'warn'):
+                emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
+            elif h8.get('severity') == 'good':
+                emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
+        if scheduler.get('status') == 'error' and (scheduler.get('time') or '') >= stamp:
+            emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
+        elif report.get('incomplete'):
+            emit('health', 'incomplete', '最近的巡检不完整，部分项目尚未验证。')
+        elif (report.get('summary') or {}).get('error_count'):
+            emit('health', 'findings', '巡检发现异常。请打开 Brain 健康页核查。')
+        elif (report.get('summary') or {}).get('warn_count', 0) > sum(
+                check.get('severity') == 'warn' and check.get('id') in ('H-8', 'H-9')
+                for check in report.get('checks') or []):
+            emit('health', 'warning', '巡检发现需要关注的项目。请打开 Brain 健康页查看。')
+        elif stamp:
+            age = now - datetime.fromisoformat(stamp).astimezone()
+            interval = 6 if settings.get('schedule') == 'every_6h' else 24
+            if age > timedelta(hours=interval, minutes=10):
+                emit('health', 'stale', '最近的巡检报告已过期。请在诊断查看。')
+            else:
+                emit('health', '', '已有新的完整巡检，未发现完整性错误。')
+        elif getattr(hub, 'started_at', now.timestamp()) < (now - timedelta(hours=25)).timestamp():
+            emit('health', 'missing', '自动巡检持续未生成报告。请在诊断查看。')
+
+    def experience():
+        worker = getattr(chat, 'experience', None)
+        if worker is None:
+            return
+        state = worker.status()
+        last = state.get('last') or {}
+        thread = worker._thread
+        tick = getattr(worker, '_tick_started', None)
+        if state.get('enabled') and state.get('available'):
+            if thread and (not thread.is_alive() or tick and now - tick > timedelta(seconds=3 * TICK_SECONDS)):
+                emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
+            elif last.get('kind') == 'error':
+                emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
+            elif last.get('kind') == 'checkpoint':
+                emit('experience', '', '经历整理已写入新的检查点。')
+        elif not state.get('enabled'):
+            emit('experience', '', '自动经历整理已关闭。先前的失败记录仍可回查。')
+        recovery = state.get('recovery') or {}
+        review = int(recovery.get('needs-review') or 0)
+        source = int(recovery.get('needs-source') or 0)
+        if review or source:
+            emit('experience_review', [review, source],
+                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条。可查看待核查条目。')
+        else:
+            emit('experience_review', '', '经历整理当前没有待人工核查或待补来源的记录。')
+
+    def mcp():
+        services = getattr(chat, 'mcp_services', None)
+        if services is None:
+            return
+        view = services.view()
+        configured = view.get('services') or []
+        current_keys = {f"mcp:{service['id']}" for service in configured}
+        for notice in chat.user_notices.maintenance_items():
+            key = notice['source']
+            if key.startswith('mcp:') and key not in current_keys:
+                emit(key, '', f'MCP 服务 {key[4:]} 已移除配置。')
+        for service in configured:
+            name = service['id']
+            key = 'mcp:' + name
+            if not view.get('enabled') or not service.get('enabled'):
+                emit(key, '', f'MCP 服务 {name} 已关闭。')
+            elif service.get('status') == 'error':
+                emit(key, 'error', f'MCP 服务 {name} 仍未连接。请在诊断查看。')
+            elif service.get('status') == 'connected' and name in services.recovered:
+                emit(key, '', f'MCP 服务 {name} 已重新连接。此前未核实的操作仍需核实。')
+
+    def feedback():
+        result = recover_feedback_state(hub)
+        if result.get('error') == 'delete_not_committed':
+            emit('feedback', 'not_committed', '有一笔反馈删除未写入删除记录。请先核对原记录，再决定是否重试。')
+        elif not result['ok']:
+            emit('feedback', 'pending', '已授权的反馈删除仍有本机状态待同步。历史备份清除需单独核验。')
+        elif result['recovered']:
+            emit('feedback', '', '已完成本机反馈删除状态同步。历史备份清除需单独核验。')
+
+    def runtime():
+        if is_unverified(chat.budget.store.root):
+            emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
+        else:
+            emit('budget', '', '费用账本的待核实标记已解除。')
+        ledger = root / role / 'tools.jsonl'
+        stat = ledger.stat() if ledger.is_file() else None
+        active_run = getattr(chat, 'autonomy_run_id', None)
+        change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
+        cached = getattr(hub, '_maintenance_tool_actions', None)
+        if not cached or cached[0] != change:
+            hub._maintenance_checked_writes = verify_saved_lab_writes(
+                chat, getattr(hub, '_maintenance_checked_writes', set()))
+            cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
+            hub._maintenance_tool_actions = cached
+        pending = cached[1]
+        emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
+             f'有 {len(pending)} 项自主操作待核实，已保留目标并阻止重发。请在诊断核实。'
+             if pending else '诊断已收到自主操作的核实证据。')
+        monitor = getattr(chat, 'runtime_monitor', None)
+        if isinstance(monitor, RuntimeMonitor):
+            state = monitor.snapshot()
+            if state.get('classification') == 'unknown' and not state.get('receipt_managed'):
+                emit('runtime', state.get('code'), '操作效果尚未核实，禁止重发。请查看诊断和工具记录。')
+            elif state.get('state') == 'recovered':
+                emit('runtime', '', '诊断已记录可核实的恢复。')
+
+    def autonomy():
+        controller = getattr(hub, 'autonomy', None)
+        if controller is None:
+            return
+        if not hub.activity.enabled():
+            emit('autonomy', '', '自主活动已关闭。此前的活动结果仍可回查。')
+            return
+        next_at, _ = controller._next_wake_details()
+        last = controller.rows[-1] if controller.rows else {}
+        if (next_at and now > next_at + timedelta(minutes=10)
+                and not hub.busy and not controller.active and not hub.is_user_composing()):
+            emit('autonomy', 'overdue', '已排定的自主活动没有按时启动。请查看诊断和活动记录。')
+        elif last.get('result') == '失败':
+            emit('autonomy', 'failed', '最近一次自主活动失败，详情见活动记录。')
+        elif last.get('result') == '完成':
+            emit('autonomy', '', '已有新的自主活动完成记录。此前未核实的动作仍需核实。')
+
+    def service():
+        from veil.system.diagnostics import service_error_path
+
+        crash = service_error_path(root)
+        if crash.is_file():
+            emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+
+    for publish in (feedback, health, experience, mcp, runtime, autonomy, service):
+        try:
+            publish()
+        except Exception:
+            logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
+
+
+def memory_review_action(routes, body=None):
+    """List or close drafts in the original recovery ledger, never in diagnostics exports."""
+    from veil.brain.experience_memory import SECRET
+    from veil.brain.content_safety import safe_tool_activity_detail
+
+    worker = getattr(routes.hub.chat, 'experience', None)
+    if worker is None or not callable(getattr(worker, 'recovery_items', None)):
+        routes._send(503, {'error': '经历整理记录还没准备好。'})
+        return
+    statuses = {'needs-review', 'needs-source'}
+    if body is not None:
+        if body.get('action') != 'dismiss' or not all(isinstance(body.get(k), str) for k in ('source_key', 'ref')):
+            routes._send(400, {'error': '未指定要关闭的整理草稿。'})
+            return
+        with worker._lock:
+            item = next((row for row in worker.recovery_items()
+                         if row['status'] in statuses and row['ref'] == body['ref']
+                         and row['source_key'] == body['source_key']), None)
+            if item is None:
+                routes._send(409, {'error': '这条草稿已处理，请刷新清单。'})
+                return
+            worker._set_recovery_state(item, 'historical', attempts=item['attempts'],
+                                       last_error='user declined this draft')
+        routes._send(200, {'ok': True})
+        return
+
+    rows = []
+    for item in reversed(worker.recovery_items()):
+        if item['status'] not in statuses:
+            continue
+        draft = item.get('draft')
+        row = {k: item[k] for k in ('ref', 'source_key', 'status', 'time', 'memory_id')}
+        row['message_count'] = len(item['message_ids'])
+        row['title'] = safe_tool_activity_detail(str(item.get('title') or ''), limit=120)
+        row['reason'] = safe_tool_activity_detail(str(item.get('last_error') or ''), limit=180)
+        row['draft'] = draft if isinstance(draft, str) and not SECRET.search(draft) else ''
+        rows.append(row)
+    routes._send(200, {'items': rows})
+
+
+def post_maintenance_action(routes, path, body):
+    """Handle a user handoff or evidence entry after normal loopback request authorization."""
+    from veil.chat.chat_search import verify_autonomous_action
+
+    chat = routes.hub.chat
+    notices = getattr(chat, 'user_notices', None)
+    if notices is None:
+        routes._send(503, {'error': '维护记录尚未准备好。'})
+        return
+    try:
+        if path == '/api/diagnostics/handoff':
+            item = notices.take_maintenance(body.get('id'))
+        else:
+            arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
+            if not all(isinstance(value, str) and value for value in arguments):
+                raise UserError('缺少操作标识或核实结果。')
+            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
+                                            active_run=getattr(chat, 'autonomy_run_id', None))
+            monitor = getattr(chat, 'runtime_monitor', None)
+            if item and monitor is not None:
+                monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
+    except UserError as exc:
+        routes._send(400, {'error': str(exc)})
+        return
+    if item:
+        routes._send(200, {'item': item, 'ok': True})
+    else:
+        routes._send(409, {'error': '状态已变化，请重新读取诊断。'})
 
 
 def approval_decided(hub, item, action):

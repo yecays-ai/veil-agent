@@ -98,7 +98,7 @@ def _activity_summary(row):
                      '已存在': 'already exists', '结果过长': 'result too long'}
     actions_to_show = list(row['tools'][:2])
     actions_to_show.extend([item for item in row['tools'][2:]
-                            if isinstance(item, dict) and item.get('state') == '结果未确认'][:6])
+                            if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知')][:6])
     for item in actions_to_show:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in ('tool', 'path', 'state')):
@@ -322,7 +322,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
         line = (f'- {key} - {count} wake{plural} since {since}; '
                 f'last {stamp} {result}')
         unconfirmed = sum(1 for tool in view.get('tools') or []
-                          if isinstance(tool, dict) and tool.get('state') == '结果未确认')
+                          if isinstance(tool, dict) and tool.get('state') in ('结果未确认', '结果未知'))
         if unconfirmed:
             line += f'; {unconfirmed} action(s) unconfirmed — check them before reusing that work'
         step = _short_context_value(view.get('next_step'), 80)
@@ -1063,7 +1063,7 @@ class AutonomyController:
                 'successful_tool_count': sum(1 for item in previous.get('tools', [])
                                              if item.get('state') == '成功'),
                 'unconfirmed_tools': [item for item in previous.get('tools', [])
-                                      if item.get('state') == '结果未确认'][:12],
+                                      if item.get('state') in ('结果未确认', '结果未知')][-2:],
                 'saved_files': previous.get('lab_files_changed', []),
             }
             if previous.get('deferred_thought'):

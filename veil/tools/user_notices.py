@@ -102,6 +102,53 @@ class UserNotices:
             self._write(data)
             return entry
 
+    def maintenance_transition(self, source, state, text):
+        """Publish a changed maintenance fact once and offer it on a normal request."""
+        with self.lock:
+            data = self._read()
+            states = data.setdefault('maintenance', {})
+            previous = states.get(source) or {}
+            if previous.get('state') == state or (not previous and not state):
+                return None
+            # A newer observation supersedes unconsumed context for the same problem.
+            for item in data['items']:
+                if item.get('maintenance_source') == source:
+                    item['state'] = 'delivered'
+            now = _now().isoformat()
+            item_id = uuid.uuid4().hex[:12]
+            if state:
+                states[source] = {'id': item_id, 'state': state, 'text': text, 'at': now, 'handled_at': ''}
+            else:
+                states.pop(source, None)
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
+                     'time': now, 'content': text}
+            data['items'].append({'id': item_id, 'at': now, 'kind': 'maintenance',
+                                  'maintenance_source': source, 'text': text, 'state': 'pending',
+                                  'wake_attempted': True, 'timeline': entry})
+            data['items'] = [item for item in data['items']
+                             if item.get('state') == 'pending' or item in data['items'][-20:]]
+            self._write(data)
+            return entry
+
+    def maintenance_items(self):
+        with self.lock:
+            return [{**item, 'source': source}
+                    for source, item in self._read().get('maintenance', {}).items()]
+
+    def take_maintenance(self, item_id):
+        with self.lock:
+            data = self._read()
+            for item in data.get('maintenance', {}).values():
+                if item['id'] == item_id:
+                    if not item['handled_at']:
+                        item['handled_at'] = _now().isoformat()
+                        for notice in data['items']:
+                            if notice.get('id') == item_id and notice.get('state') == 'pending':
+                                notice['state'] = 'handled'
+                        self._write(data)
+                    return item
+        return None
+
     def pending(self):
         with self.lock:
             return list(self._pending_items(self._read()))

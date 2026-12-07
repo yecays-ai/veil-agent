@@ -36,9 +36,9 @@ def make_idem_key(request_id, exp_id, event_type, result_id):
     return f'{str(request_id or "").strip()}|{str(exp_id or "").strip()}|{str(event_type or "").strip()}|{str(result_id or "").strip()}'
 
 
-def _read_jsonl_safe(path: Path):
+def _read_jsonl_safe(path: Path, *, strict=False):
     """Read complete JSON object lines, ignoring any truncated trailing crash fragment."""
-    if not path.is_file():
+    if not strict and not path.is_file():
         return []
     rows = []
     try:
@@ -50,10 +50,14 @@ def _read_jsonl_safe(path: Path):
                 try:
                     item = json.loads(line)
                 except ValueError:
+                    if strict:
+                        raise
                     continue
                 if isinstance(item, dict):
                     rows.append(item)
     except OSError:
+        if strict:
+            raise
         return []
     return rows
 
@@ -80,9 +84,9 @@ class ExperienceFeedbackLedger:
     def path(self) -> Path:
         return self.role_dir / FEEDBACK_FILENAME
 
-    def read_all(self):
+    def read_all(self, *, strict=False):
         with self._mutex:
-            return _read_jsonl_safe(self.path)
+            return _read_jsonl_safe(self.path, strict=strict)
 
     @staticmethod
     def _removal_state(rows):

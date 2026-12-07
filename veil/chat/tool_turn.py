@@ -11,7 +11,7 @@ from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
-    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs,
+    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs, autonomous_receipt_metadata,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
@@ -48,11 +48,15 @@ class ToolTurn:
         self.retry_of_request_id = retry_of_request_id
         self.summaries = []
         chat.last_tool_summaries = self.summaries
+        self.replay_rows = []
+        task = chat.long_tasks.read() if self.autonomy else None
+        self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
         self.replay_guard = chat.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming,
             history_events=chat.history_events,
             regeneration_parent_message_id=None if self.autonomy else chat.regeneration_parent_message_id,
-            retry_of_request_id=self.retry_of_request_id)
+            retry_of_request_id=self.retry_of_request_id, task_id=self.replay_task_id,
+            current_rows=self.replay_rows)
         chat._trace_request_id, chat._trace_started = self.request_id, time.monotonic()
         self.snapshot_step_no = 1
         self.final = ''
@@ -103,12 +107,15 @@ class ToolTurn:
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
             call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
+        if self.autonomy and row.get('side_effect'):
+            self.replay_rows.append(row)
         if row['canonical_name'] == 'mcp__printer__print_note' and (publish := getattr(chat, 'publish_timeline', None)):
             for receipt in visible_tool_timeline([row], ''):
                 publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
             monitor_name = chat._resolve_tool_name(name, self.offered) or name
-            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, **metadata)
+            receipt = f'receipt:{self.request_id}:{call_id}' if self.autonomy and call_id and not self.replay_task_id else None
+            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat
@@ -773,16 +780,23 @@ class ToolTurn:
                 summary = call.function.name
             except (ValueError, TypeError):
                 args, summary = {}, call.function.name
-            self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
-                     arguments_hash=tool_arguments_hash(call.function.arguments))
             checkpoint_name = chat._resolve_tool_name(call.function.name, self.offered) or call.function.name
             mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                         else call.function.name if call.function.name.startswith('mcp__') else None)
             mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
+            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            if self.autonomy and side_effect and chat.tools and isinstance(args, dict) and not mcp_name:
+                summary = chat.tools.preview_summary(checkpoint_name, args)
+            target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
+            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
+                                             side_effect if self.autonomy else mcp_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
+                self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
+                              arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
+                              task_id=self.replay_task_id,
+                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if self.autonomy and target != checkpoint_name else None)
                 if not self.autonomy:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
@@ -811,7 +825,7 @@ class ToolTurn:
                 call, execution, execution.state, execution.result, self.summaries,
                 lambda name, path, state, **metadata:
                 self.log_tool(name, path, state, call_id=call_id, detail=execution.result,
-                         arguments_hash=tool_arguments_hash(call.function.arguments), **metadata))
+                         arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect, **metadata))
         if sent_in_this_step or self.mixed_sent_messages:
             chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
             chat.reply_displayed = True
@@ -856,13 +870,18 @@ class ToolTurn:
                 summary = call.function.name
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             record_investigation = not (self.autonomy or private_print)
-            self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
-                     arguments_hash=tool_arguments_hash(call.function.arguments),
-                     **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
+            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
+            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
+                                             side_effect if self.autonomy else mcp_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
+                self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
+                              arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
+                              task_id=self.replay_task_id,
+                              **autonomous_receipt_metadata(chat.long_tasks, checkpoint_name, args, target, self.autonomy),
+                              **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
                 if record_investigation:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
@@ -874,10 +893,9 @@ class ToolTurn:
                         f'{step}:{getattr(call, "id", None) or call_index}', self.autonomy, self.offered)
                 except BaseException as exc:
                     note = 'Private printer tool.' if private_print else chat._internal_note(call.function.name, exc, args)
-                    uncertain = bool(mcp_side_effect or chat.long_tasks.is_side_effect(checkpoint_name))
                     self.log_tool(call.function.name, summary,
-                             '结果未知' if uncertain else '出错',
-                             call_id=call_id, detail=note)
+                             '结果未知' if side_effect else '出错',
+                             call_id=call_id, detail=note, side_effect=side_effect)
                     if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
@@ -923,8 +941,7 @@ class ToolTurn:
             elif execution.state == '成功' and canonical_name in LOOP_MESSAGE_TOOLS:
                 batch_new_info = True
             elif canonical_name not in LOOP_DEDUP_TOOLS:
-                # A dynamic observation or a side-effect tool is not a deterministic
-                # repeat; do not nudge just because its text happens to match.
+                # Matching text from a dynamic tool is insufficient to trigger a nudge.
                 batch_new_info = True
             elif not duplicate_result and not same_failure:
                 batch_new_info = True
@@ -979,6 +996,7 @@ class ToolTurn:
                                               detail=log_detail,
                                               arguments_hash=tool_arguments_hash(call.function.arguments),
                                               result_hash=result_hash,
+                                              side_effect=side_effect,
                                               **dedup_metadata, **metadata, **activity_metadata))
             self.summaries[-1].update(autonomy_tool_refs(activity_metadata))
             if 'lab_outputs' in activity_metadata:

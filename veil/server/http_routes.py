@@ -575,6 +575,10 @@ class ApiRoutes:
                 self._send(400, {'error': str(exc)})
         elif url.path.startswith('/media/'):
             self._get_media(url, query)
+        elif url.path == '/api/diagnostics/memory-review':
+            if self._guard(self.headers.get('X-Token')):
+                from veil.server.settings_notices import memory_review_action
+                memory_review_action(self)
         elif route := self._GET_ROUTES.get(url.path):
             handler, takes_query = route
             if takes_query:
@@ -898,6 +902,11 @@ class ApiRoutes:
             return
         try:
             data = diagnostics.overview(self.hub.data_root, role, hub=self.hub, inventory=inventory)
+            if getattr(chat, 'user_notices', None):
+                from veil.chat.chat_search import unresolved_autonomous_actions
+                data['maintenance'] = chat.user_notices.maintenance_items()
+                data['unverified_actions'] = list(unresolved_autonomous_actions(
+                    chat.store, role, getattr(chat, 'autonomy_run_id', None)))[-20:]
             diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
         except Exception:
             logger.exception('diagnostics overview failed')
@@ -1122,6 +1131,12 @@ class ApiRoutes:
                 self._send(200, {'ok': True, 'item': self.hub.decide_pending(body)})
             except UserError as exc:
                 self._send(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
+        elif url.path == '/api/diagnostics/memory-review':
+            from veil.server.settings_notices import memory_review_action
+            memory_review_action(self, body)
+        elif url.path in ('/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
+            from veil.server.settings_notices import post_maintenance_action
+            post_maintenance_action(self, url.path, body)
         elif route := self._POST_ROUTES.get(url.path):
             handler, takes_body = route
             if takes_body:

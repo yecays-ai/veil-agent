@@ -1,4 +1,4 @@
-/* Ticket 432: developer diagnostics page. Read-only; never writes Peter's data.
+/* Ticket 432: developer diagnostics page with explicit maintenance handoff.
    Loaded after chat.js, so api()/notify()/setPage()/openSnapshot() are available. */
 (function () {
   var overview = null, links = [], budgetSummary = null, loading = false;
@@ -235,6 +235,77 @@
     }
   }
 
+  function openMemoryReview() {
+    var panel = $('diag-memory-review'), host = $('diag-memory-review-list');
+    if (!panel.open) {
+      document.body.appendChild(panel);
+      panel.showModal();
+      $('diag-memory-review-title').focus();
+    }
+    clear(host);
+    host.appendChild(node('p', 'muted', '正在读取草稿…'));
+    fetchJson('/api/diagnostics/memory-review').then(function (data) {
+      clear(host);
+      var reasons = {
+        'legacy record has no source window': '没有可定位的原聊天，不能安全补写。',
+        'missing source window or title': '缺原聊天或标题，不能安全补写。',
+        'missing source version': '缺少当时的记忆版本，不能覆盖现在的记忆。',
+        'target changed since the draft': '原记忆后来已修改，请打开现有记忆对照。',
+        'draft still fails quality review': '这份草稿没通过检查，未写进记忆。',
+        'draft fails safety or length review': '草稿未通过安全或长度检查。'
+      };
+      var items = data.items || [];
+      if (!items.length) host.appendChild(node('p', 'muted', '没有待核查的记忆草稿。'));
+      items.forEach(function (item) {
+        var box = row(), buttons = node('div', 'inline-controls');
+        box.head.appendChild(node('strong', '', item.title || (item.memory_id ? '现有记忆的更新草稿' : '未写入的新记忆草稿')));
+        if (item.time) box.head.appendChild(node('time', '', shortTime(item.time)));
+        meta(box.box, reasons[item.reason] || (item.status === 'needs-source' ?
+          '没有可定位的原聊天，不能安全补写。' : '未通过自动整理，原记忆没有被覆盖。'));
+        if (item.message_count) meta(box.box, '保留 ' + item.message_count + ' 条来源记录的引用。');
+        if (item.draft) {
+          var draft = node('details');
+          draft.append(node('summary', '', '查看草稿'), node('pre', 'reader-why', item.draft));
+          box.box.appendChild(draft);
+          var copyDraft = node('button', 'veil-btn sm', '复制草稿');
+          copyDraft.onclick = function () { copy(item.draft, '草稿已复制，原记忆没有改动。'); };
+          buttons.appendChild(copyDraft);
+        }
+        if (item.memory_id && !new URLSearchParams(location.search).has('detached') && window.veilWorkspace?.openMemory) {
+          var target = node('button', 'veil-btn sm', '打开现有记忆');
+          target.onclick = function () { panel.close(); window.veilWorkspace.openMemory(item.memory_id); };
+          buttons.appendChild(target);
+        }
+        var dismiss = node('button', 'veil-btn sm', '不采用这条草稿');
+        dismiss.onclick = async function () {
+          if (!window.confirm('将这条草稿移出待核查；不会删除或修改正式记忆。')) return;
+          dismiss.disabled = true;
+          try {
+            var response = await api('/api/diagnostics/memory-review', {
+              source_key: item.source_key, ref: item.ref, action: 'dismiss'
+            });
+            if (!response.ok) throw new Error((await response.json()).error || '关闭草稿失败');
+            openMemoryReview();
+            if (document.body.dataset.currentPage === 'diagnostics') load();
+          } catch (error) {
+            notify(error.message, 'error');
+            dismiss.disabled = false;
+          }
+        };
+        buttons.appendChild(dismiss);
+        box.box.appendChild(buttons);
+        host.appendChild(box.box);
+      });
+    }).catch(function (error) {
+      clear(host);
+      host.appendChild(node('p', 'muted', error.message || '读取失败，请重试。'));
+      var retry = node('button', 'veil-btn sm', '重新读取');
+      retry.onclick = openMemoryReview;
+      host.appendChild(retry);
+    });
+  }
+  window.openMemoryReview = openMemoryReview;
+
   function renderRecovery(data) {
     var host = $('diag-recovery');
     if (!host) return;
@@ -246,7 +317,66 @@
     if (summary) {
       summary.textContent = '待人工 ' + manualItems.length + ' 项 · 自动恢复 ' + autoItems.length + ' 项';
     }
-    if (!autoItems.length && !manualItems.length) {
+    var handoffs = Array.isArray(data.maintenance) ? data.maintenance : [];
+    handoffs.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('span', 'note-status active', item.handled_at ? '已接管 · 待解决' : '待接管'));
+      box.head.appendChild(node('strong', '', item.text));
+      if (item.source === 'experience_review') {
+        var review = node('button', 'veil-btn sm primary', '查看待核查条目');
+        review.onclick = openMemoryReview;
+        box.head.appendChild(review);
+      }
+      if (!item.handled_at && item.source !== 'experience_review') {
+        var take = node('button', 'veil-btn sm primary', '接管');
+        take.type = 'button';
+        take.onclick = async function () {
+          take.disabled = true;
+          try {
+            var response = await api('/api/diagnostics/handoff', {id: item.id});
+            if (!response.ok) throw new Error((await response.json()).error || '接管失败');
+            await load();
+          } catch (error) {
+            notify(error.message, 'error');
+            take.disabled = false;
+          }
+        };
+        box.head.appendChild(take);
+      }
+      host.appendChild(box.box);
+    });
+    var unknownActions = Array.isArray(data.unverified_actions) ? data.unverified_actions : [];
+    unknownActions.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('strong', '', item.tool + ' · ' + (item.target || '原工具回执')));
+      box.head.appendChild(node('time', '', shortTime(item.time)));
+      var evidence = node('input', 'veil-input');
+      evidence.placeholder = '核实依据，如目标的最新回执';
+      evidence.setAttribute('aria-label', '核实依据');
+      evidence.maxLength = 400;
+      box.box.appendChild(evidence);
+      [['确认已执行', 'executed'], ['确认未执行', 'not_executed']].forEach(function (pair) {
+        var button = node('button', 'veil-btn sm', pair[0]);
+        button.type = 'button';
+        button.onclick = async function () {
+          if (!evidence.value.trim()) { evidence.focus(); return; }
+          button.disabled = true;
+          try {
+            var response = await api('/api/diagnostics/verify-tool', {
+              request_id: item.request_id, call_id: item.call_id, outcome: pair[1], evidence: evidence.value
+            });
+            if (!response.ok) throw new Error((await response.json()).error || '保存核实结果失败');
+            await load();
+          } catch (error) {
+            notify(error.message, 'error');
+            button.disabled = false;
+          }
+        };
+        box.box.appendChild(button);
+      });
+      host.appendChild(box.box);
+    });
+    if (!autoItems.length && !manualItems.length && !handoffs.length && !unknownActions.length) {
       host.appendChild(node('p', 'muted', '当前没有自动恢复记录或需要人工处理的问题。'));
       return;
     }
@@ -258,7 +388,8 @@
       if (item.page) {
         var btn = node('button', 'veil-btn sm primary', '去处理');
         btn.type = 'button';
-        btn.onclick = function () { setPage(item.page); };
+        btn.onclick = (item.page === 'brain-health' && String(item.title).includes('经历整理有')) ?
+          openMemoryReview : function () { setPage(item.page); };
         box.head.appendChild(btn);
       }
       if (item.detail) meta(box.box, item.detail);

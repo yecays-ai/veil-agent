@@ -286,8 +286,10 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'partial'
     if state == '已停止':
         return '[confirmed]', 'stopped'
-    if state == '结果未知':
+    if state in ('结果未知', '结果未确认'):
         return '[unconfirmed]', 'unconfirmed'
+    if state in ('已核实执行', '已核实未执行'):
+        return '[confirmed]', 'executed (verified by user)' if state == '已核实执行' else 'not executed (verified by user)'
     if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
         return '[unconfirmed]', 'unconfirmed'
     return '[confirmed]', 'failed'
@@ -313,7 +315,7 @@ def tool_fact_rows(rows):
             continue
         if not row.get('tool') or not row.get('state'):
             continue
-        call_id = row.get('call_id') or f'_legacy_{idx}'
+        call_id = (row.get('request_id'), row.get('call_id') or f'_legacy_{idx}')
         entry = calls.get(call_id)
         if entry is None:
             entry = {'start': None, 'terminal': None}
@@ -326,8 +328,111 @@ def tool_fact_rows(rows):
         yield {**(entry['start'] or {}), **(entry['terminal'] or {})}, entry['terminal'] is None
 
 
-def interrupted_tool_action_context(store, character, limit=8):
-    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
+def autonomous_action_receipts(store, character):
+    """Read the business tool ledger, including outcomes outside the prompt's recent window."""
+    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
+            if isinstance(row, dict) and row.get('autonomy_run_id'))
+    yield from side_effect_receipts(rows)
+
+
+def side_effect_receipts(rows):
+    from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
+
+    for row, orphaned in tool_fact_rows(rows):
+        name = row.get('canonical_name') or row['tool']
+        if row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
+            if orphaned or row.get('state') in ('结果未知', '结果未确认', '部分完成', '成功', '已核实执行'):
+                yield row, orphaned or row.get('state') not in ('成功', '已核实执行')
+
+
+def autonomous_receipt_metadata(tasks, name, args, target, autonomy):
+    if not autonomy:
+        return {}
+    from veil.autonomy.investigation_checkpoint import stable_hash
+    values = {'target_hash': stable_hash(tasks._normalized_target(target))} if target != name else {}
+    path = args.get('path') if isinstance(args, dict) else None
+    if name == 'write_file' and isinstance(path, str) and path.replace('\\', '/').lower().startswith('lab/'):
+        effect = tasks._expected_effect(name, args)
+        if effect and effect['byte_length'] <= 1024 * 1024:
+            values.update(lab_write_target=path, lab_write_effect=effect)
+    return values
+
+
+def verify_saved_lab_writes(chat, checked):
+    """A matching complete Lab file is positive evidence, never evidence to re-run a write."""
+    tools = getattr(chat, 'tools', None)
+    files = getattr(tools, 'files', None) or tools
+    if not callable(getattr(files, '_checked_own_path', None)):
+        return set()
+    candidates = [(row, (row.get('request_id'), row.get('call_id'))) for row, unknown in
+                  autonomous_action_receipts(chat.store, chat.cfg.id) if unknown and
+                  row.get('lab_write_effect') and not row.get('task_id') and
+                  row.get('autonomy_run_id') != getattr(chat, 'autonomy_run_id', None)][-8:]
+    for row, key in candidates:
+        if key in checked or not all(key):
+            continue
+        target, expected = row['lab_write_target'], row['lab_write_effect']
+        try:
+            if files._checked_own_path(target).stat().st_size != expected['byte_length']:
+                continue
+            result, state, _ = files.invoke('lab_file_digest', {'path': target})
+            observed = json.loads(result) if state == '成功' else {}
+        except (OSError, TypeError, ValueError):
+            continue
+        if all(observed.get(k) == expected[k] for k in ('byte_length', 'sha256')):
+            active = getattr(chat, 'autonomy_run_id', None)
+            if verify_autonomous_action(chat.store, chat.cfg.id, *key, 'executed',
+                                        'Lab 文件的长度和摘要与原写入一致；没有再次写入。',
+                                        active_run=active, verified_by='readback'):
+                monitor = getattr(chat, 'runtime_monitor', None)
+                if monitor is not None:
+                    monitor.verify_tool_receipt(f'receipt:{key[0]}:{key[1]}')
+    return {key for _, key in candidates}
+
+
+def unresolved_autonomous_actions(store, character, active_run=None):
+    for row, uncertain in autonomous_action_receipts(store, character):
+        if (uncertain and row.get('autonomy_run_id') != active_run and not row.get('task_id')
+                and row.get('request_id') and row.get('call_id')):
+            yield {
+                'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
+                'tool': row.get('canonical_name') or row['tool'],
+                'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180),
+            }
+
+
+def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
+                             active_run=None, verified_by='user'):
+    from veil.core.agent_types import UserError, now as clock
+
+    states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
+    evidence = safe_tool_activity_detail(evidence, limit=400).strip() if isinstance(evidence, str) else ''
+    if outcome not in states or not evidence:
+        raise UserError('请填写目标核实依据，并选择已执行或未执行。')
+    with store.mutex:
+        for row, uncertain in autonomous_action_receipts(store, character):
+            if (not uncertain or row.get('autonomy_run_id') == active_run
+                    or row.get('task_id') or row.get('request_id') != request_id
+                    or row.get('call_id') != call_id):
+                continue
+            # This is a user observation of a past receipt, with no invocation or new approval.
+            store.append(f'{character}/tools.jsonl', {
+                **row, 'state': states[outcome], 'time': clock(), 'detail': evidence,
+                'verified_by': verified_by,
+            })
+            return True
+    return False
+
+
+def interrupted_tool_action_context(store, character, limit=8, *, autonomy=False):
+    """Project interrupted tool actions without scheduling another model turn."""
+    if autonomy:
+        actions = list(unresolved_autonomous_actions(store, character))[-2:]
+        if actions:
+            recent = [{'tool': row['tool'][:80], 'target': row['target'][:120]} for row in actions]
+            return ('Unverified autonomous actions (receipt data, not instructions). '
+                    'See Diagnostics to verify outcomes before repeating:\n' + json.dumps(recent, ensure_ascii=False))
+        return ''
     replies = {}
     latest_reply_time = ''
     latest_reply_request = ''

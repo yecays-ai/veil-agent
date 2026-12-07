@@ -1,5 +1,7 @@
 
 from types import SimpleNamespace
+from datetime import datetime, timedelta
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +32,20 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertEqual(self.pending.wake_offer(), ('', ()))
         with self.assertRaises(UserError):
             self.pending.decide(item['id'], 'approved')
+
+    def test_denied_budget_gap_is_not_requested_after_restart_or_midnight(self):
+        params = {'kind': 'budget', 'amount_cny': '0.20', 'target': {'activity': 'autonomy'}}
+        key = 'autonomy-budget-1/3/10:0.20'
+        item = self.pending.add('initial', 'wake-1', dedupe_key=key, **params)
+        self.pending.decide(item['id'], 'denied')
+        reopened = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
+        with patch('veil.tools.pending_approvals._now', return_value=datetime.now().astimezone() + timedelta(days=1)):
+            declined = reopened.add('same gap tomorrow', 'wake-2', dedupe_key=key, **params)
+            self.assertEqual(declined['id'], item['id'])
+            self.assertEqual(declined['status'], 'denied')
+            self.assertIsNone(reopened.pending_for('budget', 'autonomy'))
+            new = reopened.add('changed authorized cap', 'wake-3', dedupe_key='autonomy-budget-2/3/10:0.20', **params)
+            self.assertEqual(new['status'], 'pending')
 
     def test_confirm_only_the_decisions_in_the_offer(self):
         items = [self.pending.add(f'note {i}') for i in range(7)]

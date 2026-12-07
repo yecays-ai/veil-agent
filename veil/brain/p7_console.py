@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import difflib
 import json
-from datetime import datetime, timezone
+from threading import RLock
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from veil.brain.experience_feedback import ExperienceFeedbackLedger
+from veil.brain.storage.brain_lock import write_lock
 
 
 def _now():
@@ -154,48 +156,69 @@ def experience_detail(hub, exp_id):
 
 
 
+_FEEDBACK_SYNC_LOCK = RLock()
+
+
 def _sync_pending_file(hub):
     cfg = getattr(getattr(hub, 'chat', None), 'cfg', None)
     role_dir = _role_dir(hub, cfg)
     return (role_dir / 'experience-feedback-sync-pending.json') if role_dir is not None else None
 
 
-def _mark_sync_pending(hub, *, action, event_ids, exc):
-    path = _sync_pending_file(hub)
-    if path is None:
-        return
-    try:
-        path.write_text(json.dumps({
-            'at': _now(), 'action': str(action or ''), 'event_ids': list(event_ids or ()),
-            'error': type(exc).__name__,
-        }, ensure_ascii=False, indent=2), encoding='utf-8')
-    except OSError:
-        pass
+def _save_sync_pending(path, payload):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporary.replace(path)
+
 
 def recover_feedback_state(hub):
-    """Finish a requested purge without settling unrelated feedback."""
+    """Finish a recorded purge without issuing a new delete."""
+    with _FEEDBACK_SYNC_LOCK:
+        return _recover_feedback_state(hub)
+
+
+def _recover_feedback_state(hub, *, force=False):
     path = _sync_pending_file(hub)
     if path is None or not path.is_file():
         return {'ok': True, 'recovered': False}
     payload = _read_json(path)
     if not isinstance(payload, dict) or payload.get('action') != 'purge':
-        return {'ok': True, 'recovered': False}
-    cons = _consolidator(hub)
-    if cons is None:
-        return {'ok': False, 'recovered': False, 'pending': payload}
+        return {'ok': False, 'recovered': False, 'error': 'invalid_pending_record'}
     try:
-        _purge_state_references(cons, payload.get('event_ids') or ())
+        next_at = datetime.fromisoformat(payload['next_at']) if payload.get('next_at') else None
+        if not force and next_at and datetime.now().astimezone() < next_at:
+            return {'ok': False, 'recovered': False, 'pending': payload, 'error': payload.get('error')}
+        cons, ledger = _consolidator(hub), _ledger(hub)
+        if cons is None or ledger is None:
+            raise RuntimeError('feedback consolidation unavailable')
+        selected = set(payload.get('event_ids') or ())
+        committed = {row.get('removed_event_id') for row in ledger.read_all(strict=True)
+                     if row.get('event_type') == 'feedback_purged'}
+        _purge_state_references(cons, selected & committed)
+        remaining = selected - committed
+        if remaining:
+            payload.update(event_ids=sorted(remaining), error='delete_not_committed',
+                           next_at=(datetime.now().astimezone() + timedelta(hours=6)).isoformat(timespec='seconds'))
+            _save_sync_pending(path, payload)
+            return {'ok': False, 'recovered': bool(selected & committed), 'pending': payload,
+                    'error': 'delete_not_committed'}
         path.unlink(missing_ok=True)
     except Exception as exc:
+        attempts = int(payload.get('attempts') or 0) + 1
+        delay = timedelta(minutes=min(360, 10 * 2 ** min(attempts - 1, 6)))
+        payload.update(error=type(exc).__name__, attempts=attempts,
+                       next_at=(datetime.now().astimezone() + delay).isoformat(timespec='seconds'))
+        _save_sync_pending(path, payload)
         return {'ok': False, 'recovered': False, 'error': type(exc).__name__, 'pending': payload}
-    return {'ok': True, 'recovered': True}
+    return {'ok': True, 'recovered': bool(selected & committed)}
 
 
 def feedback_view(hub, *, exp_id='', limit=300):
     ledger = _ledger(hub)
     if ledger is None:
         return {'available': False, 'items': [], 'error': '反馈账本尚未接入'}
-    recover = recover_feedback_state(hub)
+    pending = _sync_pending_file(hub)
+    recover = {'ok': pending is None or not pending.is_file(), 'recovered': False}
     rows = _feedback_rows(hub)
     active_ids = {str(row.get('event_id') or '') for row in _active_feedback(hub)}
     tombstones = {}
@@ -232,7 +255,7 @@ def feedback_view(hub, *, exp_id='', limit=300):
     items = items[:max(1, min(1000, int(limit or 300)))]
     return {
         'available': True,
-        'sync_pending': bool(recover.get('pending')),
+        'sync_pending': not recover['ok'],
         'sync_recovery': recover,
         'items': items,
         'counts': {
@@ -248,8 +271,13 @@ def _purge_state_references(cons, event_ids):
     ids = {str(item) for item in (event_ids or ()) if item}
     if not ids:
         return
-    with cons.mutex:
-        state = cons._load_state()
+    with cons.mutex, write_lock(cons.store, cons.cfg.id, timeout=2):
+        path = cons._state_file()
+        if not path.exists():
+            return
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            raise ValueError('invalid consolidation state')
         for key in ('processed_feedback_ids', 'analyzed_feedback_ids'):
             mapping = state.get(key)
             if isinstance(mapping, dict):
@@ -263,28 +291,44 @@ def _purge_state_references(cons, event_ids):
                     item for item in (sent_batch.get('feedback_items') or ())
                     if not (isinstance(item, dict) and str(item.get('event_id') or '') in ids)
                 ]
-        cons._save_state(state)
+        # The normal writer merges feedback maps back from disk. This scoped
+        # tombstone projection writes the current state under the same lock.
+        cons.store.replace(cons.state_path(), state)
 
 
 def purge_feedback(hub, event_ids, *, note=''):
-    """Permanently remove feedback content, then refresh projections and purge manifest refs."""
+    """Serialize the authorized purge with background projection recovery."""
+    with _FEEDBACK_SYNC_LOCK:
+        return _purge_feedback(hub, event_ids, note=note)
+
+
+def _purge_feedback(hub, event_ids, *, note):
     ledger = _ledger(hub)
     if ledger is None:
         return {'ok': False, 'status_code': 503, 'error': '反馈账本尚未接入'}
+    path = _sync_pending_file(hub)
+    if path is None:
+        return {'ok': False, 'status_code': 503, 'error': '反馈同步状态目录尚未接入'}
+    previous = _read_json(path) if path.is_file() else {}
+    if previous is None or (previous and previous.get('action') != 'purge'):
+        return {'ok': False, 'status_code': 503, 'error': '反馈同步状态待人工核实'}
+    ids = {str(event_id) for event_id in (event_ids or ()) if event_id}
+    ids.update(previous.get('event_ids') or ())
+    # Save the authorized scope before the destructive write. Recovery will only
+    # touch projections for IDs that actually have a committed tombstone.
+    try:
+        _save_sync_pending(path, {**previous, 'at': _now(), 'action': 'purge',
+                                  'event_ids': sorted(ids), 'next_at': ''})
+    except OSError:
+        return {'ok': False, 'status_code': 503, 'error': '反馈同步状态写入失败，未执行删除'}
     markers = ledger.purge_events(event_ids, note=note)
+    result = _recover_feedback_state(hub, force=True)
     if not markers:
         return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录',
                 'changed': 0}
-    cons = _consolidator(hub)
-    state_ok = True
-    state_error = ''
-    if cons is not None:
-        try:
-            _purge_state_references(cons, event_ids)
-        except Exception as exc:
-            state_ok = False
-            state_error = type(exc).__name__
-            _mark_sync_pending(hub, action='purge', event_ids=event_ids, exc=exc)
+    state_error = result.get('error', '')
+    # A prior request may still lack its tombstone; it is not part of this deletion.
+    state_ok = result['ok'] or (result.get('recovered', False) and state_error == 'delete_not_committed')
     return {
         'ok': state_ok,
         'permanent': True,
@@ -294,7 +338,7 @@ def purge_feedback(hub, event_ids, *, note=''):
         'state_ok': state_ok,
         'retryable': not state_ok,
         'status_code': 200 if state_ok else 503,
-        'error': ('' if state_ok else '内容已删除，但派生状态更新失败；请重试恢复。'),
+        'error': ('' if state_ok else '内容已删除；本机派生状态等待后台同步。'),
         'state_error': state_error,
         'feedback': feedback_view(hub, limit=1000),
     }

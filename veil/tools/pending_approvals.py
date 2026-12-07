@@ -150,13 +150,21 @@ class PendingApprovals:
             data = self._read()
             self._expire(data)
             today = _now().date().isoformat()
+            last_budget_denial = data.get('autonomy_budget_denial') or {}
+            if dedupe_key and last_budget_denial.get('dedupe_key') == dedupe_key:
+                return last_budget_denial
             for item in data['items']:
                 decided_today = str(item.get('decided_at', ''))[:10] == today
                 status = item.get('status')
                 active_approved = status == approvals.STATUS_APPROVED and not item.get('grant_used_at') and not item.get('revoked')
-                if (dedupe_key and item.get('dedupe_key') == dedupe_key
-                        and (status == approvals.STATUS_PENDING
-                             or (decided_today and (status == approvals.STATUS_DENIED or active_approved)))):
+                prior_key = item.get('dedupe_key') or ''
+                same_budget_gap = (str(dedupe_key or '').startswith('autonomy-budget-')
+                                   and ':' not in prior_key and prior_key.startswith('autonomy-budget-')
+                                   and dedupe_key.endswith(f':{item.get("amount_cny")}'))
+                if ((dedupe_key and prior_key == dedupe_key and
+                     (status == approvals.STATUS_PENDING
+                      or (decided_today and (status == approvals.STATUS_DENIED or active_approved))))
+                        or (same_budget_gap and status == approvals.STATUS_DENIED)):
                     return item  # The same open gap asks the user only once.
                 if status == approvals.STATUS_PENDING and item.get('prompt') == text:
                     return item
@@ -219,6 +227,11 @@ class PendingApprovals:
             item['decided_at'] = now.isoformat()
             approved = decision == approvals.STATUS_APPROVED
             item['uses_left'] = int(approved)
+            if (item.get('kind') == 'budget' and (item.get('dedupe_key') or '').startswith('autonomy-budget-')):
+                if approved:
+                    data.pop('autonomy_budget_denial', None)
+                else:
+                    data['autonomy_budget_denial'] = item.copy()
             if approved and item.get('kind') == 'enable' and apply is not None:
                 grant = approvals.consume(
                     _grant_from_item(item), expected_kind='enable',

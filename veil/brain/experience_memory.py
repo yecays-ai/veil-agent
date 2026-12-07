@@ -24,9 +24,6 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from veil import prompts
-
-from veil import prompts
-
 from veil.core.agent_types import user_name, character_name, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
@@ -189,10 +186,16 @@ class ExperienceMemory:
     def _run(self):
         while not self._stop.wait(TICK_SECONDS):
             try:
+                self._tick_started = self._now()
                 self.run_if_due()
-            except Exception:
-                # A fallback memory writer must never take chat down with it; the ledger keeps the reason.
-                pass
+            except Exception as exc:
+                try:
+                    last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
+                    if (_when(last.get('time')) or self._tick_started - timedelta(seconds=1)) < self._tick_started.replace(microsecond=0):
+                        self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
+                                                      'detail': '后台循环未完成', 'time': self.budget.clock()})
+                except Exception:
+                    logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
 
     def _event_maintenance(self):
         """Ticket 407: the existing tidy also repairs event projections and merges provable duplicates."""
@@ -716,11 +719,8 @@ class ExperienceMemory:
 
     # --- one run ------------------------------------------------------------------------------
     def run_if_due(self, force=False):
-        """Returns 'off', 'not_due', 'waiting', 'budget', 'skipped', or 'written'."""
         if self.memory is None:
             return 'off'
-        # Ticket 407: event recovery is independent of the chat-tidy switch; a closed tidy must not
-        # freeze a dirty or pending event forever.
         self._event_maintenance()
         if not self.enabled():
             return 'off'
@@ -731,8 +731,6 @@ class ExperienceMemory:
         with self._lock:
             if not self.enabled():
                 return 'off'
-            # Ticket 478: pending drafts are independent of the chat cursor. Preserve legacy records
-            # once, then let the existing recovery path consume anything it can prove recoverable.
             self._ensure_recovery_ledger()
             self._failure_context = None
             recovery = self._recover_pending(force=force)
@@ -742,7 +740,6 @@ class ExperienceMemory:
                 return 'written' if recovery.get('written') else 'not_due'
             retry_at = self.retry_at()
             if not force and retry_at is not None and self._now() < retry_at:
-                # Ticket 386: a failed run is not asked again every 5 minutes (each try costs money).
                 return 'waiting'
             batch, used = [], 0
             for item in pending:

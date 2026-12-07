@@ -1,13 +1,22 @@
 """Runtime safety status with fictional events only; no model or paid service."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 import tempfile
 import unittest
 from unittest.mock import Mock
 
 from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
-from veil.server.web_agent import Hub
+from veil.server.web_agent import Hub, start_server
+from veil.server import settings_notices
+from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint, tool_arguments_hash
+from veil.brain.brain_health import _save_report, _save_scheduler_status, save_health_settings
+from veil.core.agent_types import now
+from veil.system.ledger_recovery import marker_path
+from veil.tools.user_notices import UserNotices
 
 
 class RuntimeMonitorTests(unittest.TestCase):
@@ -132,6 +141,194 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(set(row), {'time', 'module', 'state', 'classification', 'code', 'action'})
         self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
         self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
+
+    def test_maintenance_http_handoff_and_tool_verification_survive_restart(self):
+        def make_hub():
+            hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+            hub.chat = SimpleNamespace(
+                cfg=SimpleNamespace(id='fixture'), store=self.store,
+                user_notices=UserNotices(self.store.root, 'fixture'),
+                budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
+                mcp_services=SimpleNamespace(view=lambda: mcp, recovered={}),
+                experience=SimpleNamespace(status=lambda: experience, _thread=None),
+            )
+            return hub
+
+        def request(path, body=None):
+            headers = {'X-Token': 'fictional', 'Content-Type': 'application/json'}
+            data = None if body is None else json.dumps(body).encode()
+            with urlopen(Request(origin + path, data=data, headers=headers), timeout=3) as response:
+                return json.load(response)
+
+        def guard(task_id=None):
+            return InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
+                autonomy=True, checkpoint_resuming=False, history_events=[],
+                regeneration_parent_message_id=None, retry_of_request_id=None, task_id=task_id)
+
+        def receipt(request_id, call, args, state, task_id=None):
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': request_id, 'call_id': call, 'autonomy_run_id': request_id,
+                'state': state, 'tool': 'append_file', 'canonical_name': 'append_file',
+                'path': 'Lab/synthetic.txt', 'task_id': task_id, 'side_effect': True,
+                'arguments_hash': tool_arguments_hash(json.dumps(args)),
+            })
+
+        mcp = {'enabled': True, 'services': [{'id': 'fake', 'enabled': True, 'status': 'error'}]}
+        experience = {'enabled': True, 'available': True, 'last': {'kind': 'error'},
+                      'recovery': {'needs-review': 8, 'needs-source': 7, 'pending': 0}}
+        root = self.store.root
+        save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
+        _save_scheduler_status(root, 'fixture', {'status': 'error', 'time': now(), 'error_type': 'OSError'})
+        Path(marker_path(root)).write_text('{}', encoding='utf-8')
+        args = {'path': 'Lab/synthetic.txt', 'content': 'first synthetic edit'}
+        different = dict(args, content='legitimate next edit')
+        receipt('task-wake', 'success', args, '成功', 'task-1')
+        self.assertTrue(guard('task-1')('append_file', args, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard('task-1')('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        receipt('wake-1', 'unknown', different, '进行中')
+        for _ in range(15):
+            self.store.append('fixture/tools.jsonl', {'tool': 'read_text_file', 'state': '成功', 'path': 'other'})
+        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
+
+        hub = make_hub()
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_address[1]}'
+        settings_notices.publish_maintenance(hub)
+        snapshot = request('/api/events?after=0')
+        texts = [row['text'] for row in snapshot['events']]
+        self.assertEqual(len(texts), 6, texts)
+        for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
+                         'MCP 服务 fake', '费用账本待人工核实', '自主操作待核实'):
+            self.assertTrue(any(expected in text for text in texts), texts)
+        self.assertTrue(hub.inbox.empty())
+        self.assertEqual(hub.chat.user_notices.due_wake(), [])
+        self.assertIn('待补来源 7 条', hub.chat.user_notices.chat_context())
+
+        handoff = next(row for row in hub.chat.user_notices.maintenance_items() if 'MCP' in row['text'])
+        result = request('/api/diagnostics/handoff', {'id': handoff['id']})
+        self.assertTrue(result['item']['handled_at'])
+        self.assertNotIn('MCP 服务 fake', hub.chat.user_notices.chat_context())
+        experience['recovery']['pending'] = 1
+        settings_notices.publish_maintenance(hub)
+        self.assertEqual(len(request('/api/events?after=0')['events']), 6)
+        restarted = make_hub()
+        settings_notices.publish_maintenance(restarted)
+        self.assertEqual(restarted.events_after(0), [])
+        self.assertEqual(len(restarted.chat.user_notices.with_history([])), 6)
+        saved = next(row for row in restarted.chat.user_notices.maintenance_items() if row['id'] == handoff['id'])
+        self.assertEqual(saved['handled_at'], result['item']['handled_at'])
+
+        post = {'request_id': 'wake-1', 'call_id': 'unknown', 'outcome': 'not_executed'}
+        with self.assertRaises(HTTPError) as error:
+            request('/api/diagnostics/verify-tool', post)
+        self.assertEqual(error.exception.code, 400)
+        hub.chat.autonomy_run_id = 'wake-1'
+        with self.assertRaises(HTTPError) as error:
+            request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Operation is still in flight'})
+        self.assertEqual(error.exception.code, 409)
+        hub.chat.autonomy_run_id = None
+        self.assertTrue(request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Synthetic executor did not start.'})['ok'])
+        self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        with self.assertRaises(HTTPError) as error:
+            request('/api/diagnostics/verify-tool', {**post, 'evidence': 'Stale duplicate'})
+        self.assertEqual(error.exception.code, 409)
+        receipt('wake-2', 'unknown', different, '结果未知')
+        self.assertTrue(request('/api/diagnostics/verify-tool', {**post, 'request_id': 'wake-2',
+                        'outcome': 'executed', 'evidence': 'Found the matching synthetic executor receipt.'})['ok'])
+        self.assertTrue(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+        self.assertIsNone(guard()('append_file', args, 'append_file', True, 'Lab/synthetic.txt'))
+
+        mcp['services'][0]['status'] = 'connected'
+        restarted.chat.mcp_services.recovered['fake'] = {'attempts': 1}
+        settings_notices.publish_maintenance(restarted)
+        settings_notices.publish_maintenance(restarted)
+        recovered = [row for row in restarted.events_after(0) if '已重新连接' in row['text']]
+        self.assertEqual(len(recovered), 1)
+        mcp['services'][0]['status'] = 'error'
+        settings_notices.publish_maintenance(restarted)
+        mcp['services'].clear()
+        _save_scheduler_status(root, 'fixture', {'status': 'ok'})
+        _save_report(root, 'fixture', {
+            'scanned_at': now(), 'summary': {'warn_count': 1, 'error_count': 0},
+            'checks': [{'id': 'H-2', 'severity': 'warn'}],
+        })
+        settings_notices.publish_maintenance(restarted)
+        items = {row['source']: row for row in restarted.chat.user_notices.maintenance_items()}
+        self.assertNotIn('mcp:fake', items)
+        self.assertEqual(items['health']['state'], 'warning')
+        self.store.append('fixture/autonomy.jsonl', {
+            'started_at': '2100-01-01T00:00:00+00:00', 'finished_at': '2100-01-01T00:01:00+00:00',
+            'result': '完成',
+        })
+        self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+
+    def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
+        from threading import RLock
+
+        pending = {'source_key': 'synthetic-source', 'ref': 'item-1', 'status': 'needs-review',
+                   'time': now(), 'memory_id': 'fixture-memory', 'message_ids': ['m1'],
+                   'attempts': 1, 'title': 'A real review candidate', 'draft': 'Fictional draft',
+                   'last_error': 'target changed since the draft'}
+        items = [pending, {**pending, 'source_key': 'other', 'status': 'needs-source'},
+                 {**pending, 'ref': 'done', 'status': 'recovered'}]
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        worker = SimpleNamespace(_lock=RLock(), recovery_items=lambda: items,
+                                 _set_recovery_state=lambda row, state, **_: row.update(status=state))
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/api/diagnostics/memory-review'
+
+        def request(body=None, token='fictional'):
+            headers = {'X-Token': token, 'Content-Type': 'application/json'}
+            with urlopen(Request(url, data=None if body is None else json.dumps(body).encode(),
+                                 headers=headers), timeout=3) as response:
+                return json.load(response)
+
+        with self.assertRaises(HTTPError):
+            request(token='invalid')
+        rows = request()['items']
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]['draft'], 'Fictional draft')
+        self.assertEqual(rows[1]['memory_id'], 'fixture-memory')
+        action = {'action': 'dismiss', 'ref': 'item-1', 'source_key': 'synthetic-source'}
+        self.assertTrue(request(action)['ok'])
+        self.assertEqual([row['source_key'] for row in request()['items']], ['other'])
+        with self.assertRaises(HTTPError) as error:
+            request(action)
+        self.assertEqual(error.exception.code, 409)
+
+    def test_readback_verifies_only_a_matching_completed_lab_write(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.chat.chat_search import autonomous_receipt_metadata, verify_saved_lab_writes, unresolved_autonomous_actions
+        from veil.tools.tools_agent import FilesystemTools
+
+        cfg = SimpleNamespace(id='fixture')
+        files = FilesystemTools.__new__(FilesystemTools)
+        files.workspace = self.root
+        tools = SimpleNamespace(_checked_own_path=files._checked_own_path,
+                                invoke=lambda _, args: files._lab_file_digest(args))
+        chat = SimpleNamespace(cfg=cfg, tools=tools, store=self.store)
+        (self.root / 'lab').mkdir()
+        for stem, expected, actual in [('same', 'fixture', 'fixture'), ('other', 'fixture', 'changed')]:
+            target = f'lab/{stem}.txt'
+            (self.root / target).write_text(actual, encoding='utf-8')
+            args = {'path': target, 'content': expected}
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': 'r', 'call_id': stem, 'autonomy_run_id': 'past',
+                'state': '结果未知', 'tool': 'write_file', 'path': target, 'side_effect': True,
+                **autonomous_receipt_metadata(LongTaskStore, 'write_file', args, target, True)
+            })
+        checked = verify_saved_lab_writes(chat, set())
+        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['other'])
+        verify_saved_lab_writes(chat, checked)
+        rows = self.store.read('fixture/tools.jsonl')
+        self.assertEqual([row['verified_by'] for row in rows if row.get('verified_by')], ['readback'])
+        self.assertEqual((self.root / 'lab/other.txt').read_text(), 'changed')
 
     def test_web_snapshot_reuses_local_component_state(self):
         hub = Hub('Fixture', self.activity)
