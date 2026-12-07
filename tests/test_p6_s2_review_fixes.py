@@ -887,51 +887,40 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
 
     def test_backfill_does_not_resurrect_tombstoned_sidecar_journal_or_event_sources(self):
         from veil.brain.storage.brain_backup import _backfill_from_backup
-        from veil.brain.storage import brain_events
+        from veil.brain.storage import veil_brain
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             old_db = root / 'old.db'
             cur_db = root / 'cur.db'
             for p in (old_db, cur_db):
                 c = sqlite3.connect(str(p))
-                brain_writer.ensure_schema(c)
-                c.close()
+                try:
+                    c.executescript(veil_brain.SCHEMA)
+                    brain_writer.ensure_schema(c)
+                finally:
+                    c.close()
             # Seed old.db with one deleted memory (del-1) and one live memory (keep-1), plus shared event ev-1
             oc = sqlite3.connect(str(old_db))
-            oc.executescript("""
-                CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, bucket TEXT, file_rel TEXT, title TEXT, name TEXT, body TEXT, body_sha256 TEXT, raw_markdown TEXT, raw_sha256 TEXT, frontmatter_raw TEXT, frontmatter_json TEXT, created TEXT, importance INTEGER, type TEXT, is_hidden INTEGER, is_tombstone INTEGER, is_deleted INTEGER, extra_json TEXT, vector_state TEXT NOT NULL DEFAULT 'ready');
-                CREATE TABLE IF NOT EXISTS versions(seq INTEGER PRIMARY KEY, memory_id TEXT, body TEXT, raw_markdown TEXT, reason TEXT, created_at TEXT);
-                CREATE TABLE IF NOT EXISTS sidecar_state(memory_id TEXT PRIMARY KEY, state_json TEXT);
-                CREATE TABLE IF NOT EXISTS sidecar_events(seq INTEGER PRIMARY KEY, memory_id TEXT, kind TEXT, payload_json TEXT);
-                CREATE TABLE IF NOT EXISTS relations(memory_id TEXT, target_id TEXT, type TEXT, label TEXT);
-                CREATE TABLE IF NOT EXISTS sources(memory_id TEXT, source TEXT);
-                CREATE TABLE IF NOT EXISTS quotes(memory_id TEXT, quote TEXT);
-                CREATE TABLE IF NOT EXISTS vectors(memory_id TEXT PRIMARY KEY, dim INTEGER, vector BLOB, vector_sha256 TEXT, updated_at TEXT, content_hash TEXT, meaning_dim INTEGER, meaning_vector BLOB, meaning_sha256 TEXT);
-                CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY, memory_id TEXT, source_count INTEGER DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS event_sources(event_id TEXT NOT NULL, ord INTEGER NOT NULL, memory_id TEXT, part TEXT, PRIMARY KEY(event_id, ord));
-                CREATE TABLE IF NOT EXISTS event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT);
-                CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-            """)
-            oc.execute("INSERT INTO memories(id, bucket, title, body, type, is_hidden, is_tombstone, is_deleted) VALUES ('del-1','dynamic','D','secret','dynamic',0,0,0)")
-            oc.execute("INSERT INTO memories(id, bucket, title, body, type, is_hidden, is_tombstone, is_deleted) VALUES ('keep-1','dynamic','K','safe','dynamic',0,0,0)")
-            oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, payload_json) VALUES (1, 'del-1', 'note', '{}')")
-            oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, payload_json) VALUES (2, 'keep-1', 'note', '{}')")
-            oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (1, 't1', 'hold', 'del-1', '{}', 'ok')")
-            oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (2, 't2', 'hold', 'keep-1', '{}', 'ok')")
-            oc.execute("INSERT INTO events(event_id, memory_id, source_count) VALUES ('ev-1', 'keep-1', 2)")
-            oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 0, 'del-1', 'old')")
-            oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 1, 'keep-1', 'new')")
-            oc.commit()
-            oc.close()
+            try:
+                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('del-1','dynamic','dynamic/del-1.md','D','D','secret','h1','r1','rh1','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
+                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('keep-1','dynamic','dynamic/keep-1.md','K','K','safe','h2','r2','rh2','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
+                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (1, 'del-1', 'note', 't1', '{}')")
+                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (2, 'keep-1', 'note', 't2', '{}')")
+                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (1, 't1', 'hold', 'del-1', '{}', 'ok')")
+                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (2, 't2', 'hold', 'keep-1', '{}', 'ok')")
+                oc.execute("INSERT INTO events(event_id, memory_id, source_count) VALUES ('ev-1', 'keep-1', 2)")
+                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 0, 'del-1', 'old')")
+                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 1, 'keep-1', 'new')")
+                oc.commit()
+            finally:
+                oc.close()
 
             cc = sqlite3.connect(str(cur_db))
-            cc.executescript(sqlite3.connect(str(old_db)).execute("SELECT ''").connection.execute("SELECT group_concat(sql, ';') FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL").fetchone()[0]) if False else None
-            # Copy empty schema from old_db for canonical tables
-            for (ddl,) in sqlite3.connect(str(old_db)).execute("SELECT sql FROM sqlite_master WHERE type='table' AND name NOT IN ('sqlite_sequence') AND sql IS NOT NULL"):
-                cc.execute(ddl.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS '))
-            cc.execute("INSERT INTO tombstones(memory_id, deleted_at, reason_hash) VALUES ('del-1', '2026-12-08', 'h')")
-            cc.commit()
-            cc.close()
+            try:
+                cc.execute("INSERT INTO tombstones(memory_id, deleted_at, reason_hash) VALUES ('del-1', '2026-12-08', 'h')")
+                cc.commit()
+            finally:
+                cc.close()
 
             _backfill_from_backup(old_db, cur_db)
             rc = sqlite3.connect(str(cur_db))

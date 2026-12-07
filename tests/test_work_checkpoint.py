@@ -184,7 +184,8 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(kept['id'], saved['id'])
 
     def test_new_investigation_task_preserves_open_work_checkpoint(self):
-        self.make([evidence()], status='completed')
+        self.make([evidence()])
+        self.checkpoint.complete()
         saved = self.checkpoint.capture_work()
         self.assertIsNotNone(saved)
         self.checkpoint.record('new investigation goal', 'req-2', 'read_text_file',
