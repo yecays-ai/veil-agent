@@ -2671,7 +2671,7 @@ class Chat(MessageDelivery):
             # Ticket 415: the failure text can carry program lines; keep the trace
             # one line so it stays readable in the chat's thinking block.
             reason = ' '.join(str(display_detail).split()) if result_state != '成功' else None
-            self._trace(display_call(name, execution.summary, result_state, reason), 'tool')
+            self._trace(display_call(self.cfg, name, execution.summary, result_state, reason), 'tool')
         delivery = {'result_state': result_state} if result_state != execution.state else {}
         summaries.append({'tool': name, 'path': execution.summary,
                           'state': execution.state, **delivery,

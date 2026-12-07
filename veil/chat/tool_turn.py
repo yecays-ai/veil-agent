@@ -644,7 +644,7 @@ class ToolTurn:
                                if chat.tools and call.function.name != 'send_message' else call.function.name)
                 except (ValueError, TypeError):
                     summary = call.function.name
-                chat._trace(display_call(call.function.name, summary, '被拒绝', 'Continuing would exceed the spending limit.'), 'tool')
+                chat._trace(display_call(chat.cfg, call.function.name, summary, '被拒绝', 'Continuing would exceed the spending limit.'), 'tool')
                 self.log_tool(call.function.name, summary, '被拒绝',
                          call_id=f'{self.request_id}:{step}:{getattr(call, "id", None) or "budget"}',
                          detail='Continuing would exceed the spending limit.')
@@ -701,7 +701,7 @@ class ToolTurn:
                 summary = None
             summary = summary if isinstance(summary, str) else call.function.name
             detail = '本轮工具结果仍超过输入长度上限；此工具未执行。'
-            chat._trace(display_call(call.function.name, summary, '被拒绝', detail), 'tool')
+            chat._trace(display_call(chat.cfg, call.function.name, summary, '被拒绝', detail), 'tool')
             self.summaries.append({'tool': call.function.name, 'path': summary, 'state': '被拒绝'})
             self.log_tool(call.function.name, summary, '被拒绝',
                      call_id=f'{self.request_id}:{step}:{getattr(call, "id", None) or "context"}',
@@ -724,7 +724,7 @@ class ToolTurn:
                 chat.autonomy_step_limited = True
                 detail = (f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step '
                           'limit for this run; this message was not sent.')
-                chat._trace(display_call(call.function.name, call.function.name,
+                chat._trace(display_call(chat.cfg, call.function.name, call.function.name,
                                          '被拒绝', detail), 'tool')
                 self.summaries.append({'tool': call.function.name,
                                   'path': call.function.name, 'state': '被拒绝'})
