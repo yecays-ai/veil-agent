@@ -1527,7 +1527,7 @@ class Hub(ScreenPopMixin):
 
     def _sync_chat_model(self):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
-        if models is None:
+        if models is None or models.revision == getattr(self.chat, '_model_revision', None):
             return
         after = models.startup_choice('peter')
         if after is None:
@@ -1541,9 +1541,10 @@ class Hub(ScreenPopMixin):
                 or self.chat.cfg.max_output_tokens != want_chat
                 or (tools and tools.get('max_output_tokens') != want_tools)):
             self.chat.switch_model(after[1], after[2])
-        elif getattr(self.chat, 'pending_model', None) is not None:
-            with self.chat.model_lock:
-                self.chat.pending_model = None
+        else:
+            if getattr(self.chat, 'pending_model', None) is not None:
+                with self.chat.model_lock:
+                    self.chat.pending_model = None
             self.chat._model_revision = models.revision
 
     def refresh_models(self, reload=False):
