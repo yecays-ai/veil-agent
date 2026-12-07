@@ -162,9 +162,10 @@ def start_maintenance(hub):
 
 def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
-    from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status
+    from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
     from veil.brain.p7_console import recover_feedback_state
+    from veil.chat.chat_search import unresolved_autonomous_actions
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -184,6 +185,13 @@ def publish_maintenance(hub):
         report = load_latest_report(root, role) or {}
         scheduler = load_scheduler_status(root, role) or {}
         stamp = report.get('scanned_at') or ''
+        current = runtime_identity()
+        h8 = next((check for check in report.get('checks') or [] if check.get('id') == 'H-8'), {})
+        if h8.get('runtime') == current and h8.get('scope') == 'current+retained-history':
+            if h8.get('severity') in ('error', 'warn'):
+                emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
+            elif h8.get('severity') == 'good':
+                emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
         if scheduler.get('status') == 'error' and (scheduler.get('time') or '') >= stamp:
             emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
         elif report.get('incomplete'):
@@ -197,6 +205,8 @@ def publish_maintenance(hub):
                 emit('health', 'stale', '最近的巡检报告已过期。请在诊断查看。')
             else:
                 emit('health', '', '已有新的完整巡检，未发现完整性错误。')
+        elif getattr(hub, 'started_at', now.timestamp()) < (now - timedelta(hours=25)).timestamp():
+            emit('health', 'missing', '自动巡检持续未生成报告。请在诊断查看。')
 
     def experience():
         worker = getattr(chat, 'experience', None)
@@ -252,19 +262,66 @@ def publish_maintenance(hub):
             emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
         else:
             emit('budget', '', '费用账本的待核实标记已解除。')
+        ledger = root / role / 'tools.jsonl'
+        stat = ledger.stat() if ledger.is_file() else None
+        change = (stat.st_size, stat.st_mtime_ns) if stat else None
+        cached = getattr(hub, '_maintenance_tool_actions', None)
+        if not cached or cached[0] != change:
+            cached = change, list(unresolved_autonomous_actions(chat.store, role))
+            hub._maintenance_tool_actions = cached
+        pending = cached[1]
+        emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
+             f'有 {len(pending)} 项自主操作待核实，已保留目标并阻止重发。请在诊断核实。'
+             if pending else '诊断已收到自主操作的核实证据。')
         monitor = getattr(chat, 'runtime_monitor', None)
         if isinstance(monitor, RuntimeMonitor):
             state = monitor.snapshot()
-            if state.get('classification') == 'unknown':
+            if state.get('classification') == 'unknown' and not state.get('receipt_managed'):
                 emit('runtime', state.get('code'), '操作效果尚未核实，禁止重发。请查看诊断和工具记录。')
             elif state.get('state') == 'recovered':
                 emit('runtime', '', '诊断已记录可核实的恢复。')
 
-    for publish in (feedback, health, experience, mcp, runtime):
+    def service():
+        from veil.system.diagnostics import service_error_path
+
+        crash = service_error_path(root)
+        if crash.is_file():
+            emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+
+    for publish in (feedback, health, experience, mcp, runtime, service):
         try:
             publish()
         except Exception:
             logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
+
+
+def post_maintenance_action(routes, path, body):
+    """Handle a user handoff or evidence entry after normal loopback request authorization."""
+    from veil.chat.chat_search import verify_autonomous_action
+
+    chat = routes.hub.chat
+    notices = getattr(chat, 'user_notices', None)
+    if notices is None:
+        routes._send(503, {'error': '维护记录尚未准备好。'})
+        return
+    try:
+        if path == '/api/diagnostics/handoff':
+            item = notices.take_maintenance(body.get('id'))
+        else:
+            arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
+            if not all(isinstance(value, str) and value for value in arguments):
+                raise UserError('缺少操作标识或核实结果。')
+            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'))
+            monitor = getattr(chat, 'runtime_monitor', None)
+            if item and monitor is not None:
+                monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
+    except UserError as exc:
+        routes._send(400, {'error': str(exc)})
+        return
+    if item:
+        routes._send(200, {'item': item, 'ok': True})
+    else:
+        routes._send(409, {'error': '状态已变化，请重新读取诊断。'})
 
 
 def approval_decided(hub, item, action):

@@ -149,6 +149,36 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertNotIn(event_id, restored_ids, 'old backup must not resurrect a purged row')
         self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))
 
+    def test_background_recovers_only_committed_feedback_without_reading_page(self):
+        from veil.server.settings_notices import publish_maintenance
+        from veil.tools.user_notices import UserNotices
+
+        self._seed_historical_delivery('req-purge', 'exp-purge', 'read_text_file', '成功', 'pending')
+        event_id = 'outcome-pending'
+        state = self.cons._load_state()
+        state['processed_feedback_ids'] = {event_id: True, 'untouched': True}
+        self.cons._save_state(state)
+        with patch.object(self.store, 'replace', side_effect=OSError('synthetic disk failure')):
+            status = p7_console.purge_feedback(self.hub, [event_id])
+        self.assertFalse(status['ok'])
+        self.assertTrue(status['tombstone_written'])
+        pending = p7_console._sync_pending_file(self.hub)
+        payload = json.loads(pending.read_text(encoding='utf-8'))
+        payload['event_ids'].append('untouched')
+        payload['next_at'] = '2000-01-01T00:00:00+00:00'
+        pending.write_text(json.dumps(payload), encoding='utf-8')
+        self.hub.chat.user_notices = UserNotices(self.store.root, 'peter')
+        self.hub.chat.budget = SimpleNamespace(store=self.store)
+        with (
+            patch.object(self.ledger, 'purge_events', side_effect=AssertionError('background cannot re-delete')),
+            patch.object(p7_console, 'feedback_view', side_effect=AssertionError('page was opened')),
+        ):
+            publish_maintenance(self.hub)
+            publish_maintenance(self.hub)
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.cons._load_state()['processed_feedback_ids'], {'untouched': True})
+        self.assertEqual(sum(r['event_type'] == 'feedback_purged' for r in self.ledger.read_all()), 1)
+
     def test_experience_detail_history_diff_trial_and_recall_diagnostics(self):
         self._seed([
             self._candidate('exp-v1', status='outdated', superseded_by='exp-v2',

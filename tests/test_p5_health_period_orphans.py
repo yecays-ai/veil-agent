@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -527,9 +528,17 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual(err_status['error_type'], 'RuntimeError')
         self.assertIn('disk full', err_status['detail'])
 
-        with patch.object(brain_health, 'run_health_scan', return_value={'incomplete': False}):
-            _ts, ran = brain_health._run_health_scheduler_tick(hub, 0.0)
-        self.assertTrue(ran)
+        with patch.object(brain_health, 'run_health_scan', return_value={'incomplete': True}) as scan:
+            # Process restart resets the in-memory timestamp, but does not refill the scan allowance.
+            for _ in range(4):
+                self.assertFalse(brain_health._run_health_scheduler_tick(hub, 0.0)[1])
+            scan.assert_not_called()
+            future = datetime.now() + timedelta(hours=6, seconds=1)
+            with patch.object(brain_health, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = future
+                self.assertTrue(brain_health._run_health_scheduler_tick(hub, 0.0)[1])
+                self.assertFalse(brain_health._run_health_scheduler_tick(hub, 0.0)[1])
+            scan.assert_called_once()
         ok_status = brain_health.load_scheduler_status(self.root, 'peter')
         self.assertEqual(ok_status['status'], 'ok')
 

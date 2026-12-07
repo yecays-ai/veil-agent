@@ -1,4 +1,4 @@
-/* Ticket 432: developer diagnostics page. Read-only; never writes Peter's data.
+/* Ticket 432: developer diagnostics page with explicit maintenance handoff.
    Loaded after chat.js, so api()/notify()/setPage()/openSnapshot() are available. */
 (function () {
   var overview = null, links = [], budgetSummary = null, loading = false;
@@ -246,7 +246,61 @@
     if (summary) {
       summary.textContent = '待人工 ' + manualItems.length + ' 项 · 自动恢复 ' + autoItems.length + ' 项';
     }
-    if (!autoItems.length && !manualItems.length) {
+    var handoffs = Array.isArray(data.maintenance) ? data.maintenance : [];
+    handoffs.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('span', 'note-status active', item.handled_at ? '已接管 · 待解决' : '待接管'));
+      box.head.appendChild(node('strong', '', item.text));
+      if (!item.handled_at) {
+        var take = node('button', 'veil-btn sm primary', '接管');
+        take.type = 'button';
+        take.onclick = async function () {
+          take.disabled = true;
+          try {
+            var response = await api('/api/diagnostics/handoff', {id: item.id});
+            if (!response.ok) throw new Error((await response.json()).error || '接管失败');
+            await load();
+          } catch (error) {
+            notify(error.message, 'error');
+            take.disabled = false;
+          }
+        };
+        box.head.appendChild(take);
+      }
+      host.appendChild(box.box);
+    });
+    var unknownActions = Array.isArray(data.unverified_actions) ? data.unverified_actions : [];
+    unknownActions.forEach(function (item) {
+      var box = row();
+      box.head.appendChild(node('strong', '', item.tool + ' · ' + (item.target || '原工具回执')));
+      box.head.appendChild(node('time', '', shortTime(item.time)));
+      var evidence = node('input', 'veil-input');
+      evidence.placeholder = '核实依据，如目标的最新回执';
+      evidence.setAttribute('aria-label', '核实依据');
+      evidence.maxLength = 400;
+      box.box.appendChild(evidence);
+      [['确认已执行', 'executed'], ['确认未执行', 'not_executed']].forEach(function (pair) {
+        var button = node('button', 'veil-btn sm', pair[0]);
+        button.type = 'button';
+        button.onclick = async function () {
+          if (!evidence.value.trim()) { evidence.focus(); return; }
+          button.disabled = true;
+          try {
+            var response = await api('/api/diagnostics/verify-tool', {
+              request_id: item.request_id, call_id: item.call_id, outcome: pair[1], evidence: evidence.value
+            });
+            if (!response.ok) throw new Error((await response.json()).error || '保存核实结果失败');
+            await load();
+          } catch (error) {
+            notify(error.message, 'error');
+            button.disabled = false;
+          }
+        };
+        box.box.appendChild(button);
+      });
+      host.appendChild(box.box);
+    });
+    if (!autoItems.length && !manualItems.length && !handoffs.length && !unknownActions.length) {
       host.appendChild(node('p', 'muted', '当前没有自动恢复记录或需要人工处理的问题。'));
       return;
     }

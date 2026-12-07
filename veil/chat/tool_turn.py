@@ -110,7 +110,8 @@ class ToolTurn:
                 publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
             monitor_name = chat._resolve_tool_name(name, self.offered) or name
-            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, **metadata)
+            receipt = f'receipt:{self.request_id}:{call_id}' if self.autonomy and call_id and not self.replay_task_id else None
+            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat
@@ -779,12 +780,19 @@ class ToolTurn:
             mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                         else call.function.name if call.function.name.startswith('mcp__') else None)
             mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name, mcp_side_effect)
+            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            if self.autonomy and side_effect and chat.tools and isinstance(args, dict) and not mcp_name:
+                summary = chat.tools.preview_summary(checkpoint_name, args)
+            target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
+            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
+                                             side_effect if self.autonomy else mcp_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
                 self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
-                              arguments_hash=tool_arguments_hash(call.function.arguments))
+                              arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
+                              task_id=self.replay_task_id,
+                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if self.autonomy and target != checkpoint_name else None)
                 if not self.autonomy:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
@@ -813,7 +821,7 @@ class ToolTurn:
                 call, execution, execution.state, execution.result, self.summaries,
                 lambda name, path, state, **metadata:
                 self.log_tool(name, path, state, call_id=call_id, detail=execution.result,
-                         arguments_hash=tool_arguments_hash(call.function.arguments), **metadata))
+                         arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect, **metadata))
         if sent_in_this_step or self.mixed_sent_messages:
             chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
             chat.reply_displayed = True
@@ -858,16 +866,17 @@ class ToolTurn:
                 summary = call.function.name
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             record_investigation = not (self.autonomy or private_print)
-            side_effect = mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name)
+            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name, side_effect, target)
+            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
+                                             side_effect if self.autonomy else mcp_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
                 self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
                               arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
                               task_id=self.replay_task_id,
-                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if target != checkpoint_name else None,
+                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if self.autonomy and target != checkpoint_name else None,
                               **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
                 if record_investigation:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,

@@ -284,8 +284,10 @@ def request_autonomy_budget_shortfall(controller):
         prompt = (f'自主活动预算不足：这次活动约需 ¥{needed.quantize(Decimal("0.01"))}，'
                   f'现在可用 ¥{available.quantize(Decimal("0.01"))}。'
                   f'同意给下一次自主活动一次性 ¥{amount} 的额度吗？')
+        limits = controller.chat.budget
+        policy = '/'.join(str(getattr(limits, key, '')) for key in ('autonomy_daily', 'daily', 'monthly'))
         approvals.add(prompt, controller.chat.autonomy_run_id, kind='budget',
                       amount_cny=amount, target={'activity': 'autonomy'},
-                      dedupe_key=f'autonomy-budget-{amount}')
+                      dedupe_key=f'autonomy-budget-{policy}:{amount}')
     except (UserError, ArithmeticError, ValueError):
         pass

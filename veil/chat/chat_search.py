@@ -286,8 +286,10 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'partial'
     if state == '已停止':
         return '[confirmed]', 'stopped'
-    if state == '结果未知':
+    if state in ('结果未知', '结果未确认'):
         return '[unconfirmed]', 'unconfirmed'
+    if state in ('已核实执行', '已核实未执行'):
+        return '[confirmed]', 'executed (verified by user)' if state == '已核实执行' else 'not executed (verified by user)'
     if state == '出错' and ('执行结果未知' in detail or 'outcome was not recorded' in detail.lower()):
         return '[unconfirmed]', 'unconfirmed'
     return '[confirmed]', 'failed'
@@ -330,22 +332,50 @@ def autonomous_action_receipts(store, character):
     """Read the business tool ledger, including outcomes outside the prompt's recent window."""
     from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
 
-    rows = (row for row in store.read(f'{character}/tools.jsonl')
+    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('autonomy_run_id'))
     for row, orphaned in tool_fact_rows(rows):
         name = row.get('canonical_name') or row['tool']
         if row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-            if orphaned or row.get('state') in ('结果未知', '结果未确认', '部分完成', '成功'):
-                yield row, orphaned or row.get('state') != '成功'
+            if orphaned or row.get('state') in ('结果未知', '结果未确认', '部分完成', '成功', '已核实执行'):
+                yield row, orphaned or row.get('state') not in ('成功', '已核实执行')
+
+
+def unresolved_autonomous_actions(store, character):
+    for row, uncertain in autonomous_action_receipts(store, character):
+        if uncertain and not row.get('task_id') and row.get('request_id') and row.get('call_id'):
+            yield {
+                'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
+                'tool': row.get('canonical_name') or row['tool'],
+                'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180),
+            }
+
+
+def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence):
+    from veil.core.agent_types import UserError, now as clock
+
+    states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
+    evidence = safe_tool_activity_detail(evidence, limit=400).strip() if isinstance(evidence, str) else ''
+    if outcome not in states or not evidence:
+        raise UserError('请填写目标核实依据，并选择已执行或未执行。')
+    with store.mutex:
+        for row, uncertain in autonomous_action_receipts(store, character):
+            if (not uncertain or row.get('task_id') or row.get('request_id') != request_id
+                    or row.get('call_id') != call_id):
+                continue
+            # This is a user observation of a past receipt, with no invocation or new approval.
+            store.append(f'{character}/tools.jsonl', {
+                **row, 'state': states[outcome], 'time': clock(), 'detail': evidence,
+                'verified_by': 'user',
+            })
+            return True
+    return False
 
 
 def interrupted_tool_action_context(store, character, limit=8, *, autonomy=False):
     """Project interrupted tool actions without scheduling another model turn."""
     if autonomy:
-        actions = [
-            safe_tool_activity_detail(f"{row['tool']}: {row.get('tool_target') or row.get('path')}", limit=180)
-            for row, uncertain in autonomous_action_receipts(store, character) if uncertain and not row.get('task_id')
-        ]
+        actions = [f"{row['tool']}: {row['target']}" for row in unresolved_autonomous_actions(store, character)]
         if actions:
             return 'Unverified autonomous actions. Verify the saved target; do not repeat:\n- ' + '\n- '.join(actions[-limit:])
         return ''

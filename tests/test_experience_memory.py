@@ -8,6 +8,7 @@ sit after the cached prefix and before the history."""
 import json
 import tempfile
 import unittest
+from unittest.mock import Mock
 from unittest import mock
 from decimal import Decimal
 from pathlib import Path
@@ -126,6 +127,15 @@ class Fixture(unittest.TestCase):
 
 
 class TriggerTests(Fixture):
+    def test_background_tick_records_failure_before_digest_without_sending(self):
+        self.feature._stop.wait = Mock(side_effect=[False, True])
+        self.feature._ensure_recovery_ledger = Mock(side_effect=OSError('synthetic unreadable drafts'))
+        self.feature._run()
+        last = self.feature.status()['last']
+        self.assertEqual(last['kind'], 'error')
+        self.assertIn('后台循环未完成', last['detail'])
+        self.assertEqual(self.requests, [])
+
     def test_deleting_digest_anchor_does_not_skip_the_next_user_message(self):
         for anchors in (None, ['12-old', '12-anchor']):
             with self.subTest(anchors=anchors):

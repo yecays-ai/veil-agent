@@ -569,9 +569,8 @@ def _brain_health_module(root, role, now):
     if bh_settings.get('enabled') is False or bh_settings.get('schedule') == 'manual_only':
         return _module('brain_health', 'paused', 'health-settings.json 自动巡检已关闭或仅手动',
                                last_ok=latest_time, last_fail=sched_err_time)
-    elif sched_err_time and (latest_time is None or sched_err_time >= latest_time):
-        return _module('brain_health', 'error',
-                               'health-reports/scheduler-status.json 记录了定时巡检失败',
+    if sched_err_time and (latest_time is None or sched_err_time >= latest_time):
+        return _module('brain_health', 'error', 'health-reports/scheduler-status.json 记录了定时巡检失败',
                                reason=redact_text(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
                                last_ok=latest_time, last_fail=sched_err_time)
     elif isinstance(bh_latest, dict):
@@ -579,18 +578,15 @@ def _brain_health_module(root, role, now):
         err_n = int(bh_sum.get('error_count') or 0)
         warn_n = int(bh_sum.get('warn_count') or 0)
         incomplete = bool(bh_latest.get('incomplete'))
-        max_age = timedelta(hours=6 if bh_settings.get('schedule') == 'every_6h' else 24,
-                            minutes=10)
+        max_age = timedelta(hours=6 if bh_settings.get('schedule') == 'every_6h' else 24, minutes=10)
         stale = latest_time is None or now - latest_time > max_age
         bh_state = 'error' if err_n > 0 else ('attention' if warn_n > 0 or incomplete or stale else 'observed')
-        return _module('brain_health', bh_state,
-                               'health-reports/latest.json 最近一次巡检报告',
+        return _module('brain_health', bh_state, 'health-reports/latest.json 最近一次巡检报告',
                                reason=('巡检报告已过期' if stale else
                                        '巡检未完成' if incomplete else _text(bh_sum.get('status_label')))[:120],
                                last_ok=latest_time if bh_state == 'observed' else None,
                                last_fail=latest_time if err_n > 0 else None)
-    else:
-        return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
+    return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
 
 
 def module_states(root, role, hub=None, now=None):
@@ -1095,8 +1091,10 @@ def _recovery(issue, contexts):
             if _text(row.get('request_id')) != request_id:
                 continue
             row_time = _parse_time(row.get('time'))
-            if (row_time and row_time > when and row.get('sent') and not row.get('error')
-                    and row.get('usage_status') == 'reported'):
+            response = row.get('usage_status') == 'reported' or (
+                row.get('kind') == 'tool_step_context' and row.get('latency_seconds') is not None
+                and row.get('usage_status') not in ('preflight', 'untrusted'))
+            if row_time and row_time > when and row.get('sent') and not row.get('error') and response:
                 return 'confirmed'
     return 'unknown'
 

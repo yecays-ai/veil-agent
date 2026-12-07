@@ -138,6 +138,9 @@ class InvestigationCheckpoint:
                     prior_actions.setdefault((row.get('request_id'), row['call_id']), {}).update(row)
 
         autonomous_receipts = None
+        previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
+        interrupted_wake = (previous[0].get('started_at') if previous and
+                            previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
 
         def replay_guard(name, arguments, canonical_name, side_effect, target=None):
             nonlocal autonomous_receipts
@@ -149,14 +152,17 @@ class InvestigationCheckpoint:
                 if autonomous_receipts is None:
                     autonomous_receipts = list(autonomous_action_receipts(self.store, self.character_id))
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
+                target_hash = stable_hash(LongTaskStore._normalized_target(target)) if target else None
                 for row, uncertain in reversed(autonomous_receipts):
                     if (row.get('canonical_name') or row.get('tool')) not in (canonical_name, name):
                         continue
                     same_args = row.get('arguments_hash') == arguments_hash
-                    same_target = target and row.get('target_hash') == stable_hash(LongTaskStore._normalized_target(target))
+                    same_target = target_hash and row.get('target_hash') == target_hash
                     in_task = task_id and row.get('task_id') == task_id
-                    if (same_args or same_target) and ((uncertain and not row.get('task_id')) or
-                                                       (in_task and not uncertain)):
+                    from_interruption = interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
+                    if ((uncertain and not row.get('task_id') and (same_args or same_target)) or
+                            (same_args and not uncertain and (in_task or from_interruption
+                                                              or row.get('verified_by') == 'user'))):
                         evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
                         return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
             if side_effect and prior_actions:
