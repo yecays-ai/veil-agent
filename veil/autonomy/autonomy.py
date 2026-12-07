@@ -1555,7 +1555,7 @@ class GlanceController:
     def run(self):
         self._claimed = False
         started_at = now()
-        from veil.brain.recent_experiences import begin_glance, record_glance
+        from veil.brain.recent_experiences import begin_glance, glance_activity_outcome, record_glance
         begin_glance(self.chat.store, self.chat.cfg, started_at)
         self.chat.last_tool_summaries = []
         row = {'started_at': started_at, 'finished_at': None, 'decision': '',
@@ -1650,7 +1650,7 @@ class GlanceController:
                 deferred = [t for t in getattr(self.chat, 'autonomy_deferred_thoughts', ()) if isinstance(t, str) and t.strip()]
                 if deferred:
                     row['deferred_thought'] = '；'.join(deferred)[:500]
-                self.chat.store.replace(self.last_path, {'activity': row})
+                self.chat.store.replace(self.last_path, {'activity': {**row, 'result': glance_activity_outcome(row, self.chat.cfg)['result']}})
                 record_glance(self.chat.store, self.chat.cfg, row)
             finally:
                 self.chat.output, self.chat.autonomy_should_yield = old_output, old_yield
@@ -1671,12 +1671,12 @@ class GlanceController:
             enabled = self.platform_enabled and saved.get('enabled') is True
         except (FileNotFoundError, OSError, ValueError, UnicodeError, AttributeError):
             enabled = self.enabled()
+        from veil.brain.recent_experiences import glance_activity_outcome
         try:
             last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
-            history = [last] if isinstance(last, dict) else []
+            history = [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []
         except (OSError, ValueError, UnicodeError, AttributeError):
             history = []
-        next_at = self._next_at.isoformat() if self._next_at else None
-        return {'glance_enabled': enabled, 'glance_next_at': next_at,
+        return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at else None,
                 'glance_activity': history}
 
