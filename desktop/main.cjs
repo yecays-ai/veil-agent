@@ -219,8 +219,13 @@ async function showActivity() {
   if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:show-activity');
 }
 async function openApprovals() {
-  showActivity();
-  if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:open-approvals');
+  if (!chat || chat.isDestroyed()) await toggleChat();
+  const detached = detachedWindows.get('chat');
+  const win = detached && !detached.isDestroyed() ? detached : chat;
+  if (!win || win.isDestroyed()) return false;
+  win.show(); win.focus();
+  win.webContents.send('desktop:open-approvals');
+  return true;
 }
 function notifyApproval(item) {
   // Only when the user is not already looking at this window: never steal her current window.
@@ -951,16 +956,18 @@ ipcMain.handle('view:detach', async (event, view, point) => {
   return createDetachedWindow(view, point);
 });
 ipcMain.handle('view:merge', (event, view) => detachedViewFromEvent(event) === view ? mergeDetachedWindow(view) : false);
-ipcMain.handle('approval:open', event => {
-  if (!fromChatPage(event)) return false;
-  openApprovals();
-  return true;
-});
+ipcMain.handle('approval:open', event => fromChatPage(event) ? openApprovals() : false);
 ipcMain.handle('approval:notify', (event, item) => fromChatPage(event) ? notifyApproval(item) : false);
-ipcMain.handle('view:focus', (event, view) => {
-  const win = detachedWindows.get(view);
-  if (!fromChatPage(event) || !VIEW_NAMES.has(view) || !win || win.isDestroyed()) return false;
-  win.show(); win.focus(); return true;
+ipcMain.handle('view:focus', (event, view, target) => {
+  if (!fromChatPage(event) || !VIEW_NAMES.has(view)) return false;
+  if (target !== undefined && (!['memory', 'workspace-events', 'brain-recall', 'instructions'].includes(view) ||
+      typeof target !== 'string' || !target || target.length > 200)) return false;
+  const detached = detachedWindows.get(view);
+  const win = detached && !detached.isDestroyed() ? detached : chat;
+  if (!win || win.isDestroyed()) return false;
+  win.show(); win.focus();
+  win.webContents.send('desktop:show-view', view, target);
+  return true;
 });
 ipcMain.handle('view:get-pinned', (event, view) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view)) return true;

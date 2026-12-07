@@ -4,6 +4,7 @@ window.createVeilMemoryEditors = function ({
   el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
 }) {
   let eventsRenderSeq = 0;
+  const cognitionDrafts = new WeakMap();
 
   async function renderEventsWorkspace(host, req, focusEventId = null) {
     const renderSeq = ++eventsRenderSeq;
@@ -236,8 +237,15 @@ window.createVeilMemoryEditors = function ({
       reqJson(req, '/api/peter-page/versions'),
       reqJson(req, '/api/brain/consolidation'),
     ]);
-    const page = pageRes.data || {};
-    const learned = page.learned || {};
+    const learned = pageRes.data?.learned || {};
+    if (!pageRes.ok) {
+      const retry = btn('重试', 'sm');
+      retry.addEventListener('click', () => renderCognitionWorkspace(host, req));
+      host.replaceChildren(renderEmptyState('无法读取认知记录', pageRes.data?.error || '请确认后端正常运行。'), retry);
+      return;
+    }
+    const drafts = cognitionDrafts.get(host) || new Map();
+    cognitionDrafts.set(host, drafts);
     const versions = verRes.data?.items || verRes.data?.versions || [];
 
     const utf8Bytes = str => new Blob([String(str || '')]).size;
@@ -272,9 +280,7 @@ window.createVeilMemoryEditors = function ({
     fill.style.background = pct > 90 ? 'var(--bad, #c0392b)' : 'var(--veil-accent)';
     meter.append(fill);
     const bMeta = el('div', 'inline-controls');
-    const fullProfileBtn = btn(('在 '+characterName()+' 档案中编辑'), 'sm');
-    fullProfileBtn.addEventListener('click', () => window.veilWorkspace?.go('peter'));
-    bMeta.append(el('span', 'muted', `最后更新：${formatTime(learned.updated_at || (learned.relationship && learned.relationship.updated_at)) || '未知'}`), fullProfileBtn);
+    bMeta.append(el('span', 'muted', `最后更新：${formatTime(learned.updated_at || (learned.relationship && learned.relationship.updated_at)) || '未知'}`));
     const bSections = el('div', 'layer-list');
     for (const [key, label] of [['facts', '习得认知'], ['growth', '成长记录'], ['relationship', '关系底座'], ['ongoing', '进行中事项']]) {
       const budget = learned.budgets?.sections?.[key];
@@ -377,8 +383,24 @@ window.createVeilMemoryEditors = function ({
           await saveRelationshipItems(next, vetoBtn);
         });
         actions.append(vetoBtn);
-        const editBtn = btn('在档案中纠正', 'sm');
-        editBtn.addEventListener('click', () => window.veilWorkspace?.go('peter'));
+        const editBtn = btn('编辑这条', 'sm');
+        editBtn.addEventListener('click', () => {
+          const input = el('textarea', 'peter-textarea');
+          input.setAttribute('aria-label', '关系记录正文');
+          input.value = it.text || '';
+          const save = btn('保存修改', 'sm primary');
+          const cancel = btn('取消', 'sm');
+          const form = el('div', 'stack-sm');
+          form.append(input, save, cancel);
+          editBtn.disabled = true;
+          cancel.addEventListener('click', () => { form.remove(); editBtn.disabled = false; });
+          save.addEventListener('click', async () => {
+            save.disabled = true;
+            await saveRelationshipItems(relItems.map(r => r.id === it.id ? { ...r, text: input.value } : r), save);
+          });
+          row.append(form);
+          input.focus();
+        });
         actions.append(editBtn);
         row.append(actions);
         list.append(row);
@@ -419,11 +441,62 @@ window.createVeilMemoryEditors = function ({
       relCard.append(det);
     }
 
-    // Learned Context (Facts)
-    const factsCard = el('article', 'veil-card');
-    factsCard.append(el('div', 'veil-card-head'));
-    factsCard.firstChild.append(el('h3', '', '习得认知'), pill(`${utf8Bytes(factsText)} B`));
-    factsCard.append(el('div', 'reader-prose', factsText.trim() || '暂无习得认知记录。'));
+    function sectionCard(key, title) {
+      const section = learned.available === false ? null : learned.sections?.[key];
+      const card = el('article', 'veil-card');
+      const head = el('div', 'veil-card-head');
+      const status = el('small', 'muted');
+      status.setAttribute('aria-live', 'polite');
+      status.dataset.cognitionSection = key;
+      const control = btn('编辑', 'sm');
+      head.append(el('h3', '', title), pill(`${utf8Bytes(section?.text)} B`), control);
+      const body = el('div', 'reader-prose', section?.text?.trim() || '暂无记录。');
+      card.append(head, body, status);
+      control.disabled = !section;
+      function edit(focus) {
+        const draft = drafts.get(key) || { text: section.text || '', updated: section.updated_at };
+        const input = el('textarea', 'peter-textarea');
+        input.rows = 6;
+        input.setAttribute('aria-label', title);
+        input.value = draft.text;
+        const save = btn('保存', 'sm primary');
+        const cancel = btn('取消', 'sm');
+        const actions = el('div', 'inline-controls');
+        actions.append(save, cancel);
+        control.hidden = true;
+        body.replaceChildren(input, actions);
+        input.addEventListener('input', () => drafts.set(key, { ...draft, text: input.value }));
+        cancel.addEventListener('click', () => {
+          drafts.delete(key);
+          body.textContent = section.text?.trim() || '暂无记录。';
+          status.textContent = '';
+          control.hidden = false;
+        });
+        save.addEventListener('click', async () => {
+          save.disabled = cancel.disabled = input.readOnly = true;
+          const res = await reqJson(req, '/api/peter-page', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'save_learned', section: key, text: input.value,
+              expected_updated_at: draft.updated }),
+          });
+          if (!res.ok) {
+            status.textContent = `保存失败：${res.data?.error || '请重试'}`;
+            save.disabled = cancel.disabled = input.readOnly = false;
+            return;
+          }
+          drafts.delete(key);
+          await renderCognitionWorkspace(host, req);
+          const receipt = host.querySelector(`[data-cognition-section="${key}"]`);
+          if (receipt) receipt.textContent = '已保存';
+        });
+        if (focus) input.focus();
+      }
+      control.addEventListener('click', () => edit(true));
+      if (section && drafts.has(key)) edit(false);
+      return card;
+    }
+    const factsCard = sectionCard('facts', '习得认知');
 
     // Ongoing
     const ongoingCard = el('article', 'veil-card');
@@ -447,13 +520,7 @@ window.createVeilMemoryEditors = function ({
       ongoingCard.append(det);
     }
 
-    // Growth
-    const growthCard = el('article', 'veil-card');
-    growthCard.append(el('div', 'veil-card-head'));
-    growthCard.firstChild.append(el('h3', '', '成长记录'), pill(`${utf8Bytes(growthText)} B`));
-    growthCard.append(el('div', 'reader-prose', growthText.trim() || '暂无成长记录。'));
-
-    grid.append(relCard, factsCard, ongoingCard, growthCard);
+    grid.append(relCard, factsCard, ongoingCard, sectionCard('growth', '成长记录'));
 
     // P6-S6-3: Consolidation results, evidence provenance, cognitive evolution & P7 experience candidates.
     const consNodes = [];

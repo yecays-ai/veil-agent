@@ -435,8 +435,8 @@ test('diagnostics page renders dependencies, recovery actions, log query filters
   assert.match(page, /\/api\/diagnostics\/issues\?hours=/);
   assert.match(page, /&hours='\s*\+\s*encodeURIComponent\(copyHours\)/);
   assert.match(page, /\/api\/budget\/summary/);
-  assert.match(page, /setPage\('brain-health'\)/);
-  assert.match(page, /setPage\('workspace-budget'\)/);
+  assert.match(page, /veilWorkspace\.go\('brain-health'\)/);
+  assert.match(page, /veilWorkspace\.go\('workspace-budget'\)/);
   assert.match(page, /上游影响：/);
   assert.match(page, /自动恢复/);
   assert.match(page, /待人工/);
