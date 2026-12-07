@@ -161,7 +161,11 @@ class Budget:
                  autonomy_daily=Decimal('2'), glance_daily=Decimal('1'), cfg=None):
         self.cfg = cfg
         self.mutex = threading.RLock()
-        self.store, self.daily, self.monthly, self.clock = store, daily, monthly, clock
+        self.store, self.clock = store, clock
+        self.model_settings = None
+        self.acceptance_limits = None
+        self.daily = daily
+        self.monthly = monthly
         self.autonomy_daily = Decimal(str(autonomy_daily))
         self.glance_daily = Decimal(str(glance_daily))
         self.local = threading.local()
@@ -170,6 +174,40 @@ class Budget:
         # Budget is created under the data-folder lock, so any reservation without a settlement
         # belongs to an earlier process that stopped mid-request.
         self.recover_interrupted()
+
+    def bind_model_settings(self, models, *, acceptance_limits=None):
+        with self.mutex:
+            self.model_settings = models
+            self.acceptance_limits = acceptance_limits
+
+    def _base_limits(self):
+        models = getattr(self, 'model_settings', None)
+        if models is None:
+            return self._daily, self._monthly
+        daily, monthly = models.limits()
+        cap = getattr(self, 'acceptance_limits', None)
+        return (min(daily, cap[0]), min(monthly, cap[1])) if cap else (daily, monthly)
+
+    def _effective_limits(self):
+        daily, monthly = self._base_limits()
+        raised = self._raised()
+        return daily + raised + getattr(self.local, 'grant', Decimal(0)), monthly + raised
+
+    @property
+    def daily(self):
+        return self._base_limits()[0]
+
+    @daily.setter
+    def daily(self, value):
+        self._daily = Decimal(str(value))
+
+    @property
+    def monthly(self):
+        return self._base_limits()[1]
+
+    @monthly.setter
+    def monthly(self, value):
+        self._monthly = Decimal(str(value))
 
     @property
     def autonomy_daily(self):
@@ -221,7 +259,8 @@ class Budget:
     def headroom(self):
         """(day room, month room) left under the current limits, pending reservations included."""
         day, month, pending = self.totals()
-        return self.daily_limit() - day - pending, self.monthly_limit() - month - pending
+        daily_cap, monthly_cap = self._effective_limits()
+        return daily_cap - day - pending, monthly_cap - month - pending
 
     def _require_verified(self):
         """After a restore or repair left cost records unverified, no new paid request starts."""
@@ -460,10 +499,11 @@ class Budget:
             used, category_pending = self.category_totals(cfg.id, category=module)
             if used + category_pending + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
-        if day + pending + amount > self.daily_limit():
-            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{self.daily_limit()}，未发送。输入 /cost 查看。')
-        if month + pending + amount > self.monthly_limit():
-            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{self.monthly_limit()}，未发送。输入 /cost 查看。')
+        daily_cap, monthly_cap = self._effective_limits()
+        if day + pending + amount > daily_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
+        if month + pending + amount > monthly_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
         request_id = uuid.uuid4().hex
         event = {'type': 'reserve', 'id': request_id,
                           'period': self.clock(), 'amount': str(amount),
@@ -487,7 +527,8 @@ class Budget:
         day, month, pending = self.totals()
         category, active_character = self._reserve_category(amount)
         self._enforce_category_budget(category, active_character, amount)
-        if day + pending + amount > self.daily_limit() or month + pending + amount > self.monthly_limit():
+        daily_cap, monthly_cap = self._effective_limits()
+        if day + pending + amount > daily_cap or month + pending + amount > monthly_cap:
             raise UserError('向量请求超过共享预算，未发送。')
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
@@ -505,10 +546,11 @@ class Budget:
         day, month, pending = self.totals()
         category, active_character = self._reserve_category(amount)
         self._enforce_category_budget(category, active_character, amount)
-        if day + pending + amount > self.daily_limit():
-            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{self.daily_limit()}，未发送。输入 /cost 查看。')
-        if month + pending + amount > self.monthly_limit():
-            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{self.monthly_limit()}，未发送。输入 /cost 查看。')
+        daily_cap, monthly_cap = self._effective_limits()
+        if day + pending + amount > daily_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
+        if month + pending + amount > monthly_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
             'period': self.clock(), 'amount': str(amount), 'character': character,
@@ -527,7 +569,8 @@ class Budget:
         day, month, pending = self.totals()
         category, active_character = self._reserve_category(amount)
         self._enforce_category_budget(category, active_character, amount)
-        if day + pending + amount > self.daily_limit() or month + pending + amount > self.monthly_limit():
+        daily_cap, monthly_cap = self._effective_limits()
+        if day + pending + amount > daily_cap or month + pending + amount > monthly_cap:
             raise UserError('记忆模型请求超过共享预算，未发送。')
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,

@@ -1525,13 +1525,27 @@ class Hub(ScreenPopMixin):
     def set_quiet_hours(self, enabled):
         return settings_notices.set_quiet_hours(self, enabled)
 
-    def _sync_chat_model(self, before):
+    def _sync_chat_model(self):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
-        if models is None:
+        if models is None or models.revision == getattr(self.chat, '_model_revision', None):
             return
         after = models.startup_choice('peter')
-        if after is not None and (before is None or after[0] != before[0] or after[2] != before[2]):
+        if after is None:
+            return
+        limits = models.effective_output_limits()
+        model_limit = after[2].get('max_output_tokens')
+        want_chat = model_limit or limits['chat']
+        want_tools = min(limits['tools'], model_limit) if model_limit else limits['tools']
+        tools = getattr(self.chat.cfg, 'tools', None)
+        if (after[1] != self.chat.cfg.provider_name or after[2] != self.chat.cfg.provider
+                or self.chat.cfg.max_output_tokens != want_chat
+                or (tools and tools.get('max_output_tokens') != want_tools)):
             self.chat.switch_model(after[1], after[2])
+        else:
+            if getattr(self.chat, 'pending_model', None) is not None:
+                with self.chat.model_lock:
+                    self.chat.pending_model = None
+            self.chat._model_revision = models.revision
 
     def refresh_models(self, reload=False):
         """Ticket 134: rebuild the 模型 card's data; called at start and after every change."""
@@ -1540,10 +1554,11 @@ class Hub(ScreenPopMixin):
             self.models_view = None
             return None
         if reload:
-            before = models.startup_choice('peter')
-            limits = models.effective_output_limits()
             models.reload()
-            self._sync_chat_model(before if limits == models.effective_output_limits() else None)
+        budget = getattr(self.chat, 'budget', None)
+        if budget is not None and getattr(budget, 'model_settings', None) is None and hasattr(budget, 'bind_model_settings'):
+            budget.bind_model_settings(models, acceptance_limits=self.acceptance_limits)
+        self._sync_chat_model()
         view = models.public()
         view['background_running'] = self.background_running
         background_choice = models.startup_choice('background')
@@ -1557,18 +1572,10 @@ class Hub(ScreenPopMixin):
         models = self.chat.cfg.models
         try:
             with models.env_lock, models.lock:
-                before = models.startup_choice('peter')
                 output_change, builtin_change = models.runtime_save_changes(payload)
                 if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
                     raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
                 models.save(payload)
-                daily, monthly = models.limits()
-                if self.acceptance_limits:
-                    daily = min(daily, self.acceptance_limits[0])
-                    monthly = min(monthly, self.acceptance_limits[1])
-                with self.chat.budget.mutex:
-                    self.chat.budget.daily, self.chat.budget.monthly = daily, monthly
-                self._sync_chat_model(None if output_change else before)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
                 self.refresh_models(reload=True)
@@ -1577,12 +1584,9 @@ class Hub(ScreenPopMixin):
 
     def use_model(self, role, model_id):
         models = self.chat.cfg.models
-        before = models.startup_choice('peter')
         try:
             with models.env_lock, models.lock:
                 models.use(role, model_id)
-                if role == 'peter':
-                    self._sync_chat_model(before)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
                 self.refresh_models(reload=True)
@@ -2219,12 +2223,8 @@ def main(argv=None):
             budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
             if cfg.glance:
                 budget.glance_daily = cfg.glance['daily_budget_cny']
-            budget.daily, budget.monthly = cfg.models.limits()
-            acceptance_limits = None
-            if args.acceptance:
-                acceptance_limits = (Decimal('2'), Decimal('20'))
-                budget.daily = min(budget.daily, acceptance_limits[0])
-                budget.monthly = min(budget.monthly, acceptance_limits[1])
+            acceptance_limits = (Decimal('2'), Decimal('20')) if args.acceptance else None
+            budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
             client, model = make_model(config_root, cfg)
             background_client, background_model = make_model(config_root, cfg, provider=cfg.background_provider,
                                                              purpose='background')

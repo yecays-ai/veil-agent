@@ -284,7 +284,7 @@ class Chat(MessageDelivery):
         prompts.validate()  # ticket 400: a missing or duplicate instruction entry must fail loudly here
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self.budget.cfg = cfg
-        self.pending_model = None
+        self.pending_model, self._model_revision = None, getattr(getattr(cfg, 'models', None), 'revision', None)
         self.model_lock = threading.Lock()
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
@@ -1650,16 +1650,15 @@ class Chat(MessageDelivery):
         with self.model_lock:
             self.pending_model = (name, dict(provider))
 
-    def _apply_pending_model(self):
+    def _apply_pending_model(self, fallback=None):
         with self.model_lock:
             pending, self.pending_model = self.pending_model, None
-        if pending:
-            # Same dict object everywhere (model calls, ledger, memory), so update it in place.
-            name, provider = pending
-            self.cfg.provider.clear()
-            self.cfg.provider.update(provider)
-            self.cfg.provider_name = name
+        if (target := fallback or pending):
+            name, provider = target
+            if pending or self.cfg.provider != provider or self.cfg.provider_name != name:
+                self.cfg.provider.clear(); self.cfg.provider.update(provider); self.cfg.provider_name = name
             self._apply_model_output_limits()
+            if fallback is not None: self._model_revision = getattr(getattr(self.cfg, 'models', None), 'revision', self._model_revision)
 
     def _apply_model_output_limits(self):
         if self.cfg.models is None:
@@ -1782,10 +1781,10 @@ class Chat(MessageDelivery):
                     self.memory.last_recall_marks = None
                 try:
                     try:
-                        models.chosen('peter')
+                        _, peter_name, peter_provider = models.chosen('peter')
                     except SettingsError as exc:
                         raise RequestNotSent(str(exc)) from None
-                    return self._send_with_stable_model(text, autonomy=autonomy, **kwargs)
+                    return self._send_with_stable_model(text, autonomy=autonomy, _peter_choice=(peter_name, peter_provider) if models.revision != getattr(self, '_model_revision', None) else None, **kwargs)
                 finally:
                     self._finalize_recall_delivery(autonomy)
                     if autonomy:
@@ -1813,8 +1812,8 @@ class Chat(MessageDelivery):
             raise UserError(str(exc)) from None
         return name, provider
 
-    def _send_with_stable_model(self, text, *, autonomy=False, **kwargs):
-        self._apply_pending_model()
+    def _send_with_stable_model(self, text, *, autonomy=False, _peter_choice=None, **kwargs):
+        self._apply_pending_model(fallback=_peter_choice)
         # Ticket 133: activities following chat may use a larger input window; a separately
         # selected provider still caps its own requests at that provider's context limit.
         role = 'glance' if self.glance_mode else 'autonomy' if autonomy else None
@@ -2445,9 +2444,14 @@ class Chat(MessageDelivery):
         from veil.tools.executor_opencode import find_command
         return find_command(settings.get('command', '')) is not None
 
+    def _activity_owner(self):
+        owner = getattr(self, 'activity_settings', None) or getattr(self.budget, 'activity_settings', None)
+        if owner is None:
+            owner = ActivityState(self.store.root / self.cfg.id / 'resident-state.json'); owner.bind(self)
+        return owner
+
     def _autonomy_tool_room(self):
-        owner = getattr(self, 'activity_settings', None) or ActivityState(
-            self.store.root / self.cfg.id / 'resident-state.json')
+        owner = self._activity_owner()
         cap = getattr(self, 'autonomy_run_budget', None)
         spent, pending = self.budget.category_totals(self.cfg.id)
         start = getattr(self, 'autonomy_run_spend_start', None)
@@ -2716,15 +2720,11 @@ class Chat(MessageDelivery):
 
     def _tool_step_limits(self, autonomy):
         configured_steps = (self.cfg.tools or {}).get('max_steps', 1)
-        owner = getattr(self, 'activity_settings', None)
-        autonomy_config = owner.autonomy_settings(self.cfg) if owner else self.cfg.autonomy or {}
-        # Ticket 217: a normal wake is limited by what it spends; the step count is only a safety ceiling.
-        run_cap = None
+        owner = self._activity_owner()
+        autonomy_config = owner.autonomy_settings(self.cfg)
+        run_cap = getattr(self, 'autonomy_run_budget', None) if (autonomy and not self.glance_mode and self.autonomy_run_id) else None
         if autonomy and not self.glance_mode:
-            owner = owner or ActivityState(self.store.root / self.cfg.id / 'resident-state.json')
-            run_cap = getattr(self, 'autonomy_run_budget', None) if self.autonomy_run_id else None
-            if run_cap is None:
-                run_cap = owner.wake_budget(self.cfg, self.budget)['next_run_budget_cny']
+            run_cap = owner.wake_budget(self.cfg, self.budget)['next_run_budget_cny'] if run_cap is None else run_cap
             configured_steps = autonomy_config.get('max_tool_steps', configured_steps)
         self.autonomy_run_budget = run_cap
         autonomy_tool_limit = min(configured_steps, self.glance_tool_limit) if self.glance_mode else configured_steps
@@ -3138,7 +3138,7 @@ def main():
             budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
             if cfg.glance:
                 budget.glance_daily = cfg.glance['daily_budget_cny']
-            budget.daily, budget.monthly = cfg.models.limits()
+            budget.bind_model_settings(cfg.models)
             if args.cost:
                 budget.activity_settings = ActivityState(store.root / cfg.id / 'resident-state.json')
                 print(budget.display(character=cfg.id))
