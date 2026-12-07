@@ -181,7 +181,9 @@ def publish_maintenance(hub):
     def health():
         settings = load_health_settings(root, role)
         if not settings.get('enabled') or settings.get('schedule') == 'manual_only':
-            emit('health', '', '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。')
+            message = '自动巡检已关闭或改为仅手动。此前巡检结果仍可在诊断查看。'
+            emit('health', '', message)
+            emit('recall_health', '', message)
             return
         report = load_latest_report(root, role) or {}
         scheduler = load_scheduler_status(root, role) or {}
@@ -199,6 +201,10 @@ def publish_maintenance(hub):
             emit('health', 'incomplete', '最近的巡检不完整，部分项目尚未验证。')
         elif (report.get('summary') or {}).get('error_count'):
             emit('health', 'findings', '巡检发现异常。请打开 Brain 健康页核查。')
+        elif (report.get('summary') or {}).get('warn_count', 0) > sum(
+                check.get('severity') == 'warn' and check.get('id') in ('H-8', 'H-9')
+                for check in report.get('checks') or []):
+            emit('health', 'warning', '巡检发现需要关注的项目。请打开 Brain 健康页查看。')
         elif stamp:
             age = now - datetime.fromisoformat(stamp).astimezone()
             interval = 6 if settings.get('schedule') == 'every_6h' else 24
@@ -230,9 +236,8 @@ def publish_maintenance(hub):
         review = int(recovery.get('needs-review') or 0)
         source = int(recovery.get('needs-source') or 0)
         if review or source:
-            pending = int(recovery.get('pending') or 0)
             emit('experience_review', [review, source],
-                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条，待自动处理 {pending} 条。请查看 Brain 健康页。')
+                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条。请查看 Brain 健康页。')
         else:
             emit('experience_review', '', '经历整理当前没有待人工核查或待补来源的记录。')
 
@@ -241,7 +246,13 @@ def publish_maintenance(hub):
         if services is None:
             return
         view = services.view()
-        for service in view.get('services') or []:
+        configured = view.get('services') or []
+        current_keys = {f"mcp:{service['id']}" for service in configured}
+        for notice in chat.user_notices.maintenance_items():
+            key = notice['source']
+            if key.startswith('mcp:') and key not in current_keys:
+                emit(key, '', f'MCP 服务 {key[4:]} 已移除配置。')
+        for service in configured:
             name = service['id']
             key = 'mcp:' + name
             if not view.get('enabled') or not service.get('enabled'):
@@ -253,7 +264,9 @@ def publish_maintenance(hub):
 
     def feedback():
         result = recover_feedback_state(hub)
-        if not result['ok']:
+        if result.get('error') == 'delete_not_committed':
+            emit('feedback', 'not_committed', '有一笔反馈删除未写入删除记录。请先核对原记录，再决定是否重试。')
+        elif not result['ok']:
             emit('feedback', 'pending', '已授权的反馈删除仍有本机状态待同步。历史备份清除需单独核验。')
         elif result['recovered']:
             emit('feedback', '', '已完成本机反馈删除状态同步。历史备份清除需单独核验。')

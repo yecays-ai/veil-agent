@@ -13,7 +13,7 @@ from veil.core.veil_agent import ActivityState, Store
 from veil.server.web_agent import Hub, start_server
 from veil.server import settings_notices
 from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint, tool_arguments_hash
-from veil.brain.brain_health import _save_scheduler_status, save_health_settings
+from veil.brain.brain_health import _save_report, _save_scheduler_status, save_health_settings
 from veil.core.agent_types import now
 from veil.system.ledger_recovery import marker_path
 from veil.tools.user_notices import UserNotices
@@ -200,7 +200,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         snapshot = request('/api/events?after=0')
         texts = [row['text'] for row in snapshot['events']]
         self.assertEqual(len(texts), 6, texts)
-        for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条，待自动处理 0 条',
+        for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
                          'MCP 服务 fake', '费用账本待人工核实', '自主操作待核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
         self.assertTrue(hub.inbox.empty())
@@ -210,6 +210,8 @@ class RuntimeMonitorTests(unittest.TestCase):
         handoff = next(row for row in hub.chat.user_notices.maintenance_items() if 'MCP' in row['text'])
         result = request('/api/diagnostics/handoff', {'id': handoff['id']})
         self.assertTrue(result['item']['handled_at'])
+        self.assertNotIn('MCP 服务 fake', hub.chat.user_notices.chat_context())
+        experience['recovery']['pending'] = 1
         settings_notices.publish_maintenance(hub)
         self.assertEqual(len(request('/api/events?after=0')['events']), 6)
         restarted = make_hub()
@@ -245,6 +247,23 @@ class RuntimeMonitorTests(unittest.TestCase):
         settings_notices.publish_maintenance(restarted)
         recovered = [row for row in restarted.events_after(0) if '已重新连接' in row['text']]
         self.assertEqual(len(recovered), 1)
+        mcp['services'][0]['status'] = 'error'
+        settings_notices.publish_maintenance(restarted)
+        mcp['services'].clear()
+        _save_scheduler_status(root, 'fixture', {'status': 'ok'})
+        _save_report(root, 'fixture', {
+            'scanned_at': now(), 'summary': {'warn_count': 1, 'error_count': 0},
+            'checks': [{'id': 'H-2', 'severity': 'warn'}],
+        })
+        settings_notices.publish_maintenance(restarted)
+        items = {row['source']: row for row in restarted.chat.user_notices.maintenance_items()}
+        self.assertNotIn('mcp:fake', items)
+        self.assertEqual(items['health']['state'], 'warning')
+        self.store.append('fixture/autonomy.jsonl', {
+            'started_at': '2100-01-01T00:00:00+00:00', 'finished_at': '2100-01-01T00:01:00+00:00',
+            'result': '完成',
+        })
+        self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
 
     def test_web_snapshot_reuses_local_component_state(self):
         hub = Hub('Fixture', self.activity)

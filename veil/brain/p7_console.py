@@ -187,7 +187,7 @@ def _recover_feedback_state(hub, *, force=False):
     try:
         next_at = datetime.fromisoformat(payload['next_at']) if payload.get('next_at') else None
         if not force and next_at and datetime.now().astimezone() < next_at:
-            return {'ok': False, 'recovered': False, 'pending': payload}
+            return {'ok': False, 'recovered': False, 'pending': payload, 'error': payload.get('error')}
         cons, ledger = _consolidator(hub), _ledger(hub)
         if cons is None or ledger is None:
             raise RuntimeError('feedback consolidation unavailable')
@@ -195,6 +195,13 @@ def _recover_feedback_state(hub, *, force=False):
         committed = {row.get('removed_event_id') for row in ledger.read_all(strict=True)
                      if row.get('event_type') == 'feedback_purged'}
         _purge_state_references(cons, selected & committed)
+        remaining = selected - committed
+        if remaining:
+            payload.update(event_ids=sorted(remaining), error='delete_not_committed',
+                           next_at=(datetime.now().astimezone() + timedelta(hours=6)).isoformat(timespec='seconds'))
+            _save_sync_pending(path, payload)
+            return {'ok': False, 'recovered': bool(selected & committed), 'pending': payload,
+                    'error': 'delete_not_committed'}
         path.unlink(missing_ok=True)
     except Exception as exc:
         attempts = int(payload.get('attempts') or 0) + 1
@@ -248,7 +255,7 @@ def feedback_view(hub, *, exp_id='', limit=300):
     items = items[:max(1, min(1000, int(limit or 300)))]
     return {
         'available': True,
-        'sync_pending': bool(recover.get('pending')),
+        'sync_pending': not recover['ok'],
         'sync_recovery': recover,
         'items': items,
         'counts': {
@@ -319,8 +326,9 @@ def _purge_feedback(hub, event_ids, *, note):
     if not markers:
         return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录',
                 'changed': 0}
-    state_ok = result['ok']
     state_error = result.get('error', '')
+    # A prior request may still lack its tombstone; it is not part of this deletion.
+    state_ok = result['ok'] or (result.get('recovered', False) and state_error == 'delete_not_committed')
     return {
         'ok': state_ok,
         'permanent': True,

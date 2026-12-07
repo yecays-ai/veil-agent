@@ -132,7 +132,8 @@ class UserNotices:
 
     def maintenance_items(self):
         with self.lock:
-            return list(self._read().get('maintenance', {}).values())
+            return [{**item, 'source': source}
+                    for source, item in self._read().get('maintenance', {}).items()]
 
     def take_maintenance(self, item_id):
         with self.lock:
@@ -141,6 +142,9 @@ class UserNotices:
                 if item['id'] == item_id:
                     if not item['handled_at']:
                         item['handled_at'] = _now().isoformat()
+                        for notice in data['items']:
+                            if notice.get('id') == item_id and notice.get('state') == 'pending':
+                                notice['state'] = 'handled'
                         self._write(data)
                     return item
         return None

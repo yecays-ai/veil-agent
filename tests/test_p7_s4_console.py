@@ -169,13 +169,16 @@ class P7S4ConsoleTests(unittest.TestCase):
         pending.write_text(json.dumps(payload), encoding='utf-8')
         self.hub.chat.user_notices = UserNotices(self.store.root, 'peter')
         self.hub.chat.budget = SimpleNamespace(store=self.store)
+        self.hub.push = Mock()
         with (
             patch.object(self.ledger, 'purge_events', side_effect=AssertionError('background cannot re-delete')),
             patch.object(p7_console, 'feedback_view', side_effect=AssertionError('page was opened')),
         ):
             publish_maintenance(self.hub)
             publish_maintenance(self.hub)
-        self.assertFalse(pending.exists())
+        self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['event_ids'], ['untouched'])
+        self.assertTrue(p7_console.feedback_view(self.hub)['sync_pending'])
+        self.assertEqual(sum('未写入删除记录' in call.args[1] for call in self.hub.push.call_args_list), 1)
         self.assertEqual(self.cons._load_state()['processed_feedback_ids'], {'untouched': True})
         self.assertEqual(sum(r['event_type'] == 'feedback_purged' for r in self.ledger.read_all()), 1)
 

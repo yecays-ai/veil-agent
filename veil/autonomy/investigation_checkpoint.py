@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, now
+from veil.core.agent_types import UserError, now, timeline_time
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
 from veil import prompts
@@ -142,6 +142,7 @@ class InvestigationCheckpoint:
         previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
         interrupted_wake = (previous[0].get('started_at') if previous and
                             previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
+        previous_finished = timeline_time(previous[0].get('finished_at')) if previous else float('-inf')
 
         def replay_guard(name, arguments, canonical_name, side_effect, target=None):
             nonlocal autonomous_receipts
@@ -166,9 +167,11 @@ class InvestigationCheckpoint:
                     in_task = task_id and row.get('task_id') == task_id
                     from_interruption = interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
                     in_request = row.get('request_id') in active_requests
+                    verified_for_recovery = (row.get('verified_by') == 'user'
+                                             and timeline_time(row.get('time')) > previous_finished)
                     if ((uncertain and (in_request or not row.get('task_id')) and (same_args or same_target)) or
                             (same_args and not uncertain and (in_task or from_interruption or in_request
-                                                              or row.get('verified_by') == 'user'))):
+                                                              or verified_for_recovery))):
                         evidence = safe_tool_activity_detail(row.get('tool_target') or row.get('path') or name)
                         return f'An earlier autonomous operation on {evidence} was completed or is unverified. Check its receipt; do not replay.'
             if side_effect and prior_actions:
