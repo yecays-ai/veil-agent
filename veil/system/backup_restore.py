@@ -664,6 +664,10 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     if desktop_dir is _AUTO:
         desktop_dir = default_desktop_dir()
     notice = notice or (lambda message: None)
+    from veil.brain.experience_feedback import apply_restore_feedback_tombstones, feedback_copy_held
+
+    if feedback_copy_held(backup):
+        raise BackupError("该旧副本在等待授权清除，请使用经验证的净化代次恢复。")
     full_manifest = verify_backup(backup)
     desktop_prefix = f"payload/{DESKTOP_COMPONENT}"
     desktop_names = [PurePosixPath(entry["path"]).name for entry in full_manifest["files"]
@@ -710,7 +714,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     safety = None
     marker_written = False
     try:
-        with _cold_lock(target) as locks:
+        with _cold_lock(target, create_session=True) as locks:
             source_payload = backup / "payload"
             for relative in manifest["directories"]:
                 _safe_manifest_path(relative)
@@ -722,6 +726,16 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 shutil.copy2(source, staged)
                 if staged.stat().st_size != entry["size"] or _sha256(staged) != entry["sha256"]:
                     raise BackupError("备份在校验后发生变化，恢复已取消。")
+
+            sources = [target]
+            if original_safety is not None:
+                sources.append(original_safety)
+            try:
+                feedback_changed = apply_restore_feedback_tombstones(stage, sources, manifest, replace=replace)
+            except (ValueError, OSError) as exc:
+                raise BackupError("反馈删除依据或派生状态无法核验，恢复未安装。") from exc
+            if feedback_changed:
+                notice("已按角色永久删除标记过滤反馈及派生引用。来源备份和外部副本的净化状态需另行核实。")
 
             if replace:
                 existing_components = []
@@ -748,15 +762,17 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
 
                 moved = []
                 installed = []
-                for lock in reversed(locks):
-                    lock.close()
-                locks.clear()
                 try:
                     try:
                         if not target.exists():
                             target.mkdir()
                         _write_recovery_marker(target, backup, safety, original_safety)
                         marker_written = True
+                        # Startup now sees the restore marker even after the lock
+                        # is released so Windows can move the locked directory.
+                        for lock in reversed(locks):
+                            lock.close()
+                        locks.clear()
                         for name in existing_components:
                             component = target / name
                             saved = safety / name
@@ -802,7 +818,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                         raise
                 finally:
                     data = target / "data"
-                    if data.is_dir() and not data.is_symlink():
+                    if not locks and data.is_dir() and not data.is_symlink():
                         try:
                             locks.extend(_acquire_cold_locks(target, create_session=True))
                         except (OSError, BackupError) as exc:
@@ -958,14 +974,46 @@ def _parser():
     sub.add_parser("pre-update", help="更新前备份到 .env 里 VEIL_BACKUP_DIR 指定的位置（由 update.bat 调用）")
     usage = sub.add_parser("usage", help="只统计备份、安全副本、记忆副本和临时文件占用，不删除任何东西")
     usage.add_argument("--destination", help="备份根目录；默认读 .env 的 VEIL_BACKUP_DIR")
+    purge = sub.add_parser("purge-feedback", help="核对反馈删除范围、替换净化副本、另行确认清除原件")
+    purge.add_argument("phase", choices=("plan", "apply", "finalize"))
+    purge.add_argument("--root", required=True, help="明确指定已有在线删除标记的 VEIL 项目")
+    purge.add_argument("--scope", action="append", required=True, help="明确授权读取的本机备份或集合，可重复")
+    purge.add_argument("--role")
+    purge.add_argument("--event-id", action="append")
+    purge.add_argument("--plan", help="已审核的计划，或重新清点时需接续的旧计划")
     return parser
+
+
+def _run_feedback_purge(args):
+    from veil.brain.experience_feedback import execute_feedback_backup_plan, feedback_backup_plan
+
+    root = Path(args.root).expanduser().absolute()
+    if any(path.is_symlink() for path in (root, *root.parents)):
+        raise BackupError("角色项目位置不能是链接。")
+    root = root.resolve()
+    try:
+        plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig")) if args.plan else None
+        if args.phase == "plan":
+            if not args.role or not args.event_id:
+                raise BackupError("只读清点需要 --role 和 --event-id。")
+            result = feedback_backup_plan(root, args.role, args.event_id, args.scope, previous=plan)
+        else:
+            if not args.plan or args.role or args.event_id:
+                raise BackupError("写入阶段只接受已审核 --plan 的对象范围。")
+            result = execute_feedback_backup_plan(root, plan, args.scope, args.phase,
+                                                  lambda message: input(message))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, EOFError) as exc:
+        raise BackupError(f"操作无法继续（{type(exc).__name__}）。请保留现有副本和计划。") from None
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def main(argv=None):
     args = _parser().parse_args(argv)
     from veil.paths import PROJECT_ROOT as root
     try:
-        if args.command == "create":
+        if args.command == "purge-feedback":
+            _run_feedback_purge(args)
+        elif args.command == "create":
             path, count = create_backup(root, args.destination)
             print(f"备份成功：{path}（{count} 个文件）")
             print("安全提示：备份未加密，包含人设、记忆和 .env；只存放在加密的本地磁盘/受保护离线介质。")
@@ -989,4 +1037,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # The feedback workflow and the compatibility wrapper use the same BackupError type.
+    from veil.system.backup_restore import main as backup_main
+
+    raise SystemExit(backup_main())

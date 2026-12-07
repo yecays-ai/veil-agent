@@ -586,6 +586,12 @@ window.createVeilMemoryEditors = function ({
                   `${formatTime(fb.at)} · ${fb.event_type}${fb.outcome ? ' · ' + fb.outcome : ''}${fb.stance ? ' · ' + fb.stance : ''}`
                   + `${fb.tier ? ' · ' + fb.tier : ''}${fb.tool ? ' · ' + fb.tool : ''}${fb.state ? ' · ' + fb.state : ''}`
                   + `${fb.detail ? ' · ' + fb.detail : ''}${fb.removed ? ' · 已删除' : ''}`));
+                if (fb.event_type === 'feedback_purged') {
+                  fbRow.append(el('small', 'muted', '已删除反馈的 ID：' + (fb.purged_event_id || '未知')
+                    + '。历史备份需要单独清点和授权；本记录不证明旧副本已清除。'));
+                  detailBox.append(fbRow);
+                  continue;
+                }
                 const fbAct = el('div', 'workspace-links');
                 const action = fb.removed ? 'restore' : 'remove';
                 const actionBtn = btn(fb.removed ? '恢复参与统计' : '删除并停止参与统计', 'sm');
@@ -604,7 +610,7 @@ window.createVeilMemoryEditors = function ({
                 });
                 const purgeBtn = btn('永久删除', 'sm');
                 purgeBtn.addEventListener('click', async () => {
-                  if (!window.confirm('永久删除会从账本移除原始内容，不能通过恢复按钮撤销。确定继续？')) return;
+                  if (!window.confirm('这会永久移除本机反馈原文，不能撤销。历史备份需要单独授权。确定继续？')) return;
                   purgeBtn.disabled = true;
                   const out = await reqJson(req, '/api/brain/experience-feedback', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },

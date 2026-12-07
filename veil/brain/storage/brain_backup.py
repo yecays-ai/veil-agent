@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+from veil.brain.experience_feedback import feedback_copy_held, prune_feedback_state, purge_reference, purge_targets
 from veil.brain.learned_context import LearnedContext
 from veil.brain.learned_evidence import _matches_governed_claim
 from veil.brain.storage.brain_lock import write_lock
@@ -128,12 +129,10 @@ def _merge_companion_lines(existing_text, bundle_text):
 def _filter_purged_feedback_lines(text):
     """Drop rows whose event_id was permanently purged, even when an older bundle still has them."""
     rows = _parse_jsonl_lines(text)
-    purged = {str(item.get('removed_event_id') or '') for _line, item in rows
-              if isinstance(item, dict) and item.get('event_type') == 'feedback_purged'}
+    purged = purge_targets(item for _line, item in rows if item is not None)
     if not purged:
         return text
-    kept = [line for line, item in rows
-            if not (isinstance(item, dict) and str(item.get('event_id') or '') in purged)]
+    kept = [line for line, item in rows if item is None or not purge_reference(item, purged)]
     return '\n'.join(kept) + ('\n' if kept else '')
 
 
@@ -951,6 +950,7 @@ def backup_bundle(role_dir: str | Path, out_dir: str | Path) -> dict[str, Any]:
     manifest = {
         'version': 1,
         'generation': generation,
+        'role_id': role.name,
         'created_at': datetime.now().astimezone().isoformat(timespec='seconds'),
         'db': {
             'file': 'brain.db',
@@ -990,10 +990,9 @@ def _bundle_file(base, name, allowed=None):
     return candidate
 
 
-def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, Any]:
-    """Restore a coordinated backup bundle, preserving newer data and reconciling refs."""
+def verify_bundle(bundle_dir):
+    """Validate the manifest and exact source files before any write."""
     bundle = Path(bundle_dir)
-    role = Path(role_dir)
     manifest_path = bundle / 'bundle-manifest.json'
     if not manifest_path.exists():
         raise FileNotFoundError(f'bundle-manifest.json not found in {bundle}')
@@ -1041,6 +1040,16 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
             raise RuntimeError(f'bundle companion sha256 mismatch: {name}')
         companion_paths[name] = bfile
 
+    return manifest, bundle_db, companion_paths, bundle_at
+
+
+def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, Any]:
+    """Restore a coordinated backup bundle, preserving newer data and reconciling refs."""
+    role = Path(role_dir)
+    if feedback_copy_held(bundle_dir):
+        raise ValueError('该旧 bundle 在等待授权清除，请使用经验证的净化代次恢复。')
+    manifest, bundle_db, companion_paths, bundle_at = verify_bundle(bundle_dir)
+    companions_meta = manifest.get('companions') or {}
     role.mkdir(parents=True, exist_ok=True)
     with write_lock(SimpleNamespace(root=role.parent), role.name):
         _recover_learned_context(role)
@@ -1049,7 +1058,13 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
         preserved_newer: list[str] = []
         companion_safety: dict[str, Path | None] = {}
         stamp = f'{int(time.time())}-{uuid.uuid4().hex[:8]}'
+        journal = role / 'experience-feedback.jsonl'
         try:
+            feedback_sources = [file for file in (journal, companion_paths.get(journal.name))
+                                if file is not None and file.exists()]
+            purged = purge_targets(item for file in feedback_sources
+                                   for _, item in _parse_jsonl_lines(file.read_text(encoding='utf-8'))
+                                   if item is not None)
             for name in companions_meta:
                 src = companion_paths[name]
                 dst = role / name
@@ -1066,20 +1081,24 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     # copy must not roll it back; only a missing file is restored from the backup.
                     preserved_newer.append(name)
                     continue
-                if dst.exists() and name.endswith('.jsonl'):
+                if name.endswith('.jsonl') and (dst.exists() or (name == journal.name and purged)):
                     merged_text = _merge_companion_lines(
-                        dst.read_text(encoding='utf-8'), src.read_text(encoding='utf-8'))
-                    if name == 'experience-feedback.jsonl':
+                        dst.read_text(encoding='utf-8') if dst.exists() else '', src.read_text(encoding='utf-8'))
+                    if name == journal.name:
                         merged_text = _filter_purged_feedback_lines(merged_text)
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)
                     restored_companions.append(name)
                     continue
-                if dst.exists() and name == 'cognitive-consolidation-state.json':
+                if name == 'cognitive-consolidation-state.json' and (dst.exists() or purged):
                     merged_text = _merge_cognitive_state(
-                        dst.read_text(encoding='utf-8'), src.read_text(encoding='utf-8'),
-                        bundle_at=bundle_at)
+                        dst.read_text(encoding='utf-8') if dst.exists() else '',
+                        src.read_text(encoding='utf-8'), bundle_at=bundle_at)
+                    if purged:
+                        state = json.loads(merged_text)
+                        if prune_feedback_state(state, purged.keys()):
+                            merged_text = json.dumps(state, ensure_ascii=False, indent=2) + '\n'
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)
@@ -1110,6 +1129,13 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     safety = role / f'{name}.pre-restore.{stamp}'
                     shutil.copy2(dst, safety)
                     companion_safety[name] = safety
+            state_path = role / 'cognitive-consolidation-state.json'
+            if purged and state_path.name not in companions_meta and state_path.exists():
+                state = json.loads(state_path.read_text(encoding='utf-8'))
+                if prune_feedback_state(state, purged.keys()):
+                    temporary = role / f'.{state_path.name}.restore-{uuid.uuid4().hex}'
+                    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                    os.replace(temporary, state_path)
             reconcile = reconcile_companion_state(role)
         except Exception:
             pre_restore = Path(db_result['pre_restore']) if db_result.get('pre_restore') else None
@@ -1126,7 +1152,7 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
             raise
     return {
         'db': db_result,
-        'generation': generation,
+        'generation': manifest.get('generation'),
         'restored_companions': restored_companions,
         'preserved_newer': preserved_newer,
         'reconcile': reconcile,
