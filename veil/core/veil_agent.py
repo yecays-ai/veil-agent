@@ -1653,12 +1653,12 @@ class Chat(MessageDelivery):
     def _apply_pending_model(self, fallback=None):
         with self.model_lock:
             pending, self.pending_model = self.pending_model, None
-        target = pending or fallback
-        if target:
+        if (target := fallback or pending):
             name, provider = target
             if pending or self.cfg.provider != provider or self.cfg.provider_name != name:
                 self.cfg.provider.clear(); self.cfg.provider.update(provider); self.cfg.provider_name = name
-            self._apply_model_output_limits(); self._model_revision = getattr(getattr(self.cfg, 'models', None), 'revision', self._model_revision)
+            self._apply_model_output_limits()
+            if fallback is not None: self._model_revision = getattr(getattr(self.cfg, 'models', None), 'revision', self._model_revision)
 
     def _apply_model_output_limits(self):
         if self.cfg.models is None:

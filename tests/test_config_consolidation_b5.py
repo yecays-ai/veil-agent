@@ -97,14 +97,15 @@ def _fake_openai(seen, *, on_request=None):
     return client
 
 
-def _boot(root: Path, *, acceptance_limits=None):
+def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
     store = Store(root / 'data')
-    budget = Budget(store)
+    budget = Budget(store, clock=lambda: '2026-12-07T12:00:00+08:00')
     cfg = load_character(root, 'probe')
     budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
     if cfg.glance:
         budget.glance_daily = cfg.glance['daily_budget_cny']
-    budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
+    if bind_budget:
+        budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
     clients, model = make_model(root, cfg)
     chat = Chat(cfg, store, budget, model)
     chat.consolidation = CognitiveConsolidator(cfg, store, budget, model)
@@ -165,6 +166,12 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     chat.send('after revert before send')
                     self.assertEqual(seen[-1]['model'], 'alpha-model')
 
+                    # Stale pending_model does not override a newer ModelSettings revision.
+                    chat.switch_model('beta', {**chat.cfg.provider, 'model': 'beta-model'})
+                    cfg.models.use('peter', 'builtin:alpha')
+                    chat.send('newer models revision beats stale pending')
+                    self.assertEqual(seen[-1]['model'], 'alpha-model')
+
                     # Switch back through UI for restart verification.
                     hub.use_model('peter', 'builtin:beta')
                     ov = model_config_overview(
@@ -213,8 +220,7 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     # Still alpha until next request starts.
                     self.assertEqual(chat.cfg.provider['model'], 'alpha-model')
 
-                    # Next request uses the switched model.
-                    hub.use_model('peter', 'builtin:beta')
+                    # Next request uses the queued switched model without needing another hub.use_model call.
                     chat.send('next after inflight')
                     self.assertEqual(seen[1]['model'], 'beta-model')
                 finally:
@@ -226,7 +232,9 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
             _setup_workspace(root)
             seen = []
             with patch('openai.OpenAI', side_effect=_fake_openai(seen)):
-                _store, budget, cfg, clients, chat, hub = _boot(root)
+                # Leave budget unbound in _boot so Hub.refresh_models() is verified to bind it.
+                _store, budget, cfg, clients, chat, hub = _boot(root, bind_budget=False)
+                self.assertIs(budget.model_settings, cfg.models)
                 try:
                     chat.send('record some historical spend')
                     spent_before, month_before, pending_before = budget.totals()
