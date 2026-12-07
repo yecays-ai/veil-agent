@@ -36,6 +36,7 @@ class Element {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   scrollIntoView() {}
+  focus() {}
 }
 
 function texts(node) {
@@ -294,4 +295,44 @@ test('Electron main.cjs allows all P6-S6-3 consolidation and S6-1 memory-weights
   assert.equal(allowed('/api/brain/consolidation/cognition', 'POST'), false);
   assert.equal(allowed('/api/brain/memory-weights', 'GET'), true);
   assert.equal(allowed('/api/brain/memory-weights', 'POST'), true);
+});
+
+test('facts and growth edit where they are displayed and keep a rejected draft', async () => {
+  const document = { createElement: tag => new Element(tag),
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+    body: new Element('body'), addEventListener() {}, removeEventListener() {} };
+  const window = {};
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob });
+  const host = new Element('section');
+  const sections = { facts: { text: 'Existing fact', updated_at: 'v1' },
+    growth: { text: 'Existing growth', updated_at: 'v2' } };
+  const posts = [];
+  const request = async (url, options) => {
+    if (url === '/api/peter-page' && options?.method === 'POST') {
+      const body = JSON.parse(options.body);
+      posts.push(body);
+      if (body.section === 'facts') return { ok: false, json: async () => ({ error: '另一窗口又改过' }) };
+      sections.growth = { text: body.text, updated_at: 'v3' };
+    }
+    return { ok: true, json: async () => url === '/api/peter-page' ?
+      { learned: { available: true, sections, relationship: { items: [] }, ongoing: { items: [] } } } : {} };
+  };
+  await window.veilBrain.renderPage('brain-cognition', host, request);
+  const edit = descendants(host, 'button').filter(b => b.textContent === '编辑');
+  assert.equal(edit.length, 2);
+  edit.forEach(b => b.listeners.click());
+  const [facts, growth] = descendants(host, 'textarea');
+  facts.value = 'Unsubmitted fact'; facts.listeners.input();
+  growth.value = 'Edited growth'; growth.listeners.input();
+  const save = descendants(host, 'button').filter(b => b.textContent === '保存');
+  await save[0].listeners.click();
+  assert.match(texts(host).join('\n'), /另一窗口又改过/);
+  assert.equal(facts.value, 'Unsubmitted fact');
+  await save[1].listeners.click();
+  assert.equal(descendants(host, 'textarea')[0].value, 'Unsubmitted fact');
+  assert.match(texts(host).join('\n'), /Edited growth/);
+  assert.deepEqual(posts, [
+    { action: 'save_learned', section: 'facts', text: 'Unsubmitted fact', expected_updated_at: 'v1' },
+    { action: 'save_learned', section: 'growth', text: 'Edited growth', expected_updated_at: 'v2' },
+  ]);
 });

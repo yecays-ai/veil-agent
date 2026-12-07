@@ -309,9 +309,16 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       box.appendChild(details);
     });
   }
-  async function openSnapshotForMessage(messageId){
-    setPage('instructions');setInstructionsTab('snapshots');
-    await openSnapshot(null,messageId);
+  async function openSnapshotTarget(target){
+    const isMessage = target.startsWith('message:');
+    const id = target.slice(8);
+    if (!id || (!isMessage && !target.startsWith('request:'))) return;
+    setInstructionsTab('snapshots');
+    await (isMessage ? openSnapshot(null,id) : openSnapshot(id));
+  }
+  window.veilOpenSnapshot = openSnapshotTarget;
+  function openSnapshotForMessage(messageId){
+    return window.veilWorkspace.go('instructions', 'message:' + messageId);
   }
   $('instr-tab-list').onclick=()=>setInstructionsTab('list');
   $('instr-tab-snapshots').onclick=()=>setInstructionsTab('snapshots');

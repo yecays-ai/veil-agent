@@ -3,10 +3,8 @@
 (function () {
   var $p = function (id) { return document.getElementById(id); };
   var state = null, dirty = new Set(), revisions = {}, queue = Promise.resolve();
-  // The four cards on this page; facts, growth and ongoing all live in the "learned" card, so
-  // editing any of them has to light up that card (ticket 413: it never did before).
   function cardNode(card) {
-    var name = (card === 'ongoing' || card === 'facts' || card === 'growth' || card === 'relationship')
+    var name = (card === 'ongoing' || card === 'relationship')
       ? 'learned' : card;
     return document.querySelector('[data-peter-card="' + name + '"]');
   }
@@ -331,14 +329,12 @@
     if (!await save('ongoing')) await load();
   }
   function renderCounts() {
-    var facts = $p('peter-facts'), growth = $p('peter-growth');
+    var sections = state?.learned?.sections;
     var budgets = (state && state.learned && state.learned.section_budgets) || {
       facts: 1800, growth: 3000, relationship: 1500, ongoing: 900,
     };
-    var factsBytes = new TextEncoder().encode(facts.value || '').length;
-    var growthBytes = new TextEncoder().encode(growth.value || '').length;
-    count($p('peter-facts-count'), facts.value, budgets.facts);
-    count($p('peter-growth-count'), growth.value, budgets.growth);
+    var factsBytes = new TextEncoder().encode(sections?.facts?.text || '').length;
+    var growthBytes = new TextEncoder().encode(sections?.growth?.text || '').length;
     var ongoingBytes = 0;
     var relBytes = 0;
     if (state && state.learned) {
@@ -380,10 +376,6 @@
     }
     if (l && l.available) {
       showError('');
-      if (!pending.has('facts')) $p('peter-facts').value = (l.sections.facts && l.sections.facts.text) || '';
-      if (!pending.has('growth')) $p('peter-growth').value = (l.sections.growth && l.sections.growth.text) || '';
-      $p('peter-facts-saved').textContent = shortTime(l.sections.facts && l.sections.facts.updated_at);
-      $p('peter-growth-saved').textContent = shortTime(l.sections.growth && l.sections.growth.updated_at);
       $p('peter-ongoing-saved').textContent = shortTime(l.ongoing && l.ongoing.updated_at);
       // A save that lands while Lan is still typing must not wipe the newer text off the screen.
       if (pending.has('ongoing') && previous && previous.learned && previous.learned.ongoing) {
@@ -434,10 +426,6 @@
     if (card === 'persona') return { action: 'save_persona', text: $p('peter-persona').value };
     if (card === 'background') return { action: 'save_background', text: $p('peter-background').value };
     if (card === 'user') return { action: 'save_user_persona', text: $p('peter-user').value };
-    if (card === 'growth') return { action: 'save_learned', section: 'growth', text: $p('peter-growth').value,
-      expected_updated_at: state.learned.sections.growth.updated_at };
-    if (card === 'facts') return { action: 'save_learned', section: 'facts', text: $p('peter-facts').value,
-      expected_updated_at: state.learned.sections.facts.updated_at };
     if (card === 'ongoing') return { action: 'save_ongoing',
       // A row added with 新增 and left empty would make the whole save fail ("正文为空").
       items: state.learned.ongoing.items.filter(function (item) { return (item.text || '').trim(); }),
@@ -525,15 +513,14 @@
     var pairs = [
       ['persona', 'peter-persona', 'peter-persona-save'],
       ['background', 'peter-background', 'peter-background-save'],
-      ['user', 'peter-user', 'peter-user-save'],
-      ['growth', 'peter-growth', 'peter-growth-save'],
-      ['facts', 'peter-facts', 'peter-facts-save']
+      ['user', 'peter-user', 'peter-user-save']
     ];
     pairs.forEach(function (pair) {
       var node = $p(pair[1]), action = $p(pair[2]);
       if (node) node.oninput = function () { mark(pair[0]); renderCounts(); };
       if (action) action.onclick = function () { save(pair[0]); };
     });
+    $p('peter-learned-open').onclick = () => window.veilWorkspace?.go('brain-cognition');
     $p('peter-ongoing-save').onclick = function () { save('ongoing'); };
     $p('peter-ongoing-add').onclick = function () {
       state.learned.ongoing.items.push({ id: 'new-' + Date.now(), text: '', status: 'active', sources: [] });

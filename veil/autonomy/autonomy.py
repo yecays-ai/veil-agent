@@ -11,7 +11,7 @@ import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import autonomy_tool_refs, lab_files_changed
+from veil.chat.chat_search import autonomy_tool_refs, completed_autonomy_evidence, lab_files_changed, short_activity_text as _short_context_value
 from veil.autonomy import wake_context
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
@@ -67,14 +67,6 @@ def activity_view(row):
     return row
 
 
-def _short_context_value(value, limit=180):
-    text = ' '.join(str(value or '').split())
-    raw = text.encode('utf-8')
-    if len(raw) <= limit:
-        return text
-    return raw[:limit - 3].decode('utf-8', 'ignore') + '…'
-
-
 def _activity_summary(row):
     """Validate one autonomy.jsonl row and shorten it for the model."""
     required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
@@ -103,8 +95,10 @@ def _activity_summary(row):
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in ('tool', 'path', 'state')):
             raise UserError('自主活动工具记录不完整，已停止；请保留 data 文件夹。')
-        actions.append({key: _short_context_value(status_labels.get(item[key], item[key]), 60)
-                        for key in ('tool', 'path', 'state')})
+        refs = autonomy_tool_refs(item)
+        path = item['tool'] if refs or item['tool'].startswith('mcp__') else item['path']
+        actions.append({'tool': _short_context_value(item['tool'], 60), 'path': _short_context_value(path, 60),
+                        'state': _short_context_value(status_labels.get(item['state'], item['state']), 60), **refs})
     if not all(isinstance(item, str) for item in row['lab_files_changed']):
         raise UserError('自主活动文件记录不完整，已停止；请保留 data 文件夹。')
     summary = {
@@ -193,12 +187,11 @@ def activities_since(store, cfg, since, until):
             continue
         view = activity_view(row)
         moment = when.astimezone(end.tzinfo).strftime('%m-%d %H:%M')
-        evidence = [f'{item["tool"]} {item["path"]}'.strip() for item in view['tools']
-                    if isinstance(item, dict) and not tool_failed(item)]
-        evidence += ['saved ' + path for path in view['lab_files_changed']]
+        completed = [item for item in view['tools'] if isinstance(item, dict) and not tool_failed(item)]
+        evidence = completed_autonomy_evidence(completed, view['lab_files_changed'])
         groups = []
         if evidence:
-            groups.append('completed tool actions: ' + _short_context_value(', '.join(evidence), 35))
+            groups.append('completed tool actions: ' + evidence)
         if view['result'] in ('搁置', '部分完成', '被打断') and summary['current_focus']:
             groups.append('unfinished: ' + _short_context_value(summary['current_focus'], 35))
         if view['result'] in ('失败', '被打断', '部分完成'):
@@ -222,7 +215,10 @@ def activities_since(store, cfg, since, until):
             break
         lines = candidate
     if not lines:
-        lines = [selected[-1][:max(0, 300 - len(prefix) - 45)]]
+        line = selected[-1]
+        while len(prefix) + len(line) + 45 > 300 and ' | ' in line:
+            line = line.rsplit(' | ', 1)[0]
+        lines = [line]
     omitted = len(selected) - len(lines)
     return prefix + '\n'.join(lines) + (f'\n{omitted} more; use autonomy_history for details.' if omitted else '')
 

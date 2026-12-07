@@ -2121,31 +2121,21 @@ $('apply-css').onclick=async()=>{
     notify('CSS 已保存');
   }catch(error){notify(error.message,'error')}
 };
-$('open-custom-css-file')?.addEventListener('click',()=>{window.veilDesktop?.openCustomCss?.().catch(()=>notify('打开 CSS 文件失败','error'))});
+async function openCustomCssFile(){
+  try{if(!await window.veilDesktop.openCustomCss())throw new Error()}
+  catch{notify('打开 CSS 文件失败','error')}
+}
+$('open-custom-css-file')?.addEventListener('click',openCustomCssFile);
 $('reload-custom-css')?.addEventListener('click',async()=>{
   try{
-    const css=await window.veilDesktop?.getCustomCss?.();
-    if(typeof css==='string'){applyCustomCSS(css);$('custom-css').value=css;notify('已从文件重载 CSS')}
+    const css=await window.veilDesktop.getCustomCss();
+    if(css?.blocked||typeof css?.text!=='string')throw new Error('CSS 文件无效或无法读取');
+    applyCustomCSS(css.text);$('custom-css').value=css.text;notify('已从文件重载 CSS');
   }catch(error){notify(error.message,'error')}
 });
 $('reset-appearance').onclick=async()=>{appearance={...appearanceDefaults,pageOpacity:{...appearanceDefaults.pageOpacity}};applyAppearance();storeAppearance();window.veilDesktop.setPetSize(appearance.petSize);$('custom-css').value='';$('custom-style').textContent='';localStorage.removeItem(`${APPEARANCE_KEY}-css`);await window.veilDesktop?.resetCustomCss?.().catch(()=>{});await window.veilDesktop.clearBackground();setBackground(null,'');notify('已恢复默认')};
-document.querySelectorAll('[data-page]').forEach(button=>button.onclick=async()=>{
-  if(detachedViews.has(button.dataset.page)){window.veilDesktop.focusView(button.dataset.page);return}
-  if(document.body.dataset.currentPage==='peter'&&button.dataset.page!=='peter'&&window.peterLeaveGuard){
-    const choice=await window.peterLeaveGuard();
-    if(choice==='cancel')return;
-  }
-  setPage(button.dataset.page);
-  if(button.dataset.page==='mcp')loadMCP();
-  if(button.dataset.page==='life')loadLife();
-  if(button.dataset.page==='peter'&&window.peterLoadPage)window.peterLoadPage();
-});
-document.querySelectorAll('[data-rail-page]').forEach(button=>button.onclick=()=>{
-  const page=button.dataset.railPage;
-  if(detachedViews.has(page)){window.veilDesktop.focusView(page);return}
-  setPage(page);
-  if(page==='life')loadLife();
-});
+document.querySelectorAll('[data-page], [data-rail-page]').forEach(button=>button.onclick=()=>
+  window.veilWorkspace.go(button.dataset.page||button.dataset.railPage));
 const sidebarToggle=$('sidebar-toggle');
 function setSidebarCollapsed(collapsed){
   document.body.classList.toggle('sidebar-collapsed',collapsed);
@@ -2287,11 +2277,11 @@ document.querySelectorAll('[data-page]').forEach(tab=>tab.addEventListener('poin
 }));
 document.querySelectorAll('[data-page]').forEach(tab=>{tab.addEventListener('pointerup',()=>{tabDrag=null});tab.addEventListener('pointercancel',()=>{tabDrag=null})});
 window.veilDesktop.onShowActivity(()=>setPage('activity'));
-window.veilDesktop.onShowView(view=>{setPage(view);if(view==='life')loadLife()});
+window.veilDesktop.onShowView((view,target)=>window.veilWorkspace.go(view,target,true));
 window.veilDesktop.onShowSettings(()=>setPage('more'));
-if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more'].includes(detachedView)){
+if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more','peter','diagnostics'].includes(detachedView)){
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
-  $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置'}[detachedView]));setPage(detachedView);
+  $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView]));setPage(detachedView);
 }else{setPage('chat');box.focus()}
 setBusy(true);poll();
 
@@ -2403,6 +2393,7 @@ $('mcp-form').onsubmit=async event=>{
 };
 if(detachedView==='mcp')loadMCP();
 if(detachedView==='life')loadLife();
+if(detachedView==='peter')window.peterLoadPage?.();
 setInterval(()=>{if(document.body.dataset.currentPage==='life'&&!document.hidden)loadLife()},15000);
 setInterval(()=>{if(document.body.dataset.currentPage==='mcp'&&!mcpLoading&&$('mcp-form').hidden)loadMCP()},3000);
 
@@ -2654,7 +2645,7 @@ window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener(
         }catch(err){notify(err.message,'error')}
       };
       const fileBtn=document.createElement('button');fileBtn.type='button';fileBtn.className='veil-btn';fileBtn.textContent='打开 CSS 文件';
-      fileBtn.onclick=()=>window.veilDesktop?.openCustomCss?.().catch(()=>{});
+      fileBtn.onclick=openCustomCssFile;
       bar.append(saveBtn,fileBtn);
       body.append(area,bar);
     });

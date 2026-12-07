@@ -649,22 +649,32 @@
     window.__veilUpdateJump = updateJump;
   }
 
-  function go(page) {
-    if (!page) return;
-    currentPage = page;
-    if (CUSTOM_PAGES.has(page)) {
-      if (typeof nativeSetPageFn === 'function') nativeSetPageFn(page);
-      showCustomSection(page);
-      updateSubnav(page);
-      renderCustomPage(page);
-      window.__veilUpdateJump?.();
-      return;
+  const detachedPage = new URLSearchParams(location.search).get('detached') === '1'
+    ? new URLSearchParams(location.search).get('view') : null;
+  const pairedPages = ['memory', 'workspace-events'];
+
+  async function go(page, target, received = false) {
+    if (!PAGE_META[page] || !nativeSetPageFn) return false;
+    const sharedReader = pairedPages.includes(detachedPage) && pairedPages.includes(page);
+    const separate = (document.body.dataset.detachedViews || '').split(' ').includes(page);
+    if (!received && page !== detachedPage && !sharedReader && (detachedPage || separate)) {
+      try {
+        if (await window.veilDesktop.focusView(page, target)) return true;
+      } catch { /* a failed route must be visible */ }
+      window.notify?.('无法打开目标页面', 'error');
+      return false;
     }
-    showCustomSection(null);
-    if (typeof nativeSetPageFn === 'function') nativeSetPageFn(page);
-    updateSubnav(page);
-    if (page === 'activity') upgradeActivityLayout();
-    window.__veilUpdateJump?.();
+    if (document.body.dataset.currentPage === 'peter' && page !== 'peter' &&
+        await window.peterLeaveGuard?.() === 'cancel') return false;
+    nativeSetPageFn(page);
+    if (document.body.dataset.currentPage !== page) return false;
+    if (page === 'peter') window.peterLoadPage?.();
+    if (page === 'life') window.loadLife?.();
+    if (page === 'mcp') window.loadMCP?.();
+    const open = { memory: 'openMemory', 'workspace-events': 'openEvent', 'brain-recall': 'openRecallTurn' }[page];
+    if (target && open) window.veilBrain?.[open]?.(target);
+    if (target && page === 'instructions') window.veilOpenSnapshot?.(target);
+    return true;
   }
 
   function onPage(page) {
@@ -704,33 +714,19 @@
     isCustom: page => CUSTOM_PAGES.has(page),
     refreshSubnav: () => updateSubnav(currentPage),
     applyVisualTheme: applyVisualThemeState,
-    openMemory(memId) {
-      go('memory');
-      window.veilBrain.openMemory(memId);
-    },
-    openEvent(eventId) {
-      go('workspace-events');
-      window.veilBrain.openEvent(eventId);
-    },
-    openRecallTurn(turnId) {
-      if (window.veilBrain?.openRecallTurn) {
-        go('brain-recall');
-        window.veilBrain.openRecallTurn(turnId);
-      } else {
-        go('brain-recall');
-      }
-    },
+    openMemory: id => go('memory', id),
+    openEvent: id => go('workspace-events', id),
+    openRecallTurn: id => go('brain-recall', id),
   };
 
   if (typeof window.workspaceRequest === 'function' && typeof window.veilSetPage === 'function') {
     window.veilWorkspace.init({ request: window.workspaceRequest, setPage: window.veilSetPage });
     window.veilBrain?.mountMemoryLibraryAddon?.(window.workspaceRequest);
-    if (new URLSearchParams(window.location.search).get('detached') === '1' &&
-        new URLSearchParams(window.location.search).get('view') === 'workspace-events') {
+    if (CUSTOM_PAGES.has(detachedPage)) {
       document.body.classList.add('detached-window');
       document.getElementById('detached-header').hidden = false;
-      document.getElementById('detached-title').textContent = '共同经历与时间线';
-      go('workspace-events');
+      document.getElementById('detached-title').textContent = PAGE_META[detachedPage].title;
+      go(detachedPage);
     }
 
   }

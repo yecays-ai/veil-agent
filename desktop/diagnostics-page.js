@@ -271,7 +271,7 @@
           copyDraft.onclick = function () { copy(item.draft, '草稿已复制，原记忆没有改动。'); };
           buttons.appendChild(copyDraft);
         }
-        if (item.memory_id && !new URLSearchParams(location.search).has('detached') && window.veilWorkspace?.openMemory) {
+        if (item.memory_id && window.veilWorkspace?.openMemory) {
           var target = node('button', 'veil-btn sm', '打开现有记忆');
           target.onclick = function () { panel.close(); window.veilWorkspace.openMemory(item.memory_id); };
           buttons.appendChild(target);
@@ -389,7 +389,7 @@
         var btn = node('button', 'veil-btn sm primary', '去处理');
         btn.type = 'button';
         btn.onclick = (item.page === 'brain-health' && String(item.title).includes('经历整理有')) ?
-          openMemoryReview : function () { setPage(item.page); };
+          openMemoryReview : function () { window.veilWorkspace.go(item.page); };
         box.head.appendChild(btn);
       }
       if (item.detail) meta(box.box, item.detail);
@@ -433,7 +433,7 @@
     ), bhStatus));
     var bhBtn = node('button', 'veil-btn sm', '打开 Brain 巡检');
     bhBtn.type = 'button';
-    bhBtn.onclick = function () { setPage('brain-health'); };
+    bhBtn.onclick = function () { window.veilWorkspace.go('brain-health'); };
     bhRow.head.appendChild(bhBtn);
     meta(bhRow.box, '调度：' + (bh.enabled === false ? '已关闭' : (bh.schedule || 'daily_night'))
       + (bh.scanned_at ? ' · 上次巡检 ' + shortTime(bh.scanned_at) : ''));
@@ -452,7 +452,7 @@
         budget.ledger_unverified ? '待核实（已暂停付费）' : '¥' + spentToday + ' / ¥' + limitToday));
       var budgetBtn = node('button', 'veil-btn sm primary', '预算管理与明细');
       budgetBtn.type = 'button';
-      budgetBtn.onclick = function () { setPage('workspace-budget'); };
+      budgetBtn.onclick = function () { window.veilWorkspace.go('workspace-budget'); };
       totalRow.head.appendChild(budgetBtn);
       meta(totalRow.box, '本月 ¥' + formatCny(budget.monthly ? budget.monthly.spent_cny : 0)
         + ' · 预留金额 ¥' + formatCny(budget.pending_cny || 0));
@@ -481,7 +481,7 @@
       fallbackRow.head.appendChild(node('strong', '', '费用账本'));
       var openBudget = node('button', 'veil-btn sm', '打开预算与明细页');
       openBudget.type = 'button';
-      openBudget.onclick = function () { setPage('workspace-budget'); };
+      openBudget.onclick = function () { window.veilWorkspace.go('workspace-budget'); };
       fallbackRow.head.appendChild(openBudget);
       host.appendChild(fallbackRow.box);
     }
@@ -614,9 +614,9 @@
       host.appendChild(btn);
     }
 
-    addShortcut('预算与上限管理', '查看实时支出、预留并修改每日/每月及模块预算', function () { setPage('workspace-budget'); }, true);
-    addShortcut('模型与中转站设置', '管理中转站接口、抓取模型与高级参数', function () { setPage('more'); }, false);
-    addShortcut('Brain 健康巡检', '执行只读记忆库健康检查', function () { setPage('brain-health'); }, false);
+    addShortcut('预算与上限管理', '查看实时支出、预留并修改每日/每月及模块预算', function () { window.veilWorkspace.go('workspace-budget'); }, true);
+    addShortcut('模型与中转站设置', '管理中转站接口、抓取模型与高级参数', function () { window.veilWorkspace.go('more'); }, false);
+    addShortcut('Brain 健康巡检', '执行只读记忆库健康检查', function () { window.veilWorkspace.go('brain-health'); }, false);
 
     links.forEach(function (item) {
       if (item.state === 'ready' && item.url) {
@@ -630,7 +630,7 @@
           }
         }, false);
       } else if (item.state === 'page' && item.page !== 'workspace-budget' && item.page !== 'brain-health') {
-        addShortcut(item.name, item.hint || '', function () { setPage(item.page); }, false);
+        addShortcut(item.name, item.hint || '', function () { window.veilWorkspace.go(item.page); }, false);
       }
     });
   }
@@ -688,10 +688,10 @@
     box.appendChild(list);
 
     var actions = node('div', 'diag-actions');
-    if (chain.request_id && typeof openSnapshot === 'function') {
+    if (chain.request_id) {
       var snapshot = node('button', 'veil-btn sm', '打开这一轮的请求快照');
       snapshot.type = 'button';
-      snapshot.onclick = function () { openSnapshot(chain.request_id, ''); };
+      snapshot.onclick = function () { window.veilWorkspace.go('instructions', 'request:' + chain.request_id); };
       actions.appendChild(snapshot);
     }
     var close = node('button', 'veil-btn sm', '收起');
