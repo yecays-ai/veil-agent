@@ -165,7 +165,7 @@ def publish_maintenance(hub):
     from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
     from veil.brain.p7_console import recover_feedback_state
-    from veil.chat.chat_search import unresolved_autonomous_actions
+    from veil.chat.chat_search import unresolved_autonomous_actions, verify_saved_lab_writes
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -237,7 +237,7 @@ def publish_maintenance(hub):
         source = int(recovery.get('needs-source') or 0)
         if review or source:
             emit('experience_review', [review, source],
-                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条。请查看 Brain 健康页。')
+                 f'经历整理待人工核查 {review} 条，待补来源 {source} 条。可查看待核查条目。')
         else:
             emit('experience_review', '', '经历整理当前没有待人工核查或待补来源的记录。')
 
@@ -282,6 +282,8 @@ def publish_maintenance(hub):
         change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
         cached = getattr(hub, '_maintenance_tool_actions', None)
         if not cached or cached[0] != change:
+            hub._maintenance_checked_writes = verify_saved_lab_writes(
+                chat, getattr(hub, '_maintenance_checked_writes', set()))
             cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
             hub._maintenance_tool_actions = cached
         pending = cached[1]
@@ -325,6 +327,46 @@ def publish_maintenance(hub):
             publish()
         except Exception:
             logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
+
+
+def memory_review_action(routes, body=None):
+    """List or close drafts in the original recovery ledger, never in diagnostics exports."""
+    from veil.brain.experience_memory import SECRET
+    from veil.brain.content_safety import safe_tool_activity_detail
+
+    worker = getattr(routes.hub.chat, 'experience', None)
+    if worker is None or not callable(getattr(worker, 'recovery_items', None)):
+        routes._send(503, {'error': '经历整理记录还没准备好。'})
+        return
+    statuses = {'needs-review', 'needs-source'}
+    if body is not None:
+        if body.get('action') != 'dismiss' or not all(isinstance(body.get(k), str) for k in ('source_key', 'ref')):
+            routes._send(400, {'error': '未指定要关闭的整理草稿。'})
+            return
+        with worker._lock:
+            item = next((row for row in worker.recovery_items()
+                         if row['status'] in statuses and row['ref'] == body['ref']
+                         and row['source_key'] == body['source_key']), None)
+            if item is None:
+                routes._send(409, {'error': '这条草稿已处理，请刷新清单。'})
+                return
+            worker._set_recovery_state(item, 'historical', attempts=item['attempts'],
+                                       last_error='user declined this draft')
+        routes._send(200, {'ok': True})
+        return
+
+    rows = []
+    for item in reversed(worker.recovery_items()):
+        if item['status'] not in statuses:
+            continue
+        draft = item.get('draft')
+        row = {k: item[k] for k in ('ref', 'source_key', 'status', 'time', 'memory_id')}
+        row['message_count'] = len(item['message_ids'])
+        row['title'] = safe_tool_activity_detail(str(item.get('title') or ''), limit=120)
+        row['reason'] = safe_tool_activity_detail(str(item.get('last_error') or ''), limit=180)
+        row['draft'] = draft if isinstance(draft, str) and not SECRET.search(draft) else ''
+        rows.append(row)
+    routes._send(200, {'items': rows})
 
 
 def post_maintenance_action(routes, path, body):

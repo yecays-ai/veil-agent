@@ -167,7 +167,7 @@ class InvestigationCheckpoint:
                     in_task = task_id and row.get('task_id') == task_id
                     from_interruption = interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
                     in_request = row.get('request_id') in active_requests
-                    verified_for_recovery = (row.get('verified_by') == 'user'
+                    verified_for_recovery = (row.get('verified_by') in ('user', 'readback')
                                              and timeline_time(row.get('time')) > previous_finished)
                     if ((uncertain and (in_request or not row.get('task_id')) and (same_args or same_target)) or
                             (same_args and not uncertain and (in_task or from_interruption or in_request

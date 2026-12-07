@@ -155,6 +155,10 @@
       <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="diag-copy veil-btn primary sm">复制诊断报告</button></div>
     </div>
     <div class="diag-shell">
+      <section id="diag-memory-review" class="surface context-block diag-block" hidden aria-labelledby="diag-memory-review-title">
+        <div class="diag-block-head"><h3 id="diag-memory-review-title" tabindex="-1">待核查的记忆草稿</h3></div>
+        <div id="diag-memory-review-list" class="context-list"></div>
+      </section>
       <section class="surface context-block diag-block diag-quick-card">
         <div class="diag-block-head"><h3>常用维护入口</h3><small class="muted">直达预算修改、Brain 巡检、模型配置与维护面板</small></div>
         <div id="diag-links" class="diag-links-bar"></div>

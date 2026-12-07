@@ -192,6 +192,7 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   }
   const diagnosticsActions = [
     ['/api/diagnostics/handoff', { id: 'known-fixture' }],
+    ['/api/diagnostics/memory-review', { action: 'dismiss', ref: 'fixture', source_key: 'test' }],
     ['/api/diagnostics/verify-tool', { request_id: 'wake', call_id: 'tool', outcome: 'not_executed', evidence: 'fixture' }],
   ];
   for (const [route, body] of diagnosticsActions) {
@@ -202,6 +203,8 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
     assert.equal((await handler({ view: 'diagnostics', trusted: false }, route, body)).status, 403);
   }
   assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/overview', {})).status, 403);
+  assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
+  assert.equal((await handler({ view: 'brain-health', trusted: true }, '/api/diagnostics/memory-review')).status, 403);
   assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');
   const count = forwarded.length;
   for (const view of [null, 'chat', 'memory', 'workspace-events', 'context']) {

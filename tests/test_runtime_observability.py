@@ -265,6 +265,71 @@ class RuntimeMonitorTests(unittest.TestCase):
         })
         self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
 
+    def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
+        from threading import RLock
+
+        pending = {'source_key': 'synthetic-source', 'ref': 'item-1', 'status': 'needs-review',
+                   'time': now(), 'memory_id': 'fixture-memory', 'message_ids': ['m1'],
+                   'attempts': 1, 'title': 'A real review candidate', 'draft': 'Fictional draft',
+                   'last_error': 'target changed since the draft'}
+        items = [pending, {**pending, 'source_key': 'other', 'status': 'needs-source'},
+                 {**pending, 'ref': 'done', 'status': 'recovered'}]
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        worker = SimpleNamespace(_lock=RLock(), recovery_items=lambda: items,
+                                 _set_recovery_state=lambda row, state, **_: row.update(status=state))
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/api/diagnostics/memory-review'
+
+        def request(body=None, token='fictional'):
+            headers = {'X-Token': token, 'Content-Type': 'application/json'}
+            with urlopen(Request(url, data=None if body is None else json.dumps(body).encode(),
+                                 headers=headers), timeout=3) as response:
+                return json.load(response)
+
+        with self.assertRaises(HTTPError):
+            request(token='invalid')
+        rows = request()['items']
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]['draft'], 'Fictional draft')
+        self.assertEqual(rows[1]['memory_id'], 'fixture-memory')
+        action = {'action': 'dismiss', 'ref': 'item-1', 'source_key': 'synthetic-source'}
+        self.assertTrue(request(action)['ok'])
+        self.assertEqual([row['source_key'] for row in request()['items']], ['other'])
+        with self.assertRaises(HTTPError) as error:
+            request(action)
+        self.assertEqual(error.exception.code, 409)
+
+    def test_readback_verifies_only_a_matching_completed_lab_write(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.chat.chat_search import autonomous_receipt_metadata, verify_saved_lab_writes, unresolved_autonomous_actions
+        from veil.tools.tools_agent import FilesystemTools
+
+        cfg = SimpleNamespace(id='fixture')
+        files = FilesystemTools.__new__(FilesystemTools)
+        files.workspace = self.root
+        tools = SimpleNamespace(_checked_own_path=files._checked_own_path,
+                                invoke=lambda _, args: files._lab_file_digest(args))
+        chat = SimpleNamespace(cfg=cfg, tools=tools, store=self.store)
+        (self.root / 'lab').mkdir()
+        for stem, expected, actual in [('same', 'fixture', 'fixture'), ('other', 'fixture', 'changed')]:
+            target = f'lab/{stem}.txt'
+            (self.root / target).write_text(actual, encoding='utf-8')
+            args = {'path': target, 'content': expected}
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': 'r', 'call_id': stem, 'autonomy_run_id': 'past',
+                'state': '结果未知', 'tool': 'write_file', 'path': target, 'side_effect': True,
+                **autonomous_receipt_metadata(LongTaskStore, 'write_file', args, target, True)
+            })
+        checked = verify_saved_lab_writes(chat, set())
+        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['other'])
+        verify_saved_lab_writes(chat, checked)
+        rows = self.store.read('fixture/tools.jsonl')
+        self.assertEqual([row['verified_by'] for row in rows if row.get('verified_by')], ['readback'])
+        self.assertEqual((self.root / 'lab/other.txt').read_text(), 'changed')
+
     def test_web_snapshot_reuses_local_component_state(self):
         hub = Hub('Fixture', self.activity)
         hub.runtime_status = self.monitor.snapshot

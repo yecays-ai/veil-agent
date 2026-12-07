@@ -67,6 +67,10 @@
         d.appendChild(stamp);
       }
     }else{d.textContent=kind==='system'&&time?`${new Date(time).toLocaleTimeString()} · ${text}`:text}
+    if(kind==='system' && String(text).startsWith('维护：经历整理待人工核查')){
+      const review=document.createElement('button');review.type='button';review.className='veil-btn sm';
+      review.textContent='查看待核查条目';review.onclick=()=>window.openMemoryReview?.();d.appendChild(review);
+    }
 
   }
   window.veilApprovalsNotify={render,openChat,renderTimeline};

@@ -11,7 +11,7 @@ from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
-    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs,
+    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomy_tool_refs, autonomous_receipt_metadata,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
@@ -880,7 +880,7 @@ class ToolTurn:
                 self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
                               arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
                               task_id=self.replay_task_id,
-                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if self.autonomy and target != checkpoint_name else None,
+                              **autonomous_receipt_metadata(chat.long_tasks, checkpoint_name, args, target, self.autonomy),
                               **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
                 if record_investigation:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
