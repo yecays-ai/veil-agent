@@ -1541,6 +1541,10 @@ class Hub(ScreenPopMixin):
                 or self.chat.cfg.max_output_tokens != want_chat
                 or (tools and tools.get('max_output_tokens') != want_tools)):
             self.chat.switch_model(after[1], after[2])
+        elif getattr(self.chat, 'pending_model', None) is not None:
+            with self.chat.model_lock:
+                self.chat.pending_model = None
+            self.chat._model_revision = models.revision
 
     def refresh_models(self, reload=False):
         """Ticket 134: rebuild the 模型 card's data; called at start and after every change."""

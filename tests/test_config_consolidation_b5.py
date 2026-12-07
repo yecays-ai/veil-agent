@@ -157,6 +157,14 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     chat.send('after direct models.use')
                     self.assertEqual(seen[-1]['model'], 'alpha-model')
 
+                    # Switching A -> B -> A before next request clears stale pending_model so next send uses A.
+                    hub.use_model('peter', 'builtin:beta')
+                    self.assertIsNotNone(chat.pending_model)
+                    hub.use_model('peter', 'builtin:alpha')
+                    self.assertIsNone(chat.pending_model)
+                    chat.send('after revert before send')
+                    self.assertEqual(seen[-1]['model'], 'alpha-model')
+
                     # Switch back through UI for restart verification.
                     hub.use_model('peter', 'builtin:beta')
                     ov = model_config_overview(
