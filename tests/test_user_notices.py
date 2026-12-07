@@ -179,6 +179,20 @@ class UserNoticeTests(NoticeFixture):
         restored.take_maintenance(item['id'])
         self.assertEqual(restored.maintenance_attention(), 0)
 
+    def test_corrupt_maintenance_does_not_break_chat_status(self):
+        notices = self.chat.user_notices
+        for state in ('old list', [1], {'health': 'bad row'}):
+            with self.subTest(state=state):
+                notices._write({'version': 1, 'items': [], 'maintenance': state})
+                self.assertEqual(self.hub.snapshot(0)['maintenance_attention'], 0)
+                self.assertEqual(notices.with_history([]), [])
+
+    def test_startup_console_line_hidden_without_hiding_real_notices(self):
+        self.hub.output('接上了 39 轮。输入 /cost 查花费，/quit 退出。')
+        self.hub.output('接上了之前失败的工作。')
+        self.assertEqual([event['text'] for event in self.hub.events_after(0)],
+                         ['接上了之前失败的工作。'])
+
     def test_fast_decision_does_not_overtake_request_receipt(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         approvals = self.chat.pending_approvals

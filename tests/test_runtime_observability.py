@@ -199,7 +199,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
         self.assertEqual(snapshot['events'], [])
-        self.assertEqual(snapshot['maintenance_attention'], 3)
+        self.assertEqual(snapshot['maintenance_attention'], 5)
         texts = [row['text'] for row in request('/api/diagnostics/overview')['maintenance']]
         self.assertEqual(len(texts), 6, texts)
         for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
@@ -212,6 +212,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         handoff = next(row for row in hub.chat.user_notices.maintenance_items() if 'MCP' in row['text'])
         result = request('/api/diagnostics/handoff', {'id': handoff['id']})
         self.assertTrue(result['item']['handled_at'])
+        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 4)
         self.assertNotIn('MCP 服务 fake', hub.chat.user_notices.chat_context())
         experience['recovery']['pending'] = 1
         settings_notices.publish_maintenance(hub)

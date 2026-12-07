@@ -387,7 +387,7 @@ class ModelRouter:
 
     def verify_candidate(self, chat, candidate, *, role, messages, tools, has_images,
                          require_explicit_capabilities, check_key=True, precomputed_tokens=None,
-                         allow_observed_tools=False):
+                         observed_tool_request=''):
         """Re-verify ledger, authorization, key, cooldown, capabilities, context fit, and budget."""
         # 1. Ledger integrity: never dispatch when ledger cannot be verified.
         chat.budget._require_verified()
@@ -412,8 +412,9 @@ class ModelRouter:
             if caps['tools'] is False:
                 return False, 'tools_unsupported', None
             if (require_explicit_capabilities and caps['tools'] is not True
-                    and not (allow_observed_tools and getattr(self.turn, 'tools_observed_on', None) == (
-                        model_id, cand_cfg.provider.get('base_url'), cand_cfg.provider.get('model')))):
+                    and not (observed_tool_request and getattr(self.turn, 'tools_observed_on', None) == (
+                        observed_tool_request, model_id, cand_cfg.provider.get('base_url'),
+                        cand_cfg.provider.get('model')))):
                 return False, 'tools_capability_unknown', None
         if has_images:
             if caps['image'] is False:
@@ -740,8 +741,8 @@ class ModelRouter:
                 has_images=has_images, require_explicit_capabilities=require_explicit,
                 check_key=has_real_models, precomputed_tokens=precomputed_tokens,
                 # A successful tool call only proves support for the active route of this turn.
-                allow_observed_tools=(cand_id == active_candidate_id and candidate is ordered[0][0]
-                                      and not getattr(self.turn, 'paused_task_id', None)),
+                observed_tool_request=(request_id if cand_id == active_candidate_id and candidate is ordered[0][0]
+                                       and not getattr(self.turn, 'paused_task_id', None) else ''),
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})
@@ -840,7 +841,7 @@ class ModelRouter:
                 else:
                     latency = round(time.monotonic() - started, 3)
                     if tools and getattr(response[0], 'tool_calls', None):
-                        self.turn.tools_observed_on = (cand_id, cand_cfg.provider.get('base_url'),
+                        self.turn.tools_observed_on = (request_id, cand_id, cand_cfg.provider.get('base_url'),
                                                        cand_cfg.provider.get('model'))
                     self.record_success(cand_id, latency)
                     chat.last_actual_model = {
@@ -986,7 +987,7 @@ class ModelRouter:
             task = self._find_task(self._read(), task_id)
             return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
 
-    def _finish_claim(self, task_id, completed, failure_reason=None):
+    def _finish_claim(self, task_id, completed, failure=None):
         with self.store.mutex, self.lock:
             state = self._read()
             task = self._find_task(state, task_id)
@@ -994,18 +995,21 @@ class ModelRouter:
                 self._claimed_task_id = None
             if not task or task['status'] != 'resuming':
                 return False
+            failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
+            retry = failure is None or bool(failures and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
-                              if task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
+                              if not retry or task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
             task['updated_at'] = self._now().isoformat()
-            if failure_reason is not None:
-                task['failure_reason'] = _redact(failure_reason)
+            if failure is not None:
+                task['failure_reason'] = _redact(str(failure))
+                task['failed_candidates'] = list(failures)[:10]
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             self._save(state)
             return True
 
-    def release_resuming_paused_task(self, task_id=None, *, failure_reason=None):
-        return self._finish_claim(task_id, False, failure_reason)
+    def release_resuming_paused_task(self, task_id=None, *, failure=None):
+        return self._finish_claim(task_id, False, failure)
 
     def complete_paused_task(self, task_id=None):
         return self._finish_claim(task_id, True)

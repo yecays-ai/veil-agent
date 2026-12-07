@@ -1348,7 +1348,7 @@ class Hub(ScreenPopMixin):
                     self.emitted_error_requests.add(request_id)
             self.push('error', text,
                       **({'request_id': request_id} if request_id else {}))
-        elif not text.startswith('接上了'):
+        elif not (text.startswith('接上了 ') and '输入 /cost 查花费' in text):
             self.push('notice', text, **({'life_id': life_id} if isinstance(life_id, str) else {}),
                       **({'calendar_undo_id': calendar_undo_id} if isinstance(calendar_undo_id, str) else {}),
                       **({'calendar_can_remind': True} if calendar_can_remind is True else {}))

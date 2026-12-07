@@ -646,7 +646,7 @@ def paused_task_due(chat, task, output):
             )
     except (TooLong, RequestFailed, UserError) as exc:
         # Keep the reason with the task, not in the conversation.
-        router.release_resuming_paused_task(task_id, failure_reason=str(exc))
+        router.release_resuming_paused_task(task_id, failure=exc)
     except BaseException:
         router.release_resuming_paused_task(task_id)
         raise

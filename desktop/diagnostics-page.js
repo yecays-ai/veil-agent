@@ -832,7 +832,6 @@
     var attention = $('diagnostics-attention');
     var count = Number.isInteger(status.maintenance_attention) ? status.maintenance_attention : 0;
     attention.hidden = count <= 0;
-    attention.parentElement.hidden = count <= 0;
     var label = count > 0 ? '诊断，' + count + ' 项待处理' : '诊断';
     attention.parentElement.setAttribute('aria-label', label);
     attention.parentElement.title = label;
