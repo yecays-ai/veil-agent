@@ -313,7 +313,7 @@ def tool_fact_rows(rows):
             continue
         if not row.get('tool') or not row.get('state'):
             continue
-        call_id = row.get('call_id') or f'_legacy_{idx}'
+        call_id = (row.get('request_id'), row.get('call_id') or f'_legacy_{idx}')
         entry = calls.get(call_id)
         if entry is None:
             entry = {'start': None, 'terminal': None}
@@ -326,8 +326,29 @@ def tool_fact_rows(rows):
         yield {**(entry['start'] or {}), **(entry['terminal'] or {})}, entry['terminal'] is None
 
 
-def interrupted_tool_action_context(store, character, limit=8):
-    """Return confirmed tools that ran after an interrupted turn's last saved reply."""
+def autonomous_action_receipts(store, character):
+    """Read the business tool ledger, including outcomes outside the prompt's recent window."""
+    from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
+
+    rows = (row for row in store.read(f'{character}/tools.jsonl')
+            if isinstance(row, dict) and row.get('autonomy_run_id'))
+    for row, orphaned in tool_fact_rows(rows):
+        name = row.get('canonical_name') or row['tool']
+        if row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
+            if orphaned or row.get('state') in ('结果未知', '结果未确认', '部分完成', '成功'):
+                yield row, orphaned or row.get('state') != '成功'
+
+
+def interrupted_tool_action_context(store, character, limit=8, *, autonomy=False):
+    """Project interrupted tool actions without scheduling another model turn."""
+    if autonomy:
+        actions = [
+            safe_tool_activity_detail(f"{row['tool']}: {row.get('tool_target') or row.get('path')}", limit=180)
+            for row, uncertain in autonomous_action_receipts(store, character) if uncertain and not row.get('task_id')
+        ]
+        if actions:
+            return 'Unverified autonomous actions. Verify the saved target; do not repeat:\n- ' + '\n- '.join(actions[-limit:])
+        return ''
     replies = {}
     latest_reply_time = ''
     latest_reply_request = ''

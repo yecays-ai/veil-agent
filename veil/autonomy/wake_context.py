@@ -15,7 +15,7 @@ def situation(controller, wake_reason=None):
     previous = activity_view(controller.rows[-1]) if controller.rows else None
     prev_unconfirmed = (
         sum(1 for item in (previous.get('tools') or [])
-            if isinstance(item, dict) and item.get('state') == '结果未确认')
+            if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知'))
         if previous else 0
     )
     work_cp = getattr(controller.chat, 'work_checkpoint', None)

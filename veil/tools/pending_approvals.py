@@ -154,9 +154,14 @@ class PendingApprovals:
                 decided_today = str(item.get('decided_at', ''))[:10] == today
                 status = item.get('status')
                 active_approved = status == approvals.STATUS_APPROVED and not item.get('grant_used_at') and not item.get('revoked')
-                if (dedupe_key and item.get('dedupe_key') == dedupe_key
-                        and (status == approvals.STATUS_PENDING
-                             or (decided_today and (status == approvals.STATUS_DENIED or active_approved)))):
+                prior_key = item.get('dedupe_key') or ''
+                same_budget_gap = (str(dedupe_key or '').startswith('autonomy-budget-')
+                                   and prior_key.startswith('autonomy-budget-')
+                                   and dedupe_key == f'autonomy-budget-{item.get("amount_cny")}')
+                if ((dedupe_key and prior_key == dedupe_key and
+                     (status == approvals.STATUS_PENDING
+                      or (decided_today and (status == approvals.STATUS_DENIED or active_approved))))
+                        or (same_budget_gap and status == approvals.STATUS_DENIED)):
                     return item  # The same open gap asks the user only once.
                 if status == approvals.STATUS_PENDING and item.get('prompt') == text:
                     return item

@@ -2043,8 +2043,6 @@ def serve_chat(chat, hub, acceptance=False):
         background = chat.cfg.models.startup_choice('background')
         hub.background_running = background[0] if background else None
         hub.refresh_models()
-    from veil.brain.brain_health import start_health_scheduler
-    start_health_scheduler(hub)
     chat.screen_pop_handler = hub.request_screen_pop
     files = getattr(chat.tools, 'files', None) if chat.tools else None
     files = files or chat.tools
@@ -2077,6 +2075,7 @@ def serve_chat(chat, hub, acceptance=False):
             except (OSError, UserError):
                 pass
     settings_notices.connect_approval_timeline(hub, chat, publish_removed)
+    settings_notices.start_maintenance(hub)
     for message in chat.history_events:
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)

@@ -562,6 +562,37 @@ def _consolidation_snapshot(root, role, hub=None):
     }
 
 
+def _brain_health_module(root, role, now):
+    bh_settings, bh_latest, bh_sched = _brain_health_snapshot(root, role)
+    sched_err_time = _parse_time(bh_sched.get('time')) if isinstance(bh_sched, dict) and bh_sched.get('status') == 'error' else None
+    latest_time = _parse_time(bh_latest.get('scanned_at')) if isinstance(bh_latest, dict) else None
+    if bh_settings.get('enabled') is False or bh_settings.get('schedule') == 'manual_only':
+        return _module('brain_health', 'paused', 'health-settings.json 自动巡检已关闭或仅手动',
+                               last_ok=latest_time, last_fail=sched_err_time)
+    elif sched_err_time and (latest_time is None or sched_err_time >= latest_time):
+        return _module('brain_health', 'error',
+                               'health-reports/scheduler-status.json 记录了定时巡检失败',
+                               reason=redact_text(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
+                               last_ok=latest_time, last_fail=sched_err_time)
+    elif isinstance(bh_latest, dict):
+        bh_sum = bh_latest.get('summary') or {}
+        err_n = int(bh_sum.get('error_count') or 0)
+        warn_n = int(bh_sum.get('warn_count') or 0)
+        incomplete = bool(bh_latest.get('incomplete'))
+        max_age = timedelta(hours=6 if bh_settings.get('schedule') == 'every_6h' else 24,
+                            minutes=10)
+        stale = latest_time is None or now - latest_time > max_age
+        bh_state = 'error' if err_n > 0 else ('attention' if warn_n > 0 or incomplete or stale else 'observed')
+        return _module('brain_health', bh_state,
+                               'health-reports/latest.json 最近一次巡检报告',
+                               reason=('巡检报告已过期' if stale else
+                                       '巡检未完成' if incomplete else _text(bh_sum.get('status_label')))[:120],
+                               last_ok=latest_time if bh_state == 'observed' else None,
+                               last_fail=latest_time if err_n > 0 else None)
+    else:
+        return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
+
+
 def module_states(root, role, hub=None, now=None):
     now = now or _now()
     modules = []
@@ -680,29 +711,7 @@ def module_states(root, role, hub=None, now=None):
     else:
         modules.append(_module('consolidation', 'unknown', '没有认知巩固配置或运行记录'))
 
-    bh_settings, bh_latest, bh_sched = _brain_health_snapshot(root, role)
-    sched_err_time = _parse_time(bh_sched.get('time')) if isinstance(bh_sched, dict) and bh_sched.get('status') == 'error' else None
-    latest_time = _parse_time(bh_latest.get('scanned_at')) if isinstance(bh_latest, dict) else None
-    if sched_err_time and (latest_time is None or sched_err_time >= latest_time):
-        modules.append(_module('brain_health', 'error',
-                               'health-reports/scheduler-status.json 记录了定时巡检失败',
-                               reason=redact_text(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
-                               last_ok=latest_time, last_fail=sched_err_time))
-    elif isinstance(bh_latest, dict):
-        bh_sum = bh_latest.get('summary') or {}
-        err_n = int(bh_sum.get('error_count') or 0)
-        warn_n = int(bh_sum.get('warn_count') or 0)
-        incomplete = bool(bh_latest.get('incomplete'))
-        bh_state = 'error' if err_n > 0 else ('attention' if (warn_n > 0 or incomplete) else 'observed')
-        modules.append(_module('brain_health', bh_state,
-                               'health-reports/latest.json 最近一次巡检报告',
-                               reason=_text(bh_sum.get('status_label') or ('巡检未完成' if incomplete else ''))[:120],
-                               last_ok=latest_time if bh_state == 'observed' else None,
-                               last_fail=latest_time if err_n > 0 else None))
-    elif bh_settings.get('enabled') is False or bh_settings.get('schedule') == 'manual_only':
-        modules.append(_module('brain_health', 'paused', 'health-settings.json 自动巡检已关闭或仅手动'))
-    else:
-        modules.append(_module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检'))
+    modules.append(_brain_health_module(root, role, now))
 
     autonomy_status = _guard(lambda: hub.autonomy.status() if getattr(hub, 'autonomy', None) else {}) or {}
     enabled = _guard(lambda: hub.activity.enabled()) if getattr(hub, 'activity', None) else None
@@ -1075,26 +1084,19 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
     return issues[:limit]
 
 
-def _recovery(issue, contexts, tools):
+def _recovery(issue, contexts):
     """Only a later success on the same id counts as recovered; time is not enough."""
     when = _parse_time(issue.get('time'))
     if when is None:
         return 'unknown'
     request_id = issue.get('request_id')
-    run_id = issue.get('run_id')
     if issue.get('module') == 'model' and request_id:
         for row in contexts:
             if _text(row.get('request_id')) != request_id:
                 continue
             row_time = _parse_time(row.get('time'))
-            if row_time and row_time > when and row.get('sent') and not row.get('error'):
-                return 'confirmed'
-    if issue.get('module') == 'autonomy' and run_id:
-        for row in tools:
-            if _text(row.get('autonomy_run_id')) != run_id:
-                continue
-            row_time = _parse_time(row.get('time'))
-            if row_time and row_time > when and row.get('state') == '成功':
+            if (row_time and row_time > when and row.get('sent') and not row.get('error')
+                    and row.get('usage_status') == 'reported'):
                 return 'confirmed'
     return 'unknown'
 
@@ -1104,9 +1106,8 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     rows = collect_issues(root, role, hours=hours, mcp_errors=mcp_errors,
                           mcp_error_times=mcp_error_times, limit=limit)
     contexts = _rows(context_path(root, role), 200)
-    tools = _rows(tools_path(root, role), 600)
     for row in rows:
-        row['recovery'] = _recovery(row, contexts, tools)
+        row['recovery'] = _recovery(row, contexts)
     return rows
 
 

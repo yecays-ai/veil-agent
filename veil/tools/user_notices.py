@@ -102,6 +102,34 @@ class UserNotices:
             self._write(data)
             return entry
 
+    def maintenance_transition(self, source, state, text):
+        """Publish a changed maintenance fact once and offer it on a normal request."""
+        with self.lock:
+            data = self._read()
+            states = data.setdefault('maintenance', {})
+            previous = states.get(source)
+            if previous == state or (not previous and not state):
+                return None
+            if state:
+                states[source] = state
+            else:
+                states.pop(source, None)
+            # A newer observation supersedes unconsumed context for the same problem.
+            for item in data['items']:
+                if item.get('maintenance_source') == source:
+                    item['state'] = 'delivered'
+            now = _now().isoformat()
+            item_id = uuid.uuid4().hex[:12]
+            entry = {'role': 'system', 'origin': 'system_notice', 'message_id': item_id,
+                     'time': now, 'content': text}
+            data['items'].append({'id': item_id, 'at': now, 'kind': 'maintenance',
+                                  'maintenance_source': source, 'text': text, 'state': 'pending',
+                                  'wake_attempted': True, 'timeline': entry})
+            data['items'] = [item for item in data['items']
+                             if item.get('state') == 'pending' or item in data['items'][-20:]]
+            self._write(data)
+            return entry
+
     def pending(self):
         with self.lock:
             return list(self._pending_items(self._read()))

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import json
+from threading import RLock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -154,6 +155,9 @@ def experience_detail(hub, exp_id):
 
 
 
+_FEEDBACK_SYNC_LOCK = RLock()
+
+
 def _sync_pending_file(hub):
     cfg = getattr(getattr(hub, 'chat', None), 'cfg', None)
     role_dir = _role_dir(hub, cfg)
@@ -165,15 +169,24 @@ def _mark_sync_pending(hub, *, action, event_ids, exc):
     if path is None:
         return
     try:
-        path.write_text(json.dumps({
-            'at': _now(), 'action': str(action or ''), 'event_ids': list(event_ids or ()),
+        previous = _read_json(path) or {}
+        ids = set(previous.get('event_ids') or ()) if previous.get('action') == action else set()
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps({
+            'at': _now(), 'action': str(action or ''), 'event_ids': sorted(ids.union(event_ids or ())),
             'error': type(exc).__name__,
         }, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporary.replace(path)
     except OSError:
         pass
 
 def recover_feedback_state(hub):
-    """Finish a requested purge without settling unrelated feedback."""
+    """Finish a recorded purge without issuing a new delete."""
+    with _FEEDBACK_SYNC_LOCK:
+        return _recover_feedback_state(hub)
+
+
+def _recover_feedback_state(hub):
     path = _sync_pending_file(hub)
     if path is None or not path.is_file():
         return {'ok': True, 'recovered': False}
@@ -195,7 +208,8 @@ def feedback_view(hub, *, exp_id='', limit=300):
     ledger = _ledger(hub)
     if ledger is None:
         return {'available': False, 'items': [], 'error': '反馈账本尚未接入'}
-    recover = recover_feedback_state(hub)
+    pending = _sync_pending_file(hub)
+    recover = {'ok': pending is None or not pending.is_file(), 'recovered': False}
     rows = _feedback_rows(hub)
     active_ids = {str(row.get('event_id') or '') for row in _active_feedback(hub)}
     tombstones = {}
@@ -267,7 +281,12 @@ def _purge_state_references(cons, event_ids):
 
 
 def purge_feedback(hub, event_ids, *, note=''):
-    """Permanently remove feedback content, then refresh projections and purge manifest refs."""
+    """Serialize the authorized purge with background projection recovery."""
+    with _FEEDBACK_SYNC_LOCK:
+        return _purge_feedback(hub, event_ids, note=note)
+
+
+def _purge_feedback(hub, event_ids, *, note):
     ledger = _ledger(hub)
     if ledger is None:
         return {'ok': False, 'status_code': 503, 'error': '反馈账本尚未接入'}
@@ -276,15 +295,16 @@ def purge_feedback(hub, event_ids, *, note=''):
         return {'ok': False, 'status_code': 404, 'error': '没有可永久删除的反馈记录',
                 'changed': 0}
     cons = _consolidator(hub)
-    state_ok = True
+    state_ok = False
     state_error = ''
-    if cons is not None:
-        try:
-            _purge_state_references(cons, event_ids)
-        except Exception as exc:
-            state_ok = False
-            state_error = type(exc).__name__
-            _mark_sync_pending(hub, action='purge', event_ids=event_ids, exc=exc)
+    try:
+        if cons is None:
+            raise RuntimeError('feedback consolidation unavailable')
+        _purge_state_references(cons, [marker['removed_event_id'] for marker in markers])
+        state_ok = True
+    except Exception as exc:
+        state_error = type(exc).__name__
+        _mark_sync_pending(hub, action='purge', event_ids=[marker['removed_event_id'] for marker in markers], exc=exc)
     return {
         'ok': state_ok,
         'permanent': True,

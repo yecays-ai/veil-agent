@@ -2027,7 +2027,7 @@ class Chat(MessageDelivery):
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
                                       self.maintenance.active_summary() if self.maintenance else '')
-        if not autonomy and (interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id)):
+        if interrupted_actions := interrupted_tool_action_context(self.store, self.cfg.id, autonomy=autonomy):
             changing += '\n' + interrupted_actions
         if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
             changing += '\n' + wake_fact
