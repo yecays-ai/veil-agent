@@ -157,8 +157,8 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with mock.patch('os.replace', side_effect=interrupt_install):
             cli('apply', args, rewrite, success=False)
         self.assertFalse(bundle.exists())
-        self.assertFalse(interrupted_build.exists())
         self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
+        self.assertFalse(interrupted_build.exists())
         interrupted_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
         self.assertTrue(any(row.get('pending_plans') for row in interrupted_plan['copies']))
         (self.base / 'unapproved-copy').rename(new_backup)
