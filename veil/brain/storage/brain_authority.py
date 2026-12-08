@@ -20,6 +20,10 @@ from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_authority_init import prepare as prepare_brain_database
 
 
+class EditedMemoryBody(str):
+    """The write transaction archived a version and changed the body."""
+
+
 class ProjectionConflict(RuntimeError):
     """The committed body changed between the caller's read and the bundle transaction."""
 
@@ -219,6 +223,7 @@ class BrainAuthority:
                 changes['importance'] = 10
         if args.get('archive') or args.get('restore'):
             operation_id = None  # The edit transaction cannot prove a later state change.
+        body_changed = False
         if changes:
             result = brain_writer.update_memory(connection, memory_id, changes, embedder=embedder,
                                                 operation_reason=args.get('edit_reason') or 'trace',
@@ -227,6 +232,7 @@ class BrainAuthority:
                                                 expected_sha256=str(args.get('expected_sha256') or ''),
                                                 operation_id=operation_id)
             status = result['status']
+            body_changed = result.get('body_changed', False)
         try:
             if args.get('archive') in (1, True):
                 brain_writer.set_state(connection, memory_id, archived=True)
@@ -236,7 +242,8 @@ class BrainAuthority:
             if changes or (args.get('archive') and args.get('restore')):
                 raise RuntimeError('memory operation may have partially completed') from exc
             raise
-        return '已更新→%s%s' % (memory_id, self._pending_notice(status))
+        reply = '已更新→%s%s' % (memory_id, self._pending_notice(status))
+        return EditedMemoryBody(reply) if body_changed else reply
 
 
     def breath(self):

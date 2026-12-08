@@ -386,7 +386,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     _journal(connection, 'update', memory_id, detail, eff_state)
     return {'status': 'saved' if eff_state == 'ready' else 'saved_index_pending',
             'memory_id': memory_id, 'vector_state': eff_state, 'changed': True,
-            'vector_rejected': rejected}
+            'vector_rejected': rejected, 'body_changed': body_changed}
 
 
 def create_memory(connection, record, *, vector=None, embedder=None, operation_id=None):

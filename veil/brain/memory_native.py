@@ -19,6 +19,9 @@ from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
+from veil.brain.memory_tool_protocol import (
+    MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
+)
 
 # Ticket 427/441: Ombre's feature tools are gone. Only trace (edit/archive/delete) remains, and
 # P3-1 defines its schema locally so memory no longer needs an Ombre process just to describe tools.
@@ -114,41 +117,6 @@ TRACE = SimpleNamespace(name='trace', inputSchema={
         'why_remembered). merge_into archives a duplicate; restore=true unarchives; '
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
-
-MEMORY_HISTORY = SimpleNamespace(name='memory_history', inputSchema={
-    'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
-    'properties': {'memory_id': {'type': 'string', 'description':
-        'Stable memory ID from breath_search.'}}},
-    description='Read the older versions saved before trace edits or hold(target_id) additions; '
-                'hidden memories are unavailable.')
-
-MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
-    'List visible memory IDs, titles and creation dates, five per page, from local metadata. order: "id" '
-    '(default, stable ID order), "newest" or "oldest" by creation time. created_from / created_to '
-    '(YYYY-MM-DD, inclusive, optional) keep only memories created in that period; use them to walk a time '
-    'span. Each result has total (all matches), items and next_after; pass next_after as after, with the same '
-    'order and dates, to continue; an empty next_after means done. Use memory_read for current text; '
-    'memory_history contains only older versions.'), inputSchema={
-        'type': 'object', 'additionalProperties': False, 'properties': {
-            'after': {'type': 'string'},
-            'order': {'type': 'string', 'enum': ['id', 'newest', 'oldest']},
-            'created_from': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'},
-            'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
-MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
-    'Read one experience: the whole story, then its stages with evidence, one page at a time. '
-    'Use next_offset from the previous answer to continue; read only.'),
-    inputSchema={
-        'type': 'object', 'required': ['event_id'], 'additionalProperties': False, 'properties': {
-            'event_id': {'type': 'string'},
-            'offset': {'type': 'integer', 'minimum': 0},
-            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 60}}})
-MEMORY_READ = SimpleNamespace(name='memory_read', description=(
-    'Read one exact slice of a current visible memory, with its metadata. Use the memory_id from '
-    'memory_catalog; pass the returned next_offset as offset until next_offset is null. Offsets count '
-    'Unicode characters; send back the version on later pages and restart if it changed. Read only; no '
-    'embeddings or model call.'), inputSchema={
-        'type': 'object', 'required': ['memory_id'], 'additionalProperties': False,
-        'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
 
 # Ticket 145: Ombre's own docstrings are long Chinese text about its internals and test
 # helpers. Peter gets the same schema with short model-facing descriptions of what VEIL allows.
@@ -254,7 +222,7 @@ def dates_in(text):
 
 
 
-from veil.brain.storage.brain_authority import has_write_authority
+from veil.brain.storage.brain_authority import EditedMemoryBody, has_write_authority
 
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
@@ -725,7 +693,8 @@ class NativeMemoryTools:
         if not text:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
         rendered, next_offset, total = text
-        return rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}'), '成功', event_id[:40]
+        feedback = rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}')
+        return MemoryToolResult(feedback, event_id.strip(), stage_count=total), '成功', event_id[:40]
 
     def _history(self, args):
         memory_id = args.get('memory_id')
@@ -799,7 +768,7 @@ class NativeMemoryTools:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
         if not by_lan and isinstance(old_str, str) and old_str and isinstance(new_str, str):
-            body = (self.memory.content_for(memory_id) or '').replace(old_str, new_str, 1).strip()
+            body = (self.memory.content_for(memory_id, refresh=True) or '').replace(old_str, new_str, 1).strip()
             too_long = self._too_long(body)
             if too_long:
                 return (f'After that replacement the memory would be {too_long[0]} characters; the most this '
@@ -887,7 +856,12 @@ class NativeMemoryTools:
         feedback = (f'{result}\nComplete memory before the change (including metadata) has been saved. '
                     f'Reason for this operation: {edit_reason.strip() or "not provided"}. '
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
-        return self._bounded(feedback), '成功', f'{summary}（旧版本已留档）'
+        if (isinstance(result, EditedMemoryBody)
+                and not any(safe_args.get(key) for key in ('merge_into', 'archive', 'restore'))):
+            feedback = MemoryToolResult(self._bounded(feedback), memory_id, edited=True)
+        else:
+            feedback = self._bounded(feedback)
+        return feedback, '成功', f'{summary}（旧版本已留档）'
 
     def _save_version(self, memory_id, args, old, *, operation_reason=None):
         try:
