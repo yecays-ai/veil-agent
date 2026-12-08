@@ -1,5 +1,5 @@
 {
-  "commit": "911726898d57",
+  "commit": "103903f43eda",
   "details": {
     "lazy_sccs": [
       [
@@ -60,7 +60,7 @@
     ],
     "top_level_sccs": []
   },
-  "generated_at": "2026-12-08T17:28:06Z",
+  "generated_at": "2026-12-08T17:52:19Z",
   "issues": {
     "big_file": [
       "desktop/chat.js",
@@ -789,7 +789,7 @@
     "dead_routes": 2,
     "lazy_scc": 4,
     "loc_desktop_js": 12832,
-    "loc_tests_py": 53554,
+    "loc_tests_py": 53584,
     "loc_veil_py": 68824,
     "private_attr": 117,
     "reverse_import_modules": 3,

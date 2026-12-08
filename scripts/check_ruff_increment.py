@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -225,6 +226,25 @@ def _redact(message: str, repo: Path) -> str:
     return message
 
 
+def _base_config(repo: Path, revision: str, fallback: Path):
+    """Prefer the Ruff config committed at BASE for both sides.
+
+    A pull request that weakens ruff.toml would otherwise make the same rule
+    disappear from both the base and head diagnostics. Using the base policy
+    keeps that bypass closed. This PR itself introduces ruff.toml, so a base
+    revision without one falls back to the working-tree config.
+    """
+    result = _run(["git", "-C", str(repo), "show", f"{revision}:ruff.toml"], repo)
+    if result.returncode != 0:
+        if fallback.is_file():
+            return fallback, None
+        raise ScanError("ruff.toml was not found at the repository root or in the base revision")
+    holder = tempfile.TemporaryDirectory(prefix="veil-ruff-")
+    path = Path(holder.name) / "ruff.toml"
+    path.write_bytes(result.stdout)
+    return path, holder
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fail when a change adds new Ruff diagnostics compared with its base revision."
@@ -247,11 +267,9 @@ def main(argv: list[str] | None = None) -> int:
         inside = _run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"], repo)
         if inside.returncode != 0:
             raise ScanError("the repository path is not a git working tree")
-        config = repo / "ruff.toml"
-        if not config.is_file():
-            raise ScanError("ruff.toml was not found at the repository root")
         _verify_revision(repo, args.base)
         _verify_revision(repo, args.head)
+        config, _config_holder = _base_config(repo, args.base, repo / "ruff.toml")
         changes = _changed_python_files(repo, args.base, args.head)
         ruff = _resolve_ruff(args.ruff, repo)
 

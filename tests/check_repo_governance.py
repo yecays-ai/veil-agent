@@ -85,6 +85,20 @@ def module_map():
     return modules
 
 
+def is_main_guard(node):
+    """True for an if __name__ == "__main__": block, whose body is not import-time code."""
+    test = getattr(node, "test", None)
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    values = []
+    for side in (test.left, test.comparators[0]):
+        if isinstance(side, ast.Name):
+            values.append(side.id)
+        elif isinstance(side, ast.Constant) and isinstance(side.value, str):
+            values.append(side.value)
+    return sorted(values) == ["__main__", "__name__"]
+
+
 def imports(tree):
     """Return (import node, is_top_level) for every import in a module."""
     found = []
@@ -95,6 +109,8 @@ def imports(tree):
                 found.append((child, top))
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 walk(child, False)
+            elif isinstance(child, ast.If) and is_main_guard(child):
+                walk(child, False)
             else:
                 walk(child, top)
 
@@ -102,6 +118,8 @@ def imports(tree):
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             found.append((stmt, True))
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            walk(stmt, False)
+        elif isinstance(stmt, ast.If) and is_main_guard(stmt):
             walk(stmt, False)
         else:
             walk(stmt, True)
@@ -116,13 +134,11 @@ def resolve(node, module, modules, is_package):
             if alias.name in modules:
                 targets.add(alias.name)
         return targets
-    parts = module.split(".")
-    if is_package:
-        parts = parts[:-1]
     if node.level:
+        package_parts = module.split(".") if is_package else module.split(".")[:-1]
         if node.level > 1:
-            parts = parts[: -(node.level - 1)]
-        base_parts = parts + ([node.module] if node.module else [])
+            package_parts = package_parts[: -(node.level - 1)]
+        base_parts = package_parts + ([node.module] if node.module else [])
     else:
         base_parts = (node.module or "").split(".")
     base = ".".join(part for part in base_parts if part)
@@ -204,7 +220,7 @@ def top_level_cycles(modules):
         edges = set()
         for node, top in imports(tree):
             if top:
-                edges.update(target for target in resolve(node, name, modules, is_package) if target != name)
+                edges.update(resolve(node, name, modules, is_package))
         graph[name] = edges
     return cycles(graph)
 
@@ -295,7 +311,7 @@ def starts_with_literals(source):
             continue
         value = chunk[1:end]
         if value.startswith("/api/"):
-            prefixes.add(route_base(value))
+            prefixes.add(value)
     return prefixes
 
 
@@ -314,8 +330,16 @@ def backend_routes():
                     arg = node.args[0]
                     if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                         if arg.value.startswith("/api/"):
-                            prefixes.add(route_base(arg.value))
+                            prefixes.add(arg.value)
     return exact, prefixes
+
+
+def prefix_matches(route, prefix):
+    """Match a route against an allowlist prefix, keeping a path-segment boundary."""
+    base = prefix.split("?")[0]
+    if base.endswith(("/", "-")):
+        return route.startswith(base)
+    return route == base or route.startswith(base.rstrip("/") + "/")
 
 
 def route_violations():
@@ -324,17 +348,23 @@ def route_violations():
         for route in js_routes(path):
             renderer.setdefault(route, set()).add(path.name)
     main_source = (REPO / "desktop" / "main.cjs").read_text(encoding="utf-8-sig")
-    main_exact = js_routes(REPO / "desktop" / "main.cjs")
-    main_prefixes = starts_with_literals(main_source)
+    start = main_source.find("const MEMORY_POSTS")
+    end = main_source.find("ipcMain.handle('chat:request'", start)
+    if start < 0 or end <= start:
+        return ["cannot locate the allowedChatRequest whitelist in desktop/main.cjs"], (0, 0, 0)
+    whitelist = main_source[start:end]
+    main_exact = {route_base(match.group(0)) for match in ROUTE_PATTERN.finditer(whitelist)}
+    main_prefixes = starts_with_literals(whitelist)
     backend_exact, backend_prefixes = backend_routes()
     violations = []
     for route in sorted(renderer):
-        if route in ("/api",):
-            continue
         files = ", ".join(sorted(renderer[route]))
-        if route not in main_exact and not any(route.startswith(prefix) for prefix in main_prefixes):
+        if route == "/api":
+            violations.append(f"dynamic /api/* call cannot be verified statically (called from {files})")
+            continue
+        if route not in main_exact and not any(prefix_matches(route, prefix) for prefix in main_prefixes):
             violations.append(f"desktop/main.cjs does not allow {route} (called from {files})")
-        if route not in backend_exact and not any(route.startswith(prefix) for prefix in backend_prefixes):
+        if route not in backend_exact and not any(prefix_matches(route, prefix) for prefix in backend_prefixes):
             violations.append(f"backend has no route for {route} (called from {files})")
     counts = (len(renderer), len(main_exact), len(backend_exact))
     return violations, counts

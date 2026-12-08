@@ -382,7 +382,7 @@ def load_snapshot(path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"无法读取基线快照 {path.name}（{type(exc).__name__}）") from exc
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("metrics"), dict) or not isinstance(data.get("issues"), dict):
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA or data.get("version") != VERSION or not isinstance(data.get("metrics"), dict) or not isinstance(data.get("issues"), dict):
         raise ValueError("不支持的基线快照（schema/version/metrics/issues）")
     return data
 def save_snapshot(path, snapshot):

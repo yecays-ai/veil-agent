@@ -143,12 +143,19 @@ def _changed_paths(repo: Path, base: str, head: str) -> list[tuple[str, str]]:
     return changes
 
 
+def _public_template(path: str) -> bool:
+    """Tracked public templates allowed by .gitignore: .env.example and persona/*.example.md."""
+    if path == '.env.example':
+        return True
+    return path.startswith('persona/') and path.count('/') == 1 and path.endswith('.example.md')
+
+
 def _forbidden_path_hits(changes: list[tuple[str, str]]) -> list[tuple[str, str]]:
     hits: set[tuple[str, str]] = set()
     for kind, path in changes:
         if kind not in ('A', 'C', 'M', 'R'):
             continue
-        if path.endswith(ALLOWED_TEMPLATE_SUFFIXES):
+        if _public_template(path):
             continue
         if FORBIDDEN_PATH.search(path):
             hits.add((path, 'FORBIDDEN_PATH'))
