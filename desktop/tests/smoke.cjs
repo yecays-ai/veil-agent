@@ -590,6 +590,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="false"'), 'detached pin did not turn off');
   await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").click()');
   await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
+  await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 

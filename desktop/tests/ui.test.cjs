@@ -109,7 +109,7 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(visual, /\.desktop-rail\{position:static;grid-column:3;grid-row:1\/4/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
   assert.match(css, /body:not\(\.detached-window\) \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
-  assert.match(css, /grid-template-columns:36px minmax\(0,1fr\) 38px/);
+  assert.match(visual, /body:not\(\.detached-window\) \.composer,body\.detached-window\[data-current-page="chat"\] \.composer\{display:flex;flex-wrap:wrap/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
   assert.match(css, /body:not\(\.detached-window\) #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
   assert.match(css, /#send\{grid-column:3;width:38px;height:38px/);

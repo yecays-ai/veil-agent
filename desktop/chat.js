@@ -2619,32 +2619,12 @@ window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener(
   }
   window.veilOpenAvatarModal=openAvatarModal;
 
-  function openCssQuickModal(){
-    openModal('聊天自定义 CSS（实时同步）',(body,close)=>{
-      const area=document.createElement('textarea');area.rows=10;area.style.width='100%';area.spellcheck=false;
-      area.value=$('custom-css')?.value||'';
-      const bar=document.createElement('div');bar.className='workspace-links';
-      const saveBtn=document.createElement('button');saveBtn.type='button';saveBtn.className='veil-btn primary';saveBtn.textContent='保存并应用';
-      saveBtn.onclick=async()=>{
-        try{
-          applyCustomCSS(area.value);
-          if($('custom-css'))$('custom-css').value=area.value;
-          localStorage.setItem(`${APPEARANCE_KEY}-css`,area.value);
-          await window.veilDesktop?.saveCustomCss?.(area.value);
-          notify('CSS 已保存并同步');close();
-        }catch(err){notify(err.message,'error')}
-      };
-      const fileBtn=document.createElement('button');fileBtn.type='button';fileBtn.className='veil-btn';fileBtn.textContent='打开 CSS 文件';
-      fileBtn.onclick=openCustomCssFile;
-      bar.append(saveBtn,fileBtn);
-      body.append(area,bar);
-    });
-  }
-
   document.getElementById('avatar-change')?.addEventListener('click',openAvatarModal);
   document.getElementById('detached-avatar-trigger')?.addEventListener('click',openAvatarModal);
   document.getElementById('open-avatar-modal')?.addEventListener('click',openAvatarModal);
-  document.getElementById('detached-css')?.addEventListener('click',openCssQuickModal);
+  document.getElementById('detached-css')?.addEventListener('click',async()=>{
+    if(!await window.veilDesktop.focusView('more'))notify('外观设置暂时打不开','error');
+  });
   col.addEventListener('click',e=>{if(e.target.closest('.msg-avatar-trigger'))openAvatarModal()});
 
   if(input){
