@@ -1,14 +1,14 @@
 # 当前状态
 
-> 第五阶段 G1/G5：#560 合入大脑与记忆内核收口，#561 合入桌面入口与样式收口。第三单收敛请求快照脱敏、HTTP 令牌读取、冷恢复校验及系统内部重复逻辑。已有巡检线程仍负责反馈同步、Lab 写入核实、诊断提醒，保留该入口及桌面控制；冷恢复锁、隔离验收精确提交、Electron 权限表与仍在 CI 使用的提示词检查器都保留。第三单待合并，未部署。
+> 第五阶段 G1 最终收口单：`update-main.cmd` 复用 `veil.system.backup_restore pre-update` 在更新前冷备份（不加 `--skip-backup`，备份失败或有本地数据但缺少 `.venv` 时直接停在原版本）；补齐 `brain_backup.py` 缺失的 `Any` 导入，删除全仓零调用的 `load_vectors()` 及经核实非公开导出、无副作用的 27 处未用 import；从 `requirements.txt` 移除未直接导入的 `numpy`（`requirements.lock.txt` 与安装流程不变），清理 `requirements.fetch.lock.txt` 过时 Ombre 注释；清理桌面与后端过时的「短期便签」「灰度」文案；保留工具别名等现有产品能力与历史 `veil.md`。**剩余维护债务（本轮未处理、不标为已完成）**：前端多样式表历史层叠与 `!important`、剩余宽泛异常与过度防御分支、部分高复杂度函数（如 `windows_interaction._invoke`、`executor_opencode.run`、`brain_health.run_health_scan`）及工单号测试归并，后续按需在常规维护中处理。本单完成后停止 G1 专项施工，进入部署与真实体验验收。待合并、未部署。
 
-> 清理看屏误拦、桌面交互/文件死锁、MCP 开关打架与反人类 UI 交互：解除瞄一眼对全局自主活动总开关的绑定；普通聊天开放浏览器截图并收紧 `SENSITIVE_LABEL` 整窗误伤（保留 `IsPassword`、密码管理器与银行/收银台/付款确认拦截）；桌面文件补齐常见文本/数据/图片读取并解除用户改写后 `_own_file()` 死锁，收窄 `_SENSITIVE_NAME`/`_SENSITIVE_EXTENSIONS`；允许搜索框输入与已批准软件常规打字；收口 `mcp-services.json` 迁移开关并改小红书失败为短冷却自动恢复；修正记忆删除文案、解除手动巩固前置锁、同步体检调度器互斥、取消长任务完成强制弹窗、默认展开设置页「模型」「外观」并移除 `brain-layer-switches.json` 脑裂兜底。复审核实并保留截图隐私、文件身份与大小上限、旧应用授权、MCP 总开关；Lan 的长期任务完成以手动确认记录，角色仍需依据。未合并、未部署。
+> 第五阶段 G1/G5（[#560](https://github.com/yecays-ai/veil-agent/pull/560)、[#561](https://github.com/yecays-ai/veil-agent/pull/561)、[#562](https://github.com/yecays-ai/veil-agent/pull/562)）：合入大脑与记忆内核、桌面入口与样式、系统底座与运行时三单收口；收敛请求快照脱敏、HTTP 令牌读取、冷恢复校验及系统内部重复逻辑，保留既有巡检线程、冷恢复锁、隔离验收精确提交、Electron 权限表与 CI 提示词检查器。已合入 main，未部署。
 
-> 合并减法收口（#558）：退场旧经验注入（`experience_provider`）、记忆权重（`memory_weights` 及活跃度派生表/迁移/回填）、`profile_notes` 与 `event_migration`；桌面侧栏三分组与 `#activity-view` 静态声明归位 `chat.html`，退场 `workspace-inventory`；工作检查点并入 `investigation_checkpoint`（新建调查任务保留未关闭的 `work` 字段），`brain_backup` 恢复改为从备份回填当前健康 `brain.db` 并对 `sidecar_events`/`write_journal`/`event_sources` 统一过滤永久删除墓碑，`budget._totals_full()` 收敛至 `LedgerTotals()`，`config_registry` 改为只读投影，退场自动生成维护文档。已合入最新 `main`（#557）；未合并、未部署。
+> 清理看屏误拦、桌面交互/文件死锁、MCP 开关打架与反人类 UI 交互（[#559](https://github.com/yecays-ai/veil-agent/pull/559)）：解除瞄一眼对全局自主活动总开关的绑定；普通聊天开放浏览器截图并收紧 `SENSITIVE_LABEL` 整窗误伤（保留 `IsPassword`、密码管理器与银行/收银台/付款确认拦截）；桌面文件补齐常见文本/数据/图片读取并解除用户改写后 `_own_file()` 死锁，收窄 `_SENSITIVE_NAME`/`_SENSITIVE_EXTENSIONS`；允许搜索框输入与已批准软件常规打字；收口 `mcp-services.json` 迁移开关并改小红书失败为短冷却自动恢复；修正记忆删除文案、解除手动巩固前置锁、同步体检调度器互斥、取消长任务完成强制弹窗、默认展开设置页「模型」「外观」并移除 `brain-layer-switches.json` 脑裂兜底。复审核实并保留截图隐私、文件身份与大小上限、旧应用授权、MCP 总开关；Lan 的长期任务完成以手动确认记录，角色仍需依据。已合入 main，未部署。
 
-> 桌面按钮收尾（#556）：成长和习得认知在认知页直接编辑，移除旧档案编辑副本；关系纠正原处保存。分离窗口的跨页跳转保留记忆、事件和请求编号；诊断快照、审批通知及 CSS 重载已接回实际入口。
+> 合并减法收口（[#558](https://github.com/yecays-ai/veil-agent/pull/558)）：退场旧经验注入（`experience_provider`）、记忆权重（`memory_weights` 及活跃度派生表/迁移/回填）、`profile_notes` 与 `event_migration`；桌面侧栏三分组与 `#activity-view` 静态声明归位 `chat.html`，退场 `workspace-inventory`；工作检查点并入 `investigation_checkpoint`（新建调查任务保留未关闭的 `work` 字段），`brain_backup` 恢复改为从备份回填当前健康 `brain.db` 并对 `sidecar_events`/`write_journal`/`event_sources` 统一过滤永久删除墓碑，`budget._totals_full()` 收敛至 `LedgerTotals()`，`config_registry` 改为只读投影，退场自动生成维护文档。已合入 main，未部署。
 
-> G3 第 7 项收尾：自主活动工具摘要的 `autonomy_history`（`_activity_summary`）与返回聊天摘要 `activities_since()` 现复用 `autonomy_tool_refs()`（及 `autonomy_tool_evidence()`），保留合规的 `tool_target`、`result_id` 与 `canonical_tool`；无编号旧记录照常显示，结果未知操作不标为成功，私密查询与正文仍不带回聊天。未合并、未部署。
+> 桌面按钮收尾与 G3 第 7 项（[#556](https://github.com/yecays-ai/veil-agent/pull/556)）：成长和习得认知在认知页直接编辑，移除旧档案编辑副本；关系纠正原处保存。分离窗口的跨页跳转保留记忆、事件和请求编号；诊断快照、审批通知及 CSS 重载已接回实际入口。自主活动工具摘要与返回聊天摘要复用 `autonomy_tool_refs()`（及 `autonomy_tool_evidence()`），保留合规的 `tool_target`、`result_id` 与 `canonical_tool`；无编号旧记录照常显示，结果未知操作不标为成功，私密查询与正文仍不带回聊天。已合入 main，未部署。
 
 > G2-03：经历反馈永久删除的桌面回执保留目标 ID，已删除记录不能从恢复按钮撤销。离线备份命令按 ID 清点，分别确认替换净化代次和不可逆清除原件。隔离测试覆盖冷备份、Brain bundle、临时副本和中断接续；正式数据的读取和清除仍待逐项授权。
 
@@ -16,11 +16,11 @@
 
 > G2-01：既有巡检周期接入维护通知与反馈删除后的本机状态同步。维护状态只留诊断；侧栏始终保留诊断入口，需人工处理时只给入口加标记，不写入聊天或模型上下文，不触发额外模型请求。诊断可接管问题及保存未知操作的核实依据，工具账本负责防重放。失败或不完整的巡检仍受原扫描间隔限制。正式客户端体验和送达待批准部署后验收。
 
-> 第五阶段 B5-1：统一同步与延后审批的授权对象（`ApprovalRequest`/`ApprovalGrant`）、范围绑定、有效期、撤销与单入口消费（`veil/tools/approvals.py`），并移除 `wake_context` 与执行器内重复的审批包装及分支；保留原有聊天 y/N、桌面审批卡、回执与敏感权限边界，不做通用 N 次授权，开关（开启后保持到用户关闭）与一次性临时预算／当天加醒分开。已完成单测与隔离升级再回退验证，详细记录见本 PR；未合并、未部署。
+> 第五阶段 B5-1（[#551](https://github.com/yecays-ai/veil-agent/pull/551)）：统一同步与延后审批的授权对象（`ApprovalRequest`/`ApprovalGrant`）、范围绑定、有效期、撤销与单入口消费（`veil/tools/approvals.py`），并移除 `wake_context` 与执行器内重复的审批包装及分支；保留原有聊天 y/N、桌面审批卡、回执与敏感权限边界，不做通用 N 次授权，开关（开启后保持到用户关闭）与一次性临时预算／当天加醒分开。已合入 main，未部署。
 
-> 第五阶段 B4：显示名从角色配置读取，新增 user_name；程序文案、默认提示词与桌面标签随角色变化。生活、心情、虚拟卡和成长来源使用 user/character，旧值只在读取时映射，普通保存保留未编辑旧记录的原值；聊天协议角色、历史正文、数据目录、账本与内部槽位不改。Ghost 假模型首轮、改名、旧格式权限和来源保护及桌面冒烟已验证，复审覆盖自主生活上下文、工具描述、旧卡片方向与分离窗口标题。完整回归和 CI 见本 PR。未合并、未部署。
+> 第五阶段 B4（[#549](https://github.com/yecays-ai/veil-agent/pull/549)）：显示名从角色配置读取，新增 user_name；程序文案、默认提示词与桌面标签随角色变化。生活、心情、虚拟卡和成长来源使用 user/character，旧值只在读取时映射，普通保存保留未编辑旧记录的原值；聊天协议角色、历史正文、数据目录、账本与内部槽位不改。已合入 main，未部署。
 
-> 第五阶段 B3：自主活动证据改读完成时刻与 note／decision／result_reason，带回实际结果状态；尚未完成、事件之后才完成和时间窗外的活动不采入，不补写历史。工具日志已有的脱敏目标、结果标识与规范工具名传入现有自主摘要和 Dream，沿用成功筛选、条数与长度限制；不传整页、截图、打印原文或工具输入。假数据已跑通采证和真实自主活动 → Dream 请求；两批离线回归共 318 项、1 项可选文件系统 MCP 集成跳过，架构检查通过。已对齐 #547 合入后的 main，合流后保留事件选择预览、截断前的结果状态及恢复后的工具编号；Dream 不接收私密查询、URL 或结果标题。未合并、未部署。
+> 第五阶段 B3（[#548](https://github.com/yecays-ai/veil-agent/pull/548)）：自主活动证据改读完成时刻与 note／decision／result_reason，带回实际结果状态；尚未完成、事件之后才完成和时间窗外的活动不采入，不补写历史。工具日志已有的脱敏目标、结果标识与规范工具名传入现有自主摘要和 Dream，沿用成功筛选、条数与长度限制；不传整页、截图、打印原文或工具输入。已合入 main，未部署。
 
 > 第五阶段 B1（[#545](https://github.com/yecays-ai/veil-agent/pull/545)）：真实设置变更（含 MCP 总开关和单服务开关）从第一次修改起固定等 30 秒，期间合成一条独立系统消息唤醒；不冒充用户聊天，不占自主次数，不动闹钟。审批同意和拒绝立即排入系统回执，不等 30 秒。获批后可直接开启指定设置（瞄一眼、自主活动或一个 MCP 服务），持续到用户关掉；当天额外一次唤醒和临时预算不改长期限额。敏感动作仍在原工具入口检查权限，不从文案重放授权。已合并并在真机开始验收；[#547](https://github.com/yecays-ai/veil-agent/pull/547) 跟进：审批、开关和实际显示的弹幕／弹窗按时间进聊天（快速审批也先显示申请，再显示决定）；兼容旧打印回执的跨轮原文，普通聊天里 Peter 可看到今天的唤醒次数，也可用活动工具查询，由他决定是否申请，当天最后一次正常醒来也同样可申请。未部署。
 
@@ -28,7 +28,7 @@
 
 > A3 退役（[#543](https://github.com/yecays-ai/veil-agent/pull/543)）：移除 QQ 聊天、QQ 邮箱和 Codex 监视的运行入口、配置、界面与诊断状态；瞄一眼继续使用迁移后的空闲计时。旧聊天与诊断记录仍可读取。合并与 CI 以 PR 为准，未部署。
 
-> 去 AI 味第一批 A 批：拆掉"能力公告"注入子系统——新角色首轮请求不再被程序塞入过期的能力更新公告，公告队列与一次性标记不再写入；`capabilities.json` 只保留权限清单，能力变更记录仍可由 `capability_history` 按需查询。顺带清零仓库内本机绝对路径（隔离预览脚本绝对兜底、测试夹具、历史文档占位符）。只跑测试，未合并、未部署。
+> 去 AI 味第一批 A 批（[#541](https://github.com/yecays-ai/veil-agent/pull/541)）：拆掉"能力公告"注入子系统——新角色首轮请求不再被程序塞入过期的能力更新公告，公告队列与一次性标记不再写入；`capabilities.json` 只保留权限清单，能力变更记录仍可由 `capability_history` 按需查询。顺带清零仓库内本机绝对路径（隔离预览脚本绝对兜底、测试夹具、历史文档占位符）。已合入 main，未部署。
 
 > 记忆写入、修稿、归组、Dream 巩固和召回判断可在指令集中编辑。聊天、醒来和表情包／卡片后的文字复用换行拆泡；日历优先提供今天的待办，已显示弹幕可以回接，到点提醒的主题与时间不随可选背景裁掉。
 

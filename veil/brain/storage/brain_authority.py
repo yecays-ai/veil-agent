@@ -17,7 +17,7 @@ from veil.brain.storage.brain_lock import write_lock
 
 from veil.core.agent_types import RequestNotSent, UserError
 from veil.brain.storage import brain_writer
-from veil.brain.storage.brain_authority_init import BrainDatabaseProblem, prepare as prepare_brain_database
+from veil.brain.storage.brain_authority_init import prepare as prepare_brain_database
 
 
 class ProjectionConflict(RuntimeError):

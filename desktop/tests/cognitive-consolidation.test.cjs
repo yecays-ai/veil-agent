@@ -58,7 +58,7 @@ const sampleConsolidation = {
     daily_budget_cny: 0.05, timeout_seconds: 25,
   },
   effective: {
-    code: 'disabled', status_text: '已关闭（默认灰度关闭）',
+    code: 'disabled', status_text: '已关闭（默认关闭）',
     runs_today: 0, max_runs_per_day: 2, processed_memories: 14, processed_autonomy: 3,
     last_run_at: '2026-11-27T23:00:00+08:00', last_status: 'completed', last_reason: '',
   },
@@ -101,7 +101,10 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   const host = new Element('section');
   const request = async (url) => {
     const target = String(url);
-    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => sampleConsolidation };
+    if (target.includes('/api/brain/consolidation')) {
+      const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
+      return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, effective }) };
+    }
     if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/overview')) return {
       ok: true, status: 200, json: async () => ({
@@ -115,7 +118,7 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   const out = texts(host).join('\n');
   assert.match(out, /后台认知巩固（Dream）/);
   assert.match(out, /策略 s6-3\.v1/);
-  assert.match(out, /已关闭（默认灰度关闭）/);
+  assert.match(out, /已关闭（默认关闭）/);
   assert.match(out, /去预算页编辑巩固设置/);
   assert.match(out, /立即运行一次巩固/);
   // Manual run button stays enabled even when background consolidation is off.
@@ -206,7 +209,7 @@ test('Budget page renders cognitive consolidation cap/frequency form and persist
     model_summary: 'fake',
     cognitive_consolidation: {
       enabled: false, daily_cap_cny: '0.05', spent_cny: '0.012', pending_cny: '0', remaining_cny: '0.038',
-      interval_hours: 24, max_runs_per_day: 2, runs_today: 1, status_text: '已关闭（默认灰度关闭）',
+      interval_hours: 24, max_runs_per_day: 2, runs_today: 1, status_text: '已关闭（默认关闭）',
       cognition_written: 2, cognition_revised: 1, settings_revision: 5,
     },
   };

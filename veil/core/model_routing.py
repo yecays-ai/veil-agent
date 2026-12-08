@@ -14,7 +14,7 @@ from veil.chat.request_context import (
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, SettingsError
+from veil.core.model_settings import BUILTIN_PREFIX
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 

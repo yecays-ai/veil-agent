@@ -15,7 +15,6 @@ from veil.chat.chat_search import autonomy_tool_refs, completed_autonomy_evidenc
 from veil.autonomy import wake_context
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
-from veil.core.budget import MAX_RUN_BUDGET_REQUEST
 
 
 MAX_RUNTIME_SECONDS = 15 * 60

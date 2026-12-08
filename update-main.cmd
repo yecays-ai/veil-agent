@@ -32,6 +32,45 @@ if errorlevel 1 (
     goto end
 )
 
+call :check_stopped
+if errorlevel 1 goto end
+
+set "CURRENT_HEAD="
+for /f "delims=" %%H in ('git rev-parse --verify HEAD 2^>nul') do set "CURRENT_HEAD=%%H"
+set "REMOTE_MAIN="
+for /f "delims=" %%H in ('git rev-parse --verify origin/main 2^>nul') do set "REMOTE_MAIN=%%H"
+if not defined CURRENT_HEAD goto version_check_failed
+if not defined REMOTE_MAIN goto version_check_failed
+set "LOCAL_MAIN="
+for /f "delims=" %%H in ('git rev-parse --verify main 2^>nul') do set "LOCAL_MAIN=%%H"
+if /i "%CURRENT_HEAD%"=="%REMOTE_MAIN%" (
+    if not defined LOCAL_MAIN goto pre_update_backup_done
+    if /i "%LOCAL_MAIN%"=="%REMOTE_MAIN%" goto pre_update_backup_done
+)
+if exist ".venv\Scripts\python.exe" goto run_pre_update_backup
+set "HAS_USER_DATA="
+if exist "data" set "HAS_USER_DATA=1"
+if exist "persona" set "HAS_USER_DATA=1"
+if exist "characters" set "HAS_USER_DATA=1"
+if exist ".env" set "HAS_USER_DATA=1"
+if not defined HAS_USER_DATA goto pre_update_backup_done
+echo Python environment is missing, so pre-update backup could not run. Update stopped before changing anything.
+echo Run setup.bat first, then run this updater again.
+goto end
+
+:run_pre_update_backup
+echo New version found. Backing up your data first...
+set "PYTHONUTF8=1"
+".venv\Scripts\python.exe" -m veil.system.backup_restore pre-update
+if errorlevel 1 (
+    echo Backup failed. Update stopped before changing anything.
+    goto end
+)
+
+:pre_update_backup_done
+call :check_stopped
+if errorlevel 1 goto end
+
 set "STATE_FILE=%TEMP%\veil-update-main-%RANDOM%-%RANDOM%.tmp"
 git status --porcelain --untracked-files=all -- . ":(exclude).worktrees/**" > "%STATE_FILE%"
 if errorlevel 1 (
@@ -110,20 +149,6 @@ if errorlevel 1 (
 )
 
 :update_complete
-tasklist /FI "IMAGENAME eq VEIL.exe" /NH | findstr /I /C:"VEIL.exe" >nul
-if not errorlevel 1 (
-    echo Desktop is still running. Fully exit VEIL Desktop, then run this updater again to package it.
-    set "UPDATE_EXIT=1"
-    goto end
-)
-if exist ".venv\Scripts\python.exe" if exist "data\session.lock" (
-    ".venv\Scripts\python.exe" -c "import msvcrt; h=open(r'data\session.lock','a+b'); h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)" >nul 2>&1
-    if errorlevel 1 (
-        echo VEIL background service is still running. Fully exit Peter, then run this updater again to package it.
-        set "UPDATE_EXIT=1"
-        goto end
-    )
-)
 if not exist "desktop\node_modules\.bin\electron-packager.cmd" (
     echo Desktop packaging dependencies are missing. Run setup-desktop.bat, then run this updater again.
     set "UPDATE_EXIT=1"
@@ -135,6 +160,8 @@ if errorlevel 1 (
     echo The source update completed, but Nowhere installation did not finish. Your existing Python environment and data were left in place.
     echo VEIL will continue updating; Peter's Nowhere travel service will report unavailable until installation succeeds.
 )
+call :check_stopped
+if errorlevel 1 goto end
 echo Packaging VEIL Desktop from the updated main source...
 pushd desktop
 call npm run package
@@ -163,7 +190,42 @@ if /i not "%CURRENT_BRANCH%"=="main" (
     )
 )
 
+:version_check_failed
+echo Could not confirm the current and target versions. Update stopped.
+goto end
+
 :end
 echo.
 pause
 exit /b %UPDATE_EXIT%
+
+:check_stopped
+set "PROCESS_LIST=%TEMP%\veil-update-processes-%RANDOM%-%RANDOM%.tmp"
+call tasklist /FI "IMAGENAME eq VEIL.exe" /NH >"%PROCESS_LIST%" 2>nul
+if errorlevel 1 (
+    del "%PROCESS_LIST%" >nul 2>&1
+    echo Could not confirm VEIL Desktop is closed. Update stopped.
+    exit /b 1
+)
+findstr /I /C:"VEIL.exe" "%PROCESS_LIST%" >nul
+set "PROCESS_CHECK=%ERRORLEVEL%"
+del "%PROCESS_LIST%" >nul 2>&1
+if "%PROCESS_CHECK%"=="0" (
+    echo Desktop is still running. Fully exit VEIL Desktop, then run this updater again.
+    exit /b 1
+)
+if not "%PROCESS_CHECK%"=="1" (
+    echo Could not confirm VEIL Desktop is closed. Update stopped.
+    exit /b 1
+)
+if not exist "data\session.lock" exit /b 0
+if not exist ".venv\Scripts\python.exe" (
+    echo Could not confirm the VEIL background service is stopped without Python. Update stopped.
+    exit /b 1
+)
+".venv\Scripts\python.exe" -c "import msvcrt; h=open(r'data\session.lock','r+b'); h.seek(0); msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)" >nul 2>&1
+if errorlevel 1 (
+    echo VEIL background service is still running or cannot be checked. Fully exit Peter, then run this updater again.
+    exit /b 1
+)
+exit /b 0

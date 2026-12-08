@@ -103,7 +103,7 @@
     let consLoaded = null;
     let consRevision = null;
     const consHead = create('div', 'veil-card-head');
-    const consTitle = create('h3', '', '后台认知巩固 · 当前角色（默认关闭灰度）');
+    const consTitle = create('h3', '', '后台认知巩固 · 当前角色（默认关闭）');
     const consBadge = create('span', 'veil-pill', '默认关闭');
     consHead.append(consTitle, consBadge);
     const consCost = create('p', 'budget-subnote');
@@ -250,7 +250,7 @@
           consCapInput.value = capText;
           consIntervalInput.value = String(cons.interval_hours ?? 24);
           consMaxInput.value = String(cons.max_runs_per_day ?? 2);
-          consBadge.textContent = cons.enabled ? '已启用' : '已关闭（灰度）';
+          consBadge.textContent = cons.enabled ? '已启用' : '已关闭';
           consBadge.className = `veil-pill ${cons.enabled ? 'good' : ''}`;
           consCost.textContent = '今日已用 ' + currency(cons.spent_cny)
             + ' · 预留金额 ' + currency(cons.pending_cny) + ' · 可用余额 '

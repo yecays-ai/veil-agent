@@ -559,7 +559,7 @@ def _validate_target_paths(target, manifest):
 
 def _copy_atomic(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(destination.name + f".restore-{uuid.uuid4().hex}.tmp")
+    temporary = destination.with_name(f".restore-{uuid.uuid4().hex}.tmp")
     try:
         shutil.copy2(source, temporary)
         with temporary.open("r+b") as handle:
@@ -916,7 +916,7 @@ def pre_update_backup(root):
     if not destination:
         raise BackupError(
             f"没有设置备份位置。请在 .env 里加一行 {BACKUP_DIR_KEY}=X:\\VEIL-backups（另一块磁盘），"
-            "然后重新运行 update.bat；如果这一次确实不想备份，运行 update.bat --skip-backup。"
+            "然后重新运行刚才的更新脚本。"
         )
     return create_backup(root, destination)
 

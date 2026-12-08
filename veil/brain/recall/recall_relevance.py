@@ -62,31 +62,6 @@ def all_vectors(db_path):
     return found
 
 
-def load_vectors(db_path, ids):
-    """Read the stored content vectors of the given memories, read-only. Memories without a vector are left out;
-    a missing database is an error, so the caller keeps today's recall."""
-    ids = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i]
-    found = {}
-    if not ids:
-        return found
-    if not Path(db_path).is_file():
-        raise FileNotFoundError('embeddings.db is missing')
-    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        for start in range(0, len(ids), 50):
-            chunk = ids[start:start + 50]
-            marks = ','.join('?' * len(chunk))
-            for bucket_id, raw in conn.execute(
-                    f'SELECT bucket_id, embedding FROM embeddings WHERE bucket_id IN ({marks})', chunk):
-                try:
-                    found[bucket_id] = decode_vector(raw)
-                except (ValueError, TypeError, json.JSONDecodeError):
-                    continue
-    finally:
-        conn.close()
-    return found
-
-
 class QueryEmbedder:
     """One small embeddings call with the memory provider's own key; the text is not stored."""
 

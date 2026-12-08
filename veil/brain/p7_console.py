@@ -8,10 +8,10 @@ from __future__ import annotations
 import difflib
 import json
 from threading import RLock
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from veil.brain.experience_feedback import FEEDBACK_TOMBSTONES, ExperienceFeedbackLedger, prune_feedback_state, purge_targets
+from veil.brain.experience_feedback import FEEDBACK_TOMBSTONES, prune_feedback_state, purge_targets
 from veil.brain.storage.brain_lock import write_lock
 
 

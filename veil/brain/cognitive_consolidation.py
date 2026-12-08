@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import json
-import sqlite3
 
 from veil.brain.storage.brain_read import connect_readonly
 import threading
@@ -2084,7 +2083,7 @@ class CognitiveConsolidator:
         running = self._run_lock.locked()
         if not values['enabled']:
             eff_code = 'disabled'
-            eff_text = '已关闭（默认灰度关闭）'
+            eff_text = '已关闭（默认关闭）'
         elif cap <= 0:
             eff_code = 'paused_budget_zero'
             eff_text = '已开启但日额度为 ¥0（暂停运行）'

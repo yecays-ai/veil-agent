@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unicodedata
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import re
 from sqlite3 import Error as SQLiteError
