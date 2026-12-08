@@ -588,12 +588,13 @@ class GardenCaptureTests(unittest.TestCase):
             manager._clear_error('garden')
             self.assertNotIn('garden', manager.error_times)
 
-    def test_migrating_active_web_integration_into_existing_disabled_config_enables_service(self):
+    def test_migrating_active_web_integration_preserves_global_off(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'mcp-services.json'
             path.write_text(json.dumps({'enabled': False, 'services': []}), encoding='utf-8')
             manager = MCPServices(path, initial_integrations={'github': True, 'xiaohongshu': False})
-            self.assertTrue(manager.config['enabled'])
+            self.assertFalse(manager.config['enabled'])
+            self.assertEqual(manager.schemas(), [])
             gh = next(s for s in manager.config['services'] if s['id'] == 'github')
             self.assertTrue(gh['enabled'])
 

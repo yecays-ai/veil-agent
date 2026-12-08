@@ -2,6 +2,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from io import BytesIO
+from unittest.mock import patch
 
 from veil.tools.desktop_files import MAX_CREATE_BYTES, DesktopFileTools
 from veil.tools.tools_agent import tool_policy
@@ -66,14 +68,17 @@ class DesktopFileToolTests(unittest.TestCase):
         from veil.tools.desktop_files import DesktopFileReadTools
         self.tools.bind_own_work(self.root / 'ledger.json', self.root / 'versions', lambda: self.root / 'trash')
         reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
-        for ext, body in [('.json', '{"a": 1}'), ('.csv', 'a,b\n1,2'), ('.html', '<p>hi</p>'),
+        # Emulate the Windows filesystem reporting a stable creation time.
+        owner = patch('veil.tools.desktop_files._file_owner', side_effect=lambda s: [s.st_dev, s.st_ino, 42])
+        owner.start()
+        self.addCleanup(owner.stop)
+        for ext, body in [('.json', '{"a": 1}'), ('.csv', 'a,b\n1,2'), ('.html', '<p>hi</p>'), ('.htm', '<p>hello</p>'),
                           ('.xml', '<r/>'), ('.svg', '<svg/>'), ('.css', 'body{}')]:
             _, state, _ = self.create(f'sample{ext}', body)
             self.assertEqual(state, '成功', ext)
             res, rstate, _ = reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': f'sample{ext}'})
             self.assertEqual(rstate, '成功', ext)
             self.assertEqual(res, body)
-        # User edits the file on disk (changing size and mtime): Peter can still rewrite or move to trash
         target = self.root / 'Desktop' / 'sample.json'
         target.write_text('{"a": 1, "edited_by": "lan"}', encoding='utf-8')
         _, rewrite_state, _ = self.tools.invoke('desktop_create_file', {
@@ -85,6 +90,23 @@ class DesktopFileToolTests(unittest.TestCase):
         })
         self.assertEqual(trash_state, '成功')
 
+    def test_replaced_or_oversized_owned_files_are_left_alone(self):
+        owner = patch('veil.tools.desktop_files._file_owner', side_effect=lambda s: [s.st_dev, s.st_ino, 42])
+        owner.start()
+        self.addCleanup(owner.stop)
+        self.create('owned.txt')
+        path = self.root / 'Desktop' / 'owned.txt'
+        path.write_bytes(b'x' * (MAX_CREATE_BYTES + 1))
+        args = {'folder': 'desktop', 'path': 'owned.txt'}
+        self.assertNotEqual(self.tools.invoke('desktop_move_to_trash', args)[1], '成功')
+        self.assertNotEqual(self.tools.invoke('desktop_create_file', {**args, 'content': 'new', 'replace': True})[1], '成功')
+        other = path.with_name('lan.txt')
+        other.write_text('Lan', encoding='utf-8')
+        other.replace(path)
+        self.assertEqual(self.tools.invoke('desktop_move_to_trash', args)[1], '被拒绝')
+        self.assertEqual(self.tools.invoke('desktop_create_file', {**args, 'content': 'new', 'replace': True})[1], '被拒绝')
+        self.assertEqual(path.read_text(encoding='utf-8'), 'Lan')
+
     def test_config_settings_profile_not_hidden_while_env_and_keys_blocked(self):
         from veil.tools.desktop_files import DesktopFileReadTools
         reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
@@ -94,6 +116,7 @@ class DesktopFileToolTests(unittest.TestCase):
         (self.root / 'Desktop' / 'profile' / 'bio.py').write_text('x = 1', encoding='utf-8')
         (self.root / 'Desktop' / '.env').write_text('SECRET=1', encoding='utf-8')
         (self.root / 'Desktop' / 'private.key').write_text('KEY', encoding='utf-8')
+        (self.root / 'Desktop' / 'service.toml').write_text('api_key = "fake"', encoding='utf-8')
         listing, state, _ = reader.invoke('desktop_list', {'folder': 'desktop'})
         self.assertEqual(state, '成功')
         self.assertIn('config.json', listing)
@@ -101,16 +124,21 @@ class DesktopFileToolTests(unittest.TestCase):
         self.assertIn('profile', listing)
         self.assertNotIn('.env', listing)
         self.assertNotIn('private.key', listing)
+        self.assertNotIn('service.toml', listing)
+        self.assertEqual(reader.invoke('desktop_read_text_file', {'path': 'service.toml'})[1], '被拒绝')
         self.assertEqual(reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': 'profile/bio.py'})[1], '成功')
         self.assertEqual(reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': '.env'})[1], '被拒绝')
 
     def test_read_image_supports_webp_and_gif(self):
         from veil.tools.desktop_files import DesktopFileReadTools
         reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
-        gif_bytes = b'GIF89a' + (10).to_bytes(2, 'little') + (20).to_bytes(2, 'little') + b'\x00\x00\x00;'
-        webp_bytes = b'RIFF' + (22).to_bytes(4, 'little') + b'WEBPVP8L' + (10).to_bytes(4, 'little') + b'\x2f' + (0).to_bytes(4, 'little')
-        (self.root / 'Desktop' / 'a.gif').write_bytes(gif_bytes)
-        (self.root / 'Desktop' / 'b.webp').write_bytes(webp_bytes)
+        from PIL import Image
+        for ext in ('gif', 'webp'):
+            buffer = BytesIO()
+            Image.new('RGB', (10, 20), 'navy').save(buffer, format=ext.upper())
+            (self.root / 'Desktop' / ('a.gif' if ext == 'gif' else 'b.webp')).write_bytes(buffer.getvalue())
+        (self.root / 'Desktop' / 'broken.gif').write_bytes(b'GIF89a\x0a\x00\x14\x00;')
+        self.assertNotEqual(reader.invoke('desktop_read_image', {'path': 'broken.gif'})[1], '成功')
         res_gif, state_gif, _ = reader.invoke('desktop_read_image', {'folder': 'desktop', 'path': 'a.gif'})
         self.assertEqual(state_gif, '成功')
         self.assertTrue(res_gif.image_data_uri.startswith('data:image/gif;base64,'))

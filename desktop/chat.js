@@ -2087,7 +2087,7 @@ function renderWindowsApps(data){
   for(const app of data.builtin||[])list.append(windowsAppRow(app,'',null));
   for(const app of data.apps||[])list.append(windowsAppRow(app,'撤销',()=>changeWindowsApp({remove:app.app_id})));
   const found=$('windows-apps-candidates');found.textContent='';
-  for(const app of data.candidates||[])found.append(windowsAppRow(app,'添加',()=>changeWindowsApp({add:app.app_id})));
+  for(const app of data.candidates||[])found.append(windowsAppRow(app,'允许点击和普通输入',()=>changeWindowsApp({add:app.app_id})));
 }
 async function loadWindowsApps(){try{const r=await api('/api/windows-apps');const data=await r.json();if(r.ok)renderWindowsApps(data)}catch(error){}}
 loadWindowsApps();

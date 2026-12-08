@@ -341,16 +341,18 @@ class WindowsObserverTests(unittest.TestCase):
             }],
             controls=[
                 {'type': 'TextControl', 'name': '请勿泄露 api_key 或密码', 'value': '', 'enabled': True, 'offscreen': False},
-                {'type': 'EditControl', 'name': 'api_key', 'value': 'secret-123', 'enabled': True, 'offscreen': False},
+                {'type': 'EditControl', 'name': 'api_key', 'sensitive_input': True, 'enabled': True, 'offscreen': False},
             ],
         )
         tools = self.make_tools(backend)
         list_res, list_state, _ = tools.invoke('windows_list', {})
         self.assertEqual(list_state, '成功')
         self.assertIn('w-' + '1' * 24, str(list_res))
-        obs_res, obs_state, _ = tools.invoke('windows_observe', {'window_id': 'w-' + '1' * 24})
+        obs_res, obs_state, _ = tools.invoke('windows_observe', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force'})
         self.assertEqual(obs_state, '成功')
         self.assertIn('请勿泄露 api_key 或密码', str(obs_res))
+        self.assertIsNone(observation_image_message(obs_res))
+        self.assertEqual(backend.capture_calls, 0)
 
 
 class ExistingToolLoopImageTests(unittest.TestCase):

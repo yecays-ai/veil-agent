@@ -331,10 +331,12 @@ class LongTaskStore:
             if resolve and task['pending_action'].get('verified_in_step') is None:
                 return ('First read the target of the pending operation with a read-only tool '
                         '(it can be earlier in the same step), then resolve it.'), '被拒绝', task['title']
-            if status == 'completed' and not progress:
+            if status == 'completed' and not progress and actor != 'user':
                 return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
             if task['pending_action'] and status == 'completed' and not resolve:
                 return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
+            if status == 'completed' and not progress:
+                task['completion_evidence'] = 'Lan 手动标记完成。'
             if progress:
                 if len(task['progress']) >= MAX_PROGRESS_ITEMS and status == 'completed':
                     task['completion_evidence'] = progress.strip()
