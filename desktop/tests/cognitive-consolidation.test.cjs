@@ -101,7 +101,10 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   const host = new Element('section');
   const request = async (url) => {
     const target = String(url);
-    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => sampleConsolidation };
+    if (target.includes('/api/brain/consolidation')) {
+      const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
+      return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, effective }) };
+    }
     if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
     if (target.includes('/api/brain/overview')) return {
       ok: true, status: 200, json: async () => ({

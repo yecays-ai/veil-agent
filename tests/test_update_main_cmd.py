@@ -197,7 +197,7 @@ class UpdateMainCommandTests(unittest.TestCase):
             updater_env["PATH"] = str(fake_bin) + os.pathsep + updater_env.get("PATH", "")
 
             # User data present without .venv must block instead of silently skipping backup.
-            (repo / "data").mkdir()
+            (repo / "characters").mkdir()
             no_venv = subprocess.run(
                 ["cmd", "/d", "/c", "chcp 437>nul & update-main.cmd"],
                 cwd=repo,
@@ -219,6 +219,9 @@ class UpdateMainCommandTests(unittest.TestCase):
             backup_mod.parent.mkdir(parents=True)
             (repo / "veil" / "__init__.py").write_text("", encoding="utf-8")
             (repo / "veil" / "system" / "__init__.py").write_text("", encoding="utf-8")
+            # The fixture stands in for the real tracked backup module.
+            with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
+                exclude.write("\n/veil/\n")
             backup_log = tmp_path / "backup-calls.txt"
             backup_mod.write_text(
                 "import os, sys\n"
@@ -262,6 +265,22 @@ class UpdateMainCommandTests(unittest.TestCase):
             self.assertEqual(_git(repo, "rev-parse", "main"), remote_head)
             self.assertEqual(backup_log.read_text(encoding="utf-8").splitlines(), ["pre-update", "pre-update"])
 
+            # main is already current, but the checked-out branch still contains different code.
+            _git(repo, "switch", "-c", "ticket/stale", base_head)
+            updater_env["VEIL_TEST_BACKUP_EXIT"] = "1"
+            stale_branch = subprocess.run(
+                ["cmd", "/d", "/c", "chcp 437>nul & update-main.cmd"],
+                cwd=repo, input="\n", capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=30, env=updater_env,
+            )
+            self.assertEqual(stale_branch.returncode, 1, stale_branch.stdout + stale_branch.stderr)
+            self.assertIn("Backup failed. Update stopped", stale_branch.stdout)
+            self.assertEqual(_git(repo, "branch", "--show-current"), "ticket/stale")
+            self.assertEqual(_git(repo, "rev-parse", "HEAD"), base_head)
+            self.assertEqual(backup_log.read_text(encoding="utf-8").splitlines(), ["pre-update"] * 3)
+            _git(repo, "switch", "main")
+            updater_env["VEIL_TEST_BACKUP_EXIT"] = "0"
+
             # Already up to date: repeated run must not trigger a redundant pre-update backup.
             repeated = subprocess.run(
                 ["cmd", "/d", "/c", "chcp 437>nul & update-main.cmd"],
@@ -275,4 +294,39 @@ class UpdateMainCommandTests(unittest.TestCase):
                 env=updater_env,
             )
             self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
-            self.assertEqual(backup_log.read_text(encoding="utf-8").splitlines(), ["pre-update", "pre-update"])
+            self.assertEqual(backup_log.read_text(encoding="utf-8").splitlines(), ["pre-update"] * 3)
+
+
+            tasklist = fake_bin / "tasklist.cmd"
+            tasklist.write_text("@echo off\r\nexit /b 1\r\n", encoding="utf-8")
+            failed_probe = subprocess.run(
+                ["cmd", "/d", "/c", "chcp 437>nul & update-main.cmd"],
+                cwd=repo, input="\n", capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=30, env=updater_env,
+            )
+            self.assertEqual(failed_probe.returncode, 1, failed_probe.stdout + failed_probe.stderr)
+            self.assertIn("Could not confirm VEIL Desktop is closed", failed_probe.stdout)
+
+            probes = tmp_path / "probes.txt"
+            npm_log = tmp_path / "late-npm.txt"
+            updater_env.update(VEIL_TEST_PROBES=str(probes), VEIL_TEST_NPM_LOG=str(npm_log))
+            tasklist.write_text(
+                "@echo off\r\n"
+                "if exist \"%VEIL_TEST_PROBES%.2\" (echo VEIL.exe & exit /b 0)\r\n"
+                "if exist \"%VEIL_TEST_PROBES%.1\" (type nul >\"%VEIL_TEST_PROBES%.2\" & exit /b 0)\r\n"
+                "type nul >\"%VEIL_TEST_PROBES%.1\"\r\n"
+                "exit /b 0\r\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "npm.cmd").write_text(
+                "@echo off\r\necho invoked>\"%VEIL_TEST_NPM_LOG%\"\r\nexit /b 0\r\n",
+                encoding="utf-8",
+            )
+            late_start = subprocess.run(
+                ["cmd", "/d", "/c", "chcp 437>nul & update-main.cmd"],
+                cwd=repo, input="\n", capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=30, env=updater_env,
+            )
+            self.assertEqual(late_start.returncode, 1, late_start.stdout + late_start.stderr)
+            self.assertIn("Desktop is still running", late_start.stdout)
+            self.assertFalse(npm_log.exists(), "Do not package while the desktop is running")

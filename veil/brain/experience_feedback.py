@@ -579,7 +579,9 @@ def _rewrite_copy(path, staged, item, role, markers):
     building = staged.with_suffix('.building')
     building.mkdir()
     try:
-        candidate = building / path.name
+        # The directory already contains the source name; do not repeat it
+        # for cold copies, which can exceed Windows MAX_PATH during staging.
+        candidate = building / ("copy" if item["format"] == "cold" else path.name)
 
         def copy_file(src, dst):
             key = Path(src).relative_to(path).as_posix() if path.is_dir() else '.'
@@ -598,7 +600,7 @@ def _rewrite_copy(path, staged, item, role, markers):
         if _digest(_members(candidate)) != item['after']:
             raise cold.BackupError('净化结果或未授权数据与计划不符。')
         if item['format'] == 'cold':
-            restored = building / 'verified-restore'
+            restored = building / 'verify'
             cold.restore_backup(candidate, restored, desktop_dir=None)
             for db in (restored / 'data').glob('*/brain.db'):
                 check = brain_backup.snapshot(db)
