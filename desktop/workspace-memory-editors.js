@@ -467,7 +467,7 @@ window.createVeilMemoryEditors = function ({
       };
       const runs = Array.isArray(consData.recent_runs) ? consData.recent_runs : [];
       if (!runs.length) {
-        consCard.append(el('p', 'muted', '暂无后台认知巩固记录。可在「记忆监控」或「预算管理」页开启灰度体验。'));
+        consCard.append(el('p', 'muted', '暂无后台认知巩固记录。可在「记忆监控」或「预算管理」页开启。'));
       } else {
         for (const run of runs.slice(0, 6)) {
           const box = el('div', 'veil-subpanel');

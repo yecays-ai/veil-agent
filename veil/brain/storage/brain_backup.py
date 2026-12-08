@@ -6,7 +6,6 @@ keeps a safety copy of the current database, and replaces the target atomically.
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -19,10 +18,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from veil.brain.experience_feedback import feedback_copy_held, prune_feedback_state, purge_reference, purge_targets
 from veil.brain.learned_context import LearnedContext
-from veil.brain.learned_evidence import _matches_governed_claim
 from veil.brain.storage.brain_lock import write_lock
 
 COUNTS = ('memories', 'versions', 'vectors', 'events', 'event_stages', 'event_ledger',

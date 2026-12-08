@@ -1,6 +1,4 @@
 """Brain memory facade: recall, pages, events and the legacy fake-backend test seam."""
-import logging
-import ast
 from decimal import Decimal
 import hashlib
 import hmac

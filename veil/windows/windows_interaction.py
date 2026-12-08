@@ -8,7 +8,6 @@ import ntpath
 import os
 import queue
 import re
-import shutil
 import shlex
 import subprocess
 import tempfile
@@ -16,8 +15,6 @@ import threading
 import time
 import tomllib
 from veil.windows import guest_profiles
-import secrets
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 

@@ -166,7 +166,7 @@ def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = N
     cfg_vals = settings_from(saved)
     eff_vals = settings_from(runtime) if isinstance(runtime, Mapping) else cfg_vals
     specs = (
-        ('enabled', '后台认知巩固开关（灰度默认关闭）', 'boolean'),
+        ('enabled', '后台认知巩固开关（默认关闭）', 'boolean'),
         ('interval_hours', '认知巩固执行间隔（小时）', 'integer'),
         ('max_runs_per_day', '认知巩固每日最多次数', 'integer'),
         ('daily_budget_cny', '认知巩固每日费用上限（元）', 'number'),

@@ -6,7 +6,6 @@ stages, sources and provenance for every event, losslessly. It is additive and i
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sqlite3
 from pathlib import Path

@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import threading
-from pathlib import Path
 from urllib.request import urlopen
 
 from veil.integrations.xiaohongshu_tools import (ASSETS, UPSTREAM_VERSION, VERSION, Sidecar, account_lock, binary_path,

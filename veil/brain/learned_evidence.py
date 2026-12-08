@@ -1,7 +1,6 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
 from veil.core.character_config import identity_text, preserve_identity_rows
 import json
-import os
 import re
 import sqlite3
 import time

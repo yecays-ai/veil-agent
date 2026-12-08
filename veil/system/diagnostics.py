@@ -18,7 +18,6 @@ import json
 import os
 import platform
 import re
-import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -552,7 +551,7 @@ def _consolidation_snapshot(root, role, hub=None):
         'settings': {'enabled': bool(enabled), 'interval_hours': settings.get('interval_hours', 24)},
         'effective': {
             'code': 'disabled' if not enabled else ('error' if state.get('last_status') == 'error' else 'active'),
-            'status_text': '已关闭（默认灰度关闭）' if not enabled else '已启用（离线状态）',
+            'status_text': '已关闭（默认关闭）' if not enabled else '已启用（离线状态）',
             'last_run_at': state.get('last_run_at') or '',
             'last_success_at': state.get('last_success_at') or '',
             'last_status': state.get('last_status') or 'never',

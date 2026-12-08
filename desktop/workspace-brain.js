@@ -199,7 +199,7 @@
     head.append(
       el('strong', '', '后台认知巩固（Dream）'),
       pill('策略 ' + (data.policy_version || 's6-3.v1'), ''),
-      pill(eff.status_text || (initial.enabled ? '已启用' : '已关闭（默认灰度关闭）'), tone),
+      pill(eff.status_text || (initial.enabled ? '已启用' : '已关闭（默认关闭）'), tone),
     );
     const summaryLine = el('small', 'muted',
       `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? initial.daily_budget_cny ?? '0.05'}（余额 ¥${budget.remaining_cny ?? '0'}） · `

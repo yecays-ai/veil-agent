@@ -1,7 +1,6 @@
 """Install the official fetch MCP server in an isolated, pinned environment."""
 import hashlib
 import os
-from pathlib import Path
 import subprocess
 import sys
 import venv

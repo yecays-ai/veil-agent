@@ -34,8 +34,8 @@ from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STAT
                                    APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
 from veil.tools import approval_requests, approvals
 from veil.tools import tool_failures
-from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle, voice_path
-from veil.persona.background import append_context_log, background_path, context_chars, request_kind
+from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle
+from veil.persona.background import append_context_log, context_chars, request_kind
 from contextlib import nullcontext
 
 from veil.server import settings_notices
@@ -53,7 +53,7 @@ from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, valid
 from veil.core.model_settings import SettingsError
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection, request_failed
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
-from veil.core.budget import ActivityState, Budget, MAX_RUN_BUDGET_REQUEST, MILLION
+from veil.core.budget import ActivityState, Budget, MILLION
 from veil.core.character_config import (
     Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
     toml_provider, workbench_local_path, workbench_local_settings,

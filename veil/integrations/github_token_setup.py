@@ -3,7 +3,6 @@ from veil.core.character_config import identity_text
 import getpass
 import shutil
 import sys
-from pathlib import Path
 
 from veil.system.maintenance import TOKEN_FILE_NAME, TOKEN_PATTERN
 from veil.paths import PROJECT_ROOT as ROOT
