@@ -1,5 +1,6 @@
 """Fictional memories through the shipped pages, HTTP handlers and temporary Brain DB."""
 import json
+import os
 import sqlite3
 import threading
 import urllib.error
@@ -18,8 +19,10 @@ from veil.server.web_agent import Hub, make_handler
 class MemoryUIFlowTests(unittest.TestCase):
     def test_library_events_and_chat_use_one_memory_surface(self):
         try:
-            from playwright.sync_api import sync_playwright
+            from playwright.sync_api import expect, sync_playwright
         except ImportError:
+            if os.environ.get('VEIL_REQUIRE_MEMORY_UI') == '1':
+                raise
             self.skipTest('Playwright is not installed')
         fixture = fixtures.EventMemoryTests()
         fixture.setUp()
@@ -65,7 +68,7 @@ class MemoryUIFlowTests(unittest.TestCase):
         try:
             browser = pw.chromium.launch()
         except Exception as exc:
-            if "Executable doesn't exist" in str(exc):
+            if "Executable doesn't exist" in str(exc) and os.environ.get('VEIL_REQUIRE_MEMORY_UI') != '1':
                 self.skipTest('Playwright Chromium is not installed')
             raise
         self.addCleanup(browser.close)
@@ -129,7 +132,6 @@ class MemoryUIFlowTests(unittest.TestCase):
                 page.get_by_text('并发冲突 (409)', exact=False).wait_for()
                 self.assertEqual(editor.input_value(), 'My unsaved draft')
                 page.get_by_role('button', name='刷新全库', exact=True).click()
-                from playwright.sync_api import expect
                 title = page.get_by_role('textbox', name='记忆标题', exact=True)
                 reason = page.get_by_role('textbox', name='为什么记住', exact=True)
                 expect(title).to_have_value('Updated title')
@@ -156,6 +158,11 @@ class MemoryUIFlowTests(unittest.TestCase):
             page.get_by_role('button', name='保存修改', exact=True).click()
             page.locator('[data-before-save]').wait_for(state='detached')
             page.wait_for_function("() => document.querySelector('[aria-label=记忆正文]')?.value === 'Fictional user correction to the charcoal story.'")
+            page.reload()
+            page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
+            page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+            expect(page.get_by_role('textbox', name='记忆正文', exact=True)).to_have_value(
+                'Fictional user correction to the charcoal story.')
             page.get_by_role('button', name='查看历史版本', exact=True).click()
             restore = page.get_by_role('button', name='恢复成这个版本', exact=True).last
             restore.wait_for()

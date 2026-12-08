@@ -23,7 +23,7 @@ markdownify==1.2.3
 mcp==2.3.0
 mcp-server-fetch==2026.10.19
 mcp-types==2.3.0
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
 Protego==0.7.0
 pydantic==2.14.1
 pydantic-core==2.50.1
@@ -37,7 +37,7 @@ requests==2.34.2
 rpds-py==2026.9.1
 six==1.17.0
 socksio==1.0.0
-soupsieve==3.0.4
+soupsieve==4.0.0
 sse-starlette==3.5.1
 starlette==1.10.0
 truststore==0.10.5
