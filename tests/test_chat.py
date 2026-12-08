@@ -181,7 +181,7 @@ output_cny_per_million = "8"
         self.chat.send('hello snapshot')
         items = request_snapshots.recent(self.store.root, 'test')
         self.assertTrue(items)
-        record = request_snapshots.get(self.store.root, 'test', items[0]['request_id'])
+        record = request_snapshots.for_request(self.store.root, 'test', items[0]['request_id'])['steps'][-1]
         self.assertEqual(record['blocks'][0]['label'], 'identity.persona')
         self.assertEqual(record['blocks'][-1]['role'], 'user')
         self.assertTrue(any(block['label'] == 'history' for block in record['blocks']))
@@ -194,11 +194,11 @@ output_cny_per_million = "8"
         with patch.object(prompts, '_store', PromptStore(prompts.DEFAULTS, self.root / 'instructions')):
             self.chat.send('before edit')
             first = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
-            old = request_snapshots.get(self.store.root, 'test', first)
+            old = request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1]
             prompts.store().save('system.facts', 'Fictional edited system instruction.')
             self.chat.send('after edit')
             latest = request_snapshots.recent(self.store.root, 'test')[0]['request_id']
-            record = request_snapshots.get(self.store.root, 'test', latest)
+            record = request_snapshots.for_request(self.store.root, 'test', latest)['steps'][-1]
             actual = self.model.call_args.args[0]
             self.assertEqual([block['text'] for block in record['blocks']],
                              [request_snapshots._text(message.get('content')) for message in actual])
@@ -208,7 +208,7 @@ output_cny_per_million = "8"
             self.assertEqual(block['instruction_id'], 'system.facts')
             self.assertTrue(block['overridden'])
             self.assertEqual(record['blocks'][0]['source'], 'persona/test.md')
-            self.assertEqual(request_snapshots.get(self.store.root, 'test', first), old)
+            self.assertEqual(request_snapshots.for_request(self.store.root, 'test', first)['steps'][-1], old)
 
     def test_tool_loop_snapshot_records_every_model_request(self):
         from veil.system import request_snapshots

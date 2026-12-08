@@ -12,29 +12,19 @@ claiming a byte-for-byte copy.
 import hashlib
 import json
 import os
-import re
 import uuid
 from datetime import datetime
 from pathlib import Path
 
 from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens
 from veil.core.agent_types import identity_text, UserError, now
+from veil.system.diagnostics import redact_text
 
 KEEP_REQUESTS = 40
 TOTAL_CHARS = 300000
 BLOCK_CHARS = TOTAL_CHARS
 TOOLS_CHARS = 120000
 DIR = 'request-snapshots'
-
-SECRET = re.compile(
-    r'sk-[A-Za-z0-9_-]{12,}'
-    r'|gh[pousr]_[A-Za-z0-9]{20,}'
-    r'|github_pat_[A-Za-z0-9_]{20,}'
-    r'|Bearer\s+[A-Za-z0-9._~+/=-]{8,}'
-    r'|(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|password|passwd|secret|token|密码|密钥)'
-    r'\s*[:=：]\s*\S+',
-    re.I,
-)
 
 TITLES = {
     'identity.persona': '{character_name} 的人设',
@@ -102,13 +92,7 @@ def _safe(value):
 
 
 def _redact(text):
-    found = 0
-
-    def replace(match):
-        nonlocal found
-        found += 1
-        return '[已隐藏]'
-    return SECRET.sub(replace, text), found
+    return redact_text(text, with_count=True)
 
 
 def _tools(schemas):
@@ -408,15 +392,6 @@ def for_request(root, role, request_id, *, include_unsent=False):
     return {'request_id': str(request_id), 'steps': steps} if steps else None
 
 
-def get(root, role, request_id, step=None, *, include_unsent=False):
-    steps = [row for row in _steps(root, role, request_id) if include_unsent or _sent(row)]
-    if not steps:
-        return None
-    if step is None:
-        return steps[-1]
-    return next((row for row in steps if row.get('step') == int(step)), None)
-
-
 def recent(root, role, limit=12, *, include_unsent=False):
     try:
         files = sorted(folder(root, role).glob('*.json'),
@@ -504,9 +479,6 @@ def _block_keys(blocks):
         result[(*pair, counts[pair])] = block
     return result
 
-
-def digest(record):
-    return hashlib.sha1(json.dumps(record, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:12]
 
 class TurnSnapshots:
     """Write model requests and the relationship decision for one conversation turn."""

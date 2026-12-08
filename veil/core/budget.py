@@ -538,28 +538,6 @@ class Budget:
         return request_id, amount
 
     @synchronized
-    def estimate_model(self, character, model, tokens_in, tokens_out, in_rate, out_rate, *, fixed=None):
-        # Ombre's own model calls happen inside the child process, so they are estimated here.
-        in_rate, out_rate = Decimal(str(in_rate)), Decimal(str(out_rate))
-        if (type(tokens_in) is not int or type(tokens_out) is not int or tokens_in < 0 or tokens_out < 0
-                or not in_rate.is_finite() or not out_rate.is_finite() or in_rate < 0 or out_rate < 0):
-            raise UserError('记忆模型费用配置无效。')
-        amount = Decimal(str(fixed)) if fixed is not None else (tokens_in * in_rate + tokens_out * out_rate) / MILLION
-        self._require_verified()
-        day, month, pending = self.totals()
-        category, active_character = self._reserve_category(amount)
-        self._enforce_category_budget(category, active_character, amount)
-        daily_cap, monthly_cap = self._effective_limits()
-        if day + pending + amount > daily_cap or month + pending + amount > monthly_cap:
-            raise UserError('记忆模型请求超过共享预算，未发送。')
-        request_id = uuid.uuid4().hex
-        self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
-            'period': self.clock(), 'amount': str(amount), 'character': character,
-            'model': model, 'accounting': 'ombre-model-estimate',
-            'estimated_tokens': tokens_in + tokens_out, 'category': category})
-        return request_id, amount
-
-    @synchronized
     def settle_estimate(self, reservation, accounting='embedding-estimate', *, settled_amount=None,
                         usage_tokens=None):
         request_id, reserved_amount = reservation

@@ -69,7 +69,7 @@ def _path_key(path: Path) -> str:
     return value.rstrip("\\/")
 
 
-def _safe_lab_file(lab: Path, relative: str, *, page=False) -> Path:
+def _safe_lab_file(lab: Path, relative: str, *, page=False, must_exist=True, preview=True) -> Path:
     """Resolve one Lab-relative file and reject every link/reparse point in its path."""
     if (not isinstance(relative, str) or not relative or "\x00" in relative
             or relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative)
@@ -85,7 +85,7 @@ def _safe_lab_file(lab: Path, relative: str, *, page=False) -> Path:
                    for part in parts)):
         raise ValueError("The path must stay inside Lab.")
     suffix = Path(parts[-1]).suffix.casefold()
-    if suffix not in SUPPORTED_EXTENSIONS or (page and suffix not in PAGE_EXTENSIONS):
+    if preview and (suffix not in SUPPORTED_EXTENSIONS or (page and suffix not in PAGE_EXTENSIONS)):
         raise ValueError("Only supported HTML pages and static Lab resources can be previewed.")
     lab = lab.resolve(strict=True)
     candidate = lab
@@ -94,6 +94,8 @@ def _safe_lab_file(lab: Path, relative: str, *, page=False) -> Path:
         if candidate.exists() or candidate.is_symlink():
             if _is_reparse_point(candidate):
                 raise ValueError("Links and junctions are not allowed in a preview path.")
+    if not must_exist:
+        return candidate
     try:
         resolved = candidate.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
@@ -102,11 +104,12 @@ def _safe_lab_file(lab: Path, relative: str, *, page=False) -> Path:
         raise ValueError("The resolved path is outside Lab.")
     if not resolved.is_file():
         raise ValueError("Only regular files can be previewed.")
-    try:
-        if resolved.stat().st_size > MAX_PAGE_BYTES:
-            raise ValueError("A page or static resource exceeds the 5 MB limit.")
-    except OSError as exc:
-        raise ValueError("The Lab file cannot be read safely.") from exc
+    if preview:
+        try:
+            if resolved.stat().st_size > MAX_PAGE_BYTES:
+                raise ValueError("A page or static resource exceeds the 5 MB limit.")
+        except OSError as exc:
+            raise ValueError("The Lab file cannot be read safely.") from exc
     return resolved
 
 

@@ -115,6 +115,13 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertEqual(state, '出错')
         self.assertIn('超出可见显示器区域', str(result))
 
+    def test_icon_stop_preserves_user_input_and_pause(self):
+        stop = self.interaction_tools._desktop_icon_stop(lambda: False)
+        self.assertFalse(stop())
+        self.interaction_tools.input_monitor.changed_since = lambda _snapshot: True
+        self.assertTrue(stop())
+        self.assertTrue(self.interaction_tools._desktop_icon_stop(lambda: True)())
+
     def test_web_api_manager_lookup(self):
         hub = SimpleNamespace(
             chat=SimpleNamespace(

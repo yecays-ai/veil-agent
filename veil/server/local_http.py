@@ -163,7 +163,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         return
 
     def _get_attachment(self, url, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         media_ids = query.get('id', [])
         if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
@@ -185,7 +185,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
                 self._send(415, {'error': 'attachment is not UTF-8 text'})
 
     def _get_stickers(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         library = self.hub.sticker_library
         if library is None:
@@ -277,7 +277,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         self._send(200, {'ok': True, **library.snapshot()})
 
     def _get_life(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if self.hub.chat is None:
             self._send(503, {'error': '服务尚未就绪，请稍后重试。'})
@@ -289,7 +289,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(500, {'error': '生活记录无法安全读取。'})
 
     def _get_screen_pop_next(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if query:
             self._send(400, {'error': 'query'})
@@ -297,7 +297,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(200, {'commands': self.hub.next_screen_pop()})
 
     def _get_desktop_icon_snapshots(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         mgr = _get_desktop_icons_manager(self.hub)
         snapshots = mgr.list_snapshots(limit=10)
@@ -590,13 +590,13 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         return {'apps': approved, 'builtin': builtin, 'candidates': candidates}
 
     def _get_windows_apps(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         path, interaction = self._windows_apps_path()
         self._send(200, self._windows_apps_view(path, interaction))
 
     def _get_instructions(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         try:
             self._send(200, self.hub.instructions_page())
@@ -615,7 +615,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(500, {'error': f'保存指令失败：{exc}'})
 
     def _get_peter_page(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         try:
             data = self.hub.peter_page()
@@ -639,7 +639,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_windows_apps(self, body):
         """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         path, interaction = self._windows_apps_path()
         body = body if isinstance(body, dict) else {}
@@ -656,7 +656,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         self._send(200, self._windows_apps_view(path, interaction))
 
     def _get_workbench(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         try:
             self._send(200, workbench_switch.status(ROOT, self.hub.chat.cfg.id))
@@ -664,7 +664,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(500, {'error': str(exc)})
 
     def _post_workbench(self, body):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         try:
             with workbench_lock:

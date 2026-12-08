@@ -244,6 +244,15 @@ def _startup_models(root, character_id, cfg):
     return models, provider_name, provider, background_provider, chat_output_limit, tools_output_limit
 
 
+def _enabled_table(table, name):
+    if not isinstance(table, dict):
+        raise ValueError(f'{name} must be a table')
+    enabled = table.get('enabled', False)
+    if type(enabled) is not bool:
+        raise ValueError(f'{name}.enabled must be boolean')
+    return enabled
+
+
 def _tool_settings(root, cfg, character_id, tools_output_limit):
     tools = dict(cfg['tools']) if 'tools' in cfg else None
     raw_tools = dict(tools) if tools is not None else {}
@@ -299,19 +308,10 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         raise ValueError('memory mode must be "native"')
     windows_observation = cfg.get('windows_observation')
     if windows_observation is not None:
-        if not isinstance(windows_observation, dict):
-            raise ValueError('windows_observation must be a table')
-        enabled = windows_observation.get('enabled', False)
-        if type(enabled) is not bool:
-            raise ValueError('windows_observation.enabled must be boolean')
-        windows_observation = {'enabled': enabled}
+        windows_observation = {'enabled': _enabled_table(windows_observation, 'windows_observation')}
     windows_interaction = cfg.get('windows_interaction')
     if windows_interaction is not None:
-        if not isinstance(windows_interaction, dict):
-            raise ValueError('windows_interaction must be a table')
-        enabled = windows_interaction.get('enabled', False)
-        if type(enabled) is not bool:
-            raise ValueError('windows_interaction.enabled must be boolean')
+        enabled = _enabled_table(windows_interaction, 'windows_interaction')
         apps_file = windows_interaction.get('apps_file', 'windows-apps.toml')
         if (not isinstance(apps_file, str) or Path(apps_file).name != apps_file
                 or apps_file in ('', '.', '..') or not apps_file.endswith('.toml')):
@@ -331,21 +331,11 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         }
     desktop_file_read = cfg.get('desktop_file_read')
     if desktop_file_read is not None:
-        if not isinstance(desktop_file_read, dict):
-            raise ValueError('desktop_file_read must be a table')
-        enabled = desktop_file_read.get('enabled', False)
-        if type(enabled) is not bool:
-            raise ValueError('desktop_file_read.enabled must be boolean')
-        desktop_file_read = {'enabled': enabled}
+        desktop_file_read = {'enabled': _enabled_table(desktop_file_read, 'desktop_file_read')}
     tool_aliases = validate_tool_aliases(cfg.get('tool_aliases'))
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
-        if not isinstance(screen_pop, dict):
-            raise ValueError('screen_pop must be a table')
-        enabled = screen_pop.get('enabled', False)
-        if type(enabled) is not bool:
-            raise ValueError('screen_pop.enabled must be boolean')
-        screen_pop = {'enabled': enabled}
+        screen_pop = {'enabled': _enabled_table(screen_pop, 'screen_pop')}
     if tools is None and ((cfg.get('memory') or {}).get('mode') == 'native'
                           or (windows_observation or {}).get('enabled')
                           or (windows_interaction or {}).get('enabled')

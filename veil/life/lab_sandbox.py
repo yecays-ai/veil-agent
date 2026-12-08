@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -14,6 +13,8 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from veil.life.lab_preview import _safe_lab_file as _preview_safe_lab_file
 
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -43,56 +44,13 @@ def _is_reparse_point(path: Path) -> bool:
     )
 
 
-def _path_key(path: Path) -> str:
-    value = os.path.normcase(os.path.normpath(str(path)))
-    if os.name == "nt":
-        value = value.removeprefix("\\\\?\\").removeprefix("\\\\.\\")
-    return value.rstrip("\\/")
-
-
 def _safe_lab_file(lab: Path, relative: str, *, must_exist: bool = True) -> Path:
-    """Resolve a relative Lab path safely, forbidding path traversal and reparse points."""
-    if not isinstance(relative, str) or not relative or "\x00" in relative:
-        raise ValueError("The path must be a non-empty string.")
-    relative = relative.strip()
-    if relative.casefold().startswith(f"{lab.name.casefold()}/"):
-        relative = relative[len(lab.name) + 1 :]
-    elif relative.casefold().startswith(f"{lab.name.casefold()}\\"):
-        relative = relative[len(lab.name) + 1 :]
-    if relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative) or "\\" in relative:
-        raise ValueError("The path must be relative to Lab and use forward slashes.")
-    parts = relative.split("/")
-    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    if (
-        any(part in ("", ".", "..") for part in parts)
-        or any(
-            any(ord(c) < 32 or c in '<>:"|?*' for c in part)
-            or part.endswith((" ", "."))
-            or part.split(".")[0].upper() in reserved
-            or re.fullmatch(r"(COM|LPT)[1-9\u00b9\u00b2\u00b3]", part.split(".")[0].upper())
-            for part in parts
-        )
-    ):
-        raise ValueError("The path must stay inside Lab and use valid file names.")
-
-    lab = lab.resolve(strict=True)
-    candidate = lab
-    for part in parts:
-        candidate = candidate / part
-        if candidate.exists() or candidate.is_symlink():
-            if _is_reparse_point(candidate):
-                raise ValueError("Links and junctions are not allowed in a Lab path.")
-    if must_exist:
-        try:
-            resolved = candidate.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise ValueError(f"The Lab file '{relative}' does not exist.") from exc
-        if _path_key(resolved) != _path_key(candidate) or not resolved.is_relative_to(lab):
-            raise ValueError("The path must stay inside Lab.")
-        if not resolved.is_file():
-            raise ValueError(f"'{relative}' must be a regular file.")
-        return resolved
-    return candidate
+    """Use the shared Lab path guard without preview file-type and size limits."""
+    if isinstance(relative, str):
+        relative = relative.strip()
+        if relative.casefold().startswith((lab.name.casefold() + '/', lab.name.casefold() + '\\')):
+            relative = relative[len(lab.name) + 1:]
+    return _preview_safe_lab_file(lab, relative, must_exist=must_exist, preview=False)
 
 
 _DOCKER_CACHE: Tuple[float, bool, str, str] = (0.0, False, "", "")
@@ -118,24 +76,17 @@ def check_docker_available(timeout: float = 2.0) -> Tuple[bool, str, str]:
             ver = parts[0].strip()
             server_os = parts[1].strip().lower() if len(parts) > 1 else "linux"
             res = (True, ver, server_os)
-            _DOCKER_CACHE = (now, res[0], res[1], res[2])
-            return res
-        err = proc.stderr.strip() or "Docker daemon is not running."
-        res = (False, err, "")
-        _DOCKER_CACHE = (now, res[0], res[1], res[2])
-        return res
+        else:
+            err = proc.stderr.strip() or "Docker daemon is not running."
+            res = (False, err, "")
     except FileNotFoundError:
         res = (False, "Docker executable 'docker' was not found on PATH.", "")
-        _DOCKER_CACHE = (now, res[0], res[1], res[2])
-        return res
     except subprocess.TimeoutExpired:
         res = (False, "Docker engine response timed out.", "")
-        _DOCKER_CACHE = (now, res[0], res[1], res[2])
-        return res
     except Exception as exc:
         res = (False, str(exc), "")
-        _DOCKER_CACHE = (now, res[0], res[1], res[2])
-        return res
+    _DOCKER_CACHE = (now, *res)
+    return res
 
 
 class LabRunReport(str):
