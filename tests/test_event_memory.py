@@ -157,6 +157,21 @@ class EventMemoryTests(unittest.TestCase):
         self.assertIn(f'memory_id={memory_id} | result: memory body edited; previous version kept; '
                       'no timeline stages merged', recent)
 
+    def test_trace_with_stale_cache_does_not_claim_it_edited_unchanged_body(self):
+        from veil.brain.memory_native import MemoryToolResult
+
+        _, state, _ = self.save('The charcoal note arrived before dawn.', 'The charcoal note')
+        self.assertEqual(state, '成功')
+        memory_id, row = next(iter(self.rows().items()))
+        for extra in ({}, {'title': 'A renamed note'}):
+            with self.subTest(extra=extra):
+                self.memory.bucket_details_cache[memory_id] = ('Old title', 'Old cached body')
+                result, state, _ = self.native.invoke('trace', {
+                    'bucket_id': memory_id, 'content': row['content'], **extra,
+                })
+                self.assertEqual(state, '成功', result)
+                self.assertNotIsInstance(result, MemoryToolResult)
+
     def test_a_different_thing_on_the_same_day_is_a_new_event(self):
         self.save('Nov 20 3:42 she was angry about the file list and meh on the charcoal note.',
                   'The file list was the argument')
