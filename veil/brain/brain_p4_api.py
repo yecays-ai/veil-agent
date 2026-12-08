@@ -25,6 +25,18 @@ def _json_load(text, default):
         return default
 
 
+def _versions_query(conn, *, id_alias='vid', where='', order=''):
+    v_cols = {c[1] for c in conn.execute('PRAGMA table_info(versions)')}
+    id_col = 'version_id' if 'version_id' in v_cols else 'seq'
+    content_col = 'content' if 'content' in v_cols else 'old_content'
+    clauses = [f'SELECT {id_col} AS {id_alias}, memory_id, time, operation_reason, {content_col} AS content FROM versions']
+    if where:
+        clauses.append(f'WHERE {where}')
+    if order:
+        clauses.append(f'ORDER BY {order}')
+    return ' '.join(clauses)
+
+
 def _as_number(value, default=0.0):
     try:
         return float(value)
@@ -379,16 +391,7 @@ def _overview_database(db):
 
             ver_history = {}
             if 'versions' in tables:
-                v_cols = {c[1] for c in conn.execute('PRAGMA table_info(versions)')}
-                if 'version_id' in v_cols and 'content' in v_cols:
-                    v_sql = 'SELECT version_id AS vid, memory_id, time, operation_reason, content AS content FROM versions ORDER BY time ASC'
-                elif 'version_id' in v_cols:
-                    v_sql = 'SELECT version_id AS vid, memory_id, time, operation_reason, old_content AS content FROM versions ORDER BY time ASC'
-                elif 'content' in v_cols:
-                    v_sql = 'SELECT seq AS vid, memory_id, time, operation_reason, content AS content FROM versions ORDER BY time ASC'
-                else:
-                    v_sql = 'SELECT seq AS vid, memory_id, time, operation_reason, old_content AS content FROM versions ORDER BY time ASC'
-                for vr in conn.execute(v_sql):
+                for vr in conn.execute(_versions_query(conn, id_alias='vid', order='time ASC')):
                     ver_history.setdefault(vr['memory_id'], []).append({
                         'version_id': vr['vid'],
                         'time': vr['time'] or '',
@@ -1104,16 +1107,7 @@ def day_changes(hub, date_str):
                     'content': mr['content'] or '',
                 })
         if 'versions' in tables:
-            v_cols = {c[1] for c in conn.execute('PRAGMA table_info(versions)')}
-            if 'version_id' in v_cols and 'content' in v_cols:
-                v_day_sql = 'SELECT version_id AS version_id, memory_id, time, operation_reason, content AS content FROM versions WHERE substr(time, 1, 10) = ?'
-            elif 'version_id' in v_cols:
-                v_day_sql = 'SELECT version_id AS version_id, memory_id, time, operation_reason, old_content AS content FROM versions WHERE substr(time, 1, 10) = ?'
-            elif 'content' in v_cols:
-                v_day_sql = 'SELECT seq AS version_id, memory_id, time, operation_reason, content AS content FROM versions WHERE substr(time, 1, 10) = ?'
-            else:
-                v_day_sql = 'SELECT seq AS version_id, memory_id, time, operation_reason, old_content AS content FROM versions WHERE substr(time, 1, 10) = ?'
-
+            v_day_sql = _versions_query(conn, id_alias='version_id', where='substr(time, 1, 10) = ?')
             for vr in conn.execute(v_day_sql, (target,)):
                 mid = vr['memory_id']
                 curr_info = mem_current.get(mid, {})

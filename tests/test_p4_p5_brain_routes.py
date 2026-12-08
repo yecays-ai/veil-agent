@@ -171,7 +171,7 @@ class P4P5BrainRoutesTest(TestCase):
     def test_health_scan_reports_storage_failure_instead_of_success(self):
         reports = self.role_dir / 'health-reports'
         reports.mkdir()
-        (reports / 'health-snapshots.jsonl').mkdir()  # the append must fail loudly
+        (reports / '.latest.tmp').mkdir()  # writing the report must fail loudly
         self.req._post_brain_health_scan({})
         status, payload = self.req._send.call_args.args
         self.assertEqual(500, status)
