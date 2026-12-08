@@ -375,22 +375,29 @@ class Memory(RecallDelivery):
             parents = set(self.state['sources'].values())
             return [(k, text) for k, text in candidates if k not in hidden and k not in parents]
 
+    def _brain_read(self, fn, default=None, *, on_error=None):
+        authority = getattr(self, 'brain_authority', None)
+        if authority is None:
+            return default
+        from veil.brain.storage.brain_read import BrainRead
+        try:
+            with BrainRead(authority.db_path) as reader:
+                return fn(reader)
+        except Exception as exc:
+            if on_error is not None:
+                on_error(exc)
+            return default
+
     def bucket_details(self, memory_id, *, refresh=False):
         """Resolve a memory title and exact body from Brain."""
         if not refresh and memory_id in self.bucket_details_cache:
             return self.bucket_details_cache[memory_id]
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-            except Exception:
-                row = None
-            details = ((row.get('title') or row.get('name'), row.get('body')) if row else (None, None))
-            self.bucket_details_cache[memory_id] = details
-            return details
-        self.bucket_details_cache[memory_id] = (None, None)
-        return None, None
+        def _read(reader):
+            row = reader.memory(memory_id)
+            return ((row.get('title') or row.get('name'), row.get('body')) if row else (None, None))
+        details = self._brain_read(_read, default=(None, None))
+        self.bucket_details_cache[memory_id] = details
+        return details
 
     def title_for(self, memory_id):
         """Resolve a result's display title from its Ombre record or local state."""
@@ -409,25 +416,13 @@ class Memory(RecallDelivery):
         """Return the complete role-local Markdown record for an exact memory ID."""
         if not isinstance(memory_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', memory_id):
             return None
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    return reader.raw(memory_id)
-            except Exception:
-                return None
-        return None
+        return self._brain_read(lambda reader: reader.raw(memory_id), default=None)
 
     def deleted_for(self, memory_id):
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-                return bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
-            except Exception:
-                return False
-        return False
+        def _read(reader):
+            row = reader.memory(memory_id)
+            return bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
+        return self._brain_read(_read, default=False)
 
     def _read_event_rows(self):
         rows = self.store.read(f'{self.cfg.id}/events.jsonl')
@@ -598,18 +593,13 @@ class Memory(RecallDelivery):
 
     def refresh_visibility(self, memory_id):
         """Check current Brain lifecycle metadata, never the cached body/details."""
-        allowed = None
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-                allowed = bool(row and not row.get('is_tombstone')
-                               and not row.get('is_deleted') and not row.get('delete_pending')
-                               and row.get('bucket') in ('dynamic', 'permanent')
-                               and row.get('type') != 'archived')
-            except Exception:
-                allowed = None
+        def _read(reader):
+            row = reader.memory(memory_id)
+            return bool(row and not row.get('is_tombstone')
+                        and not row.get('is_deleted') and not row.get('delete_pending')
+                        and row.get('bucket') in ('dynamic', 'permanent')
+                        and row.get('type') != 'archived')
+        allowed = self._brain_read(_read, default=None)
         with self.mutex:
             if allowed is True:
                 self.native_hidden.discard(memory_id)
@@ -700,21 +690,20 @@ class Memory(RecallDelivery):
 
     def visibility_reason(self, memory_id):
         """Why a candidate may not be shown (ticket 391); returns a code, never content."""
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-                if row is None:
-                    return 'missing'
-                if row.get('type') == 'archived':
-                    return 'archived'
-                if row.get('is_tombstone'):
-                    return 'tombstone'
-                if row.get('is_deleted') or row.get('delete_pending'):
-                    return 'deleted'
-            except Exception:
-                pass
+        def _read(reader):
+            row = reader.memory(memory_id)
+            if row is None:
+                return 'missing'
+            if row.get('type') == 'archived':
+                return 'archived'
+            if row.get('is_tombstone'):
+                return 'tombstone'
+            if row.get('is_deleted') or row.get('delete_pending'):
+                return 'deleted'
+            return None
+        reason = self._brain_read(_read, default=None)
+        if reason is not None:
+            return reason
         with self.mutex:
             if memory_id in set(self.state['sources'].values()):
                 return 'source'
@@ -840,28 +829,19 @@ class Memory(RecallDelivery):
             pass
 
     def is_archived(self, memory_id):
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-                return bool(row and (row.get('type') == 'archived'
-                                     or row.get('bucket') == 'archive'))
-            except Exception:
-                return False
-        return False
+        def _read(reader):
+            row = reader.memory(memory_id)
+            return bool(row and (row.get('type') == 'archived' or row.get('bucket') == 'archive'))
+        return self._brain_read(_read, default=False)
 
     def is_hidden(self, memory_id):
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    row = reader.memory(memory_id)
-                return bool(not row or row.get('is_tombstone') or row.get('is_deleted')
-                            or row.get('delete_pending') or row.get('type') == 'archived')
-            except Exception:
-                return True
-        return memory_id in self.hidden_ids()
+        if getattr(self, 'brain_authority', None) is None:
+            return memory_id in self.hidden_ids()
+        def _read(reader):
+            row = reader.memory(memory_id)
+            return bool(not row or row.get('is_tombstone') or row.get('is_deleted')
+                        or row.get('delete_pending') or row.get('type') == 'archived')
+        return self._brain_read(_read, default=True)
 
     def record_native_update(self, memory_id, content):
         """Keep the local command index in step with a lossless native update."""
@@ -1027,33 +1007,29 @@ class Memory(RecallDelivery):
     def _recall_meta(self, keys):
         """Business metadata of the candidates. Under Brain authority it comes from brain.db
         columns, so a trace that changes pinned/importance is visible to the next opening."""
-        authority = getattr(self, 'brain_authority', None)
-        if authority is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            metas = {}
-            try:
-                with BrainRead(authority.db_path) as reader:
-                    for key in dict.fromkeys(keys):
-                        row = reader.memory(key)
-                        if row is None:
-                            metas[key] = {'links': []}
-                            continue
-                        links = [(r[0], r[1]) for r in reader.connection.execute(
-                            'SELECT target_id, type FROM relations WHERE memory_id=? AND status="active" ORDER BY ord',
-                            (key,))]
-                        metas[key] = {
-                            'id': row['id'], 'title': row['title'] or row['name'] or '',
-                            'created': row['created'] or '', 'type': row['type'] or '',
-                            'importance': row['importance'],
-                            'pinned': 'true' if row['pinned'] else '',
-                            'why_remembered': row.get('why_remembered') or '',
-                            'last_active': row.get('last_active') or '',
-                            'effective_importance': row.get('effective_importance'),
-                            'dynamic_importance': row.get('dynamic_importance'),
-                            'body': row['body'] or '', 'links': links}
-            except Exception:
-                return {}
-            return metas
+        if getattr(self, 'brain_authority', None) is not None:
+            def _read(reader):
+                metas = {}
+                for key in dict.fromkeys(keys):
+                    row = reader.memory(key)
+                    if row is None:
+                        metas[key] = {'links': []}
+                        continue
+                    links = [(r[0], r[1]) for r in reader.connection.execute(
+                        'SELECT target_id, type FROM relations WHERE memory_id=? AND status="active" ORDER BY ord',
+                        (key,))]
+                    metas[key] = {
+                        'id': row['id'], 'title': row['title'] or row['name'] or '',
+                        'created': row['created'] or '', 'type': row['type'] or '',
+                        'importance': row['importance'],
+                        'pinned': 'true' if row['pinned'] else '',
+                        'why_remembered': row.get('why_remembered') or '',
+                        'last_active': row.get('last_active') or '',
+                        'effective_importance': row.get('effective_importance'),
+                        'dynamic_importance': row.get('dynamic_importance'),
+                        'body': row['body'] or '', 'links': links}
+                return metas
+            return self._brain_read(_read, default={})
         from veil.brain.recall.recall_rotation import front_matter
         metas = {}
         for key in dict.fromkeys(keys):
@@ -1065,15 +1041,10 @@ class Memory(RecallDelivery):
 
     def _recall_vectors(self, keys):
         """Stored content vectors, read-only from Brain."""
-        try:
-            if getattr(self, 'brain_authority', None) is not None:
-                from veil.brain.storage.brain_read import BrainRead
-                with BrainRead(self.brain_authority.db_path) as reader:
-                    all_vectors = reader.all_vectors()
-                return {key: all_vectors[key] for key in keys if key in all_vectors}
-            return {}
-        except Exception:
-            return {}
+        def _read(reader):
+            all_vectors = reader.all_vectors()
+            return {key: all_vectors[key] for key in keys if key in all_vectors}
+        return self._brain_read(_read, default={})
 
     def _event_adjacency(self):
         """Ticket 365: {memory_id: ids it shares an experience with} from Peter's own link_to notes (sidecar), both
@@ -1097,42 +1068,34 @@ class Memory(RecallDelivery):
     def _ombre_event_sources(self):
         """Ticket 365: {memory_id: ids whose links point at it with an event type} from Brain relations."""
         from veil.brain.recall.recall_rotation import EVENT_LINKS
-        authority = getattr(self, 'brain_authority', None)
-        if authority is None:
-            return {}
-        from veil.brain.storage.brain_read import BrainRead
-        sources = {}
-        try:
-            with BrainRead(authority.db_path) as reader:
-                for memory_id, target_id, kind in reader.connection.execute(
-                        'SELECT memory_id,target_id,type FROM relations WHERE status="active"'):
-                    if kind in EVENT_LINKS and isinstance(memory_id, str) and isinstance(target_id, str):
-                        sources.setdefault(target_id, set()).add(memory_id)
-        except Exception as exc:
-            self.retrieval_failure('event_sources', exc)
-            return {}
-        return sources
+        def _read(reader):
+            sources = {}
+            for memory_id, target_id, kind in reader.connection.execute(
+                    'SELECT memory_id,target_id,type FROM relations WHERE status="active"'):
+                if kind in EVENT_LINKS and isinstance(memory_id, str) and isinstance(target_id, str):
+                    sources.setdefault(target_id, set()).add(memory_id)
+            return sources
+        return self._brain_read(
+            _read, default={},
+            on_error=lambda exc: self.retrieval_failure('event_sources', exc),
+        )
 
     def recently_created(self, since, limit=8):
         """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first."""
         from veil.brain.recall.recall_rotation import created_key
         floor = created_key(since.isoformat())
-        authority = getattr(self, 'brain_authority', None)
-        if authority is None:
-            return []
-        try:
-            from veil.brain.storage.brain_read import BrainRead
+        def _read(reader):
             rows = []
-            with BrainRead(authority.db_path) as reader:
-                for memory_id, created in reader.connection.execute(
-                        'SELECT id,created FROM memories WHERE is_deleted=0 AND is_tombstone=0'):
-                    key = created_key(created)
-                    if key[0] == 0 and key >= floor:
-                        rows.append((key, memory_id))
+            for memory_id, created in reader.connection.execute(
+                    'SELECT id,created FROM memories WHERE is_deleted=0 AND is_tombstone=0'):
+                key = created_key(created)
+                if key[0] == 0 and key >= floor:
+                    rows.append((key, memory_id))
             return [memory_id for _, memory_id in sorted(rows, reverse=True)[:limit]]
-        except Exception as exc:
-            self.retrieval_failure('recently_created', exc)
-            return []
+        return self._brain_read(
+            _read, default=[],
+            on_error=lambda exc: self.retrieval_failure('recently_created', exc),
+        )
 
     def experience_stages(self, key):
         """Ticket 368: the other visible memories that are stages of the same experience as `key` (Peter's own

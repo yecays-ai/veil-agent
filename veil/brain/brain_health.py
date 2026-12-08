@@ -20,7 +20,7 @@ from pathlib import Path
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.brain.health_checks import (
     ORPHAN_SAMPLE_LIMIT, _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
-    _check_retrieval_index, _cosine, _deadline_reached, _exact_duplicate_groups, _guard,
+    _check_retrieval_index, _deadline_reached, _exact_duplicate_groups, _guard,
     _json_load, _safe_title,
 )
 
@@ -279,7 +279,7 @@ def _save_report(root, role_id, report):
 
 def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
                         event_rows, event_total, events_sampled, stage_total, version_total,
-                        frag_evidences, dangling_evidences, ev_link_issues, vec_by_id, dominant_dim):
+                        dangling_evidences, ev_link_issues, vec_by_id, dominant_dim):
     # Period slice: only facts that are actually dated by the database are claimed.
     # Whole-database health above stays labelled "current"; this block answers what changed
     # inside [from_date, to_date] without pretending to reconstruct an unrecorded past state.
@@ -300,7 +300,6 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     period_versions = [row for row in version_times if _in_range(row['time'], dt_from, dt_to)]
 
     p_dups = list(_exact_duplicate_groups(period_mems))
-    p_frags = [ev for ev in frag_evidences if ev.get('memId') in period_ids]
     p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids]
     p_dangling.extend(ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids)
     p_index = []
@@ -345,7 +344,6 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
         'duplicates': {'count': len(p_dups),
                        'evidences': [{'label': ' / '.join(ids), 'note': '期间创建的记忆正文完全一致或规范化相同'}
                                      for ids in p_dups[:10]]},
-        'fragments': {'count': len(p_frags), 'evidences': p_frags[:10]},
         'dangling': {'count': len(p_dangling), 'evidences': p_dangling[:10]},
         'index_anomalies': {'count': len(p_index), 'evidences': p_index[:10]},
         'coverage': {
@@ -369,7 +367,7 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     check_period = {
         'H-1': {key: period['growth'][key] for key in
                 ('memories_created', 'events_created', 'event_stages', 'versions')},
-        'H-2': {'duplicate_groups': len(p_dups), 'fragments': len(p_frags)},
+        'H-2': {'duplicate_groups': len(p_dups)},
         'H-3': {'dangling': len(p_dangling)},
         'H-4': {'dangling': sum(1 for ev in ev_link_issues if ev.get('eventId') in period_event_ids)},
         'H-7': {'index_anomalies': len(p_index)},
@@ -735,7 +733,7 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
 
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     experience_status=None, judge_status=None,
-                    learned_status=None, timeout_s=5.0, vector_sample_limit=300,
+                    learned_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
     """Execute deterministic, strictly read-only P5 inspection against brain.db and logs."""
     global _ACTIVE_SCAN
@@ -770,7 +768,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             'status': 'unavailable' if range_requested else 'not_requested',
             'growth': {},
             **{key: {'count': 0, 'evidences': []} for key in
-               ('duplicates', 'fragments', 'dangling', 'index_anomalies')},
+               ('duplicates', 'dangling', 'index_anomalies')},
             'coverage': {},
             'historical_state': {'available': False, 'reason': 'not_requested'},
         }
@@ -852,9 +850,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             vector_rows = conn.execute(
                 'SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
             _guard(deadline)
-            sample_vector_rows = conn.execute(
-                'SELECT memory_id, dim, vector FROM vectors WHERE vector IS NOT NULL LIMIT ?',
-                (max(1, int(vector_sample_limit)) * 2,)).fetchall() if 'vectors' in tables else []
             tomb_rows = conn.execute('SELECT memory_id, deleted_at FROM tombstones').fetchall() if 'tombstones' in tables else []
 
             # Vector identity: never assume a dimension. `meta.embedding_model` is what the writer
@@ -895,7 +890,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             active_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] != 'archive']
             archived_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] == 'archive']
             live_ids = {r['id'] for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']}
-            active_ids = {r['id'] for r in active_mems}
 
             stats.update({
                 'active_memories': len(active_mems),
@@ -930,8 +924,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 'evidences': [],
             })
 
-            frag_evidences, vector_decode_issues = _check_duplicates(
-                conn, tables, checks, active_mems, active_ids, sample_vector_rows, vector_sample_limit, deadline)
+            _check_duplicates(checks, active_mems)
             dangling_evidences = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
             ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
             # H-6: Data integrity & versions
@@ -974,12 +967,12 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             })
 
             vec_by_id = _check_retrieval_index(checks, active_mems, live_ids, vector_rows,
-                                                vector_identity, dim_counts, vector_decode_issues, deadline)
+                                                vector_identity, dim_counts, [], deadline)
             if range_requested:
                 _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline,
                                     mem_rows=mem_rows, event_rows=event_rows, event_total=event_total,
                                     events_sampled=events_sampled, stage_total=stage_total, version_total=version_total,
-                                    frag_evidences=frag_evidences, dangling_evidences=dangling_evidences,
+                                    dangling_evidences=dangling_evidences,
                                     ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, dominant_dim=dominant_dim)
         except _ScanTimeout:
             timed_out = True
@@ -1097,7 +1090,7 @@ def export_report(report, fmt='markdown'):
             lines.append(f"- 期间新增记忆：{growth.get('memories_created', 0)} 条；"
                          f"事件：{growth.get('events_created', 0)} 个；阶段：{growth.get('event_stages', 0)} 个；"
                          f"版本：{growth.get('versions', 0)} 条；认知版本变更：{growth.get('learned_context_changes', 0)} 条")
-            for key, label in (('duplicates', '重复'), ('fragments', '碎片'),
+            for key, label in (('duplicates', '重复'),
                                ('dangling', '断链/悬空引用'), ('index_anomalies', '索引异常')):
                 section = period.get(key) or {}
                 lines.append(f"- 期间{label}：{section.get('count', 0)} 项")

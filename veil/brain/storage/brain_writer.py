@@ -584,7 +584,7 @@ def restore_version(connection, memory_id, seq, *, vector=None, embedder=None):
     old_content = row[0] or ''
     changes = {'body': old_content}
     if isinstance(old_content, str) and old_content.startswith('---\n'):
-        from veil.brain.memory_agent import parse_frontmatter
+        from veil.brain.memory_native import parse_frontmatter
         meta, body = parse_frontmatter(old_content)
         if body.strip():
             changes = {'body': body.strip()}

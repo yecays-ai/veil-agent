@@ -58,6 +58,26 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_restore_version_parses_frontmatter_from_legacy_version(self):
+        connection = self.connect()
+        try:
+            created = brain_writer.create_memory(connection, {'body': 'after', 'title': 'New Title'},
+                                                 embedder=lambda _: vector())
+            memory_id = created['memory_id']
+            legacy_raw = '---\ntitle: Old Title\ncreated: 2026-01-01\n---\nlegacy body text\n'
+            connection.execute(
+                "INSERT INTO versions(memory_id, seq, old_content, time, operation_reason) VALUES(?, 99, ?, '2026-01-01', 'legacy')",
+                (memory_id, legacy_raw),
+            )
+            connection.commit()
+            restored = brain_writer.restore_version(connection, memory_id, 99, embedder=lambda _: vector())
+            self.assertEqual(restored['status'], 'saved')
+            row = connection.execute('SELECT title, body FROM memories WHERE id=?', (memory_id,)).fetchone()
+            self.assertEqual(row[0], 'Old Title')
+            self.assertEqual(row[1], 'legacy body text')
+        finally:
+            connection.close()
+
     def test_update_rejects_a_stale_hash_inside_the_write_transaction(self):
         connection = self.connect()
         try:

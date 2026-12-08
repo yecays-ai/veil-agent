@@ -131,21 +131,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertIn('模型身份不一致', notes)
         self.assertNotIn('≠ 1024', json.dumps(report, ensure_ascii=False))
 
-    def test_different_vector_lengths_are_not_near_duplicates(self):
-        import array
-        self.assertEqual(0.0, brain_health._cosine([1.0, 0.0], [1.0]))
-        self.add_memory('dim_a', '2026-11-20T10:00:00+08:00', '向量甲的正文足够区分，不会被当成碎片。')
-        self.add_memory('dim_b', '2026-11-20T11:00:00+08:00', '向量乙的正文也不相同，同样不是碎片。')
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO vectors(memory_id, dim, content_hash, vector) VALUES('dim_a', 2, NULL, ?)",
-                     (array.array('f', [1.0, 0.0]).tobytes(),))
-        conn.execute("INSERT INTO vectors(memory_id, dim, content_hash, vector) VALUES('dim_b', 1, NULL, ?)",
-                     (array.array('f', [1.0]).tobytes(),))
-        conn.commit()
-        conn.close()
-        notes = ' '.join(ev.get('note', '') for ev in self.check(self.run_scan(), 'H-2')['evidences'])
-        self.assertNotIn('余弦', notes)
-
     def test_vector_bytes_mismatch_is_reported_against_its_own_dimension(self):
         self.add_memory('m1', '2026-11-20T10:00:00+08:00', '字节数不符。')
         conn = sqlite3.connect(str(self.db))
@@ -155,11 +140,10 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         conn.close()
         report = self.run_scan()
         notes = ' '.join(ev['note'] for ev in self.check(report, 'H-7')['evidences'])
-        self.assertIn('512', notes)
-        self.assertIn('768', notes)
+        self.assertIn('向量字节数 512 与记录维度 768 不符', notes)
 
-    def test_period_slice_reports_growth_duplicates_fragments_links_and_index(self):
-        # In range: duplicate pair, fragment, dangling sidecar, pending vector, event with broken link.
+    def test_period_slice_reports_growth_duplicates_links_and_index(self):
+        # In range: duplicate pair, dangling sidecar, pending vector, event with broken link.
         self.add_memory('p_dup1', '2026-11-10T10:00:00+08:00', '同一段重复正文，足够长以避免碎片判断。', vector_state='ready')
         self.add_memory('p_dup2', '2026-11-11T10:00:00+08:00', '同一段重复正文，足够长以避免碎片判断。', vector_state='ready')
         self.add_memory('p_frag', '2026-11-12T10:00:00+08:00', '短短', vector_state='pending')
@@ -186,7 +170,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual(1, period['growth']['versions'])
         self.assertEqual(1, period['growth']['learned_context_changes'])
         self.assertGreaterEqual(period['duplicates']['count'], 1)
-        self.assertGreaterEqual(period['fragments']['count'], 1)
+        self.assertNotIn('fragments', period)
         self.assertGreaterEqual(period['dangling']['count'], 1)
         self.assertGreaterEqual(period['index_anomalies']['count'], 1)
         self.assertFalse(period['historical_state']['available'])
@@ -505,6 +489,25 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('warn', h9['severity'])
         self.assertIn('最近一次整理失败', h9['status_label'])
         self.assertIn('最近一次整理：error', h9['impact'])
+
+    def test_maintenance_callback_runs_even_when_periodic_scan_is_skipped(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        hub = SimpleNamespace(stopped=False)
+        tick = Mock(return_value=(0.0, False))
+
+        def after_tick(observed):
+            self.assertIs(hub, observed)
+            hub.stopped = True
+
+        with patch.object(brain_health, '_run_health_scheduler_tick', tick), \
+                patch.object(brain_health.time, 'sleep'), \
+                patch.object(brain_health.threading, 'Thread',
+                             side_effect=lambda *, target, **_kwargs: SimpleNamespace(start=target)):
+            brain_health.start_health_scheduler(hub, after_tick=after_tick)
+        tick.assert_called_once_with(hub, 0.0)
+        self.assertTrue(hub.stopped)
 
     def test_scheduler_tick_persists_error_and_ok_status(self):
         from types import SimpleNamespace
