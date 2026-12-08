@@ -4,6 +4,7 @@ import ast
 import subprocess
 import sys
 from collections import defaultdict
+from importlib.util import resolve_name
 from pathlib import PurePosixPath
 
 
@@ -47,6 +48,55 @@ def oversized(path, before, after):
                     yield f"{path}:{name}: {size} lines (limit {limit})"
 
 
+def boundary_violations(path, before, after):
+    """Protect the runtime entry direction and avoid new SQLite connections outside storage."""
+    def imports_and_sqlite(source):
+        tree = ast.parse(source)
+        module = path.removesuffix(".py").replace("/", ".")
+        package = module if path.endswith("/__init__.py") else module.rpartition(".")[0]
+        connections = set()
+        sqlite_modules = set()
+        imported_entry = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    imported_entry |= item.name == "veil.core.veil_agent"
+                    if item.name in {"sqlite3", "sqlite3.dbapi2"}:
+                        sqlite_modules.add(item.asname or item.name)
+            elif isinstance(node, ast.ImportFrom):
+                source_name = node.module or ""
+                if node.level:
+                    source_name = resolve_name("." * node.level + source_name, package)
+                names = {item.name: item.asname or item.name for item in node.names}
+                imported_entry |= (source_name == "veil.core.veil_agent"
+                                   or source_name == "veil.core" and "veil_agent" in names)
+                if source_name in {"sqlite3", "sqlite3.dbapi2"}:
+                    if "connect" in names:
+                        connections.add(names["connect"])
+                    if "dbapi2" in names:
+                        sqlite_modules.add(names["dbapi2"])
+
+        def dotted(node):
+            if isinstance(node, ast.Name):
+                return node.id
+            if isinstance(node, ast.Attribute):
+                return dotted(node.value) + "." + node.attr
+            return ""
+
+        connections.update(prefix + ".connect" for prefix in sqlite_modules)
+        if "sqlite3" in sqlite_modules:
+            connections.add("sqlite3.dbapi2.connect")
+        count = sum(isinstance(n, ast.Call) and dotted(n.func) in connections for n in ast.walk(tree))
+        return imported_entry, count
+
+    old_entry, old_count = imports_and_sqlite(before)
+    new_entry, new_count = imports_and_sqlite(after)
+    if new_entry and not old_entry and path != "veil/__main__.py" and not path.startswith("veil/server/"):
+        yield f"{path}: new reverse dependency on veil.core.veil_agent"
+    if new_count > old_count and not path.startswith("veil/brain/storage/"):
+        yield f"{path}: new SQLite connect outside veil/brain/storage/ ({old_count} → {new_count})"
+
+
 def main(base, head):
     paths = git("diff", "--no-renames", "--name-only", "--diff-filter=AM", "-z",
                 base, head).decode("utf-8").split("\0")
@@ -62,6 +112,8 @@ def main(base, head):
         before = git("show", f"{base}:{path}").decode("utf-8-sig") if old_id == 0 else ""
         after = git("show", f"{head}:{path}").decode("utf-8-sig")
         violations.extend(oversized(path, before, after))
+        if path.startswith('veil/') and path.endswith('.py'):
+            violations.extend(boundary_violations(path, before, after))
     if violations:
         print("Architecture growth check failed. Keep the existing boundary or extract a cohesive responsibility:")
         print("\n".join(violations))

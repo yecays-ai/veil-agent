@@ -1,0 +1,29 @@
+name: Weekly repository file sizes
+on:
+  schedule:
+    - cron: '15 1 * * 1' # Monday 09:15 Beijing time
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/repo_health.py
+      - scripts/repo_health_ci.py
+      - .github/workflows/repo-health.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  weekly-file-sizes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare large files with last week
+        run: python scripts/repo_health.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize recent Windows CI timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/repo_health_ci.py >> "$GITHUB_STEP_SUMMARY"

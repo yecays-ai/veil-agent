@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "veil-local-absolute-path"
+description = "Machine-specific Windows path"
+regex = '''(?i)\b[a-z]:[\\/]{1,2}(?:Peter-Agent\b|Users[\\/]{1,2}[^\\/\s"']+[\\/]|VEIL[\\/]{1,2}veil-agent\b)'''
