@@ -100,41 +100,20 @@ test('Brain Cognition renders the P7 provenance controls for a returned candidat
   assert.doesNotMatch(out, /驳回|否决/);
 });
 
-test('Brain Recall renders the real P7 slot diagnostics', async () => {
+test('Brain Recall keeps the current turn view without loading retired P7 cards', async () => {
+  const requested = [];
   const request = async url => {
-    const target = String(url);
-    if (target.includes('/api/brain/recall-turns')) return { ok: true, status: 200, json: async () => ({
+    requested.push(String(url));
+    return { ok: true, status: 200, json: async () => ({
       items: [], total: 0, page: 1, limit: 20, trends: [],
     }) };
-    if (target.includes('/api/brain/p7-recall')) return { ok: true, status: 200, json: async () => ({
-      available: true, count: 1, items: [{
-        request_id: 'req-p7', time: '2026-11-29T03:00:00+08:00', status: 'injected',
-        selected: 1, used_tokens: 80, budget_tokens: 600, provider_selected: 2,
-        candidate_pool: 2, item_limit: 2,
-        candidates: [
-          { id: 'exp-abc', decision: 'selected', score: 0.83,
-            channels: { semantic: 0.7, signal: 0.9, lexical: 0.5 }, reasons: [] },
-          { id: 'exp-drop', decision: 'filtered', score: 0.2, channels: {}, reasons: ['threshold'] },
-        ],
-        filter_reasons: ['filtered_cooldown'], injected_items: [{
-          id: 'exp-abc', status: 'confirmed', tier: 'L2_objective_action', match_score: 0.83,
-          trigger_condition: 'when export fails', guidance: 'read the file first',
-        }], trial: null, delivery: [{ event_type: 'delivery_sent', exp_id: 'exp-abc' }],
-      }],
-    }) };
-    return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
   };
   const { window, request: req } = harness(request);
   const host = new Element('section');
   await window.veilBrain.renderPage('brain-recall', host, req);
-  await new Promise(resolve => setTimeout(resolve, 10));
-  const out = texts(host).join('\n');
-  assert.match(out, /P7 召回与注入诊断/);
-  assert.match(out, /req-p7/);
-  assert.match(out, /read the file first/);
-  assert.match(out, /delivery_sent/);
-  assert.match(out, /候选召回/);
-  assert.match(out, /exp-drop/);
+  assert.ok(requested.some(url => url.includes('/api/brain/recall-turns')));
+  assert.ok(!requested.some(url => url.includes('/api/brain/p7-recall')));
+  assert.doesNotMatch(texts(host).join('\n'), /P7 召回与注入诊断/);
 });
 
 test('Brain Health renders the H-8 P7 probes with evidence and action entry', async () => {

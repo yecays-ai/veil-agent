@@ -42,10 +42,7 @@ test('Brain relationship tab renders provenance, diff and feedback management', 
   }
 });
 
-test('Brain recall tab renders real P7 diagnostics', () => {
-  for (const marker of [
-    '/api/brain/p7-recall', 'P7 召回与注入诊断', '反馈链路', '候选召回', '历史注入', '当前状态',
-  ]) {
-    assert.ok(brainSource.includes(marker), marker);
-  }
+test('Brain recall tab keeps current turn diagnostics without retired P7 cards', () => {
+  assert.ok(brainSource.includes('/api/brain/recall-turns'));
+  assert.ok(!brainSource.includes('/api/brain/p7-recall'));
 });

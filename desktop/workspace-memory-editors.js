@@ -295,7 +295,6 @@ window.createVeilMemoryEditors = function ({
     const grid = el('div', 'cognition-grid');
 
     // Relationship Base
-    const relUpdatedAt = (learned.relationship && learned.relationship.updated_at) || '';
     const isRelInjectable = it => (
       it.status === 'confirmed'
       && !it.evidence_degraded
@@ -310,34 +309,15 @@ window.createVeilMemoryEditors = function ({
         ? `${activeRel.length} 条已存储 · ${confirmedInjectableRel.length} 条可注入 · ${degradedOrUncertainRel.length} 条未确认/已降级`
         : `${confirmedInjectableRel.length} 条已确认可注入`);
 
-    const relErrBox = el('small', 'muted', '');
-    async function saveRelationshipItems(nextItems, triggerBtn) {
-      relErrBox.textContent = '';
-      const res = await reqJson(req, '/api/peter-page', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'save_relationship',
-          items: nextItems,
-          expected_updated_at: relUpdatedAt,
-        }),
-      });
-      if (!res.ok) {
-        if (triggerBtn) triggerBtn.disabled = false;
-        relErrBox.textContent = `保存失败：${res.data?.error || res.error || '请刷新后重试'}`;
-        return false;
-      }
-      await renderCognitionWorkspace(host, req);
-      return true;
-    }
-
     const relCard = el('article', 'veil-card');
     relCard.append(el('div', 'veil-card-head'));
     relCard.firstChild.append(
       el('h3', '', '关系底座'),
       pill(relSummaryText, confirmedInjectableRel.length ? 'good' : (activeRel.length ? 'warn' : '')),
     );
-    relCard.append(relErrBox);
+    const openRelationship = btn('编辑关系', 'sm');
+    openRelationship.addEventListener('click', () => window.veilWorkspace.go('peter'));
+    relCard.append(openRelationship);
     if (!activeRel.length) {
       relCard.append(el('p', 'muted', '暂无有效关系底座记录。'));
     } else {
@@ -364,45 +344,6 @@ window.createVeilMemoryEditors = function ({
         }
         row.append(evDet);
 
-        const actions = el('div', 'workspace-links');
-        if (!isRelInjectable(it)) {
-          const okBtn = btn('确认生效', 'sm primary');
-          okBtn.addEventListener('click', async () => {
-            okBtn.disabled = true;
-            const next = relItems.map(r => (r.id === it.id
-              ? { ...r, status: 'confirmed', source: 'lan', evidence_degraded: false, stale_ref: false }
-              : r));
-            await saveRelationshipItems(next, okBtn);
-          });
-          actions.append(okBtn);
-        }
-        const vetoBtn = btn('否决/标记过时', 'sm');
-        vetoBtn.addEventListener('click', async () => {
-          vetoBtn.disabled = true;
-          const next = relItems.map(r => (r.id === it.id ? { ...r, status: 'outdated' } : r));
-          await saveRelationshipItems(next, vetoBtn);
-        });
-        actions.append(vetoBtn);
-        const editBtn = btn('编辑这条', 'sm');
-        editBtn.addEventListener('click', () => {
-          const input = el('textarea', 'peter-textarea');
-          input.setAttribute('aria-label', '关系记录正文');
-          input.value = it.text || '';
-          const save = btn('保存修改', 'sm primary');
-          const cancel = btn('取消', 'sm');
-          const form = el('div', 'stack-sm');
-          form.append(input, save, cancel);
-          editBtn.disabled = true;
-          cancel.addEventListener('click', () => { form.remove(); editBtn.disabled = false; });
-          save.addEventListener('click', async () => {
-            save.disabled = true;
-            await saveRelationshipItems(relItems.map(r => r.id === it.id ? { ...r, text: input.value } : r), save);
-          });
-          row.append(form);
-          input.focus();
-        });
-        actions.append(editBtn);
-        row.append(actions);
         list.append(row);
       }
       relCard.append(list);
@@ -413,29 +354,6 @@ window.createVeilMemoryEditors = function ({
       for (const it of staleRel) {
         const sRow = el('div', 'layer-item');
         sRow.append(el('p', 'muted', it.text || ''));
-        if (it.id) {
-          const restoreBtn = btn('恢复为当前', 'sm');
-          restoreBtn.addEventListener('click', async () => {
-            restoreBtn.disabled = true;
-            relErrBox.textContent = '';
-            const res = await reqJson(req, '/api/peter-page', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'restore_relationship',
-                id: it.id,
-                expected_updated_at: relUpdatedAt,
-              }),
-            });
-            if (!res.ok) {
-              restoreBtn.disabled = false;
-              relErrBox.textContent = `恢复失败：${res.data?.error || res.error || '请刷新后重试'}`;
-              return;
-            }
-            await renderCognitionWorkspace(host, req);
-          });
-          sRow.append(restoreBtn);
-        }
         det.append(sRow);
       }
       relCard.append(det);

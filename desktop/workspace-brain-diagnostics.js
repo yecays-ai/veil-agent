@@ -29,61 +29,6 @@ window.createVeilBrainDiagnostics = function ({
     filterBar.append(dateInp, purpSel, modelInp, searchBtn);
 
     const trendCard = el('article', 'veil-card');
-    const p7RecallCard = el('article', 'veil-card');
-    p7RecallCard.append(el('h3', '', 'P7 召回与注入诊断'), el('p', 'muted', '正在读取真实 P7 槽位…'));
-    async function loadP7Recall() {
-      const res = await reqJson(req, '/api/brain/p7-recall?limit=30');
-      if (!res.ok || !res.data?.available) {
-        p7RecallCard.replaceChildren(el('h3', '', 'P7 召回与注入诊断'),
-          el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
-        return;
-      }
-      const items = res.data.items || [];
-      p7RecallCard.replaceChildren(el('h3', '', `P7 召回与注入诊断（最近 ${items.length} 轮）`));
-      if (!items.length) {
-        p7RecallCard.append(el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
-        return;
-      }
-      for (const turn of items) {
-        const box = el('div', 'veil-subpanel');
-        box.append(
-          el('strong', '', `${formatTime(turn.time)} · ${turn.status} · 注入 ${turn.selected} 条 · ${turn.used_tokens}/${turn.budget_tokens} tokens`),
-          el('small', 'muted', `请求 ${turn.request_id || '—'}${turn.autonomy_run_id ? ' · 自主 ' + turn.autonomy_run_id : ''}`
-            + ` · Provider 候选 ${turn.provider_selected}`
-            + (turn.filter_reasons?.length ? ` · 过滤：${turn.filter_reasons.join('、')}` : '')),
-        );
-        for (const exp of (turn.injected_items || [])) {
-          const cur = exp.current || {};
-          box.append(el('div', 'reader-prose',
-            `[${exp.id}] 历史注入：${exp.status || 'unknown'} · ${exp.tier || '—'} · 匹配 ${typeof exp.match_score === 'number' ? exp.match_score.toFixed(3) : '—'}`
-            + (exp.content_source === 'current_fallback' ? ' · 旧记录未存正文，以下为当前回退' : '')
-            + `\n历史触发：${exp.trigger_condition || ''}\n历史指导：${exp.guidance || ''}`
-            + `\n当前状态：${cur.status || '—'} · ${cur.tier || '—'}`
-            + (cur.guidance ? `\n当前指导：${cur.guidance}` : '')
-            + (cur.superseded_by ? `\n已被 ${cur.superseded_by} 替代` : '')));
-        }
-        if (Array.isArray(turn.candidates) && turn.candidates.length) {
-          box.append(el('small', 'muted',
-            `候选召回 ${turn.candidate_pool || turn.candidates.length} 条（匹配上限 ${turn.item_limit || '—'}，列表上限 ${turn.candidates.length}${turn.candidates_truncated ? '，已截断' : ''}）`));
-          for (const cand of turn.candidates) {
-            const channels = cand.channels || {};
-            box.append(el('small', 'muted',
-              `· ${cand.id} · ${cand.decision} · 分 ${typeof cand.score === 'number' ? cand.score.toFixed(3) : '—'}`
-              + ` · 语义 ${typeof channels.semantic === 'number' ? channels.semantic.toFixed(2) : '—'}`
-              + ` · 情境 ${typeof channels.signal === 'number' ? channels.signal.toFixed(2) : '—'}`
-              + ` · 词法 ${typeof channels.lexical === 'number' ? channels.lexical.toFixed(2) : '—'}`
-              + (cand.reasons?.length ? ` · ${cand.reasons.join('、')}` : '')));
-          }
-        }
-        for (const delivery of (turn.delivery || [])) {
-          box.append(el('small', 'muted',
-            `反馈链路：${delivery.event_type}${delivery.outcome ? ' · ' + delivery.outcome : ''}`
-            + `${delivery.tool ? ' · ' + delivery.tool : ''}${delivery.state ? ' · ' + delivery.state : ''}`));
-        }
-        p7RecallCard.append(box);
-      }
-    }
-    loadP7Recall();
     const split = el('div', 'split-reader');
     const listPane = el('div', 'index-pane');
     const detailPane = el('article', 'veil-card reader-pane');
@@ -350,7 +295,7 @@ window.createVeilBrainDiagnostics = function ({
     }
 
     split.append(listPane, detailPane);
-    host.replaceChildren(filterBar, p7RecallCard, trendCard, split, pager);
+    host.replaceChildren(filterBar, trendCard, split, pager);
     await loadTurns();
     return;
   }
@@ -397,36 +342,13 @@ window.createVeilBrainDiagnostics = function ({
   // =========================================================================
   // 6. Strictly Read-Only P5 Health Center (brain-health)
   // =========================================================================
-  function validHealthSettings(settings) {
-    return Boolean(settings && typeof settings === 'object'
-      && typeof settings.enabled === 'boolean'
-      && ['daily_night', 'every_6h', 'manual_only'].includes(settings.schedule));
-  }
-
   async function renderHealthWorkspace(host, req) {
-    host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
-    let healthSettings = null;
-    let healthControls = null;
-    let healthSaveSeq = 0;
+    host.replaceChildren(el('p', '', '正在加载健康检查报告…'));
     let filterFrom = '';
     let filterTo = '';
 
     async function drawHealth(payload) {
       const report = payload?.report || payload || {};
-      // A scan response carries only the report; keep the saved settings instead of redrawing
-      // the form with defaults that a later save would write back to disk. A malformed/missing
-      // settings payload must not produce a saveable form: that form's defaults would overwrite
-      // the real schedule on the next save.
-      const candidate = payload && Object.prototype.hasOwnProperty.call(payload, 'settings')
-        ? payload.settings : healthSettings;
-      if (!validHealthSettings(candidate)) {
-        host.replaceChildren(renderEmptyState(
-          '巡检设置未能加载，已停止显示保存表单',
-          '为避免用默认值覆盖你的原配置，请检查后端服务后重新打开本页。'));
-        return;
-      }
-      const settings = candidate;
-      healthSettings = settings;
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -511,77 +433,6 @@ window.createVeilBrainDiagnostics = function ({
         kpis.append(box);
       }
 
-      // Auto-schedule setting bar
-      const schedBar = el('div', 'veil-card');
-      const schedHead = el('div', 'veil-card-head');
-      schedHead.append(el('h3', '', '定期只读巡检设置'), pill('不修改任何记忆'));
-      const controls = el('div', 'filter-bar');
-      const enabledChk = document.createElement('input');
-      enabledChk.type = 'checkbox';
-      const initialEnabled = Boolean(settings.enabled && settings.schedule !== 'manual_only');
-      enabledChk.checked = initialEnabled;
-      const chkLabel = el('label', '', '启用定期巡检 ');
-      chkLabel.prepend(enabledChk);
-      const schedSel = document.createElement('select');
-      for (const [val, txt] of [['daily_night', '每日夜间自动检查'], ['every_6h', '每 6 小时检查'], ['manual_only', '仅手动检查']]) {
-        const o = el('option', '', txt);
-        o.value = val;
-        schedSel.append(o);
-      }
-      schedSel.value = initialEnabled ? (settings.schedule || 'daily_night') : 'manual_only';
-      schedSel.disabled = !initialEnabled;
-      enabledChk.addEventListener('change', () => {
-        if (enabledChk.checked) {
-          schedSel.disabled = false;
-          if (schedSel.value === 'manual_only') schedSel.value = 'daily_night';
-        } else {
-          schedSel.value = 'manual_only';
-          schedSel.disabled = true;
-        }
-      });
-      schedSel.addEventListener('change', () => {
-        if (schedSel.value === 'manual_only') {
-          enabledChk.checked = false;
-          schedSel.disabled = true;
-        }
-      });
-      healthControls = { enabledChk, schedSel };
-      const saveSchedBtn = btn('保存巡检设置', 'sm');
-      const schedMsg = el('small', '', '');
-      saveSchedBtn.addEventListener('click', async () => {
-        const saveSeq = ++healthSaveSeq;
-        saveSchedBtn.disabled = true;
-        try {
-          const res = await reqJson(req, '/api/brain/health/settings', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            // idle_only is not editable here; omitting it keeps whatever the backend has saved.
-            body: JSON.stringify({ enabled: enabledChk.checked, schedule: schedSel.value }),
-          });
-          if (saveSeq !== healthSaveSeq) return;  // a newer save owns the form
-          if (res.ok && res.data?.settings) {
-            healthSettings = res.data.settings;
-            // A concurrent manual scan may have rebuilt the form from the old cache; update the
-            // live controls too, otherwise the next save would write the old cycle back.
-            if (healthControls) {
-              const syncedEnabled = Boolean(healthSettings.enabled && healthSettings.schedule !== 'manual_only');
-              healthControls.enabledChk.checked = syncedEnabled;
-              healthControls.schedSel.value = syncedEnabled ? (healthSettings.schedule || 'daily_night') : 'manual_only';
-              healthControls.schedSel.disabled = !syncedEnabled;
-            }
-            schedMsg.textContent = '已保存设置';
-          } else {
-            schedMsg.textContent = res.data?.error || '保存失败';
-          }
-        } catch (err) {
-          schedMsg.textContent = err?.message || '保存失败';
-        } finally {
-          if (saveSeq === healthSaveSeq) saveSchedBtn.disabled = false;
-        }
-      });
-      controls.append(chkLabel, schedSel, saveSchedBtn, schedMsg);
-      schedBar.append(schedHead, controls);
-
       // Checks list (human summary upfront, technical evidence collapsed)
       const sorted = [...checks].sort((a, b) => {
         const score = c => (c.severity === 'error' ? 0 : c.severity === 'warn' ? 1 : 2);
@@ -646,7 +497,7 @@ window.createVeilBrainDiagnostics = function ({
             bannerMsg.textContent = res.data?.error || '巡检失败，请稍后重试。';
             return;
           }
-          await drawHealth({ report: res.data.report, settings: healthSettings });
+          await drawHealth({ report: res.data.report });
         } catch (err) {
           bannerMsg.textContent = err?.message || '巡检失败，请稍后重试。';
         } finally {
@@ -710,14 +561,12 @@ window.createVeilBrainDiagnostics = function ({
         });
       });
 
-      wrap.append(banner, rangeBar, ...(periodCard ? [periodCard] : []), kpis, schedBar, checksWrap);
+      wrap.append(banner, rangeBar, ...(periodCard ? [periodCard] : []), kpis, checksWrap);
       host.replaceChildren(wrap);
     }
 
     const healthRes = await reqJson(req, '/api/brain/health');
-    if (!healthRes.ok || !healthRes.data || !validHealthSettings(healthRes.data.settings)) {
-      // Do not render a writable settings form from defaults after a failed/partial read: a later
-      // save would silently overwrite the real schedule. Show the failure and let the user retry.
+    if (!healthRes.ok || !healthRes.data?.report) {
       host.replaceChildren(renderEmptyState('暂时无法读取健康巡检数据', '请检查后端服务后重新打开本页。'));
       return;
     }

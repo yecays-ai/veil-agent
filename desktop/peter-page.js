@@ -165,6 +165,11 @@
     status.value = item.status || 'confirmed';
     status.onchange = function () {
       item.status = status.value;
+      if (status.value === 'confirmed') {
+        item.source = 'lan';
+        item.evidence_degraded = false;
+        item.stale_ref = false;
+      }
       mark('relationship');
       renderRelationship(state.learned.relationship.items);
       renderCounts();
@@ -189,6 +194,21 @@
       await save('relationship');
     };
     meta.append(status, source, lockBtn);
+    if (item.status !== 'confirmed' || item.evidence_degraded || item.stale_ref) {
+      var confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.textContent = '确认生效';
+      confirmBtn.onclick = function () {
+        item.status = 'confirmed';
+        item.source = 'lan';
+        item.evidence_degraded = false;
+        item.stale_ref = false;
+        mark('relationship');
+        renderRelationship(state.learned.relationship.items);
+        save('relationship');
+      };
+      meta.append(confirmBtn);
+    }
     if (item.status === 'outdated') {
       var restoreBtn = document.createElement('button');
       restoreBtn.type = 'button';

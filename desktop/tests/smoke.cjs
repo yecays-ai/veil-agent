@@ -27,6 +27,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await fs.writeFile(path.join(temp, 'desktop.json'), JSON.stringify({ root: temp, size: 320 }));
   const token = 'fictional_token_123456789';
   let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false, quotedSendStarted = false;
+  let relationshipPosted = null;
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
@@ -182,11 +183,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       if (req.headers['x-token'] !== token) {
         json(res, { error: 'token' }, 403); return;
       }
+      if (req.method === 'POST') relationshipPosted = await readBody(req);
       json(res, {
         persona: { text: 'Fictional authenticated profile' }, background: { text: '' },
         user_persona: null,
         learned: { available: true, sections: { facts: { text: '' }, growth: { text: '' } },
-          ongoing: { items: [] }, relationship: { items: [] }, max_bytes: 6200 },
+          ongoing: { items: [] }, relationship: { items: [{ id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', evidence_degraded: true }] }, max_bytes: 6200 },
       });
     } else if (url.pathname === '/api/peter-page/versions') {
       json(res, { items: [{ time: new Date().toISOString(), reason: '确认周末出行偏好', diff: ['- 旧记录', '+ 新增旧书店偏好'] }] });
@@ -400,7 +402,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-enabled").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#mcp-list").textContent.includes("已连接")'), 'MCP global switch did not update');
   if(process.env.VEIL_MCP_PREVIEW){
-    await chat.webContents.executeJavaScript('document.querySelector("[data-theme-choice=dark]").click();[...document.querySelectorAll("#mcp-list button")].find(button=>button.textContent==="编辑").click()');
+    await chat.webContents.executeJavaScript('document.querySelector("[data-visual-theme-pick=night]").click();[...document.querySelectorAll("#mcp-list button")].find(button=>button.textContent==="编辑").click()');
     await fs.writeFile(process.env.VEIL_MCP_PREVIEW,await chat.capturePage().then(image=>image.toPNG()));
     await chat.webContents.executeJavaScript('document.querySelector("#mcp-cancel").click()');
   }
@@ -527,13 +529,28 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-events]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#workspace-events-view")?.hidden && document.querySelector("#workspace-events-view")?.textContent.includes("周末书店散步")'), 'workspace-events linked memories missing');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("brain-cognition")');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-cognition-view")?.hidden && [...document.querySelectorAll("#brain-cognition-view button")].some(button => button.textContent === "编辑关系")'), 'relationship editor entry missing');
+  await chat.webContents.executeJavaScript('[...document.querySelectorAll("#brain-cognition-view button")].find(button => button.textContent === "编辑关系").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#peter-view")?.hidden && !!document.querySelector("#peter-relationship-save")'), 'single relationship editor did not open');
+  await chat.webContents.executeJavaScript('[...document.querySelectorAll("#peter-relationship button")].find(button => button.textContent === "确认生效").click()');
+  await wait(() => relationshipPosted?.action === 'save_relationship', 'relationship confirmation did not save');
+  assert.equal(relationshipPosted.items[0].status, 'confirmed');
+  assert.equal(relationshipPosted.items[0].source, 'lan');
+  assert.equal(relationshipPosted.items[0].evidence_degraded, false);
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-budget]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#workspace-budget-view")?.textContent.includes("29.82")'), 'workspace-budget did not render');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-visual-theme-pick=gold]").click()');
-  await wait(() => chat.webContents.executeJavaScript('document.documentElement.dataset.visualTheme === "gold" && document.documentElement.dataset.theme === "light"'), 'visual theme gold failed');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-visual-theme-pick=night]").click()');
-  await wait(() => chat.webContents.executeJavaScript('document.documentElement.dataset.visualTheme === "night" && document.documentElement.dataset.theme === "dark"'), 'visual theme night failed');
-  await chat.webContents.executeJavaScript('document.querySelector("[data-visual-theme-pick=rose]").click()');
+  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !document.querySelector("#brain-health-view .filter-bar select") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
+  for (const theme of ['rose', 'gold', 'blue', 'night']) {
+    await chat.webContents.executeJavaScript(`document.querySelector('[data-visual-theme-pick=${theme}]').click()`);
+    await wait(() => chat.webContents.executeJavaScript(`document.documentElement.dataset.visualTheme === '${theme}' && document.documentElement.dataset.theme === '${theme === 'night' ? 'dark' : 'light'}'`), `visual theme ${theme} failed`);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(await chat.webContents.executeJavaScript(`document.documentElement.dataset.visualTheme === '${theme}'`), true, `visual theme ${theme} did not persist`);
+    if (process.env.VEIL_SLIM02_SCREENSHOT_DIR) {
+      await fs.mkdir(process.env.VEIL_SLIM02_SCREENSHOT_DIR, { recursive: true });
+      await fs.writeFile(path.join(process.env.VEIL_SLIM02_SCREENSHOT_DIR, `${theme}.png`), (await chat.capturePage()).toPNG());
+    }
+  }
 
   // Verify settings, MCP, and Peter profile cards span full workspace width cleanly (not collapsed strips)
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click()');

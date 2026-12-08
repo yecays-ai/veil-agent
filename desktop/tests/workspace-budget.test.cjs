@@ -141,22 +141,23 @@ test('breakdown filters by date, module and model while distinguishing unknown c
   assert.match(smallText(), /匹配 1 组/);
 });
 
-test('formats 0E-8 and scientific notation cleanly and syncs saved limits to models view', async () => {
+test('formats 0E-8 and scientific notation cleanly and saves limits in the budget page', async () => {
   const payload = budgetPayload('10', '25', '10', '25');
   payload.daily.spent_cny = '0E-8';
   payload.pending_cny = '0E-8';
   payload.categories = [{ id: 'autonomy', spent_cny: '0E-8', pending_cny: '5E-7', limit_cny: '2' }];
 
-  let synced = null;
+  let posted = null;
   const document = { createElement: tag => new Element(tag), getElementById: () => null };
   const host = new Element('section');
   const request = async (url, options) => {
     if (options?.method === 'POST') {
+      posted = JSON.parse(options.body);
       return { ok: true, json: async () => ({ ok: true, models: { limits: { daily_cny: '15', monthly_cny: '100' } } }) };
     }
     return { ok: true, json: async () => payload };
   };
-  const window = { renderWorkspaceBudget: null, syncModelsView: view => { synced = view; } };
+  const window = { renderWorkspaceBudget: null };
   vm.runInNewContext(script, { window, document });
   await window.renderWorkspaceBudget(host, request);
 
@@ -170,5 +171,5 @@ test('formats 0E-8 and scientific notation cleanly and syncs saved limits to mod
   inputs[0].value = '15';
   inputs[1].value = '100';
   await descendants(host, 'form')[0].listeners.submit({ preventDefault() {} });
-  assert.deepEqual(synced, { limits: { daily_cny: '15', monthly_cny: '100' } });
+  assert.deepEqual(posted, { limits: { daily_cny: '15', monthly_cny: '100' } });
 });
