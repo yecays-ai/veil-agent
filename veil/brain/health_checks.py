@@ -1,8 +1,6 @@
 """Read-only checks of Brain records, links, events and retrieval integrity."""
-import array
 import hashlib
 import json
-import math
 import time
 
 from veil.brain.storage.brain_read import record_wall_time as _parse_dt
@@ -43,17 +41,6 @@ def _json_load(text, default):
         return default
 
 
-def _cosine(a, b):
-    if len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(x * x for x in b))
-    if na <= 0 or nb <= 0:
-        return 0.0
-    return dot / (na * nb)
-
-
 def _exact_duplicate_groups(memories):
     sha_groups = {}
     norm_groups = {}
@@ -71,111 +58,28 @@ def _exact_duplicate_groups(memories):
     return groups
 
 
-def _check_duplicates(conn, tables, checks, active_mems, active_ids,
-                      sample_vector_rows, vector_sample_limit, deadline):
-    # H-2: Duplicates & Fragment candidates
-    frag_evidences = []
-    evt_mem_ids = set()
-    if 'events' in tables:
-        evt_mem_ids.update(row[0] for row in conn.execute(
-            "SELECT memory_id FROM events WHERE memory_id IS NOT NULL AND memory_id != ''"))
-    if 'event_sources' in tables:
-        evt_mem_ids.update(row[0] for row in conn.execute(
-            "SELECT memory_id FROM event_sources WHERE memory_id IS NOT NULL AND memory_id != ''"))
-    for r in active_mems:
-        body = r['body'] or ''
-        if len(body.strip()) < 40 and not r['pinned'] and not (r['why_remembered'] or '').strip() and r['id'] not in evt_mem_ids:
-            frag_evidences.append({
-                'memId': r['id'],
-                'label': _safe_title(r['title'] or r['name'], r['id']),
-                'note': f"正文仅 {len(body.strip())} 字且无关联事件/原因（待人工确认）",
-            })
-
+def _check_duplicates(checks, active_mems):
+    # H-2: Exact and normalized duplicate check (deterministic, no O(N^2) cosine or <40 char heuristics).
     duplicate_groups = _exact_duplicate_groups(active_mems)
-    seen_dup_pairs = duplicate_groups.keys()
     dup_evidences = [{
         'memId': group[0]['id'],
         'label': f"{_safe_title(group[0]['title'], group[0]['id'])} 等 {len(group)} 条",
         'note': '正文内容完全一致或规范化相同',
     } for group in duplicate_groups.values()]
-
-    # Offline cosine similarity on existing vectors (bounded sample, zero paid calls)
-    near_dups = []
-    vector_decode_issues = []
-    active_title_map = {r['id']: _safe_title(r['title'] or r['name'], r['id']) for r in active_mems}
-    if not _deadline_reached(deadline) and sample_vector_rows:
-        sample_vecs = []
-        for idx, vr in enumerate(sample_vector_rows):
-            if idx % 50 == 0:
-                _guard(deadline)
-            mid = vr['memory_id']
-            if mid not in active_ids or not vr['vector']:
-                continue
-            blob = vr['vector']
-            try:
-                dim = int(vr['dim'] or 0)
-            except (TypeError, ValueError):
-                dim = 0
-            # A malformed BLOB used to abort the whole scan; record it for H-7 and keep going.
-            # The recorded `dim` is authoritative; float32 means dim * 4 bytes.
-            if dim <= 0 or len(blob) != dim * 4:
-                vector_decode_issues.append({
-                    'memId': mid,
-                    'label': _safe_title(active_title_map.get(mid, mid), mid),
-                    'note': (f'向量字节数 {len(blob)}，与记录的 {dim or "未知"} 维'
-                             f'（{dim * 4 if dim > 0 else "未知"} 字节）不符'),
-                })
-                continue
-            arr = array.array('f')
-            arr.frombytes(blob)
-            if len(arr) != dim:
-                vector_decode_issues.append({
-                    'memId': mid,
-                    'label': _safe_title(active_title_map.get(mid, mid), mid),
-                    'note': f'向量元素数 {len(arr)} 与记录维度 {dim} 不符',
-                })
-                continue
-            sample_vecs.append((mid, arr))
-            if len(sample_vecs) >= vector_sample_limit:
-                break
-        for i in range(len(sample_vecs)):
-            if time.monotonic() >= deadline:
-                break
-            id_a, va = sample_vecs[i]
-            for j in range(i + 1, len(sample_vecs)):
-                id_b, vb = sample_vecs[j]
-                if len(va) != len(vb):
-                    continue
-                sim = _cosine(va, vb)
-                if sim >= 0.90:
-                    pair = tuple(sorted((id_a, id_b)))
-                    if pair not in seen_dup_pairs:
-                        near_dups.append((id_a, id_b, sim))
-                        dup_evidences.append({
-                            'memId': id_a,
-                            'label': f"{active_title_map.get(id_a, id_a)} ↔ {active_title_map.get(id_b, id_b)}",
-                            'note': f"已有向量余弦相似度 {sim:.2f}（待人工确认，合法短记忆不判错）",
-                        })
-                if len(near_dups) >= 15:
-                    break
-
-    h2_evidences = (dup_evidences + frag_evidences[:10])[:20]
-    h2_warn = len(dup_evidences) > 0 or len(frag_evidences) > 0
+    h2_warn = len(dup_evidences) > 0
     checks.append({
         'id': 'H-2',
-        'title': '重复记忆与碎片化候选检查',
+        'title': '重复记忆检查',
         'severity': 'warn' if h2_warn else 'good',
-        'status_label': f"发现 {len(dup_evidences)} 组重复 / {len(frag_evidences)} 条碎片候选" if h2_warn else '未见重复与碎片积压',
-        'impact': (f"发现 {len(dup_evidences)} 组正文重复或高相似记录，及 {len(frag_evidences)} 条无事件关联且无原因的极短记录（仅提示供人工查看，不自动合并删除）。"
-                   if h2_warn else '当前未检测到精确重复、近似重复或无归属碎片积压。'),
-        'object': 'memories (body_sha256, body) + vectors (offline cosine)',
-        'basis': f"精确哈希+规范化全量比对；向量余弦>=0.90 采样上限 {vector_sample_limit} 条",
+        'status_label': f"发现 {len(dup_evidences)} 组重复" if h2_warn else '未见重复记忆',
+        'impact': (f"发现 {len(dup_evidences)} 组正文完全一致或规范化相同的记录（仅提示供人工查看，不自动合并删除）。"
+                   if h2_warn else '当前未检测到精确或规范化重复记忆。'),
+        'object': 'memories (body_sha256, body)',
+        'basis': '精确哈希 + 规范化正文全量比对',
         'source': 'brain.db (mode=ro)',
-        'confidence': '精确重复=高可信；向量相似/碎片=提示级（需人工确认）',
-        'evidences': h2_evidences,
+        'confidence': '高可信（精确比对）',
+        'evidences': dup_evidences[:20],
     })
-
-    return frag_evidences, vector_decode_issues
 
 
 def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline):
