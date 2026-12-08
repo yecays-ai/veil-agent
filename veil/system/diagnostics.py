@@ -31,12 +31,14 @@ SECRET = re.compile(r'sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}'
                     r'|Bearer\s+[A-Za-z0-9._~+/=-]{8,}')
 # Ticket 432 review: also key=value / JSON credentials, URL credentials and query params.
 CREDENTIAL = re.compile(
-    r'(?i)(["\']?\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|'
-    r'x-api-key|authorization|token|secret|password|passwd|pwd|密码|密钥)\b["\']?)'
-    r'(\s*[:=：]\s*)("[^"]*"|\'[^\']*\'|[^\s,;&}\]]+)')
+    r'(?i)(["\']?(?:(?<![a-z0-9_-])(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|'
+    r'client[_-]?secret|x-api-key|authorization|token|secret|password|passwd|pwd)(?:[_-][a-z0-9]+)*|密码|密钥)["\']?)'
+    r'([ \t]*[:=：][ \t]*)(?!["\']?\[已隐藏\]["\']?(?=$|[\s,;&}\]]))'
+    r'("[^"\r\n]*"|\'[^\'\r\n]*\'|(?:\[已隐藏\]|[^\s,;&}\]])+)')
 URL_CREDENTIAL = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
 QUERY_CREDENTIAL = re.compile(
-    r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)([^&\s"\']+)')
+    r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)'
+    r'(?!\[已隐藏\](?=$|[&\s"\']))([^&\s"\']+)')
 
 # Wake ids are ISO timestamps (2026-11-23T23:36:01.806219+08:00) and call ids
 # may carry uppercase letters, so the plus sign belongs to a real id.
@@ -168,12 +170,14 @@ def valid_id(value):
     return bool(ID_PATTERN.match(_text(value)))
 
 
-def redact_text(value):
-    """Hide obvious secrets in text that was already written to a ledger."""
-    text = SECRET.sub('[已隐藏]', _text(value))
-    text = URL_CREDENTIAL.sub(r'\1[已隐藏]@', text)
-    text = QUERY_CREDENTIAL.sub(r'\1[已隐藏]', text)
-    return CREDENTIAL.sub(lambda match: match.group(1) + match.group(2) + '[已隐藏]', text)
+def redact_text(value, *, with_count=False):
+    '''Hide obvious secrets and optionally count actual replacements.'''
+    text, count = _text(value), 0
+    for pattern, replacement in ((SECRET, '[已隐藏]'), (URL_CREDENTIAL, r'\1[已隐藏]@'),
+                                 (QUERY_CREDENTIAL, r'\1[已隐藏]'), (CREDENTIAL, r'\1\2[已隐藏]')):
+        text, replaced = pattern.subn(replacement, text)
+        count += replaced
+    return (text, count) if with_count else text
 
 
 def _time_text(value):
@@ -203,10 +207,6 @@ def provider_path(root, role):
 
 def autonomy_path(root, role):
     return _role_dir(root, role) / 'autonomy.jsonl'
-
-
-def recall_path(root, role):
-    return _role_dir(root, role) / 'recall-diagnostics.jsonl'
 
 
 def memory_diag_path(root, role):
@@ -1285,7 +1285,7 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     chats = _rows(chat_path(root, role), 2000)
     tools = _rows(tools_path(root, role), TAIL_ROWS)
     contexts = _rows(context_path(root, role), 400)
-    recalls = _rows(recall_path(root, role), 400)
+    recalls = _rows(_role_dir(root, role) / 'recall-diagnostics.jsonl', 400)
     autonomy = _rows(autonomy_path(root, role), 200)
 
     if call_id:

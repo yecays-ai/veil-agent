@@ -92,8 +92,7 @@ def _safe(value):
 
 
 def _redact(text):
-    redacted = redact_text(text)
-    return redacted, redacted.count('[已隐藏]') - text.count('[已隐藏]')
+    return redact_text(text, with_count=True)
 
 
 def _tools(schemas):

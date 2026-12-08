@@ -53,6 +53,16 @@ class SnapshotBuildTests(unittest.TestCase):
         for secret in ('hunter2', 'user:pass', 'sample'):
             self.assertNotIn(secret, text)
 
+    def test_counted_redaction_preserves_placeholders_and_counts_replacements(self):
+        text = '登录密码：示例值 login_password=fixture-value 已过处理密码：[已隐藏]'
+        redacted, count = request_snapshots._redact(text)
+        self.assertEqual((redacted, count), ('登录密码：[已隐藏] login_password=[已隐藏] 已过处理密码：[已隐藏]', 2))
+        self.assertEqual(request_snapshots._redact(redacted), (redacted, 0))
+
+    def test_literal_marker_does_not_hide_a_new_redaction_from_the_count(self):
+        text = '密码：fixture-value[已隐藏]'
+        self.assertEqual(request_snapshots._redact(text), ('密码：[已隐藏]', 1))
+
     def test_truncation_is_recorded(self):
         size = request_snapshots.BLOCK_CHARS + 1
         record = request_snapshots.build([{'role': 'system', 'content': 'x' * size}], ['history'],
