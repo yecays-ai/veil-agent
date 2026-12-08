@@ -159,7 +159,8 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertNotIn(f'"event_id":"{event_id}"', (self.root / 'peter' / 'experience-feedback.jsonl').read_text(encoding='utf-8'))
 
     def test_background_recovers_only_committed_feedback_without_reading_page(self):
-        from veil.server.settings_notices import publish_maintenance
+        from veil.server.settings_notices import publish_maintenance, start_maintenance
+        from veil.brain import brain_health
         from veil.tools.user_notices import UserNotices
 
         self._seed_historical_delivery('req-purge', 'exp-purge', 'read_text_file', '成功', 'pending')
@@ -183,7 +184,15 @@ class P7S4ConsoleTests(unittest.TestCase):
             patch.object(self.ledger, 'purge_events', side_effect=AssertionError('background cannot re-delete')),
             patch.object(p7_console, 'feedback_view', side_effect=AssertionError('page was opened')),
         ):
-            publish_maintenance(self.hub)
+            self.hub.stopped = False
+            def tick(hub, last_run_at):
+                hub.stopped = True
+                return last_run_at, False
+            with (patch.object(brain_health, '_run_health_scheduler_tick', side_effect=tick),
+                  patch.object(brain_health.time, 'sleep'),
+                  patch.object(brain_health.threading, 'Thread',
+                               side_effect=lambda *, target, **_kw: SimpleNamespace(start=target))):
+                start_maintenance(self.hub)
             publish_maintenance(self.hub)
         self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['event_ids'], ['untouched'])
         self.assertTrue(p7_console.feedback_view(self.hub)['sync_pending'])

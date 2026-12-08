@@ -419,7 +419,8 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_recovered_ombre_reservation_is_settled_once_after_restart(self):
-        pending = self.budget.estimate_model('fake', 'fake-chat', 100, 50, '1', '2')
+        pending = self.budget.reserve_amount('fake', 'fake-chat', Decimal('0.0002'),
+                                             'ombre-model-estimate', estimated_tokens=150)
         self.memory.__exit__(None, None, None)
         reopened = self.open()
         self.assertEqual(self.budget.totals()[2], 0)

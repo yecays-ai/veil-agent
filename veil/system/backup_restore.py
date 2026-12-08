@@ -659,6 +659,13 @@ def _restore_desktop(backup, names, live_dir, side_parent, running, notice):
     return destination
 
 
+def _verify_restored_files(root, files, failure):
+    for entry in files:
+        path = root.joinpath(*PurePosixPath(entry["path"]).parts[1:])
+        if path.stat().st_size != entry["size"] or _sha256(path) != entry["sha256"]:
+            raise BackupError(failure)
+
+
 def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=_AUTO,
                    desktop_running=_desktop_app_running, notice=None):
     if desktop_dir is _AUTO:
@@ -724,8 +731,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 staged = stage / Path(*PurePosixPath(entry["path"]).parts[1:])
                 staged.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, staged)
-                if staged.stat().st_size != entry["size"] or _sha256(staged) != entry["sha256"]:
-                    raise BackupError("备份在校验后发生变化，恢复已取消。")
+            _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
 
             sources = [target]
             if original_safety is not None:
@@ -784,10 +790,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                                 destination = target / name
                                 os.replace(staged_component, destination)
                                 installed.append((destination, staged_component))
-                        for entry in manifest["files"]:
-                            destination = target / Path(*PurePosixPath(entry["path"]).parts[1:])
-                            if destination.stat().st_size != entry["size"] or _sha256(destination) != entry["sha256"]:
-                                raise BackupError("恢复后完整性复核失败，正在回滚整个目标数据集。")
+                        _verify_restored_files(target, manifest["files"], "恢复后完整性复核失败，正在回滚整个目标数据集。")
                         if safety is not None or original_safety is not None:
                             sources = []
                             for candidate in (original_safety, safety):
@@ -848,10 +851,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                         destination = target / Path(*PurePosixPath(entry["path"]).parts[1:])
                         _copy_atomic(source, destination)
                         written.append(destination)
-                    for entry in manifest["files"]:
-                        destination = target / Path(*PurePosixPath(entry["path"]).parts[1:])
-                        if destination.stat().st_size != entry["size"] or _sha256(destination) != entry["sha256"]:
-                            raise BackupError("恢复后完整性复核失败，正在回滚目标文件。")
+                    _verify_restored_files(target, manifest["files"], "恢复后完整性复核失败，正在回滚目标文件。")
                 except Exception:
                     for destination in reversed(written):
                         destination.unlink(missing_ok=True)

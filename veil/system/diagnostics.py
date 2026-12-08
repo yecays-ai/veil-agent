@@ -32,8 +32,8 @@ SECRET = re.compile(r'sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}'
 # Ticket 432 review: also key=value / JSON credentials, URL credentials and query params.
 CREDENTIAL = re.compile(
     r'(?i)(["\']?\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|'
-    r'x-api-key|authorization|token|secret|password|passwd|pwd)\b["\']?)'
-    r'(\s*[:=]\s*)("[^"]*"|\'[^\']*\'|[^\s,;&}\]]+)')
+    r'x-api-key|authorization|token|secret|password|passwd|pwd|密码|密钥)\b["\']?)'
+    r'(\s*[:=：]\s*)("[^"]*"|\'[^\']*\'|[^\s,;&}\]]+)')
 URL_CREDENTIAL = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
 QUERY_CREDENTIAL = re.compile(
     r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)([^&\s"\']+)')

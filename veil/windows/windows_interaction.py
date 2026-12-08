@@ -1375,6 +1375,15 @@ class WindowsInteractionTools:
             return result, state, summary
         return result, '成功', summary
 
+    def _desktop_icon_stop(self, stopped):
+        snapshot = self.input_monitor.snapshot() if self.input_monitor else None
+
+        def combined_stop():
+            return bool((stopped and stopped()) or
+                        (self.input_monitor and snapshot is not None and self.input_monitor.changed_since(snapshot)))
+
+        return combined_stop
+
     def _invoke(self, name, args, approval, should_stop, summary):
         if name == 'windows_discover_apps':
             if set(args) - {'query'} or ('query' in args and not isinstance(args.get('query'), str)):
@@ -1443,17 +1452,8 @@ class WindowsInteractionTools:
                     return WindowsToolResult('Each move must specify icon_id (str), x (int), and y (int).', activity_detail='参数无效。'), '被拒绝'
 
             def arrange_icons(stopped):
-                input_snapshot = self.input_monitor.snapshot() if self.input_monitor else None
-
-                def combined_stop():
-                    if stopped and stopped():
-                        return True
-                    if self.input_monitor and input_snapshot is not None and self.input_monitor.changed_since(input_snapshot):
-                        return True
-                    return False
-
                 result = self.desktop_icons_manager.arrange_icons(
-                    moves=moves, should_stop=combined_stop, trigger='autonomous_arrange'
+                    moves=moves, should_stop=self._desktop_icon_stop(stopped), trigger='autonomous_arrange'
                 )
                 moved = result['moved_count']
                 snap_id = result['snapshot_id']
@@ -1476,17 +1476,8 @@ class WindowsInteractionTools:
             snap_id = args.get('snapshot_id')
 
             def restore_icons(stopped):
-                input_snapshot = self.input_monitor.snapshot() if self.input_monitor else None
-
-                def combined_stop():
-                    if stopped and stopped():
-                        return True
-                    if self.input_monitor and input_snapshot is not None and self.input_monitor.changed_since(input_snapshot):
-                        return True
-                    return False
-
                 result = self.desktop_icons_manager.restore_snapshot(
-                    snapshot_id=snap_id, should_stop=combined_stop
+                    snapshot_id=snap_id, should_stop=self._desktop_icon_stop(stopped)
                 )
                 restored = result['restored_count']
                 target_id = result['snapshot_id']

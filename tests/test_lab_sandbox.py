@@ -26,6 +26,23 @@ from veil.life.lab_sandbox import (
 from veil.tools.tools_agent import FilesystemTools, LAB_ONLY, permitted_tools, tool_policy
 
 
+class LabSandboxDockerCacheTests(unittest.TestCase):
+    def test_success_and_failure_use_the_same_cache_path(self):
+        from veil.life import lab_sandbox
+
+        old = lab_sandbox._DOCKER_CACHE
+        self.addCleanup(setattr, lab_sandbox, '_DOCKER_CACHE', old)
+        for result, expected in [
+            (SimpleNamespace(returncode=0, stdout='29|linux', stderr=''), (True, '29', 'linux')),
+            (SimpleNamespace(returncode=1, stdout='', stderr='offline'), (False, 'offline', '')),
+        ]:
+            lab_sandbox._DOCKER_CACHE = (0.0, False, '', '')
+            with patch.object(lab_sandbox.subprocess, 'run', return_value=result) as run:
+                self.assertEqual(check_docker_available(), expected)
+                self.assertEqual(check_docker_available(), expected)
+                run.assert_called_once()
+
+
 class LabSandboxPathTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -58,13 +75,13 @@ class LabSandboxPathTests(unittest.TestCase):
         target = sub / "script.py"
         target.write_text("print(1)", encoding="utf-8")
 
-        with patch("veil.life.lab_sandbox._is_reparse_point", side_effect=lambda p: Path(p) == sub):
+        with patch("veil.life.lab_preview._is_reparse_point", side_effect=lambda p: Path(p) == sub):
             with self.assertRaises(ValueError):
                 _safe_lab_file(self.lab, "sub/script.py", must_exist=True)
 
     def test_reparse_point_file_is_rejected(self):
         target = self.lab / "test_script.py"
-        with patch("veil.life.lab_sandbox._is_reparse_point", side_effect=lambda p: Path(p) == target):
+        with patch("veil.life.lab_preview._is_reparse_point", side_effect=lambda p: Path(p) == target):
             with self.assertRaises(ValueError):
                 _safe_lab_file(self.lab, "test_script.py", must_exist=True)
 

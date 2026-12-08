@@ -29,8 +29,11 @@ MEDIA_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
 class ApiRoutes:
     """Use the server handler transport, authorization and bound application hub."""
 
+    def _header_guard(self):
+        return self._guard(self.headers.get('X-Token'))
+
     def _get_memory(self, url, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if url.path == '/api/memory/library':
             from veil.brain.brain_p4_api import library as brain_library
@@ -84,7 +87,7 @@ class ApiRoutes:
                 self._send(503, {'error': 'Ombre memory could not be read right now.'})
 
     def _get_events(self, query):
-        if self._guard(self.headers.get('X-Token')):
+        if self._header_guard():
             self.hub.last_client_seen = time.time()
             try:
                 after = max(0, int((query.get('after') or ['0'])[0]))
@@ -113,7 +116,7 @@ class ApiRoutes:
             self._send(200, self.hub.snapshot(after))
 
     def _get_mcp(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
             self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
@@ -122,7 +125,7 @@ class ApiRoutes:
             self._send(200, self.hub.chat.mcp_services.view())
 
     def _get_budget_summary(self, url):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if url.query:
             self._send(400, {'error': '预算总览不接受查询参数。'})
@@ -224,7 +227,7 @@ class ApiRoutes:
         return chat, data_root, cfg.id, db_path
 
     def _get_brain_health(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, data_root, role_id, _db = self._health_context()
         if chat is None:
@@ -249,7 +252,7 @@ class ApiRoutes:
         })
 
     def _get_brain_health_export(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, data_root, role_id, _db = self._health_context()
         if chat is None:
@@ -324,7 +327,7 @@ class ApiRoutes:
     def _get_brain(self, url, query):
         path = url.path
         if path == '/api/brain/overview':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             if url.query:
                 self._send(400, {'error': 'Brain 总览不接受查询参数。'})
@@ -335,7 +338,7 @@ class ApiRoutes:
             except sqlite3.Error:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         elif path == '/api/brain/growth':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.brain_p4_api import growth_analysis
             try:
@@ -350,7 +353,7 @@ class ApiRoutes:
             except sqlite3.Error:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         elif path == '/api/brain/day-changes':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.brain_p4_api import day_changes
             try:
@@ -358,7 +361,7 @@ class ApiRoutes:
             except sqlite3.Error:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         elif path == '/api/brain/growth-report':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.brain_p4_api import generate_growth_report
             try:
@@ -377,7 +380,7 @@ class ApiRoutes:
             except sqlite3.Error:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         elif path == '/api/brain/recall-turns':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.recall.recall_reports import recall_turns
             try:
@@ -396,12 +399,12 @@ class ApiRoutes:
                 status=(query.get('status') or [''])[0],
             ))
         elif path == '/api/brain/recall-report':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.recall.recall_reports import recall_turn_report
             self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
         elif path == '/api/brain/consolidation':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.brain_p4_api import consolidation_status
             try:
@@ -416,7 +419,7 @@ class ApiRoutes:
                 experience_page=experience_page, experience_limit=experience_limit,
             ))
         elif path == '/api/brain/experience-detail':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain import p7_console
             exp_id = str((query.get('id') or [''])[0] or '')
@@ -426,7 +429,7 @@ class ApiRoutes:
             res = p7_console.experience_detail(self.hub, exp_id)
             self._send(200 if res.get('ok') else 404, res)
         elif path == '/api/brain/experience-feedback':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain import p7_console
             try:
@@ -438,7 +441,7 @@ class ApiRoutes:
                 self.hub, exp_id=str((query.get('exp_id') or [''])[0] or ''), limit=limit_num,
             ))
         elif path == '/api/brain/p7-recall':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain import p7_console
             try:
@@ -458,7 +461,7 @@ class ApiRoutes:
         url = urlparse(self.path)
         query = parse_qs(url.query)
         if url.path == '/api/health':
-            if self._guard(self.headers.get('X-Token')):
+            if self._header_guard():
                 self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
                                  'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
         elif url.path.startswith('/game/'):
@@ -466,7 +469,7 @@ class ApiRoutes:
         elif url.path.startswith('/api/brain/'):
             self._get_brain(url, query)
         elif url.path == '/api/peter-page/versions':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             from veil.brain.brain_p4_api import learned_versions
             self._send(200, {'items': learned_versions(self.hub)})
@@ -478,7 +481,7 @@ class ApiRoutes:
         elif url.path.startswith('/sticker/'):
             self._get_sticker_file(url, query)
         elif url.path == '/api/config/overview':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             if url.query:
                 self._send(400, {'error': '配置总览不接受查询参数。'})
@@ -524,7 +527,7 @@ class ApiRoutes:
         elif url.path == '/api/budget/summary':
             self._get_budget_summary(url)
         elif url.path == '/api/pending-approvals':
-            if not self._guard(self.headers.get('X-Token')):
+            if not self._header_guard():
                 return
             try:
                 self._send(200, self.hub.pending_approvals())
@@ -533,7 +536,7 @@ class ApiRoutes:
         elif url.path.startswith('/media/'):
             self._get_media(url, query)
         elif url.path == '/api/diagnostics/memory-review':
-            if self._guard(self.headers.get('X-Token')):
+            if self._header_guard():
                 from veil.server.settings_notices import memory_review_action
                 memory_review_action(self)
         elif route := self._GET_ROUTES.get(url.path):
@@ -778,7 +781,7 @@ class ApiRoutes:
                 self._send(500, {'error': 'MCP 配置保存失败。'})
 
     def _get_request_snapshots(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         from veil.system import request_snapshots
         chat = self.hub.chat
@@ -790,7 +793,7 @@ class ApiRoutes:
         self._send(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
 
     def _get_request_snapshot(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         from veil.system import request_snapshots
         chat = self.hub.chat
@@ -851,7 +854,7 @@ class ApiRoutes:
         return max(1, min(24 * 30, int(raw))) if str(raw).isdigit() else 72
 
     def _get_diagnostics_overview(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, role, inventory = self._diagnostic_context()
         if chat is None:
@@ -872,7 +875,7 @@ class ApiRoutes:
         self._send(200, data)
 
     def _get_diagnostics_issues(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, role, _inventory = self._diagnostic_context()
         if chat is None:
@@ -897,7 +900,7 @@ class ApiRoutes:
         self._send(200, {'items': rows[:limit], 'total': len(rows)})
 
     def _get_diagnostics_trace(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, role, _inventory = self._diagnostic_context()
         if chat is None:
@@ -926,7 +929,7 @@ class ApiRoutes:
         self._send(200, {'chain': chain, 'snapshots': steps})
 
     def _get_diagnostics_report(self, query):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, role, inventory = self._diagnostic_context()
         if chat is None:
@@ -951,7 +954,7 @@ class ApiRoutes:
         self._send(200, {'text': text, 'characters': len(text)})
 
     def _get_diagnostics_links(self):
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         chat, role, _inventory = self._diagnostic_context()
         if chat is None:
@@ -1011,7 +1014,7 @@ class ApiRoutes:
         if url.path.startswith('/game/'):
             self._post_game_score(url)
             return
-        if not self._guard(self.headers.get('X-Token')):
+        if not self._header_guard():
             return
         if url.path in ('/api/screen-pop/claim', '/api/screen-pop/event'):
             self._post_screen_pop(url)

@@ -34,6 +34,21 @@ _LEGACY_SEND_MESSAGE_PATTERNS = tuple(
 )
 
 
+def _write_atomic(path, text):
+    temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    try:
+        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def reconcile_legacy_override(entry_id, text, default_text):
     """Strip retired pre-P2-1b send_message rules from local overrides while keeping user customizations."""
     if not isinstance(text, str) or not text.strip():
@@ -89,12 +104,7 @@ class PromptStore:
             data[entry_id] = digest
             try:
                 self.overrides.mkdir(parents=True, exist_ok=True)
-                temporary = self._base_path().with_name(BASE + '.' + uuid.uuid4().hex + '.tmp')
-                with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                    handle.write(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, self._base_path())
+                _write_atomic(self._base_path(), json.dumps(data, ensure_ascii=False, separators=(',', ':')))
             except OSError:
                 pass
 
@@ -191,18 +201,9 @@ class PromptStore:
         with self.lock:
             self.overrides.mkdir(parents=True, exist_ok=True)
             target = self.override_path(entry_id)
-            temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.tmp')
             try:
-                with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                    handle.write(data + '\n')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, target)
+                _write_atomic(target, data + '\n')
             except OSError as exc:
-                try:
-                    temporary.unlink()
-                except OSError:
-                    pass
                 raise UserError('写 ' + target.name + ' 失败：' + str(exc) + '。') from exc
             try:
                 # A fingerprint that cannot be computed must never turn a saved edit into a failure.

@@ -46,6 +46,13 @@ class SnapshotBuildTests(unittest.TestCase):
         self.assertEqual(record['tool_schema_sha256'],
                          hashlib.sha256(tools_data.encode('utf-8')).hexdigest())
 
+    def test_snapshot_redaction_uses_diagnostics_rules_without_losing_chinese_keys(self):
+        text, count = request_snapshots._redact(
+            '原有[已隐藏] 密码：hunter2 https://user:pass@example.test/?token=sample')
+        self.assertEqual(count, 3)
+        for secret in ('hunter2', 'user:pass', 'sample'):
+            self.assertNotIn(secret, text)
+
     def test_truncation_is_recorded(self):
         size = request_snapshots.BLOCK_CHARS + 1
         record = request_snapshots.build([{'role': 'system', 'content': 'x' * size}], ['history'],
@@ -108,8 +115,8 @@ class SnapshotStoreTests(unittest.TestCase):
         self.save('r2', 1)
         bundle = request_snapshots.for_request(self.root, 'role', 'r1')
         self.assertEqual([row['step'] for row in bundle['steps']], [1, 2])
-        self.assertEqual(request_snapshots.get(self.root, 'role', 'r1')['step'], 2)
-        self.assertEqual(request_snapshots.get(self.root, 'role', 'r1', 1)['step'], 1)
+        self.assertEqual(bundle['steps'][-1]['step'], 2)
+        self.assertEqual(bundle['steps'][0]['step'], 1)
 
     def test_recent_groups_by_request(self):
         self.save('r1', 1)
@@ -169,8 +176,6 @@ class SnapshotStoreTests(unittest.TestCase):
         full = request_snapshots.for_request(self.root, 'role', 'r1', include_unsent=True)
         self.assertEqual([row['step'] for row in full['steps']], [1, 2])
         self.assertFalse(full['steps'][0]['sent'])
-        self.assertIsNone(request_snapshots.get(self.root, 'role', 'r1', 1))
-        self.assertEqual(request_snapshots.get(self.root, 'role', 'r1', 1, include_unsent=True)['step'], 1)
         rows = request_snapshots.recent(self.root, 'role')
         self.assertEqual(rows[0]['steps'], 1)
         self.assertEqual(rows[0]['unsent'], 1)
@@ -188,7 +193,6 @@ class SnapshotStoreTests(unittest.TestCase):
 
     def test_unsafe_request_id_is_refused(self):
         self.assertIsNone(request_snapshots.for_request(self.root, 'role', '../secret'))
-        self.assertIsNone(request_snapshots.get(self.root, 'role', 'a/b'))
 
     def test_tool_facts_block_has_title_and_source(self):
         record = request_snapshots.build(

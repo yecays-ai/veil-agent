@@ -1102,42 +1102,30 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
     """Run one task. `record_cost(cost)` is called once with the estimated cost, whatever the outcome."""
     limits = {**DEFAULT_LIMITS, **(limits or {})}
     workdir, home = Path(workdir), Path(home)
-    if maintenance and not container:
+
+    def no_cost_result(message, state, **kwargs):
         try:
             record_cost(Decimal(0))
         except Exception:
             pass
-        return ExecutorResult('VEIL maintenance requires the isolated workbench container.',
+        return ExecutorResult(message, state, **kwargs)
+
+    if maintenance and not container:
+        return no_cost_result('VEIL maintenance requires the isolated workbench container.',
                               '被拒绝', reason='isolation_required')
     if container_name is not None and not re.fullmatch(r'veil-workbench-[0-9a-f]{8,32}', container_name):
-        try:
-            record_cost(Decimal(0))
-        except Exception:
-            pass
-        return ExecutorResult('Invalid workbench container identity.', '被拒绝', reason='invalid_container')
+        return no_cost_result('Invalid workbench container identity.', '被拒绝', reason='invalid_container')
     if protect and not container:
-        try:
-            record_cost(Decimal(0))
-        except Exception:
-            pass
-        return ExecutorResult('The workbench cannot protect the growth journal without Docker isolation.', '被拒绝')
+        return no_cost_result('The workbench cannot protect the growth journal without Docker isolation.', '被拒绝')
     workdir.mkdir(parents=True, exist_ok=True)
     home.mkdir(parents=True, exist_ok=True)
     if stopped():
-        try:
-            record_cost(Decimal(0))
-        except Exception:
-            pass
-        return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+        return no_cost_result('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
     try:
         protected_dirs = secret_directories(workdir) if container else []
         protected_files = secret_files(workdir) if container else []
     except (OSError, ValueError) as exc:
-        try:
-            record_cost(Decimal(0))
-        except Exception:
-            pass
-        return ExecutorResult('The workbench cannot safely protect project secrets: ' + str(exc)[:200], '被拒绝')
+        return no_cost_result('The workbench cannot safely protect project secrets: ' + str(exc)[:200], '被拒绝')
     if container and popen is subprocess.Popen:
         # Production path: fail closed if the image predates the network lock. Tests that inject a
         # process factory inspect the command without starting Docker.
@@ -1151,11 +1139,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
         except (OSError, subprocess.TimeoutExpired):
             ready = False
         if not ready:
-            try:
-                record_cost(Decimal(0))
-            except Exception:
-                pass
-            return ExecutorResult(
+            return no_cost_result(
                 'The workbench image lacks the network-isolation tools. Rebuild veil-workbench from '
                 'docker/workbench.Dockerfile before running the container workbench.', '被拒绝',
                 reason='isolation_required')

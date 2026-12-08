@@ -1132,6 +1132,34 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/events')[0], 200)
         self.model.assert_not_called()
 
+    def test_route_permission_matrix_keeps_token_and_game_origin_boundaries(self):
+        from veil.server.http_routes import ApiRoutes
+
+        get_paths = set(ApiRoutes._GET_ROUTES) | {
+            '/api/health', '/api/config/overview', '/api/budget/summary',
+            '/api/pending-approvals', '/api/peter-page/versions',
+            '/api/memory/library', '/api/memory/read', '/api/memory/events',
+            '/api/memory/event', '/api/attachment', '/api/attachment-text',
+            '/api/brain/health', '/api/brain/health/export',
+            '/api/diagnostics/memory-review', '/media/missing', '/sticker/missing',
+        }
+        post_paths = set(ApiRoutes._POST_ROUTES) | {
+            '/api/brain/health/scan', '/api/brain/health/settings',
+            '/api/memory/edit', '/api/life', '/api/media', '/api/voice',
+            '/api/transcribe', '/api/stickers/upload',
+            '/api/diagnostics/handoff', '/api/diagnostics/verify-tool',
+        }
+        for path in sorted(get_paths):
+            with self.subTest(method='GET', path=path):
+                self.assertEqual(self.call(path, token='wrong')[0], 403)
+        for path in sorted(post_paths):
+            with self.subTest(method='POST', path=path):
+                self.assertEqual(self.call(path, {}, token='wrong')[0], 403)
+        self.assertEqual(self.call('/game/missing/file', token='wrong')[0], 404)
+        self.assertEqual(self.call('/game/missing/score', {}, token='wrong')[0], 403)
+        origin = f'http://127.0.0.1:{self.port}'
+        self.assertEqual(self.call('/game/missing/score', {}, token='wrong', origin=origin)[0], 404)
+
     def test_ephemeral_port_uses_actual_port_for_host_validation(self):
         server = start_server(self.hub, TOKEN, 0)
         self.addCleanup(server.server_close)
