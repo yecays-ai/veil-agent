@@ -48,9 +48,9 @@ class MemoryPanelTests(unittest.TestCase):
         return self.tools.native
 
     def write(self, key, created, title, tags='[]', extra=''):
-        (self.vault / f'{key}.md').write_text(
-            f"---\nid: {key}\ncreated: '{created}'\ntitle: {title}\ntags: {tags}\n{extra}---\nbody of {key}\n",
-            encoding='utf-8')
+        raw = f"---\nid: {key}\ncreated: '{created}'\ntitle: {title}\ntags: {tags}\n{extra}---\nbody of {key}\n"
+        (self.vault / f'{key}.md').write_text(raw, encoding='utf-8')
+        test_native_memory._seed_brain_md(self.memory, key, raw)
 
     def test_catalog_reports_a_status_line_instead_of_pulse(self):
         # Ticket 427: Ombre's pulse is gone; one status line rides along with the catalog instead.

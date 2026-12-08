@@ -110,15 +110,7 @@ class RecallDelivery:
         """P6-S5: mark the matching finish_recall() payload as actually delivered to the user.
 
         Verifies request_id ownership per concurrent request, persists rotation state
-        only after confirmed delivery, and separates retrieved / judged / injected / delivered /
-        effective_used (S6 activity reinforcement) so budget drops, cancellations, failures,
-        crashes, and mismatched requests never persist state or fire delivery consumers.
-
-        P6-S6-1: the same confirmed event feeds MemoryWeights.apply_delivery() exactly once per
-        (request_id, memory_id). A regenerated reply is a real exposure but must not count as a new
-        reinforcement, so it is passed through as such instead of being silently counted twice.
-        activation=False keeps S5's cooldown persistence but skips S6-1 accounting when the
-        autonomy reply was internal and never shown to Lan.
+        only after confirmed delivery, and notifies delivery listeners.
         """
         req_id = str(request_id or '').strip()
         with self.mutex:
@@ -168,7 +160,6 @@ class RecallDelivery:
                 'association_ids': list(pending.get('association_ids') or []),
                 'carried_ids': list(pending.get('carried_ids') or []),
                 'delivered': True,
-                'effective_used': None,
                 'session_key': str(session_key or ''),
                 'regenerated': bool(regenerated),
             }
@@ -180,39 +171,6 @@ class RecallDelivery:
                     lifecycle['delivered'] = True
                     lifecycle['rolled_back'] = False
             listeners = list(getattr(self, 'delivery_listeners', None) or [])
-        # P6-S6-1: one confirmed delivery is the only input to activation/reinforcement. Run the
-        # derived-state writes outside self.mutex (SQLite I/O must not serialize other turns), and
-        # record a failure in the turn diagnostic instead of failing the confirmed delivery.
-        weights = getattr(self, 'weights', None)
-        if weights is not None and not activation:
-            event['activity'] = {'status': 'skipped', 'reason': 'not_user_visible'}
-            self.last_delivered_recall = event
-        elif weights is not None:
-            try:
-                activity = weights.apply_delivery({'request_id': event['request_id'],
-                                                   'injected_ids': event['injected_ids'],
-                                                   'opening_ids': event['opening_ids'],
-                                                   'association_ids': event['association_ids'],
-                                                   'carried_ids': event['carried_ids'],
-                                                   'session_key': event['session_key'],
-                                                   'regenerated': event['regenerated']})
-            except Exception as exc:
-                activity = {'status': 'error', 'reason': type(exc).__name__}
-            event['activity'] = activity
-            self.last_delivered_recall = event
-            with self.mutex:
-                debug = getattr(self, 'last_recall_debug', None)
-                if isinstance(debug, dict):
-                    lifecycle = debug.get('lifecycle')
-                    if isinstance(lifecycle, dict):
-                        lifecycle['effective_used'] = list(activity.get('counted_ids') or [])
-                        lifecycle['activity'] = {
-                            'status': activity.get('status'),
-                            'counted': len(activity.get('counted_ids') or []),
-                            'duplicates': len(activity.get('duplicate_ids') or []),
-                            'proposals': len(activity.get('proposals') or []),
-                            'reason': activity.get('reason') or '',
-                        }
         # Persist rotation only after confirmed delivery.
         self._save_rotation()
         for listener in listeners:

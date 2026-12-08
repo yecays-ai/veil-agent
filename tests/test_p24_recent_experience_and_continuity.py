@@ -399,6 +399,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('Ask Lan about dinner later.', chat_ctx)
 
     def test_request_snapshots_across_chat_autonomy_and_glance_modes(self):
+        self.cfg.provider['max_input_tokens'] = 60000
         from datetime import datetime, timedelta
         now_dt = datetime.now().astimezone().replace(microsecond=0)
         auto_ts = (now_dt - timedelta(minutes=20)).isoformat()

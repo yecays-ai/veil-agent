@@ -113,53 +113,14 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   };
   await window.veilBrain.renderPage('brain-home', host, request);
   const out = texts(host).join('\n');
-  assert.match(out, /后台认知巩固与经验提炼（灰度）/);
+  assert.match(out, /后台认知巩固（Dream）/);
   assert.match(out, /策略 s6-3\.v1/);
   assert.match(out, /已关闭（默认灰度关闭）/);
-  assert.match(out, /执行间隔（小时）/);
-  assert.match(out, /每日费用上限（¥）/);
+  assert.match(out, /去预算页编辑巩固设置/);
   assert.match(out, /立即运行一次巩固/);
   // Run button must be disabled when consolidation is off.
   const runButton = descendants(host, 'button').find(b => b.textContent === '立即运行一次巩固');
   assert.equal(runButton.disabled, true);
-});
-
-test('Brain Home sends only dirty fields + expected_revision when saving consolidation settings', async () => {
-  const document = {
-    createElement: tag => new Element(tag),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    body: new Element('body'), addEventListener() {}, removeEventListener() {},
-  };
-  const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
-  const host = new Element('section');
-  const posts = [];
-  const request = async (url, options) => {
-    const target = String(url);
-    if (options?.method === 'POST') {
-      posts.push([target, JSON.parse(options.body)]);
-      return { ok: true, status: 200, json: async () => ({ ok: true, persistence_path: 'peter/cognitive-consolidation.json' }) };
-    }
-    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => sampleConsolidation };
-    if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
-    if (target.includes('/api/brain/overview')) return {
-      ok: true, status: 200, json: async () => ({
-        counts: { active: 2, pinned: 1, archived: 0, events_total: 1, events_pending_story: 0, events_pending_review: 0, week_added: 1, pending_vector: 0, tombstones: 0, week_updated: 1 },
-        health_summary: {}, layers: [], recall_association: null,
-      }),
-    };
-    return { ok: true, status: 200, json: async () => ({ summary: {}, days: [] }) };
-  };
-  await window.veilBrain.renderPage('brain-home', host, request);
-  // Modify ONLY the timeout field (last numeric input in consolidation panel).
-  const numInputs = descendants(host, 'input').filter(i => i.type === 'number');
-  const timeoutInput = numInputs[numInputs.length - 1];
-  timeoutInput.value = '40';
-  timeoutInput.listeners.change();
-  const saveBtn = descendants(host, 'button').find(b => b.textContent === '保存巩固设置');
-  await saveBtn.listeners.click();
-  assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0][1], { values: { timeout_seconds: 40 }, expected_revision: 3 });
 });
 
 test('Brain Cognition renders all returned P7 candidates beyond 12 with uncertain first', async () => {
@@ -281,7 +242,7 @@ test('Budget page renders cognitive consolidation cap/frequency form and persist
   });
 });
 
-test('Electron main.cjs allows all P6-S6-3 consolidation and S6-1 memory-weights API routes', () => {
+test('Electron main.cjs allows active consolidation routes and rejects retired weights/experience routes', () => {
   const start = mainSource.indexOf('const MEMORY_POSTS =');
   const end = mainSource.indexOf("ipcMain.handle('chat:request'", start);
   const context = vm.createContext({ URL });
@@ -291,10 +252,11 @@ test('Electron main.cjs allows all P6-S6-3 consolidation and S6-1 memory-weights
   assert.equal(allowed('/api/brain/consolidation?evil=1', 'GET'), false);
   assert.equal(allowed('/api/brain/consolidation/settings', 'POST'), true);
   assert.equal(allowed('/api/brain/consolidation/run', 'POST'), true);
-  assert.equal(allowed('/api/brain/consolidation/experience', 'POST'), true);
+  assert.equal(allowed('/api/brain/consolidation/experience', 'POST'), false);
   assert.equal(allowed('/api/brain/consolidation/cognition', 'POST'), false);
-  assert.equal(allowed('/api/brain/memory-weights', 'GET'), true);
-  assert.equal(allowed('/api/brain/memory-weights', 'POST'), true);
+  assert.equal(allowed('/api/brain/memory-weights', 'GET'), false);
+  assert.equal(allowed('/api/brain/memory-weights', 'POST'), false);
+  assert.equal(allowed('/api/config/inventory', 'GET'), false);
 });
 
 test('facts and growth edit where they are displayed and keep a rejected draft', async () => {

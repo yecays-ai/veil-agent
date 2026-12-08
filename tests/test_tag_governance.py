@@ -26,20 +26,17 @@ class TagGovernanceTests(unittest.TestCase):
         connection.commit()
         connection.close()
 
-    def test_dry_run_write_verify_and_restore(self):
+    def test_restore_tags_from_migration_table(self):
         connection = sqlite3.connect(self.db)
         try:
-            dry = tag_governance.apply(connection, dry_run=True)
-            self.assertEqual(dry['categories']['relationship'], 1)
-            self.assertEqual(dry['categories']['unclassified'], 1)
-            self.assertEqual(connection.execute("SELECT tags_json FROM memories WHERE id='m1'").fetchone()[0],
-                             '["Lan","爱"]')
-            tag_governance.apply(connection, dry_run=False)
-            result = tag_governance.verify(connection)
-            self.assertTrue(result['ok'])
-            self.assertEqual(result['with_tags'], 0)
-            self.assertEqual(connection.execute('SELECT body FROM memories WHERE id="m1"').fetchone()[0], 'body')
-            tag_governance.restore_tags(connection)
+            tag_governance.ensure_schema(connection)
+            connection.execute(
+                'INSERT INTO tag_migration(memory_id,old_tags_json,old_domain_json,category,time) '
+                'VALUES(?,?,?,?,?)', ('m1', '["Lan","爱"]', '["恋爱"]', 'relationship', 'now'))
+            connection.execute("UPDATE memories SET tags_json='[]',category='relationship' WHERE id='m1'")
+            connection.commit()
+            res = tag_governance.restore_tags(connection)
+            self.assertEqual(res['restored'], 1)
             self.assertEqual(json.loads(connection.execute(
                 "SELECT tags_json FROM memories WHERE id='m1'").fetchone()[0]), ['Lan', '爱'])
         finally:

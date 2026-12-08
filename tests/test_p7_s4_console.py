@@ -99,17 +99,13 @@ class P7S4ConsoleTests(unittest.TestCase):
                       for index in range(205)]
         self._seed(candidates)
         self.assertEqual(len(self.cons.all_experience_candidates()), 205)
-        first = self.cons.experience_candidates_page(page=1, limit=100)
-        last = self.cons.experience_candidates_page(page=3, limit=100)
-        self.assertEqual(first['total'], 205)
-        self.assertEqual(last['pages'], 3)
-        self.assertEqual(len(last['items']), 5)
-        oldest_id = last['items'][-1]['id']
-        detail = p7_console.experience_detail(self.hub, oldest_id)
-        self.assertTrue(detail['ok'], detail)
         status = self.cons.status(experience_page=3, experience_limit=100)
         self.assertEqual(status['experience_paging']['total'], 205)
+        self.assertEqual(status['experience_paging']['pages'], 3)
         self.assertEqual(len(status['experience_candidates']), 5)
+        oldest_id = status['experience_candidates'][-1]['id']
+        detail = p7_console.experience_detail(self.hub, oldest_id)
+        self.assertTrue(detail['ok'], detail)
 
     def test_paused_feedback_deletion_does_not_settle_other_history(self):
         self._seed([self._candidate('exp-paused')])
@@ -265,70 +261,6 @@ class P7S4ConsoleTests(unittest.TestCase):
         self.assertEqual(len(item['candidates']), 2)
         self.assertEqual(item['candidates'][1]['reasons'], ['threshold'])
         self.assertEqual(item['item_limit'], 2)
-
-    def test_health_checks_report_each_injected_fault(self):
-        role = self.root / 'peter'
-        state = {
-            'experience_candidates': [
-                {**self._candidate('exp-veto'), 'guidance': 'forbidden lesson'},
-                {**self._candidate('exp-review'),
-                 'verification': {'review_flag': True, 'consecutive_negatives': 2}},
-            ],
-            'vetoed_experiences': ['forbidden lesson'],
-        }
-        (role / 'cognitive-consolidation-state.json').write_text(
-            json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        (role / 'experience-injection.json').write_text(
-            json.dumps({'enabled': True}), encoding='utf-8')
-        rows = [
-            {'event_id': 'dup', 'idem_key': 'a', 'event_type': 'tool_outcome',
-             'role': 'ghost', 'request_id': 'r1', 'exp_id': 'exp-veto', 'outcome': 'positive'},
-            {'event_id': 'dup', 'idem_key': 'a', 'event_type': 'tool_outcome',
-             'role': 'peter', 'request_id': 'r1', 'exp_id': 'exp-veto', 'outcome': 'positive'},
-            {'event_id': 'pending-1', 'idem_key': 'b', 'event_type': 'pending_delivery',
-             'role': 'peter', 'request_id': 'r2', 'exp_id': 'exp-veto',
-             'at': '2026-11-27T10:00:00+08:00'},
-        ]
-        (role / 'experience-feedback.jsonl').write_text(
-            '\n'.join(json.dumps(row) for row in rows) + '\n', encoding='utf-8')
-        context = [{'sent': True, 'request_id': f'r{i}', 'time': '2026-11-29T01:00:00+08:00',
-                    'p7_experience_hints': {'status': 'injected',
-                                            'injected_items': [{'id': 'exp-veto'},
-                                                               {'id': 'exp-review', 'match_score': 0.2}]}}
-                   for i in range(25)]
-        (role / 'context-log.jsonl').write_text(
-            '\n'.join(json.dumps(row) for row in context) + '\n', encoding='utf-8')
-        (self.root / 'costs.jsonl').write_text(
-            json.dumps({'type': 'settle', 'time': datetime.now().astimezone().isoformat(),
-                        'character': 'peter', 'category': 'p7_experience_gate',
-                        'amount': 0.5, 'id': 'cost-p7-1'}) + '\n', encoding='utf-8')
-        (role / 'experience-feedback-errors.jsonl').write_text(
-            json.dumps({'action': 'finalize', 'error': 'OSError'}) + '\n', encoding='utf-8')
-        health = p7_console.health_checks(role)
-        self.assertEqual(health['checked'], 7)
-        ids = {item['id'] for item in health['items']}
-        self.assertEqual(ids, {'P7-1', 'P7-2', 'P7-3', 'P7-4', 'P7-5', 'P7-6', 'P7-9'})
-        severities = {item['id']: item['severity'] for item in health['items']}
-        for check_id in ('P7-1', 'P7-2', 'P7-3', 'P7-4'):
-            self.assertEqual(severities[check_id], 'error', check_id)
-        for check_id in ('P7-5', 'P7-6', 'P7-9'):
-            self.assertIn(severities[check_id], ('warn', 'error'), check_id)
-        self.assertTrue(all(item['action'] for item in health['items']
-                            if item['severity'] in ('warn', 'error')))
-
-    def test_uncertain_injection_without_flags_does_not_fail_p7_2(self):
-        role = self.root / 'peter'
-        state = {'experience_candidates': [{**self._candidate('exp-unc'), 'status': 'uncertain'}]}
-        (role / 'cognitive-consolidation-state.json').write_text(
-            json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        (role / 'experience-injection.json').write_text(json.dumps({'enabled': True}), encoding='utf-8')
-        (role / 'context-log.jsonl').write_text(json.dumps({
-            'sent': True, 'request_id': 'req-unc', 'time': '2026-12-01T20:35:00+08:00',
-            'p7_experience_hints': {'status': 'injected', 'injected_items': [{'id': 'exp-unc'}]},
-        }) + '\n', encoding='utf-8')
-        health = p7_console.health_checks(role)
-        p7_2 = next(item for item in health['items'] if item['id'] == 'P7-2')
-        self.assertEqual(p7_2['severity'], 'good')
 
 
 if __name__ == '__main__':

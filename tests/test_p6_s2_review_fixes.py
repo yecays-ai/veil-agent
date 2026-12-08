@@ -527,6 +527,12 @@ class TestBackupBundleGuards(unittest.TestCase):
         shutil.copy2(self.db_path, safety)
         candidate = self.root / 'candidate.db'
         shutil.copy2(bundle / 'brain.db', candidate)
+        writer = sqlite3.connect(str(safety), timeout=30)
+        _seed_memory(writer, 'mem-extra-quote', 'extra body')
+        writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
+                       "VALUES('mem-extra-quote', 0, 'user', 'missing quote')")
+        writer.commit()
+        writer.close()
         writer = sqlite3.connect(str(candidate), timeout=30)
         writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
                        "VALUES('mem-backup-001', 0, 'user', 'a kept quote')")
@@ -543,7 +549,7 @@ class TestBackupBundleGuards(unittest.TestCase):
 
         with patch.object(brain_backup, '_table_columns', broken_columns):
             with self.assertRaises(sqlite3.OperationalError):
-                brain_backup._merge_new_rows(safety, candidate)
+                brain_backup._backfill_from_backup(safety, candidate)
         restored = sqlite3.connect(str(candidate))
         try:
             rows = restored.execute(
@@ -678,7 +684,7 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
             c2.execute('DROP TABLE sidecar_events')
             c2.commit()
             c2.close()
-            counts = brain_backup._merge_new_rows(db_live, db_backup)
+            counts = brain_backup._backfill_from_backup(db_backup, db_live)
             self.assertEqual(counts['memories'], 1)
             self.assertNotIn('sidecar_events', counts)
 
@@ -878,6 +884,53 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
                 writer.close()
             exp.sidecar = SimpleNamespace(locked=lambda m: m == mid, all=lambda: {})
             self.assertEqual(exp._save_update({'id': mid, 'text': 'updated text'}), 'locked')
+
+    def test_backfill_does_not_resurrect_tombstoned_sidecar_journal_or_event_sources(self):
+        from veil.brain.storage.brain_backup import _backfill_from_backup
+        from veil.brain.storage import veil_brain
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_db = root / 'old.db'
+            cur_db = root / 'cur.db'
+            for p in (old_db, cur_db):
+                c = sqlite3.connect(str(p))
+                try:
+                    c.executescript(veil_brain.SCHEMA)
+                    brain_writer.ensure_schema(c)
+                finally:
+                    c.close()
+            # Seed old.db with one deleted memory (del-1) and one live memory (keep-1), plus shared event ev-1
+            oc = sqlite3.connect(str(old_db))
+            try:
+                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('del-1','dynamic','dynamic/del-1.md','D','D','secret','h1','r1','rh1','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
+                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('keep-1','dynamic','dynamic/keep-1.md','K','K','safe','h2','r2','rh2','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
+                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (1, 'del-1', 'note', 't1', '{}')")
+                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (2, 'keep-1', 'note', 't2', '{}')")
+                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (1, 't1', 'hold', 'del-1', '{}', 'ok')")
+                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (2, 't2', 'hold', 'keep-1', '{}', 'ok')")
+                oc.execute("INSERT INTO events(event_id, memory_id, source_count) VALUES ('ev-1', 'keep-1', 2)")
+                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 0, 'del-1', 'old')")
+                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 1, 'keep-1', 'new')")
+                oc.commit()
+            finally:
+                oc.close()
+
+            cc = sqlite3.connect(str(cur_db))
+            try:
+                cc.execute("INSERT INTO tombstones(memory_id, deleted_at, reason_hash) VALUES ('del-1', '2026-12-08', 'h')")
+                cc.commit()
+            finally:
+                cc.close()
+
+            _backfill_from_backup(old_db, cur_db)
+            rc = sqlite3.connect(str(cur_db))
+            try:
+                self.assertEqual([r[0] for r in rc.execute("SELECT id FROM memories")], ['keep-1'])
+                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM sidecar_events")], ['keep-1'])
+                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM write_journal")], ['keep-1'])
+                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM event_sources")], ['keep-1'])
+            finally:
+                rc.close()
 
 
 if __name__ == '__main__':

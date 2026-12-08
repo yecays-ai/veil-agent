@@ -1,21 +1,7 @@
-"""Ticket 428 / P0-A: VEIL Brain's own memory store, built from an isolated copy.
-
-This module only reads a copied memory tree and writes a new SQLite file plus a readable
-snapshot and a reconciliation report. It never touches the live role data and is not wired
-into Peter's write path; P0-B (shadow sync) is out of scope.
-
-Layout expected under --source (an isolated copy):
-
-    <source>/memory/**/*.md        Ombre bucket files
-    <source>/memory/embeddings.db  bucket id -> vector (TEXT column holding raw float32 bytes)
-    <source>/memory-versions.jsonl version history written by VEIL
-    <source>/memory-sidecar.jsonl  VEIL's own lock/link/source/merge notes
-    <source>/events.jsonl          event ledger (mapping only; stories are NOT copied)
-    <source>/event-stages.jsonl    optional; identity only, reserved for later phases
+"""VEIL Brain SQLite schema, canonical digest, integrity check, and inspect CLI.
 
 Commands:
 
-    python -m veil.brain.storage.veil_brain import --source DIR --db FILE [--snapshot DIR] [--report FILE]
     python -m veil.brain.storage.veil_brain check --db FILE
     python -m veil.brain.storage.veil_brain inspect --db FILE [--id ID] [--limit N]
 
@@ -26,22 +12,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
 
 SCHEMA_VERSION = 1
-BUCKETS = ('dynamic', 'permanent', 'feel', 'letters', 'plans', 'archive')
-TOP_KEY = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$')
-SCALARS = {
-    'id', 'title', 'name', 'created', 'last_active', 'type', 'importance', 'valence', 'arousal',
-    'why_remembered', 'meaning', 'source_tool', 'triggered_by', 'erasure_mode', 'deleted_at',
-}
-FLAGS = ('pinned', 'protected', 'anchor', 'dont_surface', 'digested', 'resolved', 'first_of_kind',
-         'tombstone')
-TRUE = {'true', 'yes', '1'}
 
 
 def sha256_text(text):
@@ -52,138 +27,8 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _unquote(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return value[1:-1].replace("''", "'")
-    return value
-
-
-def split_frontmatter(text):
-    """(raw header lines, body). The body is exactly what followed the closing marker."""
-    if text.startswith('\ufeff'):
-        text = text[1:]
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].strip() != '---':
-        return [], text
-    end = None
-    for index in range(1, len(lines)):
-        if lines[index].strip() == '---':
-            end = index
-            break
-    if end is None:
-        return [], text
-    return lines[1:end], ''.join(lines[end + 1:])
-
-
-def parse_header(header_lines):
-    """Top-level scalars, string lists and the nested list-of-dicts fields we need.
-
-    Everything not understood is still preserved verbatim in frontmatter_raw; this parser only
-    feeds the queryable columns. Shapes follow what Ombre writes.
-    """
-    meta, lists = {}, {}
-    dicts = {'relation_links': [], 'source_links': [], 'source_refs': [], 'quotes': []}
-    index = 0
-    while index < len(header_lines):
-        line = header_lines[index].rstrip('\r\n')
-        match = TOP_KEY.match(line)
-        index += 1
-        if not match:
-            continue
-        key, value = match.group(1), match.group(2).strip()
-        if value:
-            meta[key] = _unquote(value)
-            continue
-        block = []
-        while index < len(header_lines):
-            nxt = header_lines[index].rstrip('\r\n')
-            if nxt and not nxt[:1].isspace() and not nxt.startswith('- '):
-                break
-            block.append(nxt)
-            index += 1
-        if any(item.strip().startswith('- ') for item in block):
-            items = []
-            for item in block:
-                stripped = item.strip()
-                if stripped.startswith('- '):
-                    items.append(stripped[2:].strip())
-                elif items and stripped:
-                    items[-1] = items[-1] + '\n' + stripped
-            if key in dicts:
-                dicts[key] = _parse_dict_items(items)
-            else:
-                lists[key] = [_unquote(item) for item in items
-                              if item and '\n' not in item]
-    return meta, lists, dicts
-
-
-def _parse_dict_items(items):
-    out = []
-    for item in items:
-        if '\n' not in item and ':' not in item:
-            continue
-        first, _, rest = item.partition(':')
-        row = {first.strip(): _unquote(rest)} if rest else {first.strip(): ''}
-        for line in item.split('\n')[1:]:
-            key, sep, value = line.partition(':')
-            if sep:
-                row[key.strip()] = _unquote(value)
-        out.append(row)
-    return out
-
-
 def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-
-
-def manifest(root):
-    """path -> sha256 for every regular file under root; proves the source did not change."""
-    root = Path(root)
-    rows = {}
-    for path in sorted(root.rglob('*')):
-        if path.is_file():
-            rows[path.relative_to(root).as_posix()] = sha256_bytes(path.read_bytes())
-    return rows
-
-
-def fold_sidecar(rows):
-    """Same folding rules as memory_sidecar.Sidecar.all(), kept explicit here."""
-    out = {}
-    for row in rows:
-        memory_id, kind = row.get('memory_id'), row.get('kind')
-        if not isinstance(memory_id, str) or not isinstance(kind, str):
-            continue
-        item = out.setdefault(memory_id, {'locked': False, 'lan_edited': None,
-                                          'peter_after_lan': None, 'links': [], 'sources': [],
-                                          'merged_into': None})
-        when = row.get('time')
-        if kind == 'lock':
-            item['locked'] = True
-        elif kind == 'unlock':
-            item['locked'] = False
-        elif kind == 'lan_edit':
-            item['lan_edited'], item['peter_after_lan'] = when, None
-        elif kind == 'peter_after_lan':
-            item['peter_after_lan'] = when
-        elif kind == 'seen':
-            item['peter_after_lan'] = None
-        elif kind == 'link' and isinstance(row.get('to'), str) and row['to'] not in item['links']:
-            item['links'].append(row['to'])
-        elif kind == 'unlink':
-            item['links'] = [key for key in item['links'] if key != row.get('to')]
-        elif kind == 'source':
-            item['sources'] = [*item['sources'],
-                               {'time': when, 'via': row.get('via', '')}][-20:]
-        elif kind in ('merged', 'merged_into'):
-            # Historical rows used kind 'merged' with the target in 'merged_into'.
-            target = row.get('to')
-            if not isinstance(target, str):
-                target = row.get('merged_into')
-            item['merged_into'] = target if isinstance(target, str) else None
-        elif kind == 'unarchived':
-            item['merged_into'] = None
-    return out
 
 
 SCHEMA = """
@@ -230,8 +75,6 @@ CREATE TABLE event_sources(event_id TEXT NOT NULL, ord INTEGER NOT NULL, memory_
     PRIMARY KEY(event_id, ord));
 CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, state TEXT);
 """
-
-MEMORY_COLUMNS = 36
 
 
 class BrainImport:
@@ -676,61 +519,10 @@ def canonical_digest(connection):
     return sha256_bytes(blob)
 
 
-def _int_or_none(value):
-    try:
-        return int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def _float_or_none(value):
-    try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-
-
 def _json_default(value):
     if isinstance(value, bytes):
         return {'hex': value.hex()}
     return str(value)
-
-
-def run_import(source, db_path, snapshot=None, report=None):
-    source = Path(source).resolve()
-    if not (source / 'memory').is_dir():
-        raise ValueError('source has no memory/ directory: %s' % source)
-    for label, value in (('db', db_path), ('snapshot', snapshot), ('report', report)):
-        if value is None:
-            continue
-        target = Path(value).resolve()
-        if target == source or source in target.parents:
-            raise ValueError('%s path must stay outside --source: %s' % (label, target))
-    importer = BrainImport(source, db_path, snapshot, report)
-    before = manifest(importer.source)
-    if not importer.import_all():
-        importer.problems = list(importer.errors)
-        importer.write_report()
-        return importer
-    connection = sqlite3.connect(str(importer.db_path))
-    try:
-        events_path = importer.source / 'events.jsonl'
-        stages_path = importer.source / 'event-stages.jsonl'
-        if events_path.is_file() and stages_path.is_file():
-            from veil.brain.storage import brain_events
-            brain_events.import_events(connection, events_path, stages_path)
-        importer.verify(connection, before)
-        # P2-A: the digest must cover the full event payload/stages imported above, otherwise
-        # check_db reports digest_ok=false on a freshly migrated database and backups look corrupt.
-        importer.digest = canonical_digest(connection)
-        connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)",
-                           (importer.digest,))
-        connection.commit()
-    finally:
-        connection.close()
-    importer.write_snapshot()
-    importer.write_report()
-    return importer
 
 
 def check_db(db_path):
@@ -806,13 +598,8 @@ def inspect(db_path, memory_id=None, limit=10):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='VEIL Brain P0-A: isolated import and checks.')
+    parser = argparse.ArgumentParser(description='VEIL Brain check and inspect.')
     sub = parser.add_subparsers(dest='command', required=True)
-    imp = sub.add_parser('import', help='read an isolated copy and build brain.db')
-    imp.add_argument('--source', required=True)
-    imp.add_argument('--db', required=True)
-    imp.add_argument('--snapshot')
-    imp.add_argument('--report')
     chk = sub.add_parser('check', help='open a brain.db anywhere and verify it')
     chk.add_argument('--db', required=True)
     ins = sub.add_parser('inspect', help='read memories from a brain.db')
@@ -820,13 +607,6 @@ def main(argv=None):
     ins.add_argument('--id')
     ins.add_argument('--limit', type=int, default=10)
     args = parser.parse_args(argv)
-    if args.command == 'import':
-        importer = run_import(args.source, args.db, args.snapshot, args.report)
-        if importer.problems:
-            print('\n'.join(importer.problems[:20]), file=sys.stderr)
-            return 1
-        print(json.dumps(check_db(args.db), ensure_ascii=False, indent=2))
-        return 0
     if args.command == 'check':
         result = check_db(args.db)
         print(json.dumps(result, ensure_ascii=False, indent=2))

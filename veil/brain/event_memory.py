@@ -29,11 +29,9 @@ _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
 _DREAM_UNREADABLE = object()
 
-
 def _lock_for(role_id):
     with _LOCKS_GUARD:
         return _LOCKS.setdefault(role_id, threading.RLock())
-
 
 def _serialized(method):
     """One event write at a time per role: foreground appends, tidy revisions and recovery share it."""
@@ -56,7 +54,6 @@ DEFAULTS = {
 }
 MIN_MERGE_CONFIDENCE = 0.6
 
-
 # Phase 4 M3 field contract for `status == 'closed'` (M4 reads this, it does not re-derive it):
 #   closed_reason == 'finished'  Peter let a matter that really ended rest (close_event). Story, stages,
 #                                evidence and the memory body stay; the memory is NOT archived. Cold: left out
@@ -69,10 +66,8 @@ CLOSED_FINISHED = 'finished'
 CLOSED_EMPTIED = 'emptied'
 _CLOSED_FIELDS = ('closed_at', 'closed_reason', 'closed_why')
 
-
 def is_finished(event):
     return bool(event) and event.get('status') == 'closed' and event.get('closed_reason') == CLOSED_FINISHED
-
 
 def is_retired(event):
     """merged away, or closed because its stages moved elsewhere: no longer a place to write or read."""
@@ -1173,12 +1168,11 @@ class EventMemory(EventStory):
     @_serialized
     def retry_dirty(self, limit=10):
         authority = self.memory.brain_authority
-        fixed = 0
         try:
             self._recover_revisions()
         except Exception as exc:
             logging.getLogger(__name__).warning('legacy event revision recovery failed (%s)', type(exc).__name__)
-        self.retry_pending(limit)
+        fixed = self.retry_pending(limit)
         for event in list(self.events().values()):
             if not event.get('dirty') or fixed >= limit:
                 continue
@@ -1391,6 +1385,10 @@ class EventMemory(EventStory):
     @_serialized
     def dream_pass(self, why='tick'):
         """agent-memory style claim/lease/watermark around recovery, so two ticks never run together."""
+        from veil.brain.storage.brain_events import has_pending_recovery
+        check_dupes = why == 'startup'
+        if not has_pending_recovery(self.pending_stages(), self.events(), self.store, self.revisions_path, check_duplicates=check_dupes):
+            return 0
         state_path = f'{self.cfg.id}/event-dream.json'
         report_path = f'{self.cfg.id}/event-dream-report.jsonl'
         now = datetime.now().astimezone()
@@ -1404,7 +1402,9 @@ class EventMemory(EventStory):
                       'attempt': int(state.get('attempt') or 0) + 1, 'started_at': now.isoformat()})
         self.store.replace(state_path, state)
         try:
-            fixed = self.retry_pending() + self.retry_dirty() + self.auto_correct()
+            fixed = self.retry_dirty()
+            if check_dupes:
+                fixed += self.auto_correct()
             outcome = 'succeeded'
             error = ''
         except Exception as exc:

@@ -493,10 +493,8 @@ class EventMemoryTests(unittest.TestCase):
         self.assertTrue(beliefs[0].get('invalid_at'))
         self.assertEqual(beliefs[0]['valid_from'], stages[0]['saved_at'])
         self.assertIsNone(beliefs[1].get('invalid_at'))
-        self.native.events.dream_pass('test')
-        state = self.native.events.dream_state()
-        self.assertEqual(state.get('status'), 'idle')
-        self.assertTrue(self.store.read('fake/event-dream-report.jsonl'))
+        self.assertEqual(self.native.events.dream_pass('test'), 0)
+        self.assertFalse(self.store.read('fake/event-dream-report.jsonl'))
 
     def test_full_chain_three_saves_tidy_lan_split_move_restart(self):
         self.use_brain()

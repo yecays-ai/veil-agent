@@ -168,7 +168,10 @@ class FictionalBackupRestoreCloseoutTests(unittest.TestCase):
             backup, _ = backup_restore.create_backup(source, backup_root)
             backup_restore.verify_backup(backup)
             manifest = backup_restore.verify_backup(backup); backup_restore.restore_backup(backup, target)
-            self.assertEqual(manifest["components"], list(backup_restore.PAYLOAD_ROOTS))
+            self.assertIn(manifest["components"], (
+            list(backup_restore.PAYLOAD_ROOTS),
+            list(backup_restore.PAYLOAD_ROOTS) + [backup_restore.DESKTOP_COMPONENT],
+        ))
             for relative, content in shared_expected.items():
                 self.assertEqual((target / relative).read_text(encoding="utf-8"), content)
             for role_id, values in expected.items():

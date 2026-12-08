@@ -47,7 +47,6 @@ class BrainAuthority:
         if not self.db_path.is_file():
             raise FileNotFoundError(str(self.db_path))
         self.mutex = threading.Lock()
-        self.freeze_path = Path(store.root) / cfg.id / 'brain-write-freeze'
         self._last_pending_retry = 0.0
         self._pending_retry_seconds = 60.0
 
@@ -72,8 +71,6 @@ class BrainAuthority:
     def call(self, name, args, embedder=None, *, operation_id=None):
         if name in ('hold', 'trace'):
             with write_lock(self.store, self.cfg.id):
-                if self.freeze_path.exists():
-                    raise LocalWriteNotSent('memory writes are frozen for cutover')
                 return self._write(name, args, embedder, operation_id)
         if name == 'breath':
             return self.breath()
@@ -264,26 +261,10 @@ class BrainAuthority:
                                                        row['body']) for row in rows)
 
     def retrieval_settings(self):
-        """The operator's [memory.retrieval] weights, not a second hard-coded default (P6-S1 G-A09).
-
-        P6-S6-1: merge the UI-persisted activation switches so Peter's own breath_search uses the
-        same optional ordering signal as automatic recall (still off by default).
-        """
+        """The operator's [memory.retrieval] weights, not a second hard-coded default (P6-S1 G-A09)."""
         from veil.brain.recall import brain_retrieval
-        settings = brain_retrieval.load_settings(
+        return brain_retrieval.load_settings(
             (getattr(self.cfg, 'memory', {}) or {}).get('retrieval'))
-        try:
-            from veil.brain.memory_weights import load_persisted, settings_from
-            persisted = settings_from(load_persisted(self.store, self.cfg.id))
-            settings.update({
-                'activation_ranking_enabled': bool(persisted['ranking_enabled']),
-                'activation_weight': float(persisted['ranking_weight']),
-                'activation_half_life_days': int(persisted['decay_half_life_days']),
-                'activation_decay_enabled': bool(persisted['decay_enabled']),
-            })
-        except Exception:
-            pass
-        return settings
 
     def embedding_model(self):
         return str(((getattr(self.cfg, 'memory', {}) or {}).get('model')) or '').strip()
@@ -316,8 +297,6 @@ class BrainAuthority:
         from veil.brain.storage import brain_events
         embed = self._embed_callable(embedder)
         with write_lock(self.store, self.cfg.id):
-            if self.freeze_path.exists():
-                raise LocalWriteNotSent('memory writes are frozen for cutover')
             with self.mutex:
                 connection = self._connect()
                 try:
@@ -516,28 +495,6 @@ def attach_authority(cfg, store):
     return BrainAuthority(cfg, store)
 
 
-
-def freeze(store, role):
-    path = Path(store.root) / role / 'brain-write-freeze'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with write_lock(store, role):
-        path.write_text('frozen for cutover', encoding='utf-8')
-    return str(path)
-
-
-def unfreeze(store, role):
-    path = Path(store.root) / role / 'brain-write-freeze'
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-    return str(path)
-
-
-def frozen(store, role):
-    return (Path(store.root) / role / 'brain-write-freeze').exists()
-
-
 class _EmbeddingMeter:
     """Count the vector requests a write actually sends, and the usage each one reported."""
 
@@ -726,3 +683,8 @@ def reconcile_write_ledger(memory):
         for operation_id in verified:
             memory.runtime_monitor.observe_memory({'code': 'memory_operation_verified',
                                                    'operation_id': operation_id})
+
+
+def has_write_authority(memory):
+    brain_cfg = ((getattr(getattr(memory, 'cfg', None), 'memory', None) or {}).get('brain') or {})
+    return bool(getattr(memory, 'brain_authority', None) is not None and (brain_cfg.get('write_authority', False) or getattr(memory, 'backend', None) is None))

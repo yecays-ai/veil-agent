@@ -18,25 +18,20 @@ def situation(controller, wake_reason=None):
             if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知'))
         if previous else 0
     )
-    work_cp = getattr(controller.chat, 'work_checkpoint', None)
     inv_cp = getattr(controller.chat, 'investigation', None)
     has_work_cp = False
     has_inv_cp = False
     checkpoint_probe_failed = False
     try:
-        if work_cp is not None and hasattr(work_cp, 'read'):
-            cp_data = work_cp.read()
-            has_work_cp = bool(isinstance(cp_data, dict) and cp_data.get('status') in ('open', 'active'))
-    except Exception:
-        # Fail closed: unknown checkpoint state must never be treated as idle leisure.
-        has_work_cp = True
-        checkpoint_probe_failed = True
-    try:
         if inv_cp is not None and hasattr(inv_cp, 'read'):
             inv_data = inv_cp.read()
+            work_data = inv_data.get('work') if isinstance(inv_data, dict) else None
+            has_work_cp = bool(isinstance(work_data, dict) and work_data.get('status') in ('open', 'active'))
             has_inv_cp = bool(isinstance(inv_data, dict)
                               and inv_data.get('status') in ('active', 'interrupted', 'open'))
     except Exception:
+        # Fail closed: unknown checkpoint state must never be treated as idle leisure.
+        has_work_cp = True
         has_inv_cp = True
         checkpoint_probe_failed = True
     thoughts = getattr(controller.chat, 'thoughts', None)

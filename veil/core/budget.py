@@ -407,30 +407,10 @@ class Budget:
                           '.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。')
 
     def _totals_full(self, stamp):
-        reservations, settlements = {}, {}
         try:
-            for event in self.store.read_incremental('costs.jsonl'):
-                if event['type'] == 'reserve':
-                    reservations[event['id']] = event
-                elif event['type'] == 'settle':
-                    settlements[event['id']] = event
-                elif event['type'] != 'dispatch':
-                    raise ValueError('unknown cost event')
-            day = month = pending = Decimal(0)
-            for key, event in reservations.items():
-                settled = settlements.get(key)
-                amount = Decimal((settled or event)['amount'])
-                if not amount.is_finite() or amount < 0:
-                    raise ValueError('invalid amount')
-                if settled is None:
-                    # Uncertain requests remain reserved, including after midnight.
-                    pending += amount
-                else:
-                    if event['period'][:10] == stamp[:10]:
-                        day += amount
-                    if event['period'][:7] == stamp[:7]:
-                        month += amount
-            return day, month, pending
+            run = ledger_recovery.LedgerTotals()
+            run.update({'rows': self.store.read_incremental('costs.jsonl'), 'gen': object()}, [])
+            return (run.day.get(stamp[:10], Decimal(0)), run.month.get(stamp[:7], Decimal(0)), run.pending)
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError(self._LEDGER_UNREADABLE) from exc
 

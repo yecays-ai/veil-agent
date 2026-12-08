@@ -800,8 +800,8 @@ class InitialRequest:
         if not autonomy and not chat.glance_mode \
                 and (chat.cfg.context or {}).get('work_checkpoint', True):
             try:
-                chat.work_checkpoint.capture()
-                offered = chat.work_checkpoint.context(
+                chat.investigation.capture_work()
+                offered = chat.investigation.work_context(
                     chat._conversation_key(),
                     (getattr(chat, 'history_window', {}) or {}).get('dropped_rounds', 0))
             except UserError:

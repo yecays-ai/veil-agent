@@ -18,7 +18,6 @@ from veil.core.character_config import identity_text, user_name, character_name
 import hashlib
 import json
 import re
-import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -26,15 +25,12 @@ from dataclasses import replace
 from decimal import Decimal
 
 from veil import prompts
-from veil.brain.recall.recall_relevance import all_vectors, cosine
 
 COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
 MAX_OUTPUT_TOKENS = 200
 QUERY_CHARS = 600
 CARD_CHARS = 300
-# Keep in step with brain_retrieval.HIDDEN_TYPES (minus 'archived', which is checked separately).
-SKIPPED_TYPES = ('feel', 'plan', 'letter', 'i')
 
 # H-8 on 2026-11-30: of 116 judge failures in the local diagnostics log, 90 were
 # timeout/model at the 4.0 s request timeout, and successful calls already reached p99 4.3 s.
@@ -274,123 +270,21 @@ class RecallJudge:
         """Start embedding her sentence now, so it overlaps with Ombre's own search instead of adding to it."""
         return self._pool.submit(self._embed, query)
 
-    def _scan(self):
-        """One pass over the library per turn: {memory id: file} for what is not in the archive folder, so the judge does
-        not re-scan the whole folder for every candidate. Under Brain authority the rows come from brain.db."""
-        authority = getattr(self.memory, 'brain_authority', None)
-        if authority is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            index = {}
-            self._brain_rows = {}
-            with BrainRead(authority.db_path) as reader:
-                query = ('SELECT id,bucket,type,body,title,is_deleted,is_tombstone,'
-                         'source_tool')
-                try:
-                    rows = reader.connection.execute(
-                        query + ', EXISTS(SELECT 1 FROM delete_requests d WHERE '
-                                "d.memory_id=memories.id AND d.status='pending') AS delete_pending "
-                                'FROM memories WHERE is_deleted=0 AND is_tombstone=0')
-                except sqlite3.OperationalError as exc:
-                    if 'no such table: delete_requests' not in str(exc).casefold():
-                        raise
-                    rows = reader.connection.execute(
-                        query + ' FROM memories WHERE is_deleted=0 AND is_tombstone=0')
-                for row in rows:
-                    item = dict(row)
-                    self._brain_rows = getattr(self, '_brain_rows', None) or {}
-                    self._brain_rows[item['id']] = item
-                    index[item['id']] = item['id']
-            return index
-        self._brain_rows = None
-        from veil.brain.memory_agent import vault_path
-        vault = vault_path(self.memory.store.root, self.memory.cfg.id)
-        index = {}
-        for path in vault.rglob('*.md'):
-            relative = path.relative_to(vault).parts
-            if relative[0] in ('archive', '_agent', '_sources', '_ledger', '_media') or path.is_symlink():
-                continue
-            index[path.stem] = path
-            match = re.search(r'_([0-9A-Za-z-]+)$', path.stem)
-            if match:
-                index[match.group(1)] = path
-        return index
-
-    def _raw(self, key):
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            return self.memory.raw_content_for(key)
-        path = self._files.get(key)
-        if path is None:
-            return None
-        try:
-            return path.read_text(encoding='utf-8')
-        except OSError:
-            return None
-
-    def _eligible(self, key):
-        """The memory's front matter when Peter may be shown it, else None. A cheap read of the file first; the program's own
-        visibility check (sources, archived, deleted, tombstone) has the last word."""
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            self._brain_rows = getattr(self, '_brain_rows', None) or {}
-            row = self._brain_rows.get(key)
-            if row is None:
-                return None
-            if (row.get('type') in SKIPPED_TYPES + ('archived',) or row.get('bucket') not in ('dynamic', 'permanent')
-                    or row.get('is_deleted') or row.get('is_tombstone') or row.get('delete_pending')
-                    or (row.get('source_tool') or '').casefold() == 'letter'):
-                return None
-            return {'body': row.get('body') or '', 'title': row.get('title') or ''}
-        from veil.brain.recall.recall_rotation import front_matter
-        raw = self._raw(key)
-        if raw is None:
-            return None
-        meta = front_matter(raw)
-        head = raw.partition('\n---\n')[0]
-        if (meta.get('type') in SKIPPED_TYPES + ('archived',) or re.search(r'^tombstone:\s*true', head, re.M)
-                or re.search(r'^deleted_at:', head, re.M) or re.search(r'^source_tool:\s*letter', head, re.M)):
-            return None   # what Ombre's automatic search never offers either
-        if not self.memory.refresh_visibility(key) or not self.memory.visible([(key, '')]):
-            return None
-        return meta
-
     def _vector_candidates(self, query_vector, taken):
-        from pathlib import Path
-        from veil.brain.memory_agent import vault_path
+        from veil.brain.recall import brain_retrieval
         self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                vectors = reader.all_vectors()
-                stored_model = reader.embedding_model()
-            current_model = str((getattr(self.memory, 'cfg', None) and
-                                  getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
-            # P6-S1 G-A14: never compare vectors produced by a different embedding model. If the
-            # writer recorded a model and the configured one changed, the vector channel is stale;
-            # the judge keeps its keyword-only candidate pool and the diagnostic says why.
-            if stored_model and current_model and stored_model != current_model:
-                self._vector_note = {'skipped_dim': 0, 'skipped_model': True,
-                                     'stored_model': stored_model, 'current_model': current_model}
-                return []
-        else:
-            vectors = all_vectors(vault_path(self.memory.store.root, self.memory.cfg.id) / 'embeddings.db')
-        expected = len(query_vector or ())
-        usable = {}
-        for key, vector in vectors.items():
-            if expected and len(vector) == expected:
-                usable[key] = vector
-            else:
-                self._vector_note['skipped_dim'] += 1
-        ranked = sorted(((cosine(query_vector, vector), key) for key, vector in usable.items()), reverse=True)
-        found, checked = [], 0
-        for _, key in ranked:
-            if len(found) >= self.settings['vector_candidates'] or checked >= 30:
-                break
-            if key in taken or key in found:
-                continue
-            checked += 1
-            meta = self._eligible(key)
-            if meta is not None:
-                found.append((key, f'[bucket_id:{key}]\n{(meta.get("body") or "").strip()}'))
-        return found
+        authority = getattr(self.memory, 'brain_authority', None)
+        if authority is None:
+            return []
+        settings = brain_retrieval.load_settings(
+            (getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
+        current_model = str((getattr(self.memory, 'cfg', None) and
+                             getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
+        index = brain_retrieval.get_index(authority.db_path, settings)
+        return index.vector_candidates(
+            query_vector, model=current_model, limit=self.settings['vector_candidates'],
+            excluded=taken, diagnostics=self._vector_note,
+        )
 
     def _ask(self, messages):
         """Runs in a worker: reserve, one call, settle. A late answer after the caller gave up is still settled."""
@@ -450,7 +344,6 @@ class RecallJudge:
                             'vector_limit': self.settings['vector_candidates'],
                             **timings}
         try:
-            self._files = self._scan()
             pool = list(pool)[:self.settings['ombre_candidates'] if candidate_limit is None else candidate_limit]
             try:
                 # Brain retrieval already waited the full interval on this same future.
@@ -484,7 +377,8 @@ class RecallJudge:
             letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
             lines = []
             for letter, key in letters.items():
-                lines.append(f'{letter}) {card_text(self._raw(key) or self.memory.raw_content_for(key))}')
+                raw = self._raw(key) if callable(getattr(self, '_raw', None)) else None
+                lines.append(f'{letter}) {card_text(raw or self.memory.raw_content_for(key))}')
             prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
             context_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
             recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)

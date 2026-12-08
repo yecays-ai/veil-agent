@@ -1,180 +1,63 @@
-"""Read-only projection of configuration metadata and consumer observations.
-
-Register code-owned descriptions, not configuration values. Domain adapters supply
-only payload-safe, scoped observations; this module never reads files or resolves
-settings independently of their runtime consumers.
-"""
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
-from enum import StrEnum
+"""Direct read-only projection of model, recall, and consolidation config states."""
+from collections.abc import Mapping
 import math
 import re
 
+from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, ROLE_LABELS, ROLES
 
-class Scope(StrEnum):
-    INSTANCE = 'instance'
-    ROLE = 'role'
-
-
-class ValueType(StrEnum):
-    BOOLEAN = 'boolean'
-    INTEGER = 'integer'
-    NUMBER = 'number'
-    STRING = 'string'
-    MODEL_ID = 'model_id'
-
-
-class Source(StrEnum):
-    RUNTIME = 'runtime'
-    STARTUP = 'startup'
-    SAVED = 'saved'
-    SETTINGS_DEFAULT = 'settings_default'
-    UNKNOWN = 'unknown'
-
-
-class ApplyMode(StrEnum):
-    IMMEDIATE = 'immediate'
-    NEXT_REQUEST = 'next_request'
-    NEXT_TASK = 'next_task'
-    RESTART = 'restart'
-    UNKNOWN = 'unknown'
-
-
-_IDENTIFIER = re.compile(r'[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+')
 _ROLE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
-Scalar = str | bool | int | float | None
-
-
-@dataclass(frozen=True, slots=True)
-class ConfigDefinition:
-    key: str
-    label: str
-    scope: Scope
-    value_type: ValueType
-    apply_mode: ApplyMode = ApplyMode.UNKNOWN
-    # Opt in to public values. Unclassified values are never implicitly exposed.
-    sensitive: bool = True
-
-    def __post_init__(self):
-        if not isinstance(self.key, str) or not _IDENTIFIER.fullmatch(self.key):
-            raise ValueError('invalid namespaced configuration key')
-        if not isinstance(self.label, str) or not self.label.strip():
-            raise ValueError('configuration label is required')
-        if not (isinstance(self.scope, Scope) and isinstance(self.value_type, ValueType)
-                and isinstance(self.apply_mode, ApplyMode) and type(self.sensitive) is bool):
-            raise ValueError('invalid configuration metadata')
-
-    @property
-    def domain(self) -> str:
-        return self.key.split('.', 1)[0]
-
-
-@dataclass(frozen=True, slots=True)
-class Observation:
-    source: Source
-    value: Scalar
-
-
-@dataclass(frozen=True, slots=True)
-class ConfigEvidence:
-    """Observation for one key: role_id=None denotes instance-level evidence."""
-    role_id: str | None
-    configured: Observation | None = None
-    effective: Observation | None = None
+_MODEL_APPLY = {
+    'peter': 'next_request',
+    'background': 'restart',
+    'autonomy': 'next_task',
+    'glance': 'next_task',
+    'delegate': 'next_task',
+}
 
 
 def _valid_scalar(value, value_type):
-    if value_type is ValueType.BOOLEAN:
+    if value_type == 'boolean':
         return type(value) is bool
-    if value_type is ValueType.INTEGER:
+    if value_type == 'integer':
         return type(value) is int and -(2**53 - 1) <= value <= 2**53 - 1
-    if value_type is ValueType.NUMBER:
+    if value_type == 'number':
         return ((type(value) is int and -(2**53 - 1) <= value <= 2**53 - 1)
                 or (type(value) is float and math.isfinite(value)))
     return type(value) is str and 0 < len(value) <= 256 and value.isprintable()
 
 
-def _project(observation, definition, *, effective):
-    if definition.sensitive:
-        return {'status': 'redacted', 'value': None, 'source': None}
-    allowed_sources = ((Source.RUNTIME, Source.STARTUP) if effective
-                       else (Source.SAVED, Source.SETTINGS_DEFAULT))
-    if not (isinstance(observation, Observation) and isinstance(observation.source, Source)
-            and observation.source in allowed_sources):
+def _obs(source, value, value_type, *, effective):
+    if source is None:
         return {'status': 'unknown', 'value': None, 'source': None}
-    value = observation.value
     if not effective and value is None:
-        # An authoritative config snapshot can say no selection is configured.
-        return {'status': 'unset', 'value': None, 'source': observation.source.value}
-    if not _valid_scalar(value, definition.value_type):
+        return {'status': 'unset', 'value': None, 'source': source}
+    if not _valid_scalar(value, value_type):
         return {'status': 'unknown', 'value': None, 'source': None}
-    return {'status': 'known', 'value': value, 'source': observation.source.value}
+    return {'status': 'known', 'value': value, 'source': source}
 
 
-@dataclass(frozen=True, slots=True)
-class ConfigRegistry:
-    definitions: tuple[ConfigDefinition, ...] = field(default_factory=tuple)
-
-    def __init__(self, definitions: Iterable[ConfigDefinition] = ()):
-        definitions = tuple(definitions)
-        seen = set()
-        for definition in definitions:
-            if not isinstance(definition, ConfigDefinition):
-                raise TypeError('expected a configuration definition')
-            if definition.key in seen:
-                raise ValueError(f'duplicate configuration key: {definition.key}')
-            seen.add(definition.key)
-        object.__setattr__(self, 'definitions', definitions)
-
-    def register(self, *definitions: ConfigDefinition) -> 'ConfigRegistry':
-        """Return a new registry, failing atomically on duplicate keys."""
-        return ConfigRegistry((*self.definitions, *definitions))
-
-    def overview(self, *, role_id: str | None = None,
-                 evidence: Mapping[str, ConfigEvidence] | None = None) -> dict:
-        if role_id is not None and (not isinstance(role_id, str) or not _ROLE_ID.fullmatch(role_id)):
-            raise ValueError('invalid configuration scope')
-        observations = evidence or {}
-        entries = []
-        for definition in self.definitions:
-            if role_id is None and definition.scope is Scope.ROLE:
-                continue
-            item = observations.get(definition.key)
-            target = role_id if definition.scope is Scope.ROLE else None
-            if not isinstance(item, ConfigEvidence) or item.role_id != target:
-                item = None
-            configured = _project(item.configured if item else None, definition, effective=False)
-            effective = _project(item.effective if item else None, definition, effective=True)
-            pending_restart = None
-            if (definition.apply_mode is ApplyMode.RESTART and configured['status'] == 'known'
-                    and effective['status'] == 'known'):
-                pending_restart = configured['value'] != effective['value']
-            entries.append({'key': definition.key, 'label': definition.label, 'domain': definition.domain,
-                            'scope': definition.scope.value, 'value_type': definition.value_type.value,
-                            'sensitive': definition.sensitive, 'mutability': 'read_only',
-                            'apply_mode': definition.apply_mode.value, 'pending_restart': pending_restart,
-                            'configured': configured, 'effective': effective})
-        return {'schema_version': 1, 'scope': {'role_id': role_id}, 'entries': entries}
+def _entry(key, label, value_type, apply_mode, configured, effective):
+    pending_restart = None
+    if apply_mode == 'restart' and configured['status'] == 'known' and effective['status'] == 'known':
+        pending_restart = configured['value'] != effective['value']
+    return {
+        'key': key,
+        'label': label,
+        'domain': key.split('.', 1)[0],
+        'scope': 'role',
+        'value_type': value_type,
+        'sensitive': False,
+        'mutability': 'read_only',
+        'apply_mode': apply_mode,
+        'pending_restart': pending_restart,
+        'configured': configured,
+        'effective': effective,
+    }
 
 
-# Models adapter: translate existing consumer/Settings observations to the shared contract.
-# Keep configured choices separate from actual loaded models. Delegated, Glance and
-# autonomous calls resolve model/fallback at execution time, so remain unknown here.
-from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, ROLE_LABELS, ROLES
-
-_MODEL_APPLY = {
-    'peter': ApplyMode.NEXT_REQUEST, 'background': ApplyMode.RESTART,
-    'autonomy': ApplyMode.NEXT_TASK, 'glance': ApplyMode.NEXT_TASK,
-    'delegate': ApplyMode.NEXT_TASK,
-}
-_MODEL_DEFINITIONS = ConfigRegistry(
-    ConfigDefinition(f'models.{purpose}', ROLE_LABELS[purpose], Scope.ROLE, ValueType.MODEL_ID,
-                     _MODEL_APPLY[purpose], sensitive=False) for purpose in ROLES
-)
-
-
-def model_config_registry() -> ConfigRegistry:
-    return _MODEL_DEFINITIONS
+def _check_role(role_id):
+    if not isinstance(role_id, str) or not _ROLE_ID.fullmatch(role_id):
+        raise ValueError('invalid configuration scope')
 
 
 def _model_id(value, *, follow_chat=False):
@@ -190,29 +73,26 @@ def _model_id(value, *, follow_chat=False):
 
 def model_config_overview(*, role_id: str, settings: Mapping | None = None,
                           chat_model: str | None = None, background_model: str | None = None) -> dict:
-    """Read ModelSettings.public()'s selections and proven loaded model identifiers only.
-
-    The caller must obtain runtime IDs from the actual consumers, not by re-reading
-    their saved selections. Never forward endpoint records, key hints or provider data,
-    and never use the saved snapshot as evidence of readiness or activity.
-    """
+    """Read ModelSettings.public()'s selections and proven loaded model identifiers only."""
+    _check_role(role_id)
     use = settings.get('use') if isinstance(settings, Mapping) else None
     explicit = settings.get('use_explicit') if isinstance(settings, Mapping) else None
-    runtime = {'peter': (Source.RUNTIME, chat_model), 'background': (Source.STARTUP, background_model)}
-    evidence = {}
+    runtime = {'peter': ('runtime', chat_model), 'background': ('startup', background_model)}
+    entries = []
     for purpose in ROLES:
-        configured = None
+        cfg_obs = {'status': 'unknown', 'value': None, 'source': None}
         if isinstance(use, Mapping) and purpose in use:
             raw = use[purpose]
             value = _model_id(raw, follow_chat=purpose in ('autonomy', 'glance'))
             if value is not None or raw is None:
-                is_explicit = isinstance(explicit, Mapping) and explicit.get(purpose) is True
-                configured = Observation(Source.SAVED if is_explicit else Source.SETTINGS_DEFAULT, value)
-        source, raw = runtime.get(purpose, (Source.UNKNOWN, None))
-        value = _model_id(raw)
-        effective = Observation(source, value) if value is not None else None
-        evidence[f'models.{purpose}'] = ConfigEvidence(role_id, configured, effective)
-    view = model_config_registry().overview(role_id=role_id, evidence=evidence)
+                src = 'saved' if (isinstance(explicit, Mapping) and explicit.get(purpose) is True) else 'settings_default'
+                cfg_obs = _obs(src, value, 'model_id', effective=False)
+        eff_src, raw_eff = runtime.get(purpose, ('unknown', None))
+        eff_val = _model_id(raw_eff)
+        eff_obs = _obs(eff_src if eff_val is not None else None, eff_val, 'model_id', effective=True)
+        entries.append(_entry(f'models.{purpose}', ROLE_LABELS[purpose], 'model_id',
+                              _MODEL_APPLY[purpose], cfg_obs, eff_obs))
+
     catalog = settings.get('models') if isinstance(settings, Mapping) else None
     key_states: dict[str, str] = {}
     duplicates: set[str] = set()
@@ -228,29 +108,10 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
             key_set = row.get('key_set')
             key_states[model_id] = ('configured' if key_set is True else
                                     'missing' if key_set is False else 'unknown')
-    for entry in view['entries']:
+    for entry in entries:
         model_id = entry['effective']['value'] or entry['configured']['value']
         entry['readiness'] = ('unknown' if model_id in duplicates else key_states.get(model_id, 'unknown'))
-    return view
-
-
-# P6-S5: recall, retrieval & contextual association configuration registry (read-only projection).
-_RECALL_DEFINITIONS = ConfigRegistry((
-    ConfigDefinition('memory.retrieval.stopwords_enabled', '检索中文停用词过滤（候选开关）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.retrieval.candidate_k', '混合检索候选数 K',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_REQUEST, sensitive=False),
-    ConfigDefinition('memory.recall_judge.enabled', '召回判官总开关',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.IMMEDIATE, sensitive=False),
-    ConfigDefinition('memory.recall_judge.timeout_seconds', '召回判官模型超时（秒）',
-                     Scope.ROLE, ValueType.NUMBER, ApplyMode.RESTART, sensitive=False),
-    ConfigDefinition('memory.recall.association_enabled', '自然联想总开关',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_REQUEST, sensitive=False),
-))
-
-
-def recall_config_registry() -> ConfigRegistry:
-    return _RECALL_DEFINITIONS
+    return {'schema_version': 1, 'scope': {'role_id': role_id}, 'entries': entries}
 
 
 def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
@@ -259,6 +120,7 @@ def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
                            judge_enabled: bool | None = None,
                            judge_timeout: float | None = None) -> dict:
     """Project configured vs runtime-effective recall/retrieval/association settings."""
+    _check_role(role_id)
     from veil.brain.recall.brain_retrieval import load_settings as load_ret
     from veil.brain.recall.recall_judge import load_settings as load_judge
     from veil.brain.recall.recall_rotation import settings as load_rot
@@ -267,68 +129,53 @@ def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
     ret_raw = mem.get('retrieval') if isinstance(mem.get('retrieval'), Mapping) else {}
     judge_raw = mem.get('recall_judge') if isinstance(mem.get('recall_judge'), Mapping) else {}
     rot_raw = mem.get('recall') if isinstance(mem.get('recall'), Mapping) else {}
-    ret_cfg = load_ret(ret_raw)
-    judge_cfg = load_judge(judge_raw)
-    rot_cfg = load_rot(mem)
+    ret_cfg, judge_cfg, rot_cfg = load_ret(ret_raw), load_judge(judge_raw), load_rot(mem)
     ret_eff = retrieval_runtime if isinstance(retrieval_runtime, Mapping) else ret_cfg
     rot_eff = recall_runtime if isinstance(recall_runtime, Mapping) else rot_cfg
 
-    def _obs(raw_map, key, val):
-        return Observation(Source.SAVED if key in raw_map else Source.SETTINGS_DEFAULT, val)
+    def src(raw_map, key):
+        return 'saved' if key in raw_map else 'settings_default'
 
-    evidence = {
-        'memory.retrieval.stopwords_enabled': ConfigEvidence(
-            role_id, _obs(ret_raw, 'stopwords_enabled', bool(ret_cfg['stopwords_enabled'])),
-            Observation(Source.RUNTIME, bool(ret_eff.get('stopwords_enabled', False)))),
-        'memory.retrieval.candidate_k': ConfigEvidence(
-            role_id, _obs(ret_raw, 'candidate_k', int(ret_cfg['candidate_k'])),
-            Observation(Source.RUNTIME, int(ret_eff.get('candidate_k', 8)))),
-        'memory.recall_judge.enabled': ConfigEvidence(
-            role_id, _obs(judge_raw, 'enabled', bool(judge_cfg['enabled'])),
-            Observation(Source.RUNTIME, bool(judge_enabled)) if type(judge_enabled) is bool else None),
-        'memory.recall_judge.timeout_seconds': ConfigEvidence(
-            role_id, _obs(judge_raw, 'timeout_seconds', float(judge_cfg['timeout_seconds'])),
-            Observation(Source.STARTUP, float(judge_timeout)) if type(judge_timeout) in (int, float) else None),
-        'memory.recall.association_enabled': ConfigEvidence(
-            role_id, _obs(rot_raw, 'association_enabled', bool(rot_cfg['association_enabled'])),
-            Observation(Source.RUNTIME, bool(rot_eff.get('association_enabled', True)))),
-    }
-    return recall_config_registry().overview(role_id=role_id, evidence=evidence)
-
-
-# P6-S6-3: cognitive consolidation configuration registry (read-only projection).
-_CONSOLIDATION_DEFINITIONS = ConfigRegistry((
-    ConfigDefinition('memory.consolidation.enabled', '后台认知巩固开关（灰度默认关闭）',
-                     Scope.ROLE, ValueType.BOOLEAN, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.consolidation.interval_hours', '认知巩固执行间隔（小时）',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.consolidation.max_runs_per_day', '认知巩固每日最多次数',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.consolidation.daily_budget_cny', '认知巩固每日费用上限（元）',
-                     Scope.ROLE, ValueType.NUMBER, ApplyMode.NEXT_TASK, sensitive=False),
-    ConfigDefinition('memory.consolidation.timeout_seconds', '认知巩固单次超时（秒）',
-                     Scope.ROLE, ValueType.INTEGER, ApplyMode.NEXT_TASK, sensitive=False),
-))
-
-
-def consolidation_config_registry() -> ConfigRegistry:
-    return _CONSOLIDATION_DEFINITIONS
+    entries = [
+        _entry('memory.retrieval.stopwords_enabled', '检索中文停用词过滤（候选开关）', 'boolean', 'next_request',
+               _obs(src(ret_raw, 'stopwords_enabled'), bool(ret_cfg['stopwords_enabled']), 'boolean', effective=False),
+               _obs('runtime', bool(ret_eff.get('stopwords_enabled', False)), 'boolean', effective=True)),
+        _entry('memory.retrieval.candidate_k', '混合检索候选数 K', 'integer', 'next_request',
+               _obs(src(ret_raw, 'candidate_k'), int(ret_cfg['candidate_k']), 'integer', effective=False),
+               _obs('runtime', int(ret_eff.get('candidate_k', 8)), 'integer', effective=True)),
+        _entry('memory.recall_judge.enabled', '召回判官总开关', 'boolean', 'immediate',
+               _obs(src(judge_raw, 'enabled'), bool(judge_cfg['enabled']), 'boolean', effective=False),
+               _obs('runtime' if type(judge_enabled) is bool else None, judge_enabled, 'boolean', effective=True)),
+        _entry('memory.recall_judge.timeout_seconds', '召回判官模型超时（秒）', 'number', 'restart',
+               _obs(src(judge_raw, 'timeout_seconds'), float(judge_cfg['timeout_seconds']), 'number', effective=False),
+               _obs('startup' if type(judge_timeout) in (int, float) else None,
+                    float(judge_timeout) if type(judge_timeout) in (int, float) else None, 'number', effective=True)),
+        _entry('memory.recall.association_enabled', '自然联想总开关', 'boolean', 'next_request',
+               _obs(src(rot_raw, 'association_enabled'), bool(rot_cfg['association_enabled']), 'boolean', effective=False),
+               _obs('runtime', bool(rot_eff.get('association_enabled', True)), 'boolean', effective=True)),
+    ]
+    return {'schema_version': 1, 'scope': {'role_id': role_id}, 'entries': entries}
 
 
 def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = None,
                                   runtime: Mapping | None = None) -> dict:
+    _check_role(role_id)
     from veil.brain.cognitive_consolidation import settings_from
 
     saved = persisted if isinstance(persisted, Mapping) else {}
     cfg_vals = settings_from(saved)
     eff_vals = settings_from(runtime) if isinstance(runtime, Mapping) else cfg_vals
-    evidence = {}
-    for key in ('enabled', 'interval_hours', 'max_runs_per_day', 'daily_budget_cny',
-                'timeout_seconds'):
-        src = Source.SAVED if key in saved else Source.SETTINGS_DEFAULT
-        evidence[f'memory.consolidation.{key}'] = ConfigEvidence(
-            role_id,
-            Observation(src, cfg_vals[key]),
-            Observation(Source.RUNTIME, eff_vals[key]),
-        )
-    return consolidation_config_registry().overview(role_id=role_id, evidence=evidence)
+    specs = (
+        ('enabled', '后台认知巩固开关（灰度默认关闭）', 'boolean'),
+        ('interval_hours', '认知巩固执行间隔（小时）', 'integer'),
+        ('max_runs_per_day', '认知巩固每日最多次数', 'integer'),
+        ('daily_budget_cny', '认知巩固每日费用上限（元）', 'number'),
+        ('timeout_seconds', '认知巩固单次超时（秒）', 'integer'),
+    )
+    entries = [
+        _entry(f'memory.consolidation.{key}', label, vtype, 'next_task',
+               _obs('saved' if key in saved else 'settings_default', cfg_vals[key], vtype, effective=False),
+               _obs('runtime', eff_vals[key], vtype, effective=True))
+        for key, label, vtype in specs
+    ]
+    return {'schema_version': 1, 'scope': {'role_id': role_id}, 'entries': entries}

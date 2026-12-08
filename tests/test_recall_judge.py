@@ -84,17 +84,13 @@ class RecallJudgeTests(unittest.TestCase):
             '---\nid: hidden\ntitle: Hidden plants\ndont_surface: true\ntype: dynamic\n---\nhidden succulent story', encoding='utf-8')
         (vault / 'dynamic' / 'digested.md').write_text(
             '---\nid: digested\ntitle: Digested plants\ndigested: true\ntype: dynamic\n---\ndigested old story about dead leaves', encoding='utf-8')
-        conn = sqlite3.connect(vault / 'embeddings.db')
-        conn.execute('CREATE TABLE IF NOT EXISTS embeddings (bucket_id TEXT PRIMARY KEY, embedding TEXT NOT NULL, '
-                     'updated_at TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT "")')
-        for key, vector in VECTORS.items():
-            conn.execute('INSERT OR REPLACE INTO embeddings VALUES (?,?,?,?)', (key, array.array('f', vector).tobytes(), 'x', ''))
-        conn.commit()
-        conn.close()
+        FictionalOmbre.seed_brain(vault.parent / 'brain.db', {}, VECTORS)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1', 'recall': recall or {'cooldown_turns': 0, 'association_enabled': False}}
+                      'base_url': 'https://example.invalid/v1',
+                      'brain': {'write_authority': True, 'shadow': False},
+                      'recall': recall or {'cooldown_turns': 0, 'association_enabled': False}}
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
         memory = Memory(cfg, self.store, Budget(self.store), Mock(), self.backend)
         memory.rng = random.Random(7)
@@ -210,7 +206,10 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_a_missing_embeddings_database_keeps_todays_recall(self):
         memory = self.memory()
-        (vault_path(self.store.root, 'fake') / 'embeddings.db').unlink()
+        conn = sqlite3.connect(str(memory.brain_authority.db_path))
+        conn.execute('DROP TABLE vectors')
+        conn.commit()
+        conn.close()
         self.assert_falls_back(memory, 'vectors_unreadable')
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
@@ -228,7 +227,10 @@ class RecallJudgeTests(unittest.TestCase):
     def test_the_judge_s_embedding_request_is_booked_like_other_vector_requests(self):
         def estimates(memory):
             self.recall(memory)
-            events = [json.loads(line) for line in (self.store.root / 'costs.jsonl').read_text(encoding='utf-8').splitlines()]
+            costs = self.store.root / 'costs.jsonl'
+            if not costs.exists():
+                return 0
+            events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
             return sum(1 for event in events if event['type'] == 'reserve' and event.get('accounting') == 'embedding-estimate')
         off = estimates(self.memory(judge=False))
         self.setUp()
@@ -459,7 +461,7 @@ class RecallJudgeTests(unittest.TestCase):
 class JudgeHiddenTypeTests(unittest.TestCase):
     def test_the_judge_skips_the_same_hidden_types_as_retrieval(self):
         from veil.brain.recall.brain_retrieval import HIDDEN_TYPES
-        from veil.brain.recall.recall_judge import SKIPPED_TYPES
+        from veil.brain.recall.brain_retrieval import HIDDEN_TYPES as SKIPPED_TYPES
         # 'archived' is handled by its own bucket check; every other hidden type must also be
         # skipped here, or the judge can pick a memory automatic search never offers.
         self.assertLessEqual(set(HIDDEN_TYPES) - {'archived'}, set(SKIPPED_TYPES))

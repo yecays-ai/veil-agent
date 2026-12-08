@@ -1,5 +1,7 @@
 # 当前状态
 
+> 合并减法收口（#558）：退场旧经验注入（`experience_provider`）、记忆权重（`memory_weights` 及活跃度派生表/迁移/回填）、`profile_notes` 与 `event_migration`；桌面侧栏三分组与 `#activity-view` 静态声明归位 `chat.html`，退场 `workspace-inventory`；工作检查点并入 `investigation_checkpoint`（新建调查任务保留未关闭的 `work` 字段），`brain_backup` 恢复改为从备份回填当前健康 `brain.db` 并对 `sidecar_events`/`write_journal`/`event_sources` 统一过滤永久删除墓碑，`budget._totals_full()` 收敛至 `LedgerTotals()`，`config_registry` 改为只读投影，退场自动生成维护文档。已合入最新 `main`（#557）；未合并、未部署。
+
 > 桌面按钮收尾（#556）：成长和习得认知在认知页直接编辑，移除旧档案编辑副本；关系纠正原处保存。分离窗口的跨页跳转保留记忆、事件和请求编号；诊断快照、审批通知及 CSS 重载已接回实际入口。
 
 > G3 第 7 项收尾：自主活动工具摘要的 `autonomy_history`（`_activity_summary`）与返回聊天摘要 `activities_since()` 现复用 `autonomy_tool_refs()`（及 `autonomy_tool_evidence()`），保留合规的 `tool_target`、`result_id` 与 `canonical_tool`；无编号旧记录照常显示，结果未知操作不标为成功，私密查询与正文仍不带回聊天。未合并、未部署。

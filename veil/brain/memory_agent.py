@@ -111,16 +111,20 @@ class Memory(RecallDelivery):
         self.brain_authority = None
         # P3-2: production always uses Brain (no backend is passed). The old config switch is
         # accepted only so older tests/fixtures can still construct a fake-backend Memory.
-        use_authority = backend is None or (isinstance(brain_settings, dict)
-                                            and brain_settings.get('write_authority') is True)
+        use_authority = (
+            backend is None
+            or (isinstance(brain_settings, dict) and brain_settings.get('write_authority') is True)
+            or (Path(store.root) / cfg.id / 'brain.db').is_file()
+        )
         if use_authority:
             from veil.brain.storage.brain_authority import attach_authority
             try:
                 self.brain_authority = attach_authority(cfg, store)
             except Exception as exc:
                 raise UserError('Brain 记忆启动失败：%s' % exc) from exc
-            from veil.brain.storage.brain_store import BrainStore
-            self.store = BrainStore(store, cfg.id, self.brain_authority.db_path)
+            if backend is None or (isinstance(brain_settings, dict) and brain_settings.get('write_authority') is True):
+                from veil.brain.storage.brain_store import BrainStore
+                self.store = BrainStore(store, cfg.id, self.brain_authority.db_path)
             from veil.brain.storage.brain_migrate import migrate_role, unhide_legacy_rows
             try:
                 migrate_role(store, cfg.id)
@@ -131,19 +135,6 @@ class Memory(RecallDelivery):
             except Exception as exc:
                 raise UserError('P3-3 可见性迁移失败，已停止：%s' % exc) from exc
         self.runtime_monitor = runtime_monitor
-        # P6-S6-1: delivered-memory activation, protective decay and versioned importance
-        # re-evaluation. It owns its own tables and never blocks the chat path: apply_delivery()
-        # returns an error dict instead of raising, and confirm_delivery() still completes.
-        from veil.brain.memory_weights import MemoryWeights
-        self.weights = MemoryWeights(cfg, self.store, brain_authority=self.brain_authority)
-        # Replay deliveries whose derived-state write hit a transient storage failure last run.
-        # Bounded and non-fatal: the chat path must start even if the database is still busy.
-        try:
-            self.weights.drain_retries(limit=5)
-            # Ticket 481 P8 subtraction: no automatic importance re-evaluation on startup. Delivery
-            # retries stay; the explicit memory-page action is the only proposal entry.
-        except Exception as exc:
-            logging.getLogger(__name__).warning('memory weight recovery failed (%s)', type(exc).__name__)
         vault_path(store.root, cfg.id)
         self.path = f'{cfg.id}/memory/_agent/state.jsonl'
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
@@ -223,11 +214,7 @@ class Memory(RecallDelivery):
         except Exception as exc:
             raise UserError('开场记忆读取失败，请保留记忆库后重开。') from exc
         self.persist()
-        if (getattr(self, 'brain_authority', None) is not None
-                and self.brain_authority.freeze_path.exists()):
-            erased = []
-        else:
-            erased = self.erase_deleted()
+        erased = self.erase_deleted()
         if erased:
             self.messages.put(f'已彻底抹掉 {len(erased)} 条之前删除的记忆。')
 
@@ -327,7 +314,10 @@ class Memory(RecallDelivery):
         authority = getattr(self, 'brain_authority', None)
         budget = getattr(self, 'budget', None)
         cfg = getattr(self, 'cfg', None)
-        authority_path = authority is not None and not legacy
+        brain_cfg = ((getattr(cfg, 'memory', None) or {}).get('brain') or {})
+        authority_path = bool(
+            authority is not None and not legacy
+            and (getattr(self, 'backend', None) is None or brain_cfg.get('write_authority', False)))
         writes_memory = name in {'hold', 'trace'}
         try:
             (reservation, meter, rate, call_embedder,
@@ -339,7 +329,7 @@ class Memory(RecallDelivery):
                 self.finish_write(write_operation, 'not_submitted')
             raise
         try:
-            if authority is not None and not legacy and name in ('hold', 'trace', 'breath', 'breath_search', 'dream'):
+            if authority_path and name in ('hold', 'trace', 'breath', 'breath_search', 'dream'):
                 result = authority.call(name, args, embedder=call_embedder,
                                         operation_id=write_operation)
             else:
@@ -373,22 +363,7 @@ class Memory(RecallDelivery):
         if result.lstrip().startswith(DEGRADED_NOTICE):
             if hasattr(self, '_notice_once'):
                 self._notice_once('degraded-search', f'Memory search is using keyword fallback ({name}); see memory/_agent/server.log for the cause.')
-        if hasattr(self, '_shadow_note'):
-            self._shadow_note(name, args, result)
         return result
-
-    def _shadow_note(self, name, args, result):
-        """Ticket 429: hand a confirmed write to the shadow worker. Never raises, never waits."""
-        shadow = getattr(self, 'shadow', None)
-        if shadow is None:
-            return
-        try:
-            shadow.note_write(name, args, result)
-        except Exception:
-            try:
-                shadow.record_issue('note_write', 'exception')
-            except Exception:
-                pass
 
     def visible(self, candidates):
         with self.mutex:
@@ -400,20 +375,8 @@ class Memory(RecallDelivery):
             parents = set(self.state['sources'].values())
             return [(k, text) for k, text in candidates if k not in hidden and k not in parents]
 
-    @staticmethod
-    def _frontmatter_scalar(value):
-        scalar = value.strip()
-        if scalar.startswith('"'):
-            try:
-                scalar = ast.literal_eval(scalar)
-            except (SyntaxError, ValueError):
-                pass
-        elif scalar.startswith("'") and scalar.endswith("'"):
-            scalar = scalar[1:-1].replace("''", "'")
-        return str(scalar)
-
     def bucket_details(self, memory_id, *, refresh=False):
-        """Resolve an Ombre title and exact body from its role-local Markdown record."""
+        """Resolve a memory title and exact body from Brain."""
         if not refresh and memory_id in self.bucket_details_cache:
             return self.bucket_details_cache[memory_id]
         if getattr(self, 'brain_authority', None) is not None:
@@ -426,35 +389,6 @@ class Memory(RecallDelivery):
             details = ((row.get('title') or row.get('name'), row.get('body')) if row else (None, None))
             self.bucket_details_cache[memory_id] = details
             return details
-        vault = self.store.root / self.cfg.id / 'memory'
-        try:
-            paths = list(vault.rglob('*.md'))
-            named = [p for p in paths
-                     if p.stem == memory_id or p.stem.endswith('_' + memory_id)]
-            candidates = [*named, *(p for p in paths if p not in named)]
-            for index, path in enumerate(candidates):
-                raw = path.read_text(encoding='utf-8')
-                lines = raw.splitlines(keepends=True)
-                if not lines or lines[0].strip() != '---':
-                    continue
-                end = next((i for i, line in enumerate(lines[1:], start=1)
-                            if line.strip() == '---'), len(lines))
-                header = lines[1:end]
-                values = {}
-                for line in header:
-                    key, sep, value = line.partition(':')
-                    if sep and not line[:1].isspace() and key.strip() in {'id', 'title', 'name'}:
-                        values[key.strip()] = self._frontmatter_scalar(value)
-                if values.get('id') and values['id'] != memory_id:
-                    continue
-                if not values.get('id') and index >= len(named):
-                    continue
-                body = ''.join(lines[end + 1:]) if end < len(lines) else ''
-                details = (values.get('title') or values.get('name'), body)
-                self.bucket_details_cache[memory_id] = details
-                return details
-        except OSError:
-            pass
         self.bucket_details_cache[memory_id] = (None, None)
         return None, None
 
@@ -472,7 +406,7 @@ class Memory(RecallDelivery):
         return content
 
     def raw_content_for(self, memory_id):
-        """Return the complete role-local Markdown file for an exact memory ID."""
+        """Return the complete role-local Markdown record for an exact memory ID."""
         if not isinstance(memory_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', memory_id):
             return None
         if getattr(self, 'brain_authority', None) is not None:
@@ -482,29 +416,6 @@ class Memory(RecallDelivery):
                     return reader.raw(memory_id)
             except Exception:
                 return None
-        vault = (self.store.root / self.cfg.id / 'memory').resolve()
-        try:
-            candidates = sorted(vault.rglob('*.md'), key=lambda path: (
-                0 if path.stem == memory_id or path.stem.endswith('_' + memory_id) else 1,
-                path.as_posix()))
-            for path in candidates:
-                if path.is_symlink() or not path.resolve().is_relative_to(vault):
-                    continue
-                raw = path.read_text(encoding='utf-8')
-                lines = raw.splitlines()
-                if not lines or lines[0].strip() != '---':
-                    continue
-                end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), len(lines))
-                metadata = {}
-                for line in lines[1:end]:
-                    key, sep, value = line.partition(':')
-                    if sep and not line[:1].isspace() and key.strip() in {'id', 'title', 'name'}:
-                        metadata[key.strip()] = self._frontmatter_scalar(value)
-                if metadata.get('id') == memory_id or (not metadata.get('id') and
-                        (path.stem == memory_id or path.stem.endswith('_' + memory_id))):
-                    return raw
-        except OSError:
-            return None
         return None
 
     def deleted_for(self, memory_id):
@@ -516,18 +427,19 @@ class Memory(RecallDelivery):
                 return bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
             except Exception:
                 return False
-        raw = self.raw_content_for(memory_id)
-        if raw is None:
-            return False
-        lines = raw.splitlines()
-        if not lines or lines[0].strip() != '---':
-            return False
-        end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), len(lines))
-        for line in lines[1:end]:
-            key, sep, value = line.partition(':')
-            if sep and not line[:1].isspace() and key.strip() == 'deleted_at':
-                return value.strip().strip(chr(39) + chr(34)).casefold() not in ('', 'null', 'none', 'false')
         return False
+
+    def _read_event_rows(self):
+        rows = self.store.read(f'{self.cfg.id}/events.jsonl')
+        if not rows and getattr(self, 'brain_authority', None) is not None and getattr(self.brain_authority, 'db_path', None):
+            import sqlite3
+            from veil.brain.storage.brain_events import read_rows
+            conn = sqlite3.connect(str(self.brain_authority.db_path), timeout=30)
+            try:
+                rows = read_rows(conn, 'events')
+            finally:
+                conn.close()
+        return rows
 
     def _event_ledger(self):
         """Ticket 407/424: ownership read from the event ledger, rebuilt whenever the file changes.
@@ -541,16 +453,19 @@ class Memory(RecallDelivery):
         non-empty strings, other shapes are ignored row-locally so one bad row cannot disable recall.
         A failed read is never cached as an empty ledger — it fails closed for this turn and is retried."""
         authority = getattr(self, 'brain_authority', None) is not None
+        probe = None
         if authority:
             try:
-                probe = self.store.read(f'{self.cfg.id}/events.jsonl')
+                probe = self._read_event_rows()
                 signature = ('brain', hashlib.sha256(json.dumps([
                     (row.get('event_id'), row.get('memory_id'), row.get('source_memory_ids'),
                      row.get('status'), row.get('closed_reason'))
                     for row in probe if isinstance(row, dict)], ensure_ascii=False,
                     sort_keys=True).encode('utf-8')).hexdigest())
             except Exception:
-                signature = None
+                self._event_ledger_cache = None
+                self._event_ledger_signature = object()
+                return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
         else:
             try:
                 stat = (self.store.root / f'{self.cfg.id}/events.jsonl').stat()
@@ -560,12 +475,15 @@ class Memory(RecallDelivery):
         cached = getattr(self, '_event_ledger_cache', None)
         if cached is not None and getattr(self, '_event_ledger_signature', object()) == signature:
             return cached
-        try:
-            rows = self.store.read(f'{self.cfg.id}/events.jsonl')
-        except Exception:
-            self._event_ledger_cache = None
-            self._event_ledger_signature = object()
-            return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
+        if authority:
+            rows = probe
+        else:
+            try:
+                rows = self.store.read(f'{self.cfg.id}/events.jsonl')
+            except Exception:
+                self._event_ledger_cache = None
+                self._event_ledger_signature = object()
+                return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
         claims, own, latest = {}, {}, {}
         for row in rows:
             if not isinstance(row, dict):
@@ -624,9 +542,10 @@ class Memory(RecallDelivery):
         The complete reviewed story is what automatic recall should prefer over one old fragment;
         an absent or damaged ledger only means no upgrade, never a failed recall."""
         authority = getattr(self, 'brain_authority', None) is not None
+        probe = None
         if authority:
             try:
-                probe = self.store.read(f'{self.cfg.id}/events.jsonl')
+                probe = self._read_event_rows()
                 signature = ('brain', hashlib.sha256(json.dumps([
                     (row.get('event_id'), row.get('story'), row.get('title'),
                      row.get('story_source'), row.get('first_at'))
@@ -647,7 +566,8 @@ class Memory(RecallDelivery):
         stories = {}
         imported = self._imported_story_source()
         try:
-            for row in self.store.read(f'{self.cfg.id}/events.jsonl'):
+            rows = probe if authority else self.store.read(f'{self.cfg.id}/events.jsonl')
+            for row in rows:
                 if not isinstance(row, dict) or not isinstance(row.get('event_id'), str):
                     continue
                 story = row.get('story')
@@ -677,50 +597,19 @@ class Memory(RecallDelivery):
             self.messages.put(text)
 
     def refresh_visibility(self, memory_id):
-        """Check current Ombre lifecycle metadata, never the cached body/details."""
-        raw = self.raw_content_for(memory_id)
+        """Check current Brain lifecycle metadata, never the cached body/details."""
         allowed = None
         if getattr(self, 'brain_authority', None) is not None:
             from veil.brain.storage.brain_read import BrainRead
             try:
                 with BrainRead(self.brain_authority.db_path) as reader:
                     row = reader.memory(memory_id)
-                    state = reader.state(memory_id)
                 allowed = bool(row and not row.get('is_tombstone')
                                and not row.get('is_deleted') and not row.get('delete_pending')
                                and row.get('bucket') in ('dynamic', 'permanent')
                                and row.get('type') != 'archived')
             except Exception:
                 allowed = None
-        if allowed is not None:
-            with self.mutex:
-                if allowed:
-                    self.native_hidden.discard(memory_id)
-                else:
-                    self.native_hidden.add(memory_id)
-                    self.bucket_details_cache.pop(memory_id, None)
-            return allowed
-        if raw is not None:
-            lines = raw.splitlines()
-            end = next((i for i, line in enumerate(lines[1:], 1)
-                        if line.strip() == '---'), None)
-            if lines and lines[0].strip() == '---' and end is not None:
-                metadata = {}
-                for line in lines[1:end]:
-                    key, sep, value = line.partition(':')
-                    if sep and not line[:1].isspace() and key.strip() in {'tombstone', 'deleted_at', 'type'}:
-                        key = key.strip()
-                        if key in metadata:
-                            break  # Ambiguous metadata cannot authorize cached content.
-                        metadata[key] = self._frontmatter_scalar(value).casefold()
-                else:
-                    booleans = {'true': True, 'yes': True, 'on': True, '1': True,
-                                'false': False, 'no': False, 'off': False, '0': False}
-                    flag = metadata.get('tombstone', 'false')
-                    if flag in booleans:
-                        deleted = metadata.get('deleted_at', '') not in ('', 'null', 'none', 'false')
-                        allowed = not (booleans[flag] or deleted
-                                       or metadata.get('type') == 'archived')
         with self.mutex:
             if allowed is True:
                 self.native_hidden.discard(memory_id)
@@ -826,24 +715,6 @@ class Memory(RecallDelivery):
                     return 'deleted'
             except Exception:
                 pass
-        raw = self.raw_content_for(memory_id)
-        if raw is None:
-            return 'missing'
-        lines = raw.splitlines()
-        end = next((index for index, line in enumerate(lines[1:], start=1) if line.strip() == '---'), None)
-        metadata = {}
-        if lines and lines[0].strip() == '---' and end is not None:
-            for line in lines[1:end]:
-                key, sep, value = line.partition(':')
-                if sep and not line[:1].isspace() and key.strip() in {
-                        'tombstone', 'deleted_at', 'type'}:
-                    metadata[key.strip()] = self._frontmatter_scalar(value).casefold()
-        if metadata.get('type') == 'archived':
-            return 'archived'
-        if metadata.get('tombstone') in ('true', 'yes', 'on', '1'):
-            return 'tombstone'
-        if metadata.get('deleted_at', '') not in ('', 'null', 'none', 'false'):
-            return 'deleted'
         with self.mutex:
             if memory_id in set(self.state['sources'].values()):
                 return 'source'
@@ -978,17 +849,6 @@ class Memory(RecallDelivery):
                                      or row.get('bucket') == 'archive'))
             except Exception:
                 return False
-        raw = self.raw_content_for(memory_id)
-        if raw is None:
-            return False
-        lines = raw.splitlines()
-        end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
-        if not lines or lines[0].strip() != '---' or end is None:
-            return False
-        for line in lines[1:end]:
-            key, sep, value = line.partition(':')
-            if sep and not line[:1].isspace() and key.strip() == 'type':
-                return self._frontmatter_scalar(value).casefold() == 'archived'
         return False
 
     def is_hidden(self, memory_id):
@@ -1001,23 +861,7 @@ class Memory(RecallDelivery):
                             or row.get('delete_pending') or row.get('type') == 'archived')
             except Exception:
                 return True
-        if memory_id in self.hidden_ids():
-            return True
-        raw = self.raw_content_for(memory_id)
-        if raw is None:
-            return True
-        lines = raw.splitlines()
-        end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
-        if not lines or lines[0].strip() != '---' or end is None:
-            return False
-        metadata = {}
-        for line in lines[1:end]:
-            key, sep, value = line.partition(':')
-            if sep and not line[:1].isspace() and key.strip() in {'tombstone', 'deleted_at', 'type'}:
-                metadata[key.strip()] = self._frontmatter_scalar(value).casefold()
-        return (metadata.get('type') == 'archived'
-                or metadata.get('tombstone') in ('true', 'yes', 'on', '1')
-                or metadata.get('deleted_at', '') not in ('', 'null', 'none', 'false'))
+        return memory_id in self.hidden_ids()
 
     def record_native_update(self, memory_id, content):
         """Keep the local command index in step with a lossless native update."""
@@ -1060,14 +904,6 @@ class Memory(RecallDelivery):
             self.last_recall_debug = {}
         settings = dict(getattr(self, 'retrieval_settings', None) or {'backend': 'ombre'})
         # P6-S6-1: merge the UI-persisted activation settings on use (next-turn effective). The
-        # ranking signal is off by default until the real-run comparison supports it; merging here
-        # never changes the configured vector/keyword weights.
-        weights = getattr(self, 'weights', None)
-        if weights is not None:
-            try:
-                settings.update(weights.retrieval_overrides())
-            except Exception:
-                pass
         brain_db = self.store.root / self.cfg.id / 'brain.db'
         cfg = getattr(self, 'cfg', None)
         model = str(((getattr(cfg, 'memory', None) or {}).get('model')) or '').strip()
@@ -1202,6 +1038,9 @@ class Memory(RecallDelivery):
                         if row is None:
                             metas[key] = {'links': []}
                             continue
+                        links = [(r[0], r[1]) for r in reader.connection.execute(
+                            'SELECT target_id, type FROM relations WHERE memory_id=? AND status="active" ORDER BY ord',
+                            (key,))]
                         metas[key] = {
                             'id': row['id'], 'title': row['title'] or row['name'] or '',
                             'created': row['created'] or '', 'type': row['type'] or '',
@@ -1211,7 +1050,7 @@ class Memory(RecallDelivery):
                             'last_active': row.get('last_active') or '',
                             'effective_importance': row.get('effective_importance'),
                             'dynamic_importance': row.get('dynamic_importance'),
-                            'body': row['body'] or '', 'links': []}
+                            'body': row['body'] or '', 'links': links}
             except Exception:
                 return {}
             return metas
@@ -1225,15 +1064,14 @@ class Memory(RecallDelivery):
         return metas
 
     def _recall_vectors(self, keys):
-        """Stored content vectors, read-only; none when Ombre has no vector database yet."""
-        from veil.brain.recall.recall_relevance import load_vectors
+        """Stored content vectors, read-only from Brain."""
         try:
             if getattr(self, 'brain_authority', None) is not None:
                 from veil.brain.storage.brain_read import BrainRead
                 with BrainRead(self.brain_authority.db_path) as reader:
                     all_vectors = reader.all_vectors()
                 return {key: all_vectors[key] for key in keys if key in all_vectors}
-            return load_vectors(vault_path(self.store.root, self.cfg.id) / 'embeddings.db', list(keys))
+            return {}
         except Exception:
             return {}
 
@@ -1257,76 +1095,40 @@ class Memory(RecallDelivery):
         return adjacency
 
     def _ombre_event_sources(self):
-        """Ticket 365: {memory_id: ids whose links point at it with an event type}. Ombre wrote the link on
-        the newer memory; under Brain authority the same information lives in the relations table."""
-        from veil.brain.recall.recall_rotation import EVENT_LINKS, front_matter
+        """Ticket 365: {memory_id: ids whose links point at it with an event type} from Brain relations."""
+        from veil.brain.recall.recall_rotation import EVENT_LINKS
         authority = getattr(self, 'brain_authority', None)
-        if authority is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            sources = {}
-            try:
-                with BrainRead(authority.db_path) as reader:
-                    for memory_id, target_id, kind in reader.connection.execute(
-                            'SELECT memory_id,target_id,type FROM relations WHERE status="active"'):
-                        if kind in EVENT_LINKS and isinstance(memory_id, str) and isinstance(target_id, str):
-                            sources.setdefault(target_id, set()).add(memory_id)
-            except Exception as exc:
-                self.retrieval_failure('event_sources', exc)
-                return {}
-            return sources
-        vault = self.store.root / self.cfg.id / 'memory'
-        try:
-            files = [path for path in vault.rglob('*.md') if not path.is_symlink()]
-            signature = (len(files), sum(path.stat().st_mtime_ns for path in files))
-        except OSError:
+        if authority is None:
             return {}
-        cached = getattr(self, '_event_sources_cache', None)
-        if cached and cached[0] == signature:
-            return cached[1]
+        from veil.brain.storage.brain_read import BrainRead
         sources = {}
-        for path in files:
-            try:
-                meta = front_matter(path.read_text(encoding='utf-8'))
-            except (OSError, UnicodeError):
-                continue
-            own = meta.get('id') or path.stem.rpartition('_')[2] or path.stem
-            for target, kind in meta['links']:
-                if kind in EVENT_LINKS:
-                    sources.setdefault(target, set()).add(own)
-        self._event_sources_cache = (signature, sources)
+        try:
+            with BrainRead(authority.db_path) as reader:
+                for memory_id, target_id, kind in reader.connection.execute(
+                        'SELECT memory_id,target_id,type FROM relations WHERE status="active"'):
+                    if kind in EVENT_LINKS and isinstance(memory_id, str) and isinstance(target_id, str):
+                        sources.setdefault(target_id, set()).add(memory_id)
+        except Exception as exc:
+            self.retrieval_failure('event_sources', exc)
+            return {}
         return sources
 
     def recently_created(self, since, limit=8):
-        """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first, from the vault's
-        own front matter. The sidecar only began noting Peter's saves recently, so this is what finds the older
-        ones. Any failure only means none."""
-        from veil.brain.recall.recall_rotation import created_key, front_matter
+        """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first."""
+        from veil.brain.recall.recall_rotation import created_key
         floor = created_key(since.isoformat())
         authority = getattr(self, 'brain_authority', None)
-        if authority is not None:
-            try:
-                from veil.brain.storage.brain_read import BrainRead
-                rows = []
-                with BrainRead(authority.db_path) as reader:
-                    for memory_id, created in reader.connection.execute(
-                            'SELECT id,created FROM memories WHERE is_deleted=0 AND is_tombstone=0'):
-                        key = created_key(created)
-                        if key[0] == 0 and key >= floor:
-                            rows.append((key, memory_id))
-                return [memory_id for _, memory_id in sorted(rows, reverse=True)[:limit]]
-            except Exception as exc:
-                self.retrieval_failure('recently_created', exc)
-                return []
-        vault = self.store.root / self.cfg.id / 'memory'
+        if authority is None:
+            return []
         try:
+            from veil.brain.storage.brain_read import BrainRead
             rows = []
-            for path in vault.rglob('*.md'):
-                if path.is_symlink():
-                    continue
-                meta = front_matter(path.read_text(encoding='utf-8'))
-                key = created_key(meta.get('created'))
-                if key[0] == 0 and key >= floor:      # a creation time that cannot be read never counts as recent
-                    rows.append((key, meta.get('id') or path.stem.rpartition('_')[2] or path.stem))
+            with BrainRead(authority.db_path) as reader:
+                for memory_id, created in reader.connection.execute(
+                        'SELECT id,created FROM memories WHERE is_deleted=0 AND is_tombstone=0'):
+                    key = created_key(created)
+                    if key[0] == 0 and key >= floor:
+                        rows.append((key, memory_id))
             return [memory_id for _, memory_id in sorted(rows, reverse=True)[:limit]]
         except Exception as exc:
             self.retrieval_failure('recently_created', exc)
@@ -1882,7 +1684,6 @@ class Memory(RecallDelivery):
             'injected': [item['id'] for item in recall_items],
             'delivered': False,
             'rolled_back': False,
-            'effective_used': None,
         }
         debug['budget'] = {**plan, 'memory_allowance': memory_allowance,
                            'memory_used': memory_used, 'history_allowance': history_allowance,
@@ -1950,28 +1751,6 @@ class Memory(RecallDelivery):
             raise ValueError('memory save not confirmed')
         return match.group(1)
 
-    def _bucket_files(self, memory_id):
-        """Yield (path, in_archive) for role-local Markdown files carrying this exact memory ID."""
-        vault = vault_path(self.store.root, self.cfg.id).resolve()
-        archive = vault / 'archive'
-        for path in vault.rglob('*.md'):
-            if path.is_symlink() or not path.resolve().is_relative_to(vault):
-                continue
-            try:
-                lines = path.read_text(encoding='utf-8').splitlines()
-            except (OSError, UnicodeError):
-                continue
-            if not lines or lines[0].strip() != '---':
-                continue
-            end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), len(lines))
-            found = None
-            for line in lines[1:end]:
-                key, sep, value = line.partition(':')
-                if sep and not line[:1].isspace() and key.strip() == 'id':
-                    found = self._frontmatter_scalar(value)
-            if found == memory_id or (found is None and path.stem.endswith('_' + memory_id)):
-                yield path, path.resolve().is_relative_to(archive)
-
     def _purge_rows(self, name, memory_id, scrub):
         """Rewrite one local ledger without this memory's text (Lan's explicit erase decision)."""
         path = self.store.root / name
@@ -2013,28 +1792,13 @@ class Memory(RecallDelivery):
             import sqlite3
             from veil.brain.storage import brain_writer
             with write_lock(self.store, self.cfg.id):
-                if self.brain_authority.freeze_path.exists():
-                    raise RuntimeError('memory writes are frozen for cutover')
                 connection = sqlite3.connect(str(self.brain_authority.db_path), timeout=30)
                 try:
                     brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
                 finally:
                     connection.close()
-            weights = getattr(self, 'weights', None)
-            if weights is not None:
-                try:
-                    weights.drop_retries_for(memory_id)
-                except Exception:
-                    pass
         else:
-            files = list(self._bucket_files(memory_id))
-            if any(not in_archive for _, in_archive in files):
-                return False
-            for path, _ in files:
-                path.unlink()
-            self._purge_rows(f'{self.cfg.id}/memory-versions.jsonl', memory_id, lambda row: None)
-            self._purge_rows(f'{self.cfg.id}/delete-requests.jsonl', memory_id,
-                             lambda row: {**row, 'title': '', 'reason': ''})
+            return False
         # The experience ledger keeps complete drafts of the story; erase them in both modes.
         self._purge_experience_text(memory_id)
         with self.mutex:

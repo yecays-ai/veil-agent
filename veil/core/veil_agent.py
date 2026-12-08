@@ -333,11 +333,7 @@ class Chat(MessageDelivery):
         from veil.autonomy.long_tasks import LongTaskStore
         self.long_tasks = LongTaskStore(store, cfg.id)
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
-        self.investigation = InvestigationCheckpoint(store, cfg.id)
-        # Ticket 390: a durable projection of the investigation record and long task, so a long piece of work
-        # survives a new conversation and the rolling history window without inventing goals.
-        from veil.autonomy.work_checkpoint import WorkCheckpoint
-        self.work_checkpoint = WorkCheckpoint(store, cfg.id, self.investigation, self.long_tasks)
+        self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         from veil.life.life_records import LifeRecords
         self.life_records = LifeRecords(store, cfg.id, cfg)
         # Ticket 385: Peter may edit what Lan wrote in the shared calendar; she is told in the chat (a notice line that
@@ -374,12 +370,17 @@ class Chat(MessageDelivery):
                             if getattr(cfg, 'voice_style', None) else None)
         self.profile = None
         if getattr(cfg, 'profile', None):
-            if cfg.profile.get('learned'):
-                from veil.brain.learned_context import LearnedContext
-                self.profile = LearnedContext(store.root, cfg.id, cfg.profile, cfg=cfg)
-            else:
-                from veil.persona.profile_notes import ProfileNotes
-                self.profile = ProfileNotes(store.root, cfg.id, cfg.profile, user_name(cfg))
+            from veil.brain.learned_context import LearnedContext
+            profile_settings = dict(cfg.profile)
+            if not profile_settings.get('learned') and str(profile_settings.get('file') or '').endswith('.md'):
+                legacy_file = profile_settings['file']
+                profile_settings = {
+                    **profile_settings,
+                    'file': Path(legacy_file).with_suffix('.json').name,
+                    'legacy_file': profile_settings.get('legacy_file', legacy_file),
+                    'facts_max_bytes': profile_settings.get('facts_max_bytes') or profile_settings.get('max_bytes', 3000),
+                }
+            self.profile = LearnedContext(store.root, cfg.id, profile_settings, cfg=cfg)
         self.user_persona = None
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
@@ -510,12 +511,8 @@ class Chat(MessageDelivery):
                           [APPROVAL_EXTRA_WAKE] if last_wake and self.autonomy_mode else [])
         profile = []
         if self.profile and history:
-            if (self.cfg.profile or {}).get('learned'):
-                from veil.tools.learned_tools import PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL
-                profile = [PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL]
-            else:
-                from veil.persona.profile_notes import PROFILE_APPEND, PROFILE_REPLACE
-                profile = [PROFILE_APPEND, PROFILE_REPLACE]
+            from veil.tools.learned_tools import PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL
+            profile = [PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL]
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
@@ -1012,7 +1009,7 @@ class Chat(MessageDelivery):
         if not (self.cfg.context or {}).get('work_checkpoint', True):
             return
         try:
-            self.work_checkpoint.capture()
+            self.investigation.capture_work()
         except UserError:
             pass
 
@@ -1899,7 +1896,7 @@ class Chat(MessageDelivery):
         self._capability_request_active = False
         if not autonomy:
             # The request really went out; only now does this offered block count as seen.
-            self.work_checkpoint.confirm_injection()
+            self.investigation.confirm_work_injection()
         if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
             self.autonomy_interrupted = True
         return self._publish_send_reply(reply, usage, request_id, tool_summaries, autonomy,

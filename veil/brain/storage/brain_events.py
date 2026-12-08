@@ -390,3 +390,18 @@ def belief_history(stages):
         history.append({'at': stage.get('at'), 'valid_from': stage.get('at') or stage.get('saved_at'),
                         'invalid_at': None, 'belief': belief, 'stage_id': stage.get('stage_id')})
     return history
+
+
+def has_pending_recovery(pending_stages, events, store, revisions_path, *, check_duplicates=False):
+    if pending_stages or any(e.get('dirty') for e in events.values()):
+        return True
+    try:
+        rows = [r for r in store.read(revisions_path) if isinstance(r, dict)]
+    except Exception:
+        rows = []
+    done = {r.get('revision_id') for r in rows if r.get('state') in ('done', 'superseded')}
+    if any(r.get('state') == 'begin' and r.get('revision_id') not in done for r in rows):
+        return True
+    mids = [e.get('memory_id') for e in events.values()
+            if e.get('status') != 'merged' and isinstance(e.get('memory_id'), str)]
+    return check_duplicates and len(mids) != len(set(mids))

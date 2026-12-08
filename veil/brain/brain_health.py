@@ -595,36 +595,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
     return timed_out
 
 
-def _append_experience_health(check, rdir):
-    try:
-        from veil.brain import p7_console
-        p7_health = p7_console.health_checks(rdir)
-    except Exception as exc:
-        p7_health = {'checked': 0, 'items': [], 'warnings': 1,
-                     'error': type(exc).__name__}
-    check['p7_checks'] = p7_health
-    items = p7_health.get('items') or []
-    scan_error = str(p7_health.get('error') or '')
-    if scan_error and not items:
-        items = [{'id': 'P7-0', 'title': 'P7 自动体检未完成', 'severity': 'warn',
-                  'status_label': '扫描失败', 'reason': scan_error,
-                  'evidences': [], 'action': '检查经验状态/账本文件格式后重试'}]
-        check['p7_checks']['items'] = items
-    errors = sum(1 for item in items if item.get('severity') == 'error')
-    warns = sum(1 for item in items if item.get('severity') == 'warn')
-    if errors:
-        check['severity'] = 'error'
-    elif warns and check.get('severity') == 'good':
-        check['severity'] = 'warn'
-    check['impact'] = (str(check.get('impact') or '')
-                            + f" P7 自动体检 {p7_health.get('checked', 0)} 项：错误 {errors}、提醒 {warns}。")
-    if errors or warns:
-        check['status_label'] = (str(check.get('status_label') or '')
-                                      + f" · P7 {errors} 错误/{warns} 提醒")
-
-
 def _check_background_maintenance(rdir, experience_status, judge_status):
-    frozen = (rdir / 'brain-write-freeze').exists()
     exp_avail = bool(experience_status and experience_status.get('available'))
     exp_enabled = bool(experience_status and experience_status.get('enabled'))
     exp_kept = int((experience_status or {}).get('failures_kept') or 0)
@@ -638,9 +609,9 @@ def _check_background_maintenance(rdir, experience_status, judge_status):
                   and not (last_terminal and last_run and last_terminal >= last_run))
     judge_breaker = bool(judge_status and judge_status.get('breaker_open'))
     backlog = pending + needs_review + needs_source
-    bg_warn = frozen or judge_breaker or last_error or backlog > 0
+    bg_warn = judge_breaker or last_error or backlog > 0
     labels = [label for active, label in (
-        (frozen, '写入已冻结'), (judge_breaker, '判官已熔断'),
+        (judge_breaker, '判官已熔断'),
         (last_error, '最近一次整理失败'), (backlog, f'待处理 {backlog} 条'),
     ) if active]
     status_label = ' · '.join(labels) if labels else '护栏正常'
@@ -652,7 +623,7 @@ def _check_background_maintenance(rdir, experience_status, judge_status):
                  + (f"，{last.get('detail')}" if last.get('detail') else ''))
     identity = runtime_identity()
     impact = (
-        f"Brain 写入冻结：{'是' if frozen else '否'}；自动经历整理：{'已开启' if exp_enabled else '已关闭'}"
+        f"自动经历整理：{'已开启' if exp_enabled else '已关闭'}"
         f"（可用={exp_avail}）；判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
         f"最近一次整理：{last_text}。"
         f"当前待处理 {backlog} 条（待自动 {pending} / 待人工 {needs_review} / 待补来源 {needs_source}），"
@@ -1024,8 +995,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                                            range_requested=range_requested, from_date=from_date,
                                            to_date=to_date, dt_from=dt_from, dt_to=dt_to)
 
-        if not timed_out and checks and checks[-1].get('id') == 'H-8':
-            _append_experience_health(checks[-1], rdir)
         if not timed_out:
             checks.append(_check_background_maintenance(rdir, experience_status, judge_status))
 

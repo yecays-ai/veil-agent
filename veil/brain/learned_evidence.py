@@ -1,6 +1,5 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
 from veil.core.character_config import identity_text, preserve_identity_rows
-from collections import OrderedDict
 import json
 import os
 import re
@@ -15,17 +14,9 @@ SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
 
 SOURCE_REF = re.compile(r'^(chat|memory|event|long_task):[A-Za-z0-9_-]{1,100}$')
 
-# S6 gate: the chat-evidence cache is bounded; old evidence is resolved by ID on demand. The
-# append-only log is parsed incrementally instead of being re-read on every memory check.
-CHAT_CACHE_LIMIT = 400
-CHAT_MISS_LIMIT = 256
-CHAT_SCAN_CHUNK = 1 << 20
-# Seen IDs, duplicate IDs and correction rows are bounded. Evicting them never invents evidence:
-# a dropped ID is resolved from the log, and a truncated duplicate set fails that lookup closed.
-CHAT_SEEN_LIMIT = 8192
-CHAT_DUP_LIMIT = 1024
-# S6 gate: one wall-clock budget covers the whole evidence pass (all relationship items), so N
+# One wall-clock budget covers the whole evidence pass (all relationship items), so N
 # serial SQLite waits cannot accumulate into chat latency. Overflow degrades conservatively.
+CHAT_SCAN_CHUNK = 1 << 20
 EVIDENCE_BUDGET_MS = 1200
 EVIDENCE_QUEUE_BUDGET_MS = 3000
 EVIDENCE_PAGE_ROWS = 200
@@ -74,22 +65,6 @@ class _EvidenceBudget:
     def remaining(self):
         return max(0.0, self.deadline - time.monotonic())
 
-_AGREEMENT_RE = re.compile(
-    r'^(?:对|好的?|好呀|嗯|行|可以|同意|确认|没错|是的|是啊|'
-    r'ok|okay|yes|yeah|yep|agreed|agree|confirmed|right|correct)[!！。.\s]*$',
-    re.IGNORECASE,
-)
-_NON_ASSERTION_RE = re.compile(''.join((
-    r'["“”‘「」『』《》�\x00\x60:：；;。.!！?？\r\n]|(?<!\w)[\x27’]|[\x27’](?!\w)',
-    r'|(?:说|觉得|认为|以为|坦言|表示|提到|声称|写道|问我|可能|大概|也许|假如|如果|万一|',
-    r'只要|除非|假设|好像|据说|不确定|不一定|吗$|么$|吧$|难道|反话|开玩笑)',
-    r'|\b(?:said|says|told|claims?|thinks?|thought|believes?|according to|heard|',
-    r'guess|maybe|perhaps|possibly|probably|if|unless|suppose|imagine|joking)\b',
-)), re.IGNORECASE)
-_COMPOUND_QUESTION_RE = re.compile(
-    r'[,，、/]|还是|或者|而且|并且|以及|又要|同时|不但|可不可以|是不是|要不要'
-    r'|\b(?:and|or|but|also|then|otherwise)\b', re.IGNORECASE,
-)
 _NEGATION_RE = re.compile(
     r'(?:不要|不能|不可|不会|不想|别|禁止|勿|无需|不用|不再|从未|从来不|不喜欢|讨厌|反感|'
     r'\b(?:never|don\'t|doesn\'t|didn\'t|cannot|can\'t|won\'t|not|no\s+longer|stop|avoid|hate|dislike)\b)',
@@ -201,352 +176,31 @@ def _has_negation(text):
     return bool(_NEGATION_RE.search(str(text or '')))
 
 
-def _literal_proposition(text):
-    """Normalize only whitespace, case and a single terminal statement mark."""
-    if not isinstance(text, str):
-        return ''
-    text = text.strip()
-    if text.endswith(('.', '。', '!', '！')):
-        text = text[:-1].rstrip()
-    if _NON_ASSERTION_RE.search(text) or not (_CJK_RE.search(text) or _WORD_RE.search(text)):
-        return ''
-    return _norm_text(text)
-
-
-def _confirmation_target(question):
-    """Accept an explicit yes/no check of one literal proposition, never a free-form question."""
-    if not isinstance(question, str) or not question.strip().endswith(('?', '？')):
-        return ''
-    question = question.strip()[:-1].rstrip()
-    tag = re.fullmatch(r'(.+?)[,，]\s*(?:对吗|是吗|没错吧|right|correct)', question, re.I)
-    if tag:
-        target = tag[1]
-    elif question.endswith('吗'):
-        target = question[:-1]
-    else:
-        english = re.fullmatch(r'(?:do (you .+)|is it true that (.+))', question, re.I)
-        if not english:
-            return ''
-        target = english[1] or english[2]
-    if _COMPOUND_QUESTION_RE.search(target) or target.rstrip().endswith(('.', '。', '!', '！')):
-        return ''
-    return _literal_proposition(target)
-
-
-
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
     def _chat_path(self):
         return self.root / 'chat.jsonl'
 
-    def _chat_file_signature(self):
-        """Cheap change detector: identity + size + mtime. Never reads the whole file."""
-        try:
-            st = self._chat_path().stat()
-        except OSError:
-            return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    def _chat_user_index(self, budget=None):
+        """One read-only scan of complete lines in chat.jsonl for a verification pass.
 
-    def _reset_chat_cache(self):
-        with self._instance_lock:
-            self._chat_state = None
-            self._chat_cache = OrderedDict()
-            self._chat_misses = OrderedDict()
-            self._chat_cache_key = None
-
-    @staticmethod
-    def _sample_offsets(offset):
-        return sorted({0, offset // 4, offset // 2, (offset * 3) // 4, max(0, offset - 64)})
-
-    def _chat_state_current(self, handle, stat, state):
-        """Append-only proof without re-reading the file: identity, size and sampled fingerprints.
-
-        A same-size rewrite within one clock tick (Windows) would otherwise be served from the
-        old cache. Five 64-byte windows across the already-read prefix make that case detectable
-        without hashing the whole log on every memory check.
-        """
-        if state.get('identity') != (stat.st_dev, stat.st_ino):
-            return False
-        offset = state.get('offset', 0)
-        if stat.st_size < offset:
-            return False
-        if stat.st_size == offset and stat.st_mtime_ns != state.get('mtime_ns'):
-            return False
-        for position, sample in state.get('samples') or []:
-            if len(sample) != 64 or position + 64 > stat.st_size:
-                return False
-            handle.seek(position)
-            if handle.read(64) != sample:
-                return False
-        return True
-
-    def _new_chat_state(self, handle):
-        try:
-            st = os.fstat(handle.fileno())
-        except OSError:
-            return None
-        return {
-            'identity': (st.st_dev, st.st_ino), 'offset': 0, 'seq': 0,
-            'head': b'', 'tail': b'', 'mtime_ns': st.st_mtime_ns,
-            'seen': OrderedDict(), 'duplicates': OrderedDict(),
-            'question': None, 'watchers': {}, 'samples': [],
-            'scan_incomplete': False,
-        }
-
-    def _cache_chat_row(self, mid, info):
-        self._chat_cache[mid] = info
-        self._chat_cache.move_to_end(mid)
-        while len(self._chat_cache) > CHAT_CACHE_LIMIT:
-            self._chat_cache.popitem(last=False)
-
-    def _drop_chat_row(self, mid):
-        self._chat_cache.pop(mid, None)
-
-    def _remember_seen(self, state, mid):
-        seen = state['seen']
-        seen[mid] = True
-        seen.move_to_end(mid)
-        while len(seen) > CHAT_SEEN_LIMIT:
-            seen.popitem(last=False)
-            state['seen_truncated'] = True
-
-    def _mark_chat_duplicate(self, state, mid):
-        """A repeated ID is ambiguous: drop its text, confirmation and any correction it carried."""
-        state['seen'].pop(mid, None)
-        duplicates = state['duplicates']
-        duplicates[mid] = True
-        duplicates.move_to_end(mid)
-        while len(duplicates) > CHAT_DUP_LIMIT:
-            duplicates.popitem(last=False)
-            state['duplicates_truncated'] = True
-        self._drop_chat_row(mid)
-        for watcher in state['watchers'].pop(mid, ()):
-            info = self._chat_cache.get(watcher)
-            if info is not None:
-                info['confirmation_target'] = ''
-                info.pop('question', None)
-        state['question'] = None
-
-    def _apply_chat_row(self, state, row, seq, preceding):
-        """One row of the append-only chat log, keeping only bounded evidence and veto cues."""
-        mid = row.get('message_id') or row.get('id')
-        if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}'):
-            state['question'] = None
-            return
-        if mid in state['seen'] or mid in state['duplicates']:
-            self._mark_chat_duplicate(state, mid)
-            return
-        # Once an ID has been evicted, absence from the bounded sets is not proof that this
-        # row is new. Do not cache it: lookup counts the log, so a duplicate stays missing
-        # and a unique old id is still found.
-        admit = not (state.get('seen_truncated') or state.get('duplicates_truncated'))
-        if admit:
-            self._remember_seen(state, mid)
-        else:
-            self._drop_chat_row(mid)
-            for watcher in state['watchers'].pop(mid, ()):
-                info = self._chat_cache.get(watcher)
-                if info is not None:
-                    info['confirmation_target'] = ''
-                    info.pop('question', None)
-        if row.get('recalled'):
-            state['question'] = None
-            return
-        role = row.get('role')
-        text = row.get('content') if 'content' in row else row.get('text')
-        if not isinstance(text, str) or not text.strip() or '\ufffd' in text:
-            state['question'] = None
-            return
-        when = row.get('time') if isinstance(row.get('time'), str) else ''
-        # For short acknowledgments, the proposed text is not itself evidence; it is only the
-        # object of this user turn's explicit confirmation.
-        if role == 'assistant':
-            target = _confirmation_target(text)
-            state['question'] = (mid, target, text) if target else None
-            return
-        if role != 'user':
-            state['question'] = None
-            return
-        info = {'text': text, 'time': when, 'seq': seq}
-        if preceding and _AGREEMENT_RE.fullmatch(text.strip()):
-            qid, target, question = preceding
-            if qid not in state['duplicates']:
-                info['confirmation_target'] = target
-                info['question'] = {'id': 'chat:' + qid, 'text': question}
-                if admit:
-                    state['watchers'].setdefault(qid, []).append(mid)
-        if not admit:
-            return
-        self._cache_chat_row(mid, info)
-
-    def _remember_chat_samples(self, handle, state):
-        st = os.fstat(handle.fileno())
-        state['mtime_ns'] = st.st_mtime_ns
-        if not state['offset']:
-            return
-        samples = []
-        for position in self._sample_offsets(state['offset']):
-            if position + 64 > state['offset']:
-                continue
-            handle.seek(position)
-            samples.append((position, handle.read(64)))
-        state['samples'] = samples
-        handle.seek(0)
-        state['head'] = handle.read(min(64, state['offset']))
-        handle.seek(max(0, state['offset'] - 64))
-        state['tail'] = handle.read(min(64, state['offset']))
-
-    def _parse_chat_append(self, handle, state, budget=None):
-        """Parse only bytes appended since the last call, stopping at the shared deadline.
-
-        A timeout keeps the offset of complete lines already parsed and marks the index
-        incomplete. The unfinished tail is not evidence and is not reported as missing.
-        """
-        handle.seek(state['offset'])
-        offset = state['offset']
-        carry = b''
-        incomplete = False
-        while True:
-            if budget is not None and budget.expired():
-                incomplete = True
-                break
-            chunk = handle.read(CHAT_SCAN_CHUNK)
-            if not chunk:
-                break
-            carry += chunk
-            start = 0
-            while True:
-                newline = carry.find(b'\n', start)
-                if newline < 0:
-                    break
-                line = carry[start:newline]
-                start = newline + 1
-                # Every line, including a malformed one, breaks assistant-question adjacency;
-                # the preceding assistant question is captured before it is cleared for this row.
-                preceding = state['question']
-                state['question'] = None
-                if not line.strip():
-                    continue
-                state['seq'] += 1
-                try:
-                    row = json.loads(line.decode('utf-8'))
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    self._apply_chat_row(state, row, state['seq'], preceding)
-            carry = carry[start:]
-            offset += start
-            if budget is not None and budget.expired():
-                incomplete = True
-                break
-        state['offset'] = offset
-        state['scan_incomplete'] = incomplete
-        # A torn/partial tail stays unparsed until its newline arrives; that row can never be
-        # cited from a torn file. Samples cover only the committed prefix.
-        self._remember_chat_samples(handle, state)
-
-    def _ensure_chat_state(self, budget=None):
-        """(state or None). None means the log is missing/unreadable right now, never "empty".
-
-        Append parsing of the shared state is serialized: two callers must not read the same
-        offset, or the second pass would treat a real message ID as a duplicate and drop it.
+        None means the log could not be read or the shared deadline expired before the scan
+        completed. An empty dict means the file is absent. Duplicate IDs, recalled rows, and
+        unfinished tail lines without a trailing newline are never admitted as evidence.
         """
         path = self._chat_path()
-        for _attempt in range(2):
-            try:
-                handle = path.open('rb')
-            except FileNotFoundError:
-                self._reset_chat_cache()
-                return None
-            except OSError:
-                self._reset_chat_cache()
-                return None
-            with handle:
-                try:
-                    with self._instance_lock:
-                        st = os.fstat(handle.fileno())
-                        state = self._chat_state
-                        if state is not None and not self._chat_state_current(handle, st, state):
-                            state = None
-                        if state is None:
-                            self._chat_cache.clear()
-                            self._chat_misses.clear()
-                            state = self._new_chat_state(handle)
-                            if state is None:
-                                return None
-                        self._parse_chat_append(handle, state, budget)
-                        try:
-                            after = path.stat()
-                        except OSError:
-                            self._reset_chat_cache()
-                            return None
-                        if (after.st_dev, after.st_ino, after.st_size) != (
-                                st.st_dev, st.st_ino, st.st_size):
-                            continue  # replaced while reading: rebuild from the new file
-                        self._chat_state = state
-                        return state
-                except OSError:
-                    self._reset_chat_cache()
-                    return None
-        self._reset_chat_cache()
-        return None
-
-    def _chat_user_index(self, budget=None):
-        """Bounded recent user-speech index; old evidence is resolved by _chat_lookup on demand.
-
-        None means the log could not be read or the shared deadline expired before the index
-        was complete. An empty dict means the file is absent. Callers must not treat None as
-        "no evidence".
-        """
-        if not self._chat_path().exists():
-            self._reset_chat_cache()
+        if not path.exists():
             return {}
-        state = self._ensure_chat_state(budget)
-        if state is None or state.get('scan_incomplete'):
-            return None
-        with self._instance_lock:
-            return dict(self._chat_cache)
-
-    def _chat_lookup(self, mid, budget=None):
-        """Resolve one chat:<id> row by ID, reading the file on demand for old evidence.
-
-        Returns (info, status) with status in ok | missing | unavailable. A scan is bounded by the
-        caller's wall-clock budget; timing out is "unavailable", never "this evidence never existed".
-        An evicted row keeps the same confirmation link the incremental parser recorded, and a
-        question ID that appears twice is not a confirmation.
-        """
-        if not isinstance(mid, str) or not mid:
-            return None, 'missing'
-        if not self._chat_path().exists():
-            self._reset_chat_cache()
-            return None, 'missing'
-        state = self._ensure_chat_state(budget)
-        if state is None:
-            return None, 'unavailable'
-        with self._instance_lock:
-            cached = self._chat_cache.get(mid)
-            if cached is not None:
-                return dict(cached), 'ok'
-            if mid in state['duplicates']:
-                return None, 'missing'
-        if state.get('scan_incomplete') and budget is not None and budget.expired():
-            return None, 'unavailable'
-        signature = self._chat_file_signature()
-        missing_at = self._chat_misses.get(mid)
-        if missing_at is not None and missing_at == signature and not state.get('duplicates_truncated'):
-            return None, 'missing'
-        found = None
-        preceding = None
-        question = None
-        counts = {}
-        line_no = 0
+        seen = {}
+        dups = set()
+        seq = 0
         try:
-            with self._chat_path().open('rb') as handle:
+            with path.open('rb') as handle:
                 carry = b''
                 while True:
                     if budget is not None and budget.expired():
-                        return None, 'unavailable'
+                        return None
                     chunk = handle.read(CHAT_SCAN_CHUNK)
                     if not chunk:
                         break
@@ -559,57 +213,54 @@ class LearnedEvidence:
                         line = carry[start:newline]
                         start = newline + 1
                         if not line.strip():
-                            question = None
                             continue
-                        line_no += 1
+                        seq += 1
+                        if (seq & 1023) == 0 and budget is not None and budget.expired():
+                            return None
                         try:
                             row = json.loads(line.decode('utf-8'))
                         except ValueError:
-                            question = None
                             continue
                         if not isinstance(row, dict):
-                            question = None
                             continue
-                        rid = row.get('message_id') or row.get('id')
-                        if isinstance(rid, str):
-                            counts[rid] = counts.get(rid, 0) + 1
+                        mid = row.get('message_id') or row.get('id')
+                        if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}'):
+                            continue
+                        if mid in dups:
+                            continue
+                        if mid in seen:
+                            seen.pop(mid, None)
+                            dups.add(mid)
+                            continue
                         if row.get('recalled'):
-                            question = None
+                            seen[mid] = None
                             continue
-                        role = row.get('role')
                         text = row.get('content') if 'content' in row else row.get('text')
-                        valid = isinstance(text, str) and bool(text.strip()) and '\ufffd' not in text
-                        if role == 'assistant' and valid and isinstance(rid, str):
-                            target = _confirmation_target(text)
-                            question = (rid, target, text) if target else None
-                            continue
-                        if (found is None and role == 'user' and rid == mid and valid):
-                            found = {
-                                'role': 'user',
-                                'text': text,
-                                'time': row.get('time') if isinstance(row.get('time'), str) else '',
-                                'seq': line_no,
-                            }
-                            preceding = question
-                        question = None
+                        if (row.get('role') == 'user' and isinstance(text, str)
+                                and text.strip() and '\ufffd' not in text):
+                            when = row.get('time') if isinstance(row.get('time'), str) else ''
+                            seen[mid] = {'role': 'user', 'text': text, 'time': when, 'seq': seq}
+                        else:
+                            seen[mid] = None
                     carry = carry[start:]
         except OSError:
-            return None, 'unavailable'
-        if found is None or counts.get(mid, 0) != 1:
-            with self._instance_lock:
-                self._chat_misses[mid] = signature
-                self._chat_misses.move_to_end(mid)
-                while len(self._chat_misses) > CHAT_MISS_LIMIT:
-                    self._chat_misses.popitem(last=False)
+            return None
+        if budget is not None and budget.expired():
+            return None
+        return {mid: info for mid, info in seen.items() if info is not None}
+
+    def _chat_lookup(self, mid, budget=None, chat_index=None):
+        """Resolve one chat:<id> row using a shared read-only scan or a fresh scan."""
+        if not isinstance(mid, str) or not mid:
             return None, 'missing'
-        if (preceding and counts.get(preceding[0], 0) == 1
-                and _AGREEMENT_RE.fullmatch(found['text'].strip())):
-            qid, target, question_text = preceding
-            found['confirmation_target'] = target
-            found['question'] = {'id': 'chat:' + qid, 'text': question_text}
-        with self._instance_lock:
-            self._cache_chat_row(mid, found)
-        return dict(found), 'ok'
+        if chat_index is None:
+            chat_index = self._chat_user_index(budget)
+        if chat_index is None:
+            return None, 'unavailable'
+        info = chat_index.get(mid)
+        if info is None:
+            return None, 'missing'
+        return dict(info), 'ok'
 
     def _open_brain_ro(self, budget=None):
         try:
@@ -670,7 +321,7 @@ class LearnedEvidence:
                 if not isinstance(mid, str):
                     result['missing_origin'] = True
                     return
-                raw, status = self._chat_lookup(mid, budget)
+                raw, status = self._chat_lookup(mid, budget, chat_index=chat_index)
                 if status == 'unavailable':
                     result['unavailable'] = True
                     return
@@ -809,7 +460,7 @@ class LearnedEvidence:
                         for row in rows:
                             ref = row['ref']
                             mid = ref.removeprefix('chat:') if isinstance(ref, str) else None
-                            raw, status = self._chat_lookup(mid, budget) if isinstance(mid, str) else (None, 'missing')
+                            raw, status = self._chat_lookup(mid, budget, chat_index=chat_index) if isinstance(mid, str) else (None, 'missing')
                             if status == 'unavailable':
                                 result['unavailable'] = True
                             elif raw and ' '.join(raw['text'].split()) in quote_texts:
@@ -871,7 +522,7 @@ class LearnedEvidence:
                     any_unavailable = True
                     kept_refs.append(source)
                     continue
-                info, status = self._chat_lookup(value, budget)
+                info, status = self._chat_lookup(value, budget, chat_index=chat_index)
                 if status == 'unavailable':
                     any_unavailable = True
                     kept_refs.append(source)
@@ -903,7 +554,7 @@ class LearnedEvidence:
             for mid in origins:
                 info = resolved_infos.get(mid)
                 if info is None:
-                    info, status = self._chat_lookup(mid, budget)
+                    info, status = self._chat_lookup(mid, budget, chat_index=chat_index)
                     if status == 'unavailable':
                         any_unavailable = True
                         continue

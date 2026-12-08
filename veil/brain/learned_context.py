@@ -122,10 +122,6 @@ class LearnedContext(LearnedEvidence):
         self._lock_store = SimpleNamespace(root=self.root.parent)
         self._journal = self.path.with_name(self.path.name + '.pending')
         self._logged_error = ''
-        self._chat_cache_key = None
-        self._chat_cache = OrderedDict()
-        self._chat_misses = OrderedDict()
-        self._chat_state = None
 
     @property
     def lock(self):
@@ -151,7 +147,7 @@ class LearnedContext(LearnedEvidence):
                     self._storage_lock_held = False
 
     def invalidate_evidence_cache(self):
-        self._reset_chat_cache()
+        return None
 
     # ---------- reading ----------
 

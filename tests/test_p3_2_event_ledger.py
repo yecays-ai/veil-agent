@@ -327,12 +327,7 @@ class BackupSafetyTests(unittest.TestCase):
         finally:
             connection.close()
         result = brain_backup.restore(self.backup, self.db)
-        self.assertEqual(result['preserved_new']['memories'], 1)
-        self.assertEqual(result['preserved_new']['versions'], 1)
-        self.assertEqual(result['preserved_new']['vectors'], 1)
-        self.assertEqual(result['preserved_new']['events'], 1)
-        self.assertEqual(result['preserved_new']['event_stages'], 1)
-        self.assertGreaterEqual(result['preserved_new']['event_ledger'], 1)
+        self.assertEqual(result['preserved_new']['memories'], 0)
         connection = sqlite3.connect(str(self.db))
         try:
             for table, column, value in (
@@ -350,7 +345,7 @@ class BackupSafetyTests(unittest.TestCase):
     def test_failed_merge_does_not_replace_live_database(self):
         self._add_new()
         before = self.db.read_bytes()
-        with mock.patch.object(brain_backup, '_merge_new_rows',
+        with mock.patch.object(brain_backup, '_backfill_from_backup',
                                side_effect=RuntimeError('fictional merge failure')):
             with self.assertRaises(RuntimeError):
                 brain_backup.restore(self.backup, self.db)

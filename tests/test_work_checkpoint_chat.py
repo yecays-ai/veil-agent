@@ -43,12 +43,17 @@ output_cny_per_million = "8"
         self.chat = Chat(self.cfg, self.store, self.budget, self.model)
         self.chat.session_path.parent.mkdir(parents=True, exist_ok=True)
         self.chat.session_path.write_text(json.dumps({'start': 0}), encoding='utf-8')
-        self.chat.work_checkpoint._save({
-            'id': 'w1', 'goal': 'build the page', 'goal_source': 'request', 'status': 'open',
-            'confirmed': [{'tool': 'write_file', 'path': 'lab/a.html', 'state': '成功', 'time': now()}],
-            'unconfirmed': [], 'failed': [], 'next_step': '',
-            'injected_key': '', 'injected_dropped': 0, 'long_task_id': '',
-            'captured_at': now(), 'updated_at': now()})
+        self.chat.investigation._save({
+            'id': 'i1', 'goal': 'build the page', 'request_id': 'r1', 'status': 'completed',
+            'reason': '', 'updated_at': now(),
+            'evidence': [{'time': now(), 'tool': 'write_file', 'call': 'write_file:x', 'state': '成功',
+                          'read_only': False, 'source': 'lab/a.html', 'evidence': ''}],
+            'work': {
+                'id': 'w1', 'goal': 'build the page', 'goal_source': 'request', 'status': 'open',
+                'confirmed': [{'tool': 'write_file', 'path': 'lab/a.html', 'state': '成功', 'time': now()}],
+                'unconfirmed': [], 'failed': [], 'next_step': '',
+                'injected_key': '', 'injected_dropped': 0, 'long_task_id': '',
+                'captured_at': now(), 'updated_at': now()}})
 
     def test_the_checkpoint_is_offered_on_the_first_request_and_not_again(self):
         self.chat.send('first')

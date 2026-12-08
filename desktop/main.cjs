@@ -15,8 +15,8 @@ let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = fals
 const VIEW_NAMES = new Set([
   'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
-  'workspace-work', 'workspace-home', 'workspace-budget', 'workspace-access',
-  'workspace-inventory', 'diagnostics', 'instructions',
+  'workspace-budget',
+  'diagnostics', 'instructions',
 ]);
 const settings = { size: 320, theme: 'light', visualTheme: 'rose' };
 const petURL = pathToFileURL(path.join(__dirname, 'pet.html')).href;
@@ -506,15 +506,12 @@ function allowedChatRequest(pathname, method) {
     if (url.pathname === '/api/memory/event') {
       return keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,80}$/.test(url.searchParams.get('id') || '');
     }
-    if (url.pathname === '/api/config/overview' || url.pathname === '/api/config/inventory' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/brain/memory-weights' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
+    if (url.pathname === '/api/config/overview' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
     if (url.pathname === '/api/brain/consolidation') {
       return keys.every(key => ['limit', 'experience_page', 'experience_limit'].includes(key))
         && (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit') || ''))
         && (url.searchParams.get('experience_page') === null || /^\d{1,4}$/.test(url.searchParams.get('experience_page') || ''))
         && (url.searchParams.get('experience_limit') === null || /^\d{1,3}$/.test(url.searchParams.get('experience_limit') || ''));
-    }
-    if (url.pathname === '/api/brain/memory-proposals') {
-      return keys.every(key => ['memory_id', 'status', 'limit'].includes(key));
     }
     if (url.pathname === '/api/memory/library') {
       const allowedKeys = new Set(['q', 'status', 'kind', 'source', 'sort', 'limit', 'offset']);
@@ -608,8 +605,7 @@ function allowedChatRequest(pathname, method) {
     '/api/message/action', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
     '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
-    '/api/brain/memory-weights', '/api/brain/memory-proposal', '/api/brain/memory-reevaluate',
-    '/api/brain/consolidation/settings', '/api/brain/consolidation/run', '/api/brain/consolidation/experience',
+    '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
     '/api/brain/experience-feedback',
     '/api/voice-style', '/api/peter-page', '/api/pending-approvals', '/api/instructions'].includes(pathname);
 }
@@ -623,10 +619,10 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
     (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview' || pathname?.startsWith('/api/brain/memory-') || pathname?.startsWith('/api/brain/experience-') || pathname?.startsWith('/api/brain/p7-recall'))) ||
       (body && (MEMORY_POSTS.includes(pathname) || pathname?.startsWith('/api/brain/memory-') || pathname?.startsWith('/api/brain/experience-'))))) ||
     (detachedView === 'life' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/life')) || (body && pathname === '/api/life'))) ||
-    (detachedView === 'more' && ((!body && (pathname?.startsWith('/api/events?') || ['/api/config/overview', '/api/config/inventory', '/api/budget/summary', '/api/workbench', '/api/windows-apps'].includes(pathname))) || (body && ['/api/exit', '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/workbench', '/api/windows-apps', '/api/brain/consolidation/settings'].includes(pathname)))) ||
+    (detachedView === 'more' && ((!body && (pathname?.startsWith('/api/events?') || ['/api/config/overview', '/api/budget/summary', '/api/workbench', '/api/windows-apps'].includes(pathname))) || (body && ['/api/exit', '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/workbench', '/api/windows-apps', '/api/brain/consolidation/settings'].includes(pathname)))) ||
     (detachedView === 'peter' && (pathname === '/api/peter-page' || pathname === '/api/peter-page/versions' || (!body && pathname?.startsWith('/api/events?')))) ||
     (['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'].includes(detachedView) && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/brain/') || pathname?.startsWith('/api/memory/') || pathname?.startsWith('/api/diagnostics/') || pathname?.startsWith('/api/request-snapshot') || pathname?.startsWith('/api/peter-page'))) || (body && (MEMORY_POSTS.includes(pathname) || pathname === '/api/peter-page' || pathname?.startsWith('/api/brain/'))))) ||
-    (['workspace-home', 'workspace-budget', 'workspace-access', 'workspace-inventory', 'workspace-work', 'diagnostics', 'instructions'].includes(detachedView) && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/config/') || pathname === '/api/budget/summary' || pathname === '/api/workbench' || pathname === '/api/windows-apps' || pathname === '/api/mcp' || pathname === '/api/pending-approvals' || pathname?.startsWith('/api/diagnostics/') || pathname === '/api/instructions' || pathname?.startsWith('/api/request-snapshot'))) || (body && ['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/workbench', '/api/windows-apps', '/api/mcp', '/api/pending-approvals', '/api/instructions', '/api/brain/consolidation/settings'].includes(pathname))));
+    (['workspace-budget', 'diagnostics', 'instructions'].includes(detachedView) && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/config/') || pathname === '/api/budget/summary' || pathname === '/api/workbench' || pathname === '/api/windows-apps' || pathname === '/api/mcp' || pathname === '/api/pending-approvals' || pathname?.startsWith('/api/diagnostics/') || pathname === '/api/instructions' || pathname?.startsWith('/api/request-snapshot'))) || (body && ['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/workbench', '/api/windows-apps', '/api/mcp', '/api/pending-approvals', '/api/instructions', '/api/brain/consolidation/settings'].includes(pathname))));
   const reviewWindow = pathname !== '/api/diagnostics/memory-review' || !detachedView || ['chat', 'diagnostics'].includes(detachedView);
   if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET') || !detachedAllowed || !reviewWindow)
     return { ok: false, status: 403, data: { error: '请求未允许。' } };

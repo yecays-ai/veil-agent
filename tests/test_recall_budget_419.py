@@ -351,7 +351,7 @@ max_steps = 2
         self.assertGreaterEqual(joined.count('[bucket_id:'), 1)
         self.assertLess(joined.count('[bucket_id:'), 5)
         self.assertTrue(memory.last_recall_debug['dropped'])
-        match = re.search(r'\[bucket_id:[^\]]+\]\n(.*?)(?:\n\n|\Z)', joined, re.S)
+        match = re.search(r'\[bucket_id:[^\]]+\][^\n]*\n(.*?)(?:\n\n|\Z)', joined, re.S)
         self.assertIsNotNone(match)
         body = match.group(1).split('\n(')[0].rstrip()
         self.assertTrue(body.endswith('.'), 'a partially shown memory must end on a sentence')
@@ -383,7 +383,7 @@ max_steps = 2
         # to inject, even when an older history copy happens to contain the same text.
         self.rows = {'video': {'content': 'A brass lamp film. The ending is a fictional blue key.',
                                'title': 'Video night'}}
-        block = '[bucket_id:video]\n' + self.rows['video']['content']
+        block = '[bucket_id:video] Video night\n' + self.rows['video']['content']
         self.store.append('peter/chat.jsonl', {'role': 'user', 'content': 'video night brass lamp',
                                              'message_id': 'old-u'})
         self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': block,
@@ -725,7 +725,7 @@ class ReuseRemovalTests(MemoryLevelBudgetTests):
         memory.context('brass lamp', include_opening=False,
                        recent=[{'role': 'user', 'content': ('[bucket_id:long]\n' + story)[:120]}])
         text = memory.finish_recall()[-1]['content']
-        self.assertIn('[bucket_id:long]\n' + story, text)
+        self.assertIn('[bucket_id:long] The brass lamp\n' + story, text)
         self.assertEqual(['long'], memory.last_context_refs)
         self.assertEqual([], memory.last_recall_debug['reused'])
 
@@ -736,7 +736,7 @@ class ReuseRemovalTests(MemoryLevelBudgetTests):
         memory.context('brass lamp', include_opening=False,
                        recent=[{'role': 'assistant', 'content': '[bucket_id:long]\n' + story}])
         text = memory.finish_recall()[-1]['content']
-        self.assertIn('[bucket_id:long]\n' + story, text)
+        self.assertIn('[bucket_id:long] The brass lamp\n' + story, text)
         self.assertEqual(['long'], memory.last_context_refs)
         self.assertEqual([], memory.last_recall_debug['reused'])
 

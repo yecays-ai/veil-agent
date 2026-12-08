@@ -254,18 +254,20 @@ def restore(backup_path, db_path, *, lock_held=False):
     temp = target.with_name(target.name + '.restore-' + uuid.uuid4().hex)
     try:
         data = backup_path.read_bytes()
-        temp.write_bytes(data)
-        local = snapshot(temp)
-        if local['quick_check'] != 'ok' or not local['digest_ok']:
-            raise ValueError('restored copy failed local verification')
         preserved = {}
         if safety is not None:
-            # Merge into the candidate, never into the live target. A failed merge leaves the
-            # current database byte-for-byte untouched.
-            preserved = _merge_new_rows(safety, temp)
+            # Start from the current healthy DB copy and only backfill missing non-tombstoned
+            # records and missing history/audit rows from the backup.
+            shutil.copy2(safety, temp)
+            preserved = _backfill_from_backup(backup_path, temp)
             local = snapshot(temp)
             if local['quick_check'] != 'ok' or not local['digest_ok']:
                 raise ValueError('merged candidate failed local verification')
+        else:
+            temp.write_bytes(data)
+            local = snapshot(temp)
+            if local['quick_check'] != 'ok' or not local['digest_ok']:
+                raise ValueError('restored copy failed local verification')
         fd = os.open(temp, os.O_RDWR)
         try:
             os.fsync(fd)
@@ -305,262 +307,154 @@ def _in(ids):
     return '(' + ','.join('?' for _ in ids) + ')' if ids else '(NULL)'
 
 
-def _copy_missing(connection, table, column, ids, *, ignore=False, exclude=()):
+def _copy_missing(connection, table, column, ids, *, ignore=False, exclude=(), exclude_memory_ids=()):
     ids = list(ids)
     if not ids:
         return 0
     columns = [name for name in _table_columns(connection, table) if name not in exclude]
     select = ', '.join(columns)
     verb = 'INSERT OR IGNORE' if ignore else 'INSERT'
+    where = f'{column} IN {_in(ids)}'
+    params = list(ids)
+    excluded = list(exclude_memory_ids)
+    if excluded:
+        for ref_col in ('memory_id', 'target_id'):
+            if ref_col in columns and ref_col != column:
+                where += f' AND ({ref_col} IS NULL OR {ref_col} NOT IN {_in(excluded)})'
+                params.extend(excluded)
     connection.execute(
-        '%s INTO main.%s(%s) SELECT %s FROM old.%s WHERE %s IN %s'
-        % (verb, table, select, select, table, column, _in(ids)), ids)
+        '%s INTO main.%s(%s) SELECT %s FROM old.%s WHERE %s'
+        % (verb, table, select, select, table, where), params)
     return connection.execute('SELECT changes()').fetchone()[0]
 
 
-def _merge_new_rows(current_db, target_db):
-    """Keep memories/events created after the backup in the restored live database.
+def _copy_missing_rows(connection, table, columns, *, exclude_seq=False, exclude_memory_ids=()):
+    if not _copyable(connection, table):
+        return 0
+    cols = [name for name in columns if not (exclude_seq and name == 'seq')]
+    col_list = ', '.join(cols)
+    excluded = set(exclude_memory_ids)
+    ref_indices = [cols.index(name) for name in ('memory_id', 'target_id') if excluded and name in cols]
+    existing = {tuple(row) for row in connection.execute('SELECT %s FROM main.%s' % (col_list, table))}
+    copied = 0
+    for row in connection.execute('SELECT %s FROM old.%s' % (col_list, table)):
+        values = tuple(row)
+        if values in existing or any(values[idx] in excluded for idx in ref_indices):
+            continue
+        connection.execute(
+            'INSERT INTO main.%s(%s) VALUES(%s)' % (table, col_list, ', '.join('?' for _ in cols)),
+            list(values))
+        existing.add(values)
+        copied += 1
+    return copied
 
-    All IDs are fixed before any copy runs: inserting the new memories/events must not change the
-    predicate that selects their versions, vectors, links and stages. The safety database stays
-    untouched; only rows whose primary identity is absent from the backup are copied.
-    """
-    current = connect_readonly(current_db, row_factory=None)
+
+def _backfill_from_backup(backup_db, target_db):
+    """Start from a healthy current DB copy and backfill only missing non-tombstoned rows and history."""
     target = sqlite3.connect(str(target_db))
     counts = {}
     try:
         from veil.brain.storage.brain_writer import ensure_schema
         ensure_schema(target)
-        target.execute('ATTACH DATABASE ? AS old', (str(Path(current_db)),))
-        tombstone_ids = [row[0] for row in target.execute('SELECT memory_id FROM old.tombstones')]
-        if tombstone_ids:
-            columns = _table_columns(target, 'tombstones')
-            names = ', '.join(columns)
-            target.execute(
-                'INSERT OR REPLACE INTO main.tombstones(%s) SELECT %s FROM old.tombstones'
-                % (names, names))
-        for memory_id in tombstone_ids:
-            affected = {row[0] for row in target.execute(
-                'SELECT event_id FROM main.events WHERE memory_id=?', (memory_id,))}
-            affected.update(row[0] for row in target.execute(
-                'SELECT event_id FROM main.event_sources WHERE memory_id=?', (memory_id,)))
-            for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state',
-                          'sidecar_events', 'experience_recoveries', 'memory_activation',
-                          'memory_delivery_events', 'memory_delivery_receipts',
-                          'memory_importance_proposals'):
-                target.execute('DELETE FROM main.%s WHERE memory_id=?' % table, (memory_id,))
-            target.execute('DELETE FROM main.event_sources WHERE memory_id=?', (memory_id,))
-            target.execute('UPDATE main.events SET memory_id=NULL WHERE memory_id=?', (memory_id,))
-            target.execute('DELETE FROM main.memories WHERE id=?', (memory_id,))
-            for event_id in affected:
-                remaining = target.execute(
-                    'SELECT COUNT(*) FROM main.event_sources WHERE event_id=?', (event_id,)).fetchone()[0]
-                if remaining:
-                    target.execute(
-                        'UPDATE main.events SET source_count=? WHERE event_id=?', (remaining, event_id))
-                    continue
-                target.execute('DELETE FROM main.event_stages WHERE event_id=?', (event_id,))
-                target.execute('DELETE FROM main.event_ledger WHERE event_id=?', (event_id,))
-                target.execute('DELETE FROM main.events WHERE event_id=?', (event_id,))
-        for table, key in (('delete_requests', 'request_id'),):
-            columns = _table_columns(target, table)
-            names = ', '.join(columns)
-            target.execute('INSERT OR REPLACE INTO main.%s(%s) SELECT %s FROM old.%s' %
-                           (table, names, names, table))
-        # P6-S6-1: a proposal that was rejected/reverted after the backup must not come back as
-        # pending from the backup. Synchronize decisions for proposals present on both sides; do
-        # not invent proposals that only exist in the live database.
-        try:
-            shared = [row[0] for row in target.execute(
-                'SELECT proposal_id FROM main.memory_importance_proposals '
-                'WHERE proposal_id IN (SELECT proposal_id FROM old.memory_importance_proposals)')]
-            for proposal_id in shared:
-                source = current.execute(
-                    'SELECT status,auto_applied,applied_at,version_seq,decided_at,decided_by,note '
-                    'FROM memory_importance_proposals WHERE proposal_id=?',
-                    (proposal_id,)).fetchone()
-                if source is None:
-                    continue
-                target.execute(
-                    'UPDATE main.memory_importance_proposals SET status=?,auto_applied=?,'
-                    'applied_at=?,version_seq=?,decided_at=?,decided_by=?,note=? '
-                    'WHERE proposal_id=?', (*source, proposal_id))
-            counts['importance_proposals'] = len(shared)
-        except sqlite3.Error:
-            counts['importance_proposals'] = 0
-        # Keep the S6-1 state consistent with the memories/versions that the merge retains:
-        # post-backup proposals (and their undo history) must not disappear while the importance
-        # and version rows they explain remain.
-        retained = {row[0] for row in target.execute(
-            'SELECT id FROM old.memories WHERE id IN (SELECT id FROM main.memories) '
-            'AND id NOT IN (SELECT memory_id FROM old.tombstones)')}
-        if retained:
-            for table, verb in (('memory_importance_proposals', 'INSERT OR IGNORE'),
-                                ('memory_activation', 'INSERT OR REPLACE'),
-                                ('memory_delivery_receipts', 'INSERT OR IGNORE')):
-                try:
-                    columns = _table_columns(target, table)
-                    names = ', '.join(columns)
-                    target.execute(
-                        '%s INTO main.%s(%s) SELECT %s FROM old.%s WHERE memory_id IN %s' %
-                        (verb, table, names, names, table, _in(retained)), list(retained))
-                    counts[table] = target.execute('SELECT changes()').fetchone()[0]
-                except sqlite3.Error:
-                    counts[table] = 0
-        new_memory_ids = {row[0] for row in target.execute(
-            'SELECT id FROM old.memories WHERE id NOT IN (SELECT id FROM main.memories)')}
-        new_event_ids = {row[0] for row in target.execute(
-            'SELECT event_id FROM old.events WHERE event_id NOT IN (SELECT event_id FROM main.events)')}
-        existing_memory_ids = {row[0] for row in target.execute(
-            'SELECT id FROM old.memories WHERE id IN (SELECT id FROM main.memories)')}
-        existing_event_ids = {row[0] for row in target.execute(
-            'SELECT event_id FROM old.events WHERE event_id IN (SELECT event_id FROM main.events)')}
-        counts['memories'] = _copy_missing(target, 'memories', 'id', new_memory_ids)
+        target.execute('ATTACH DATABASE ? AS old', (str(Path(backup_db)),))
+        tombstone_ids = {row[0] for row in target.execute('SELECT memory_id FROM main.tombstones')}
+        missing_memory_ids = {
+            row[0] for row in target.execute(
+                'SELECT id FROM old.memories WHERE id NOT IN (SELECT id FROM main.memories)')
+            if row[0] not in tombstone_ids
+        }
+        shared_memory_ids = {
+            row[0] for row in target.execute(
+                'SELECT id FROM old.memories WHERE id IN (SELECT id FROM main.memories)')
+            if row[0] not in tombstone_ids
+        }
+        missing_event_ids = {
+            row[0] for row in target.execute(
+                'SELECT event_id, memory_id FROM old.events WHERE event_id NOT IN (SELECT event_id FROM main.events)')
+            if row[1] not in tombstone_ids
+        }
+        shared_event_ids = {
+            row[0] for row in target.execute(
+                'SELECT event_id, memory_id FROM old.events WHERE event_id IN (SELECT event_id FROM main.events)')
+            if row[1] not in tombstone_ids
+        }
+        counts['memories'] = _copy_missing(target, 'memories', 'id', missing_memory_ids)
         counts['versions'] = _copy_missing(
-            target, 'versions', 'memory_id', new_memory_ids, exclude=('seq',))
+            target, 'versions', 'memory_id', missing_memory_ids, exclude=('seq',))
         counts['vectors'] = _copy_missing(
-            target, 'vectors', 'memory_id', new_memory_ids, ignore=True)
+            target, 'vectors', 'memory_id', missing_memory_ids, ignore=True)
         for table in ('sidecar_state', 'sidecar_events', 'relations', 'sources', 'quotes'):
-            # P6-S2 review: an old database may lack a child table entirely; skip the whole table so
-            # the DELETE and the INSERT stay together. Any other SQLite error must propagate and roll
-            # the merge back instead of leaving deleted rows behind.
-            if not _copyable(target, table):
-                continue
-            counts[table] = _copy_missing(target, table, 'memory_id', new_memory_ids, ignore=True)
-        counts['events'] = _copy_missing(target, 'events', 'event_id', new_event_ids)
-        counts['event_stages'] = _copy_missing(
-            target, 'event_stages', 'event_id', new_event_ids, ignore=True)
-
-        # The safety database is the T1 truth for objects that existed at T0 but changed later.
-        # Replace their current rows and merge every child row using stable primary keys.
-        if existing_memory_ids:
-            columns = _table_columns(target, 'memories')
-            names = ', '.join(columns)
-            target.execute(
-                'INSERT OR REPLACE INTO main.memories(%s) SELECT %s FROM old.memories WHERE id IN %s'
-                % (names, names, _in(existing_memory_ids)), list(existing_memory_ids))
-            counts['updated_memories'] = target.execute('SELECT changes()').fetchone()[0]
-            for table in ('vectors', 'sidecar_state', 'relations', 'sources', 'quotes'):
-                if not _copyable(target, table):
-                    continue
-                columns = _table_columns(target, table)
-                names = ', '.join(columns)
-                target.execute('DELETE FROM main.%s WHERE memory_id IN %s' %
-                               (table, _in(existing_memory_ids)), list(existing_memory_ids))
-                target.execute(
-                    'INSERT OR REPLACE INTO main.%s(%s) SELECT %s FROM old.%s WHERE memory_id IN %s'
-                    % (table, names, names, table, _in(existing_memory_ids)),
-                    list(existing_memory_ids))
-                counts['updated_' + table] = target.execute('SELECT changes()').fetchone()[0]
-            version_columns = [name for name in _table_columns(target, 'versions') if name != 'seq']
+            if _copyable(target, table):
+                counts[table] = _copy_missing(
+                    target, table, 'memory_id', missing_memory_ids, ignore=True,
+                    exclude_memory_ids=tombstone_ids)
+        counts['events'] = _copy_missing(target, 'events', 'event_id', missing_event_ids)
+        for table in ('event_stages', 'event_sources'):
+            if _copyable(target, table):
+                counts[table] = _copy_missing(
+                    target, table, 'event_id', missing_event_ids, ignore=True,
+                    exclude_memory_ids=tombstone_ids)
+        if shared_memory_ids:
+            version_cols = [name for name in _table_columns(target, 'versions') if name != 'seq']
             existing_versions = {tuple(row) for row in target.execute(
-                'SELECT %s FROM main.versions' % ', '.join(version_columns))}
+                'SELECT %s FROM main.versions' % ', '.join(version_cols))}
             for row in target.execute(
                     'SELECT %s FROM old.versions WHERE memory_id IN %s' %
-                    (', '.join(version_columns), _in(existing_memory_ids)), list(existing_memory_ids)):
+                    (', '.join(version_cols), _in(shared_memory_ids)), list(shared_memory_ids)):
                 values = list(row)
                 if tuple(values) not in existing_versions:
                     target.execute(
                         'INSERT INTO main.versions(%s) VALUES(%s)' %
-                        (', '.join(version_columns), ', '.join('?' for _ in version_columns)), values)
+                        (', '.join(version_cols), ', '.join('?' for _ in version_cols)), values)
                     existing_versions.add(tuple(values))
                     counts['updated_versions'] = counts.get('updated_versions', 0) + 1
-        if existing_event_ids:
-            columns = _table_columns(target, 'events')
-            names = ', '.join(columns)
-            target.execute(
-                'INSERT OR REPLACE INTO main.events(%s) SELECT %s FROM old.events WHERE event_id IN %s'
-                % (names, names, _in(existing_event_ids)), list(existing_event_ids))
-            counts['updated_events'] = target.execute('SELECT changes()').fetchone()[0]
+        if shared_event_ids:
             for table in ('event_stages', 'event_sources'):
-                columns = _table_columns(target, table)
-                names = ', '.join(columns)
-                target.execute('DELETE FROM main.%s WHERE event_id IN %s' %
-                               (table, _in(existing_event_ids)), list(existing_event_ids))
-                target.execute(
-                    'INSERT OR REPLACE INTO main.%s(%s) SELECT %s FROM old.%s WHERE event_id IN %s'
-                    % (table, names, names, table, _in(existing_event_ids)),
-                    list(existing_event_ids))
-                counts['updated_' + table] = target.execute('SELECT changes()').fetchone()[0]
-        try:
-            counts['event_sources'] = _copy_missing(
-                target, 'event_sources', 'event_id', new_event_ids, ignore=True)
-        except sqlite3.Error:
-            counts['event_sources'] = 0
-        try:
-            columns = _table_columns(target, 'event_state')
-            names = ', '.join(columns)
-            target.execute(
-                'INSERT OR REPLACE INTO main.event_state(%s) SELECT %s FROM old.event_state'
-                % (names, names))
-            counts['event_state'] = target.execute('SELECT changes()').fetchone()[0]
-        except sqlite3.Error:
-            counts['event_state'] = 0
-        try:
+                if _copyable(target, table):
+                    counts['updated_' + table] = _copy_missing(
+                        target, table, 'event_id', shared_event_ids, ignore=True,
+                        exclude_memory_ids=tombstone_ids)
+        if _copyable(target, 'sidecar_events'):
+            counts['sidecar_events'] = counts.get('sidecar_events', 0) + _copy_missing_rows(
+                target, 'sidecar_events', _table_columns(target, 'sidecar_events'),
+                exclude_seq=True, exclude_memory_ids=tombstone_ids)
+        if _copyable(target, 'write_journal'):
+            counts['write_journal'] = _copy_missing_rows(
+                target, 'write_journal', _table_columns(target, 'write_journal'),
+                exclude_seq=True, exclude_memory_ids=tombstone_ids)
+        if _copyable(target, 'experience_recoveries'):
             recovery_keys = [row[0] for row in target.execute(
-                'SELECT source_key FROM old.experience_recoveries WHERE source_key NOT IN '
-                '(SELECT source_key FROM main.experience_recoveries)')]
+                'SELECT source_key, memory_id FROM old.experience_recoveries WHERE source_key NOT IN '
+                '(SELECT source_key FROM main.experience_recoveries)')
+                if row[1] not in tombstone_ids]
             counts['experience_recoveries'] = _copy_missing(
                 target, 'experience_recoveries', 'source_key', recovery_keys, ignore=True)
-        except sqlite3.Error:
-            counts['experience_recoveries'] = 0
-        # Later event-lifecycle rows that belong to the fixed new IDs.
-        try:
-            columns = _table_columns(current, 'event_ledger')
-        except sqlite3.Error:
-            columns = []
-        relevant_memory_ids = new_memory_ids | existing_memory_ids
-        relevant_event_ids = new_event_ids | existing_event_ids
-        rows = ([row for row in current.execute(
-            'SELECT %s FROM event_ledger' % ', '.join(columns))
-                 if row[columns.index('event_id')] in relevant_event_ids
-                 or row[columns.index('memory_id')] in relevant_memory_ids]
-                if columns else [])
-        max_seq = target.execute(
-            'SELECT COALESCE(MAX(ledger_seq), -1) FROM main.event_ledger').fetchone()[0]
-        copied = 0
-        for row in rows:
-            item = dict(zip(columns, row))
-            duplicate = target.execute(
-                'SELECT 1 FROM main.event_ledger WHERE kind=? AND event_id IS ? AND stage_id IS ? '
-                'AND memory_id IS ? AND payload_json=?',
-                (item.get('kind'), item.get('event_id'), item.get('stage_id'),
-                 item.get('memory_id'), item.get('payload_json'))).fetchone()
-            if duplicate:
-                continue
-            item.pop('id', None)
-            item['ledger_seq'] = max_seq + 1 + copied
-            values = [item.get(col) for col in columns if col != 'id']
-            names = [col for col in columns if col != 'id']
-            target.execute('INSERT INTO main.event_ledger(%s) VALUES(%s)' %
-                           (', '.join(names), ', '.join('?' for _ in names)), values)
-            copied += 1
-        counts['event_ledger'] = copied
-        if _copyable(target, 'sidecar_events'):
-            sidecar_columns = [name for name in _table_columns(target, 'sidecar_events') if name != 'seq']
-            existing_sidecar = {tuple(row) for row in target.execute(
-                'SELECT %s FROM main.sidecar_events' % ', '.join(sidecar_columns))}
-            for row in target.execute('SELECT %s FROM old.sidecar_events' % ', '.join(sidecar_columns)):
-                values = tuple(row)
-                if values in existing_sidecar:
+        if _copyable(target, 'event_ledger'):
+            cols = _table_columns(target, 'event_ledger')
+            relevant_m = missing_memory_ids | shared_memory_ids
+            relevant_e = missing_event_ids | shared_event_ids
+            max_seq = target.execute('SELECT COALESCE(MAX(ledger_seq), -1) FROM main.event_ledger').fetchone()[0]
+            copied = 0
+            for row in target.execute('SELECT %s FROM old.event_ledger' % ', '.join(cols)):
+                item = dict(zip(cols, row))
+                if item.get('memory_id') in tombstone_ids:
                     continue
-                target.execute(
-                    'INSERT INTO main.sidecar_events(%s) VALUES(%s)' %
-                    (', '.join(sidecar_columns), ', '.join('?' for _ in sidecar_columns)), values)
-                existing_sidecar.add(values)
-                counts['sidecar_events'] = counts.get('sidecar_events', 0) + 1
-        journal_columns = [name for name in _table_columns(target, 'write_journal') if name != 'seq']
-        existing_journal = {tuple(row) for row in target.execute(
-            'SELECT %s FROM main.write_journal' % ', '.join(journal_columns))}
-        for row in target.execute('SELECT %s FROM old.write_journal' % ', '.join(journal_columns)):
-            values = tuple(row)
-            if values in existing_journal:
-                continue
-            target.execute(
-                'INSERT INTO main.write_journal(%s) VALUES(%s)' %
-                (', '.join(journal_columns), ', '.join('?' for _ in journal_columns)), values)
-            existing_journal.add(values)
-            counts['write_journal'] = counts.get('write_journal', 0) + 1
+                if item.get('event_id') not in relevant_e and item.get('memory_id') not in relevant_m:
+                    continue
+                if target.execute(
+                    'SELECT 1 FROM main.event_ledger WHERE kind=? AND event_id IS ? AND stage_id IS ? '
+                    'AND memory_id IS ? AND payload_json=?',
+                    (item.get('kind'), item.get('event_id'), item.get('stage_id'),
+                     item.get('memory_id'), item.get('payload_json'))).fetchone():
+                    continue
+                item.pop('id', None)
+                item['ledger_seq'] = max_seq + 1 + copied
+                names = [c for c in cols if c != 'id']
+                target.execute('INSERT INTO main.event_ledger(%s) VALUES(%s)' %
+                               (', '.join(names), ', '.join('?' for _ in names)),
+                               [item.get(c) for c in names])
+                copied += 1
+            counts['event_ledger'] = copied
         target.commit()
         from veil.brain.storage.brain_writer import refresh_digest
         refresh_digest(target)
@@ -570,7 +464,6 @@ def _merge_new_rows(current_db, target_db):
         raise
     finally:
         target.close()
-        current.close()
 
 
 COMPANION_FILES = (
@@ -612,89 +505,6 @@ def _stamp_after(left, right):
     if right_dt is None:
         return True
     return left_dt > right_dt
-
-
-def _later_restore_rows(current):
-    rows = []
-    for row in current.get('experience_candidates') or ():
-        if (isinstance(row, dict) and row.get('decision') == 'restore'
-                and isinstance(row.get('guidance'), str) and row.get('guidance')):
-            rows.append(row)
-    return rows
-
-
-def _merge_cognitive_state(existing_text: str, bundle_text: str, *, bundle_at: str = '') -> str:
-    """Restore old state while preserving every newer veto *or explicit restore*.
-
-    Governance order is decided by the decision timestamps: a veto recorded after the
-    bundle or a restore performed after the bundle must not be undone by an older copy.
-    """
-    try:
-        current = json.loads(existing_text)
-        restored = json.loads(bundle_text)
-    except (TypeError, ValueError):
-        return bundle_text
-    if not isinstance(current, dict) or not isinstance(restored, dict):
-        return bundle_text
-    restores = _later_restore_rows(current)
-
-    def newer_restore(guidance):
-        for row in restores:
-            if not _matches_governed_claim(guidance, row.get('guidance', '')):
-                continue
-            if not bundle_at or _stamp_after(row.get('decided_at'), bundle_at):
-                return row
-        return None
-
-    for candidate in restored.get('experience_candidates') or ():
-        if not isinstance(candidate, dict):
-            continue
-        guidance = str(candidate.get('guidance') or '')
-        restore_row = newer_restore(guidance) if guidance else None
-        if restore_row is not None:
-            candidate['status'] = 'confirmed'
-            candidate['decision'] = 'restore'
-            candidate['decided_by'] = restore_row.get('decided_by') or 'lan'
-            candidate['decided_at'] = restore_row.get('decided_at') or ''
-            candidate['updated_at'] = restore_row.get('decided_at') or candidate.get('updated_at')
-
-    vetoes = []
-    for source in (restored.get('vetoed_experiences'), current.get('vetoed_experiences')):
-        for value in source if isinstance(source, list) else ():
-            if not isinstance(value, str) or not value.strip():
-                continue
-            if newer_restore(value) is not None:
-                continue
-            if not any(_matches_governed_claim(value, old) for old in vetoes):
-                vetoes.append(value)
-    restored['vetoed_experiences'] = vetoes
-    for candidate in restored.get('experience_candidates') or ():
-        if not isinstance(candidate, dict):
-            continue
-        guidance = str(candidate.get('guidance') or '')
-        if not guidance or candidate.get('decision') == 'restore':
-            continue
-        if any(_matches_governed_claim(guidance, veto) for veto in vetoes):
-            candidate['status'] = 'vetoed'
-            candidate['decision'] = 'veto'
-    return json.dumps(restored, ensure_ascii=False, indent=2) + '\n'
-
-
-def _merge_settings_revision(existing_text: str, bundle_text: str) -> str:
-    """Restore P7 settings but keep `_revision` above both live and restored versions."""
-    try:
-        current = json.loads(existing_text)
-        restored = json.loads(bundle_text)
-    except (TypeError, ValueError):
-        return bundle_text
-    if not isinstance(current, dict) or not isinstance(restored, dict):
-        return bundle_text
-    current_rev = current.get('_revision')
-    current_rev = current_rev if type(current_rev) is int and current_rev >= 1 else 1
-    restored_rev = restored.get('_revision')
-    restored_rev = restored_rev if type(restored_rev) is int and restored_rev >= 1 else 1
-    restored['_revision'] = max(current_rev, restored_rev) + 1
-    return json.dumps(restored, ensure_ascii=False, indent=2) + '\n'
 
 
 def _sha256_file(path: Path) -> str:
@@ -850,73 +660,13 @@ def reconcile_companion_state(role_dir: str | Path) -> dict[str, Any]:
         if changed:
             exp_path.write_text('\n'.join(updated_lines) + '\n', encoding='utf-8')
 
-    p7_checked = 0
-    p7_stale = 0
-    p7_vetoed = 0
-    p7_path = role / 'cognitive-consolidation-state.json'
-    if p7_path.exists():
-        try:
-            p7_state = json.loads(p7_path.read_text(encoding='utf-8'))
-        except (OSError, ValueError, UnicodeError):
-            p7_state = None
-        if isinstance(p7_state, dict):
-            from veil.brain.experience_provider import EvidenceValidator
-            validator = EvidenceValidator(
-                SimpleNamespace(id=role.name), SimpleNamespace(root=role.parent),
-            )
-            changed = False
-            vetoes = [value for value in (p7_state.get('vetoed_experiences') or [])
-                      if isinstance(value, str) and value.strip()]
-            for candidate in p7_state.get('experience_candidates') or ():
-                if not isinstance(candidate, dict):
-                    continue
-                p7_checked += 1
-                guidance = str(candidate.get('guidance') or '')
-                if guidance and any(_matches_governed_claim(guidance, veto) for veto in vetoes):
-                    if candidate.get('status') != 'vetoed':
-                        candidate['status'] = 'vetoed'
-                        changed = True
-                    p7_vetoed += 1
-                    continue
-                evidence_state, detail = validator.validate_detailed(candidate)
-                refs = [ref for ref in (candidate.get('evidence_refs') or ())
-                        if isinstance(ref, str) and ':' in ref]
-                if not candidate.get('evidence_fingerprints') and refs:
-                    # Re-verification baseline for rows formed before content fingerprints were
-                    # recorded: only an all-valid current read may become the new baseline.
-                    raw = detail.get('raw') or {}
-                    if all(raw.get(ref) == 'valid' for ref in refs):
-                        fingerprints = validator.current_fingerprints(refs, milliseconds=2000)
-                        if len(fingerprints) == len(refs):
-                            candidate['evidence_fingerprints'] = fingerprints
-                            candidate['evidence_reverified_at'] = datetime.now().astimezone().isoformat(
-                                timespec='seconds')
-                            evidence_state = 'valid'
-                            changed = True
-                if candidate.get('evidence_state') != evidence_state:
-                    candidate['evidence_state'] = evidence_state
-                    changed = True
-                if evidence_state == 'invalid':
-                    # Only definitive invalidity demotes; a temporary lock/read failure pauses
-                    # injection without destroying the confirmed status.
-                    p7_stale += 1
-                    if candidate.get('status') == 'confirmed' and candidate.get('locked') is not True:
-                        candidate['status'] = 'uncertain'
-                        changed = True
-                elif evidence_state == 'unavailable':
-                    p7_stale += 1
-            if changed:
-                temporary = p7_path.with_name('.cognitive-consolidation-state.reconcile.tmp')
-                temporary.write_text(json.dumps(p7_state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-                os.replace(temporary, p7_path)
-
     return {
         'stale_learned_context_refs': stale_refs,
         'experience_entries_checked': exp_checked,
         'experience_unlinked_stages': exp_missing_stages,
-        'p7_candidates_checked': p7_checked,
-        'p7_candidates_stale': p7_stale,
-        'p7_candidates_vetoed': p7_vetoed,
+        'p7_candidates_checked': 0,
+        'p7_candidates_stale': 0,
+        'p7_candidates_vetoed': 0,
     }
 
 
@@ -1091,24 +841,14 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     os.replace(temporary, dst)
                     restored_companions.append(name)
                     continue
-                if name == 'cognitive-consolidation-state.json' and (dst.exists() or purged):
-                    merged_text = _merge_cognitive_state(
-                        dst.read_text(encoding='utf-8') if dst.exists() else '',
-                        src.read_text(encoding='utf-8'), bundle_at=bundle_at)
-                    if purged:
+                if name == 'cognitive-consolidation-state.json' and purged:
+                    merged_text = src.read_text(encoding='utf-8')
+                    try:
                         state = json.loads(merged_text)
-                        if prune_feedback_state(state, purged.keys()):
+                        if isinstance(state, dict) and prune_feedback_state(state, purged.keys()):
                             merged_text = json.dumps(state, ensure_ascii=False, indent=2) + '\n'
-                    temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
-                    temporary.write_text(merged_text, encoding='utf-8')
-                    os.replace(temporary, dst)
-                    restored_companions.append(name)
-                    continue
-                if dst.exists() and name == 'experience-injection.json':
-                    # Restored settings keep a revision above both snapshots so a stale UI
-                    # client cannot compare-and-swap over the restored configuration.
-                    merged_text = _merge_settings_revision(
-                        dst.read_text(encoding='utf-8'), src.read_text(encoding='utf-8'))
+                    except (TypeError, ValueError):
+                        pass
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)

@@ -400,11 +400,6 @@ class ApiRoutes:
                 return
             from veil.brain.recall.recall_reports import recall_turn_report
             self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
-        elif path == '/api/brain/memory-weights':
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            from veil.brain.brain_p4_api import memory_weights_status
-            self._send(200, memory_weights_status(self.hub))
         elif path == '/api/brain/consolidation':
             if not self._guard(self.headers.get('X-Token')):
                 return
@@ -452,21 +447,6 @@ class ApiRoutes:
                 self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
                 return
             self._send(200, p7_console.recall_diagnostics(self.hub, limit=limit_num))
-        elif path == '/api/brain/memory-proposals':
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            from veil.brain.brain_p4_api import memory_proposals
-            try:
-                limit_num = max(1, min(200, int((query.get('limit') or ['50'])[0] or 50)))
-            except ValueError:
-                self._send(400, {'error': 'limit 必须为整数。'})
-                return
-            self._send(200, memory_proposals(
-                self.hub,
-                memory_id=(query.get('memory_id') or [''])[0],
-                status=(query.get('status') or [''])[0],
-                limit=limit_num,
-            ))
         elif path == '/api/brain/health':
             self._get_brain_health(query)
         elif path == '/api/brain/health/export':
@@ -541,29 +521,6 @@ class ApiRoutes:
                 except Exception:
                     pass
             self._send(200, view)
-        elif url.path == '/api/config/inventory':
-            if not self._guard(self.headers.get('X-Token')):
-                return
-            if url.query:
-                self._send(400, {'error': '审计清单不接受查询参数。'})
-                return
-            import csv
-            columns = ('id', 'domain', 'module', 'item', 'key', 'source', 'storage',
-                       'default', 'effective', 'range', 'modify', 'precedence', 'timing',
-                       'persistence', 'risk', 'category', 'page', 'effective_class', 'effective_check')
-            try:
-                report = self.project_root / 'docs' / 'reports' / 'config-audit' / 'config-inventory.csv'
-                with report.open(encoding='utf-8-sig', newline='') as handle:
-                    reader = csv.DictReader(handle, strict=True)
-                    if reader.fieldnames != list(columns):
-                        raise ValueError('invalid audit header')
-                    rows = list(reader)
-                if not rows or any(None in row or any(row[key] is None for key in columns) for row in rows):
-                    raise ValueError('invalid audit rows')
-            except (OSError, UnicodeError, csv.Error, ValueError):
-                self._send(503, {'error': '当前后端缺少可用的 #446 审计清单。'})
-                return
-            self._send(200, {'schema_version': 1, 'audit': '#446', 'rows': rows})
         elif url.path == '/api/budget/summary':
             self._get_budget_summary(url)
         elif url.path == '/api/pending-approvals':
@@ -1013,28 +970,6 @@ class ApiRoutes:
             res = toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
             code = 200 if res.get('ok') else int(res.get('status_code') or 400)
             self._send(code, res)
-        elif path == '/api/brain/memory-weights':
-            from veil.brain.brain_p4_api import set_memory_weights
-            values = body.get('values') if isinstance(body.get('values'), dict) else body
-            res = set_memory_weights(self.hub, values)
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
-        elif path == '/api/brain/memory-proposal':
-            from veil.brain.brain_p4_api import decide_memory_proposal
-            res = decide_memory_proposal(
-                self.hub, str(body.get('proposal_id') or ''),
-                str(body.get('action') or ''), note=str(body.get('note') or ''))
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
-        elif path == '/api/brain/memory-reevaluate':
-            from veil.brain.brain_p4_api import reevaluate_memory
-            memory_id = str(body.get('id') or body.get('memory_id') or '')
-            if not memory_id:
-                self._send(400, {'error': '缺少记忆 ID。'})
-                return
-            res = reevaluate_memory(self.hub, memory_id)
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
         elif path == '/api/brain/consolidation/settings':
             from veil.brain.brain_p4_api import set_consolidation_settings
             values = body.get('values') if isinstance(body.get('values'), dict) else body
@@ -1065,14 +1000,6 @@ class ApiRoutes:
             action = str(body.get('action') or 'remove')
             res = p7_console.remove_feedback(
                 self.hub, event_ids, action=action, note=str(body.get('note') or ''),
-            )
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
-        elif path == '/api/brain/consolidation/experience':
-            from veil.brain.brain_p4_api import decide_consolidation_experience
-            res = decide_consolidation_experience(
-                self.hub, str(body.get('id') or body.get('candidate_id') or ''),
-                str(body.get('action') or ''), note=str(body.get('note') or ''),
             )
             code = 200 if res.get('ok') else int(res.get('status_code') or 400)
             self._send(code, res)

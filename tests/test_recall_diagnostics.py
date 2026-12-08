@@ -61,7 +61,23 @@ class RecallDiagnosticsTests(unittest.TestCase):
         self.assertFalse(self.memory._pending_deliveries)
 
     def test_an_archived_hit_is_explained_instead_of_silently_dropped(self):
-        self.memory.context('archived garden roses')
+        import sqlite3
+        from unittest.mock import patch
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        try:
+            conn.execute("UPDATE memories SET type = 'archived' WHERE id = 'archived_rose'")
+            conn.commit()
+        finally:
+            conn.close()
+        stale_hits = (
+            '[bucket_id:archived_rose] archived garden roses\n'
+            '[bucket_id:rose] garden roses\n'
+            '=== ombre:result-ids ===\n```json\n'
+            '{"bucket_ids": ["archived_rose", "rose"]}\n```',
+            {'channel': 'fake', 'candidate_count': 2},
+        )
+        with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=stale_hits):
+            self.memory.context('archived garden roses')
         hidden = self.memory.last_recall_debug['hidden']
         self.assertIn({'id': 'archived_rose', 'reason': 'archived'}, hidden)
 

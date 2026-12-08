@@ -9,6 +9,7 @@ from unittest.mock import Mock
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import HOLD, MEMORY_CATALOG, PINNED_LIMIT, SEARCH, NativeMemoryTools, ToolSet
 from test_memory import Backend
+from test_native_memory import _seed_brain_md
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -38,7 +39,7 @@ class Base(unittest.TestCase):
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.backend = PinningBackend()
+        self.backend = PinningBackend(self.store.root / 'fake' / 'memory' / 'dynamic')
         self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='files ',
@@ -52,7 +53,9 @@ class Base(unittest.TestCase):
         path = self.vault / folder / f'{key}.md'
         path.parent.mkdir(parents=True, exist_ok=True)
         stamp = f"created: '{created}'\n" if created else ''
-        path.write_text(f'---\nid: {key}\ntitle: T {key}\n{stamp}{extra}---\nbody {key}\n', encoding='utf-8')
+        raw = f'---\nid: {key}\ntitle: T {key}\n{stamp}{extra}---\nbody {key}\n'
+        path.write_text(raw, encoding='utf-8')
+        _seed_brain_md(self.memory, key, raw, bucket=folder)
 
     def holds(self):
         return [args for name, args in self.backend.calls if name == 'hold']

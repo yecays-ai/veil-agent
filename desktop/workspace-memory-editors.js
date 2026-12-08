@@ -699,62 +699,6 @@ window.createVeilMemoryEditors = function ({
           });
           const act = el('div', 'workspace-links');
           act.append(detailBtn);
-          if (item.status !== 'confirmed') {
-            const okBtn = btn('标为已确认', 'sm primary');
-            okBtn.addEventListener('click', async () => {
-              okBtn.disabled = true;
-              await reqJson(req, '/api/brain/consolidation/experience', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.id, action: 'confirm' }),
-              });
-              renderCognitionWorkspace(host, req);
-            });
-            act.append(okBtn);
-          }
-          const vetoBtn = btn('否决', 'sm');
-          vetoBtn.addEventListener('click', async () => {
-            vetoBtn.disabled = true;
-            await reqJson(req, '/api/brain/consolidation/experience', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id, action: 'veto' }),
-            });
-            renderCognitionWorkspace(host, req);
-          });
-          act.append(vetoBtn);
-          if (item.status === 'confirmed' || item.status === 'uncertain') {
-            const outBtn = btn('标为过时', 'sm');
-            outBtn.addEventListener('click', async () => {
-              outBtn.disabled = true;
-              await reqJson(req, '/api/brain/consolidation/experience', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.id, action: 'outdated' }),
-              });
-              renderCognitionWorkspace(host, req);
-            });
-            act.append(outBtn);
-          }
-          if (item.status === 'outdated' || item.status === 'vetoed') {
-            const restoreBtn = btn('恢复', 'sm');
-            restoreBtn.addEventListener('click', async () => {
-              restoreBtn.disabled = true;
-              await reqJson(req, '/api/brain/consolidation/experience', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.id, action: 'restore' }),
-              });
-              renderCognitionWorkspace(host, req);
-            });
-            act.append(restoreBtn);
-          }
-          const lockBtn = btn(item.locked ? '解锁' : '锁定', 'sm');
-          lockBtn.addEventListener('click', async () => {
-            lockBtn.disabled = true;
-            await reqJson(req, '/api/brain/consolidation/experience', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id, action: item.locked ? 'unlock' : 'lock' }),
-            });
-            renderCognitionWorkspace(host, req);
-          });
-          act.append(lockBtn);
           row.append(act, detailBox);
           return row;
         };
