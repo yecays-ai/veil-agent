@@ -10,7 +10,7 @@ function foldSettingsSections(){
     if(!title)return;
     const details=document.createElement('details');
     details.className='settings-section';
-    details.open=index===0;
+    details.open=index===0||title==='模型'||title==='外观';
     const summary=document.createElement('summary');
     summary.textContent=title;
     const body=document.createElement('div');

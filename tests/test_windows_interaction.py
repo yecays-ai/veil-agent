@@ -1135,7 +1135,7 @@ max_steps = 3
             'text': 'C:\\test.txt',
         })
         self.assertEqual(state, '被拒绝')
-        self.assertIn('Text input on file paths, command inputs, or address fields is prohibited', str(res))
+        self.assertIn('Text input on path, command or address fields was refused', str(res))
         self.assertIn('危险文本输入被程序拒绝', res.activity_detail)
         self.assertEqual(backend.actions, [])
 
@@ -1597,6 +1597,15 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(list_approved_apps(path), [])
             self.assertEqual(list_approved_apps(Path(directory) / 'missing.json'), [])
 
+    def test_existing_app_approval_does_not_gain_text_input_on_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'approved.json'
+            path.write_text(json.dumps({'fastorange': {
+                'label': 'Fast Orange', 'process_paths': [r'C:\Apps\FastOrange.exe']}}), encoding='utf-8')
+            tools, _, _, _ = self.make(directory, [])
+            self.assertIn('invoke', tools.applications['fastorange']['actions'])
+            self.assertNotIn('set_text', tools.applications['fastorange']['actions'])
+
     def test_settings_page_can_add_an_open_app_without_a_card(self):
         from veil.windows.windows_interaction import list_approved_apps
         with tempfile.TemporaryDirectory() as directory:
@@ -1608,6 +1617,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(tools.list_candidates(), [])
             self.assertEqual([a['app_id'] for a in list_approved_apps(Path(directory) / 'approved.json')], ['fastorange'])
             self.assertEqual(asked, [])
+            self.assertIn('set_text', tools.applications['fastorange']['actions'])
 
 
 if __name__ == '__main__':

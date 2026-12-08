@@ -30,6 +30,41 @@ BROWSER_PROCESSES = frozenset({
     'vivaldi.exe', 'waterfox.exe',
 })
 
+# English terms must stand alone as words so ordinary text such as "Shopping",
+# "Typing", "Pinned" or "Hotpot" is not mistaken for a PIN/OTP field. A bare PIN
+# must be upper case, so buttons such as "Pin tab" stay readable.
+SENSITIVE_LABEL = re.compile(
+    r'(?<![a-z0-9])(?:password|passwd|passcode|credentials?|windows security|security key|'
+    r'verification[\s_-]*(?:code|key)|authentication[\s_-]*(?:code|key)|'
+    r'confirmation[\s_-]*(?:code|token)|one[\s-]*time[\s-]*(?:password|code|token)|'
+    r'two[\s-]*factor|2fa|mfa|totp|otp|recovery[\s_-]*codes?|passphrase|pin[\s_-]*(?:code|number)|(?-i:PIN)|'
+    r'api[\s_-]*key|access[\s_-]*token|client[\s_-]*secret|private[\s_-]*key)(?![a-z0-9])'
+    r'|(?:密码|口令|凭据|验证码|安全密钥|身份验证|两步验证|恢复码|私钥|访问令牌|api密钥)',
+    re.IGNORECASE,
+)
+SENSITIVE_WINDOW_TITLE = re.compile(
+    r'(?<![a-z0-9])(?:online[\s_-]*bank(?:ing)?|internet[\s_-]*bank(?:ing)?|'
+    r'bank[\s_-]*(?:login|sign[\s_-]*in|account|transfer|portal)|'
+    r'(?:1password|bitwarden|lastpass|keeper|dashlane|proton pass)[\s:_-]*(?:vault|login|sign[\s_-]*in)|'
+    r'password[\s_-]*manager|payment[\s_-]*checkout|incognito|inprivate)(?![a-z0-9])'
+    r'|(?:网银|网上银行|手机银行|银行登录|银行账户|银行卡|收银台|付款确认|无痕模式|隐私窗口)',
+    re.IGNORECASE,
+)
+
+def sensitive_control_label(control, *labels):
+    if any(SENSITIVE_LABEL.search(label) for label in labels if label):
+        return True
+    getter = getattr(control, 'GetPropertyValue', None)
+    label = getter(30018) if callable(getter) else None  # UIA LabeledBy
+    return bool(label and SENSITIVE_LABEL.search(
+        str(getattr(label, 'CurrentName', '') or getattr(label, 'Name', '') or '')))
+
+
+def safe_window_capture(controls):
+    return not getattr(controls, 'truncated', False) and not any(
+        item.get('sensitive_input') for item in controls)
+
+
 # Name heuristics for installers, uninstallers, helpers, and administrative utilities
 DISALLOWED_NAME_PATTERNS = re.compile(
     r'(?:uninstall|unins\d*|卸载|setup|installer|安装程序|cmd|powershell|'
@@ -71,7 +106,7 @@ GENERIC_CONFIRMATION_PATTERN = re.compile(
 
 # Text inputs that resemble paths, commands, or addresses
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(
-    r'(?:path|file|cmd|command|url|address|location|query|search|filter|路径|文件|命令|地址|位置|搜索)',
+    r'(?:path|file|cmd|command|url|address|location|路径|文件|命令|地址|位置)',
     re.IGNORECASE,
 )
 

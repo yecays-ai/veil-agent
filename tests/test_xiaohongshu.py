@@ -45,6 +45,8 @@ class XiaohongshuTests(unittest.TestCase):
             self.assertEqual(self.invoke(action='feed')[1], '出错')
             self.sidecar.request.assert_called_once_with('GET', '/api/v1/login/status', None)
             self.assertTrue(self.tools.blocked)
+        self.tools.blocked = False
+        self.now += 20
         (self.folder / 'account.json').unlink()
         self.sidecar.request.reset_mock()
         self.assertEqual(self.invoke(action='feed')[1], '出错')
@@ -220,7 +222,7 @@ class XiaohongshuTests(unittest.TestCase):
         helper.join()
         self.assertEqual(result[1], '出错')
         self.sidecar.close.assert_called()
-        self.assertTrue(self.tools.blocked)
+        self.assertFalse(self.tools.blocked)
         self.assertEqual(self.sidecar.request.call_count, 1)
 
     def test_slow_or_unreachable_read_does_not_pause_later_reads(self):
@@ -259,8 +261,13 @@ class XiaohongshuTests(unittest.TestCase):
             self.assertFalse(self.tools.blocked)
             self.now += 20
         text, _, _ = self.invoke(action='status')
-        self.assertIn('3 times in a row', text)
+        self.assertIn('cooling down', text)
         self.assertTrue(self.tools.blocked)
+        self.now += 130
+        self.assertFalse(self.tools.blocked)
+        self.sidecar.request.side_effect = None
+        self.sidecar.request.return_value = {'is_logged_in': True, 'user_id': 'dedicated', 'username': 'Peter'}
+        self.assertEqual(self.invoke(action='status')[1], '成功')
 
     def test_local_transients_do_not_count_toward_the_pause(self):
         self.sidecar.request.side_effect = Transient('The dedicated account is busy in another login/read session.')
@@ -348,7 +355,9 @@ class XiaohongshuTests(unittest.TestCase):
         self.assertTrue(self.tools.blocked)
         self.now += 20
         text, _, _ = self.invoke(action='status')
-        self.assertEqual(PAUSED_TEXT, text)
+        self.assertIn('cooldown', text)
+        self.now += 130
+        self.assertFalse(self.tools.blocked)
 
     def test_expired_note_ref_is_rejected_without_pausing(self):
         self.tools.refs['old'] = ('a' * 24, 'token', self.now - 4000)
@@ -364,8 +373,10 @@ class XiaohongshuTests(unittest.TestCase):
         with patch('veil.integrations.xiaohongshu_tools.OPERATION_TIMEOUT', 0.2):
             text, state, _ = self.invoke(action='status')
         self.assertEqual(state, '出错')
-        self.assertIn('paused', text)
+        self.assertIn('cooling down', text)
         self.assertTrue(self.tools.blocked)
+        self.now += 130
+        self.assertFalse(self.tools.blocked)
 
     def test_account_lock_excludes_parallel_login_and_read(self):
         with account_lock(self.folder):

@@ -455,3 +455,18 @@ test('model settings fetch relay models without a text-only input dropdown', asy
   assert.match(main, /'\/api\/models\/fetch'/);
 });
 
+test('desktop UI fixes: memory delete wording, scheduler sync, fold-settings, glance status, and life-done', async () => {
+  const [brainJs, diagJs, foldJs, chatJs] = await Promise.all([
+    read('workspace-brain.js'),
+    read('workspace-brain-diagnostics.js'),
+    read('fold-settings.js'),
+    read('chat.js'),
+  ]);
+  assert.doesNotMatch(brainJs, /btn\('申请删除'/);
+  assert.match(brainJs, /btn\('删除', 'sm danger'\)/);
+  assert.match(diagJs, /schedSel\.value\s*=\s*'manual_only'/);
+  assert.match(foldJs, /title==='模型'\|\|title==='外观'/);
+  assert.doesNotMatch(chatJs, /prompt\('填写完成依据：'\)/);
+  assert.doesNotMatch(chatJs, /全局自主活动暂停中/);
+});
+

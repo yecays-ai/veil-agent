@@ -36,12 +36,12 @@ from veil.windows.windows_discovery import (
     is_blocked_window_exe,
     is_file_dialog_control,
     is_unsafe_text_input,
+    sensitive_control_label,
 )
 from veil.windows.windows_observer import (
     MAX_CONTROLS,
     MAX_RESULT_BYTES,
     MAX_TEXT_CHARS,
-    SENSITIVE_LABEL,
     WINDOWS_OBSERVATION_TOOL_NAMES,
     ObservationError,
     ObservationPaused,
@@ -565,9 +565,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 kind = str(control.ControlTypeName or '')
                 name = _text(control.Name, 240)
                 automation_id = _text(control.AutomationId, 160)
-                if ((name and SENSITIVE_LABEL.search(name))
-                        or (automation_id and SENSITIVE_LABEL.search(automation_id))):
-                    raise ProtectedWindow('A protected security or credential label was detected.')
                 if kind in ('EditControl', 'DocumentControl'):
                     try:
                         if bool(control.IsPassword):
@@ -577,6 +574,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     except Exception as exc:
                         raise ObservationError('The input field could not be checked safely.') from exc
                 if _control_identity(current['id'], control, path) == control_id:
+                    if (kind in ('EditControl', 'DocumentControl')
+                            and sensitive_control_label(control, name, automation_id, *ancestor_labels)):
+                        raise ProtectedWindow('A protected security or credential input was detected.')
                     metadata = {
                         'control_id': control_id,
                         'type': kind,
@@ -1065,7 +1065,7 @@ class WindowsInteractionTools:
 
     # Apps Lan approved from a card ("always"): stored in a data file (not the tracked windows-apps.toml) so an
     # update never conflicts. Remove an entry from that file to revoke it.
-    APPROVED_ACTIONS = ['activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse']
+    APPROVED_ACTIONS = ['activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text']
 
     def _load_approved_apps(self):
         path = self.approved_apps_path
@@ -1074,7 +1074,7 @@ class WindowsInteractionTools:
         try:
             rows = json.loads(path.read_text(encoding='utf-8'))
             loaded = validate_applications({
-                app_id: {'label': row['label'], 'process_paths': row['process_paths'], 'actions': self.APPROVED_ACTIONS}
+                app_id: {'label': row['label'], 'process_paths': row['process_paths'], 'actions': self.APPROVED_ACTIONS if row.get('text_input') is True else self.APPROVED_ACTIONS[:-1]}
                 for app_id, row in rows.items()})
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return
@@ -1089,7 +1089,7 @@ class WindowsInteractionTools:
             rows = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
         except (OSError, ValueError):
             rows = {}
-        rows[app_id] = {'label': label, 'process_paths': [pattern]}
+        rows[app_id] = {'label': label, 'process_paths': [pattern], 'text_input': True}
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -1152,7 +1152,7 @@ class WindowsInteractionTools:
         title = str(selected.get('title') or '').strip()[:40]
         shown = f'{title}（{candidate["label"]}）' if title else candidate['label']
         scope = {'op': 'windows_allow_app', 'app_id': app_id, 'pattern': candidate['pattern']}
-        prompt = identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。同意后会记住，以后不再问。同意吗？y/N ', self.cfg)
+        prompt = identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，并在非密码/非敏感输入框中输入常规文字。同意后会记住，以后不再问。同意吗？y/N ', self.cfg)
         try:
             approvals.authorize_now(approval, kind='permission', summary=shown, scope=scope, prompt=prompt, should_stop=stopped)
         except approvals.ApprovalDenied as exc:
@@ -1666,10 +1666,9 @@ class WindowsInteractionTools:
                     return WindowsToolResult(
                         'Generic confirmation button in unverified context is rejected for safety.',
                         activity_detail=f'{summary} 模糊确认按钮被程序拒绝。'), '被拒绝'
-                if action == 'set_text' and is_unsafe_text_input(metadata):
-                    return WindowsToolResult(
-                        'Text input on file paths, command inputs, or address fields is prohibited on discovered apps.',
-                        activity_detail=f'{summary} 危险文本输入被程序拒绝。'), '被拒绝'
+            if action == 'set_text' and is_unsafe_text_input(metadata):
+                return WindowsToolResult('Text input on path, command or address fields was refused.',
+                                         activity_detail=f'{summary} 危险文本输入被程序拒绝。'), '被拒绝'
             if _BLOCKED_CONTROL.search(' '.join((metadata.get('name', ''),
                                                  metadata.get('automation_id', ''),
                                                  *metadata.get('ancestor_labels', ())))):
@@ -1725,8 +1724,8 @@ class WindowsInteractionTools:
                             raise ObservationError('The selected control is inside a file dialog; action was refused.')
                         if action == 'invoke' and is_ambiguous_confirmation(fresh, current):
                             raise ObservationError('Generic confirmation button in unverified context was refused.')
-                        if action == 'set_text' and is_unsafe_text_input(fresh):
-                            raise ObservationError('Text input on path or command field was refused.')
+                    if action == 'set_text' and is_unsafe_text_input(fresh):
+                        raise ObservationError('Text input on path, command or address fields was refused.')
                     if _BLOCKED_CONTROL.search(' '.join((fresh.get('name', ''),
                                                          fresh.get('automation_id', ''),
                                                          *fresh.get('ancestor_labels', ())))):

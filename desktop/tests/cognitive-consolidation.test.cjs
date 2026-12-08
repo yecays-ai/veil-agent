@@ -118,9 +118,9 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   assert.match(out, /已关闭（默认灰度关闭）/);
   assert.match(out, /去预算页编辑巩固设置/);
   assert.match(out, /立即运行一次巩固/);
-  // Run button must be disabled when consolidation is off.
+  // Manual run button stays enabled even when background consolidation is off.
   const runButton = descendants(host, 'button').find(b => b.textContent === '立即运行一次巩固');
-  assert.equal(runButton.disabled, true);
+  assert.equal(runButton.disabled, false);
 });
 
 test('Brain Cognition renders all returned P7 candidates beyond 12 with uncertain first', async () => {

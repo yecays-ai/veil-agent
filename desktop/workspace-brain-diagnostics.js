@@ -518,7 +518,8 @@ window.createVeilBrainDiagnostics = function ({
       const controls = el('div', 'filter-bar');
       const enabledChk = document.createElement('input');
       enabledChk.type = 'checkbox';
-      enabledChk.checked = Boolean(settings.enabled);
+      const initialEnabled = Boolean(settings.enabled && settings.schedule !== 'manual_only');
+      enabledChk.checked = initialEnabled;
       const chkLabel = el('label', '', '启用定期巡检 ');
       chkLabel.prepend(enabledChk);
       const schedSel = document.createElement('select');
@@ -527,7 +528,23 @@ window.createVeilBrainDiagnostics = function ({
         o.value = val;
         schedSel.append(o);
       }
-      schedSel.value = settings.schedule || 'daily_night';
+      schedSel.value = initialEnabled ? (settings.schedule || 'daily_night') : 'manual_only';
+      schedSel.disabled = !initialEnabled;
+      enabledChk.addEventListener('change', () => {
+        if (enabledChk.checked) {
+          schedSel.disabled = false;
+          if (schedSel.value === 'manual_only') schedSel.value = 'daily_night';
+        } else {
+          schedSel.value = 'manual_only';
+          schedSel.disabled = true;
+        }
+      });
+      schedSel.addEventListener('change', () => {
+        if (schedSel.value === 'manual_only') {
+          enabledChk.checked = false;
+          schedSel.disabled = true;
+        }
+      });
       healthControls = { enabledChk, schedSel };
       const saveSchedBtn = btn('保存巡检设置', 'sm');
       const schedMsg = el('small', '', '');
@@ -547,8 +564,10 @@ window.createVeilBrainDiagnostics = function ({
             // A concurrent manual scan may have rebuilt the form from the old cache; update the
             // live controls too, otherwise the next save would write the old cycle back.
             if (healthControls) {
-              healthControls.enabledChk.checked = Boolean(healthSettings.enabled);
-              healthControls.schedSel.value = healthSettings.schedule || 'daily_night';
+              const syncedEnabled = Boolean(healthSettings.enabled && healthSettings.schedule !== 'manual_only');
+              healthControls.enabledChk.checked = syncedEnabled;
+              healthControls.schedSel.value = syncedEnabled ? (healthSettings.schedule || 'daily_night') : 'manual_only';
+              healthControls.schedSel.disabled = !syncedEnabled;
             }
             schedMsg.textContent = '已保存设置';
           } else {

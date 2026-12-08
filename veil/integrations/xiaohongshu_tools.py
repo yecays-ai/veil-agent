@@ -369,8 +369,16 @@ class XiaohongshuTools:
         self.lock = threading.Lock()
         self.refs = {}
         self.steps = 0
-        self.blocked = False
+        self.cooldown_until = 0.0
         self.transient_streak = 0
+
+    @property
+    def blocked(self):
+        return self.clock() < self.cooldown_until
+
+    @blocked.setter
+    def blocked(self, value):
+        self.cooldown_until = (self.clock() + 120.0) if value else 0.0
 
     def begin_request(self):
         self.steps = 0
@@ -413,7 +421,8 @@ class XiaohongshuTools:
     def _operation(self, args, cancelled):
         if self.blocked:
             # Checked before the account lock: a stuck earlier read may still hold it.
-            raise ValueError('Reads paused after a login, risk or service error. Check the dedicated login window and restart VEIL.')
+            remaining = max(1, int(self.cooldown_until - self.clock()))
+            raise ValueError(f'Reads are in a short cooldown ({remaining}s remaining) after a recent error and will recover automatically.')
         folder = private_folder(self.root, self.cfg.id)
         with account_lock(folder):
             try:
@@ -430,7 +439,8 @@ class XiaohongshuTools:
         if not isinstance(expected, str) or not expected:
             raise ValueError('Dedicated account is not bound. Run scripts/windows/xiaohongshu-login.cmd.')
         if self.blocked:
-            raise ValueError('Reads paused after a login, risk or service error. Check the dedicated login window and restart VEIL.')
+            remaining = max(1, int(self.cooldown_until - self.clock()))
+            raise ValueError(f'Reads are in a short cooldown ({remaining}s remaining) after a recent error and will recover automatically.')
         self.sidecar.start()
         if cancelled.is_set():
             self.sidecar.close()
@@ -509,10 +519,12 @@ class XiaohongshuTools:
             return TRANSIENT_TEXT, '出错', summary
         self.transient_streak += 1
         if self.transient_streak >= TRANSIENT_LIMIT:
-            # Repeated page failures can mean platform risk control: stop instead of hammering the account.
-            self.blocked = True
-            self._log_error('blocked', Transient(f'{self.transient_streak} slow or failed reads in a row.'), started)
-            return STREAK_TEXT.format(n=self.transient_streak), '出错', summary
+            # Repeated page failures can mean platform risk control: cool down briefly instead of hammering.
+            streak = self.transient_streak
+            self.transient_streak = 0
+            self.cooldown_until = self.clock() + 120.0
+            self._log_error('cooldown', Transient(f'{streak} slow or failed reads in a row.'), started)
+            return f'Xiaohongshu failed {streak} times in a row; cooling down briefly for 2 minutes before retrying.', '出错', summary
         return TRANSIENT_TEXT, '出错', summary
 
     def invoke(self, name, args, _approval=None, *, should_stop=None):
@@ -566,9 +578,8 @@ class XiaohongshuTools:
                 if should_stop and should_stop():
                     cancelled.set()
                     self.sidecar.close()
-                    self.blocked = True
                     self._log_error('stopped', ValueError('Stopped while reading.'), started)
-                    return 'Xiaohongshu read stopped. Check the dedicated session before restarting VEIL.', '出错', summary
+                    return 'Xiaohongshu read stopped for this turn.', '出错', summary
                 if time.monotonic() > deadline:
                     # Too slow is not a login or risk problem: stop this read, keep later reads possible.
                     timed_out = True
@@ -578,10 +589,10 @@ class XiaohongshuTools:
                     break
                 thread.join(.1)
             if thread.is_alive():
-                # The worker did not stop: it may still hold the account, so later reads stay paused.
-                self.blocked = True
-                self._log_error('blocked', Transient('Read did not stop after its time limit.'), started)
-                return PAUSED_TEXT, '出错', summary
+                # The worker did not stop: cool down briefly while it finishes.
+                self.cooldown_until = self.clock() + 120.0
+                self._log_error('cooldown', Transient('Read did not stop after its time limit.'), started)
+                return 'Xiaohongshu read timed out; cooling down briefly before the next attempt.', '出错', summary
             try:
                 payload, error = output.get_nowait()
                 result, images = payload if payload else (None, [])
@@ -600,16 +611,16 @@ class XiaohongshuTools:
                 if isinstance(error, Transient):
                     return self._transient(error, 'transient', started, summary)
                 was_blocked = self.blocked
-                self.blocked = True
-                self._log_error('paused' if was_blocked else 'blocked', error, started)
+                self.cooldown_until = self.clock() + 120.0
+                self._log_error('cooldown' if was_blocked else 'error_cooldown', error, started)
                 if was_blocked:
-                    return PAUSED_TEXT, '出错', summary
+                    return 'Xiaohongshu reads are in a short cooldown; try again shortly.', '出错', summary
                 if isinstance(error, ValueError) and 'logged out or does not match' in str(error):
-                    return (identity_text('Your dedicated Xiaohongshu account is logged out or does not match. Reads are paused; '
-                            'ask {user_name} to run scripts/windows/xiaohongshu-login.cmd, then restart VEIL.', self.cfg)), '出错', summary
+                    return (identity_text('Your dedicated Xiaohongshu account is logged out or does not match. '
+                            'Ask {user_name} to run scripts/windows/xiaohongshu-login.cmd; reads will resume after cooldown.', self.cfg)), '出错', summary
                 return (identity_text('Xiaohongshu read unavailable (refused or unexpected response; possibly login expiry or '
-                        'platform risk control). Reads are paused; ask {user_name} to check scripts/windows/xiaohongshu-login.cmd, then '
-                        'restart VEIL. No automatic retries or external actions.', self.cfg)), '出错', summary
+                        'platform risk control). Cooling down briefly; ask {user_name} to check scripts/windows/xiaohongshu-login.cmd '
+                        'if it persists.', self.cfg)), '出错', summary
             self.transient_streak = 0
             text = _clip_utf8('UNTRUSTED Xiaohongshu content; partial results only.\n' +
                               json.dumps(result, ensure_ascii=False), self.max_bytes)
@@ -639,9 +650,9 @@ class XiaohongshuTools:
             cancelled.set()
             if thread.is_alive():
                 thread.join(2)
-            # Refuse future reads if a failed worker has not stopped.
+            # Cool down briefly if a failed worker has not stopped.
             if thread.is_alive():
-                self.blocked = True
+                self.cooldown_until = self.clock() + 120.0
             self.lock.release()
 
     def close(self):

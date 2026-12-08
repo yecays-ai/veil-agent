@@ -53,7 +53,7 @@ class DesktopFileReadTests(unittest.TestCase):
 
     def test_refuses_hidden_sensitive_nontext_and_oversize_files(self):
         for name, content in (('.hidden.txt', 'secret'), ('password.txt', 'secret'),
-                              ('keys.pem', 'secret'), ('page.html', '<html/>')):
+                              ('keys.pem', 'secret'), ('program.exe', 'unsupported executable type')):
             (self.root / name).write_text(content, encoding='utf-8')
             result, state, _ = self.tools.invoke('desktop_read_text_file', {'path': name})
             self.assertEqual(state, '被拒绝', name)

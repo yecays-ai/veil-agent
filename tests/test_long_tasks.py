@@ -37,6 +37,17 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(edited['progress'][0]['text'], 'Saved evidence.')
         self.assertEqual(self.tasks.read()['updated_by'], 'user')
 
+    def test_lan_can_complete_from_life_page_without_typing_evidence(self):
+        from veil.life.life_records import edit_desktop_record
+        task_id = self.create()
+        chat = SimpleNamespace(long_tasks=self.tasks)
+        result, state, _ = self.tasks.invoke('long_task_update', {
+            'action': 'update', 'task_id': task_id, 'status': 'completed'})
+        self.assertEqual(state, '被拒绝', result)
+        status, response = edit_desktop_record(chat, {'id': 'long-task:' + task_id, 'state': 'completed'})
+        self.assertEqual(status, 200, response)
+        self.assertEqual(self.tasks.read()['completion_evidence'], 'Lan 手动标记完成。')
+
     def test_create_updates_and_refuses_to_replace_unfinished_task(self):
         task_id = self.create()
         result, state, _ = self.tasks.invoke('long_task_update', {
