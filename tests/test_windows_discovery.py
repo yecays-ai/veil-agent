@@ -230,3 +230,10 @@ class VendorFolderIdentityTests(unittest.TestCase):
         self.assertTrue(is_blocked_window_exe('C:\\x\\office6\\unins000.exe'))
         self.assertTrue(is_blocked_window_exe('C:\\x\\cmd.exe'))
         self.assertFalse(is_blocked_window_exe('C:\\x\\office6\\wps.exe'))
+
+    def test_search_boxes_are_allowed_while_path_and_url_inputs_stay_blocked(self):
+        from veil.windows.windows_discovery import is_unsafe_text_input
+        self.assertFalse(is_unsafe_text_input({'name': '搜索', 'automation_id': 'search_box', 'ancestor_labels': ()}))
+        self.assertFalse(is_unsafe_text_input({'name': 'Search', 'automation_id': 'query', 'ancestor_labels': ('Filter',)}))
+        self.assertTrue(is_unsafe_text_input({'name': 'Address and search bar', 'automation_id': 'address', 'ancestor_labels': ()}))
+        self.assertTrue(is_unsafe_text_input({'name': 'File path', 'automation_id': 'path_input', 'ancestor_labels': ()}))

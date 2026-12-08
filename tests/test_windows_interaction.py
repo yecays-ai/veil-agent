@@ -1608,6 +1608,7 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(tools.list_candidates(), [])
             self.assertEqual([a['app_id'] for a in list_approved_apps(Path(directory) / 'approved.json')], ['fastorange'])
             self.assertEqual(asked, [])
+            self.assertIn('set_text', tools.applications['fastorange']['actions'])
 
 
 if __name__ == '__main__':

@@ -54,6 +54,23 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertEqual(metadata['title'], 'Library')
         self.assertIn('Steam', observed)
 
+    def test_glance_runs_even_when_global_activity_is_paused(self):
+        with tempfile.TemporaryDirectory() as root:
+            windows = SimpleNamespace(invoke=Mock(return_value=('ok', '成功', 'x')))
+            chat = SimpleNamespace(cfg=SimpleNamespace(id='peter', glance={'enabled': True}),
+                                   store=SimpleNamespace(root=Path(root)), budget=Budget(Store(Path(root))),
+                                   tools=SimpleNamespace(files=SimpleNamespace(windows_tools=windows)))
+            hub = SimpleNamespace(activity=ActivityState(Path(root) / 'resident-state.json'),
+                                  stopping=False, stopped=False,
+                                  autonomy_interrupted=SimpleNamespace(is_set=lambda: False))
+            hub.activity = SimpleNamespace(enabled=lambda: False, bind=lambda _chat: None)
+            glance = GlanceController(chat, hub, clock=SimpleNamespace(idle_seconds=lambda: 10))
+            glance.platform_enabled = True
+            glance._enabled = True
+            glance.desktop_recent_unlocked = lambda _idle=300: True
+            self.assertTrue(glance._desktop_is_open())
+            self.assertFalse(glance.should_yield())
+
 
 if __name__ == '__main__':
     unittest.main()

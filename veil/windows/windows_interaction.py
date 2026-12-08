@@ -565,9 +565,6 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                 kind = str(control.ControlTypeName or '')
                 name = _text(control.Name, 240)
                 automation_id = _text(control.AutomationId, 160)
-                if ((name and SENSITIVE_LABEL.search(name))
-                        or (automation_id and SENSITIVE_LABEL.search(automation_id))):
-                    raise ProtectedWindow('A protected security or credential label was detected.')
                 if kind in ('EditControl', 'DocumentControl'):
                     try:
                         if bool(control.IsPassword):
@@ -577,6 +574,10 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                     except Exception as exc:
                         raise ObservationError('The input field could not be checked safely.') from exc
                 if _control_identity(current['id'], control, path) == control_id:
+                    if (kind in ('EditControl', 'DocumentControl')
+                            and ((name and SENSITIVE_LABEL.search(name))
+                                 or (automation_id and SENSITIVE_LABEL.search(automation_id)))):
+                        raise ProtectedWindow('A protected security or credential input was detected.')
                     metadata = {
                         'control_id': control_id,
                         'type': kind,
@@ -1065,7 +1066,7 @@ class WindowsInteractionTools:
 
     # Apps Lan approved from a card ("always"): stored in a data file (not the tracked windows-apps.toml) so an
     # update never conflicts. Remove an entry from that file to revoke it.
-    APPROVED_ACTIONS = ['activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse']
+    APPROVED_ACTIONS = ['activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text']
 
     def _load_approved_apps(self):
         path = self.approved_apps_path
@@ -1152,7 +1153,7 @@ class WindowsInteractionTools:
         title = str(selected.get('title') or '').strip()[:40]
         shown = f'{title}（{candidate["label"]}）' if title else candidate['label']
         scope = {'op': 'windows_allow_app', 'app_id': app_id, 'pattern': candidate['pattern']}
-        prompt = identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，不输入文字。同意后会记住，以后不再问。同意吗？y/N ', self.cfg)
+        prompt = identity_text(f'{{character_name}} 想操作「{shown}」：点击这个软件的按钮、切换和展开窗口，并在非密码/非敏感输入框中输入常规文字。同意后会记住，以后不再问。同意吗？y/N ', self.cfg)
         try:
             approvals.authorize_now(approval, kind='permission', summary=shown, scope=scope, prompt=prompt, should_stop=stopped)
         except approvals.ApprovalDenied as exc:

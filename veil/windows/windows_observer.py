@@ -73,7 +73,7 @@ SENSITIVE_WINDOW_TITLE = re.compile(
     r'(?<![a-z0-9])(?:online[\s_-]*bank(?:ing)?|internet[\s_-]*bank(?:ing)?|'
     r'bank[\s_-]*(?:login|sign[\s_-]*in|account|transfer|portal)|'
     r'payment[\s_-]*checkout|incognito|inprivate)(?![a-z0-9])'
-    r'|(?:网银|网上银行|手机银行|银行登录|银行账户|银行卡|支付宝|微信支付|收银台|付款确认|无痕模式|隐私窗口)',
+    r'|(?:网银|网上银行|手机银行|银行登录|银行账户|银行卡|收银台|付款确认|无痕模式|隐私窗口)',
     re.IGNORECASE,
 )
 VEIL_PROCESSES = frozenset({'veil.exe'})
@@ -195,7 +195,6 @@ def _is_protected_window(window):
     process = str(window.get('process', '')).casefold()
     title = str(window.get('title', ''))
     return (process in PROTECTED_PROCESSES
-            or bool(SENSITIVE_LABEL.search(title))
             or bool(SENSITIVE_WINDOW_TITLE.search(title)))
 
 
@@ -347,7 +346,7 @@ class WindowsObservationTools:
                 return self._window_summaries.get(window_id, 'selected application window')
         return name
 
-    def invoke(self, name, args, *, should_stop=None, allow_browser_visual=False):
+    def invoke(self, name, args, *, should_stop=None, allow_browser_visual=True):
         summary = self.preview_summary(name, args)
         if not self.enabled or not self.platform_enabled or not self.handles(name):
             return WindowsToolResult(
@@ -525,7 +524,7 @@ class WindowsObservationTools:
             self._unresponsive.pop(window_key, None)
             return False
 
-    def _operate(self, name, args, stopped, *, allow_browser_visual=False):
+    def _operate(self, name, args, stopped, *, allow_browser_visual=True):
         if stopped():
             raise ObservationPaused('The autonomous activity was paused.')
         windows = self.backend.list_windows(stopped)
@@ -914,7 +913,7 @@ class WindowsDesktopBackend:
                 # Untitled windows are desktop overlays, input-method helpers and other shell
                 # furniture that UIA never listed; a bare desktop must stay "no foreground window".
                 continue
-            if SENSITIVE_LABEL.search(title):
+            if SENSITIVE_WINDOW_TITLE.search(title):
                 continue
             minimized = row['minimized']
             width, height = row['width'], row['height']
@@ -1005,9 +1004,11 @@ class WindowsDesktopBackend:
                             automation_id = _text(control.AutomationId, 160)
                         except Exception:
                             automation_id = ''
-                        if ((name and SENSITIVE_LABEL.search(name))
-                                or (automation_id and SENSITIVE_LABEL.search(automation_id))):
-                            raise ProtectedWindow('A protected security or credential label was detected.')
+                        is_sensitive_input = (
+                            kind in ('EditControl', 'DocumentControl')
+                            and ((name and SENSITIVE_LABEL.search(name))
+                                 or (automation_id and SENSITIVE_LABEL.search(automation_id)))
+                        )
                         offscreen = bool(control.IsOffscreen)
                         if not offscreen:
                             item = {
@@ -1035,9 +1036,12 @@ class WindowsDesktopBackend:
                                     item['focused'] = bool(control.HasKeyboardFocus)
                                 except Exception:
                                     pass
-                            value = self._control_value(control, kind)
-                            if value:
-                                item['value'] = _text(value, MAX_CONTROL_TEXT)
+                            if is_sensitive_input:
+                                item['sensitive_input'] = True
+                            else:
+                                value = self._control_value(control, kind)
+                                if value:
+                                    item['value'] = _text(value, MAX_CONTROL_TEXT)
                             item['patterns'] = _control_patterns(control)
                             if kind in ('CheckBoxControl', 'RadioButtonControl'):
                                 try:
@@ -1088,7 +1092,7 @@ class WindowsDesktopBackend:
                 pass
         return ''
 
-    def capture_window(self, selected, stopped, *, allow_browser=False):
+    def capture_window(self, selected, stopped, *, allow_browser=True):
         current = self._revalidate(selected, stopped)
         if not allow_browser and current.get('process') in BROWSER_PROCESSES:
             raise ObservationError('A browser window is not captured as a visual fallback.')

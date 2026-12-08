@@ -71,7 +71,7 @@ GENERIC_CONFIRMATION_PATTERN = re.compile(
 
 # Text inputs that resemble paths, commands, or addresses
 UNSAFE_TEXT_INPUT_PATTERN = re.compile(
-    r'(?:path|file|cmd|command|url|address|location|query|search|filter|路径|文件|命令|地址|位置|搜索)',
+    r'(?:path|file|cmd|command|url|address|location|路径|文件|命令|地址|位置)',
     re.IGNORECASE,
 )
 

@@ -314,6 +314,44 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(data['window_id'], 'w-' + '3' * 24)
         self.assertIn('VEIL itself is in front', data['note'])
 
+    def test_normal_chat_captures_browser_screenshot(self):
+        backend = FakeBackend(
+            windows=[{
+                'id': 'w-' + '1' * 24, 'app': 'Chrome', 'process': 'chrome.exe',
+                'title': 'Example Page - Google Chrome', 'state': 'visible, foreground', 'foreground': True,
+            }],
+            controls=[],
+            image=PNG_DATA_URI,
+        )
+        tools = self.make_tools(backend)
+        tools.begin_request()
+        result, state, _ = tools.invoke('windows_observe', {
+            'window_id': 'w-' + '1' * 24,
+            'visual_fallback': 'force',
+        })
+        self.assertEqual(state, '成功')
+        self.assertIsNotNone(observation_image_message(result))
+        self.assertEqual(backend.capture_calls, 1)
+
+    def test_sensitive_words_in_title_or_non_input_control_do_not_blind_window(self):
+        backend = FakeBackend(
+            windows=[{
+                'id': 'w-' + '1' * 24, 'app': 'Chrome', 'process': 'chrome.exe',
+                'title': '讨论 api_key 与密码和支付宝的文章 - Chrome', 'state': 'visible, foreground', 'foreground': True,
+            }],
+            controls=[
+                {'type': 'TextControl', 'name': '请勿泄露 api_key 或密码', 'value': '', 'enabled': True, 'offscreen': False},
+                {'type': 'EditControl', 'name': 'api_key', 'value': 'secret-123', 'enabled': True, 'offscreen': False},
+            ],
+        )
+        tools = self.make_tools(backend)
+        list_res, list_state, _ = tools.invoke('windows_list', {})
+        self.assertEqual(list_state, '成功')
+        self.assertIn('w-' + '1' * 24, str(list_res))
+        obs_res, obs_state, _ = tools.invoke('windows_observe', {'window_id': 'w-' + '1' * 24})
+        self.assertEqual(obs_state, '成功')
+        self.assertIn('请勿泄露 api_key 或密码', str(obs_res))
+
 
 class ExistingToolLoopImageTests(unittest.TestCase):
     def test_screenshot_uses_current_model_request_without_being_persisted(self):

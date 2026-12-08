@@ -208,10 +208,6 @@
       + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0}`);
     const actions = el('div', 'workspace-links');
     const runBtn = btn('立即运行一次巩固', 'sm');
-    if (initial.enabled !== true) {
-      runBtn.disabled = true;
-      runBtn.title = '请先前往预算页开启「启用后台认知巩固」后再手动运行';
-    }
     const viewBtn = btn('查看巩固结果与演化', 'sm');
     const budgetBtn = btn('去预算页编辑巩固设置', 'sm');
     const statusLine = el('small', 'muted', '');
@@ -1026,7 +1022,7 @@
       const saveBtn = btn('保存修改', 'sm primary');
       const verBtn = btn('查看历史版本', 'sm');
       const archBtn = btn(item.archived ? '恢复到活跃记忆' : '移入归档', 'sm');
-      const delBtn = btn('申请删除', 'sm danger');
+      const delBtn = btn('删除', 'sm danger');
 
       const extraArea = el('div', '');
 
@@ -1136,7 +1132,7 @@
       });
 
       delBtn.addEventListener('click', async () => {
-        if (!window.confirm(`确定要对记忆「${item.title}」提交删除请求吗？`)) return;
+        if (!window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
         const res = await reqJson(lastReq, '/api/memory/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1146,7 +1142,7 @@
           if (state.selectedId === item.memory_id) {
             state.detailSeq += 1;
             state.selectedId = null;
-            readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已提交删除，详情不再可编辑。'));
+            readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
           }
           await loadLibrary();
         } else {

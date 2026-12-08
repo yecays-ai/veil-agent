@@ -351,12 +351,19 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):
         from veil.brain import brain_p4_api
-        # The one remaining association switch persists and survives reload.
+        # Unready association/judge/experience modules without real backend return 503 (no fake json fallback).
         res = brain_p4_api.toggle_layer(self.hub, 'association', True)
-        self.assertTrue(res['ok'])
-        self.assertTrue(res['persisted'])
-        ov = brain_p4_api.overview(self.hub)
-        self.assertTrue(ov['recall_association']['enabled'])
+        self.assertFalse(res['ok'])
+        self.assertEqual(503, res['status_code'])
+        # When memory.set_association_enabled is present, it persists through the real authority.
+        from types import SimpleNamespace
+        self.hub.chat.memory = SimpleNamespace(set_association_enabled=lambda enabled: {
+            'enabled': bool(enabled), 'effective_mode': 'auto', 'persistence_path': 'recall-rotation.json',
+        })
+        res_real = brain_p4_api.toggle_layer(self.hub, 'association', True)
+        self.assertTrue(res_real['ok'])
+        self.assertTrue(res_real['persisted'])
+        self.hub.chat.memory = None
 
         # Unready experience module without set_enabled returns real error
         res_err = brain_p4_api.toggle_layer(self.hub, 'experience', False)
@@ -404,3 +411,10 @@ class P4P5BrainRoutesTest(TestCase):
 
         # 4. Removed legacy layer can no longer be re-enabled through the API.
         self.assertEqual(404, brain_p4_api.toggle_layer(self.hub, 'short_notes', True)['status_code'])
+
+        # 5. Unready judge/association layers fail cleanly without writing brain-layer-switches.json.
+        res_judge = brain_p4_api.toggle_layer(self.hub, 'judge', True)
+        self.assertEqual(503, res_judge['status_code'])
+        res_assoc = brain_p4_api.toggle_layer(self.hub, 'association', True)
+        self.assertEqual(503, res_assoc['status_code'])
+        self.assertFalse((Path(self.hub.chat.store.root) / 'peter' / 'brain-layer-switches.json').exists())

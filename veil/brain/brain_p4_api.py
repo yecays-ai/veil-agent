@@ -522,10 +522,6 @@ def overview(hub):
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
     learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
     cognition_budget = _compute_cognition_budget(learned_status)
-    saved_switches = _load_layer_switches(store, cfg)
-    if 'judge' in saved_switches and not (judge is not None and hasattr(judge, 'set_enabled')):
-        judge_status = dict(judge_status)
-        judge_status['enabled'] = bool(saved_switches['judge'])
 
     layers = [
         {
@@ -795,39 +791,6 @@ def _compute_cognition_budget(learned_status):
     }
 
 
-def _load_layer_switches(store, cfg):
-    if store is None or cfg is None:
-        return {}
-    root = getattr(store, 'root', None)
-    if not root:
-        return {}
-    path = Path(root) / cfg.id / 'brain-layer-switches.json'
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_layer_switch(store, cfg, layer_id, enabled):
-    if store is None or cfg is None:
-        return False, None
-    root = getattr(store, 'root', None)
-    if not root:
-        return False, None
-    rel = f'{cfg.id}/brain-layer-switches.json'
-    data = _load_layer_switches(store, cfg)
-    data[layer_id] = bool(enabled)
-    if hasattr(store, 'replace'):
-        store.replace(rel, data)
-        return True, rel
-    path = Path(root) / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    return True, rel
-
 
 def toggle_layer(hub, layer_id, enabled):
     """Persistently toggle a safe, controllable memory layer and read back verified state."""
@@ -847,41 +810,28 @@ def toggle_layer(hub, layer_id, enabled):
             if exp is None or not hasattr(exp, 'set_enabled'):
                 return {'ok': False, 'error': '自动经历整理模块未就绪或不支持持久化开关', 'status_code': 503}
             exp.set_enabled(enabled)
-            if getattr(cfg, 'experience_memory', None) is not None:
-                cfg.experience_memory.enabled = enabled
             actual = bool(exp.status().get('enabled'))
             return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True}
 
         if layer_id == 'judge':
             judge = getattr(getattr(chat, 'memory', None), 'judge', None)
-            if judge is not None and hasattr(judge, 'set_enabled'):
-                judge.set_enabled(enabled)
-                actual = bool(judge.status().get('enabled'))
-                return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True}
-            persisted, rel = _save_layer_switch(store, cfg, 'judge', enabled)
-            if not persisted:
-                return {'ok': False, 'error': '想起判官开关无法持久化到磁盘，未修改配置', 'status_code': 503}
-            if getattr(cfg, 'recall_judge', None) is not None:
-                cfg.recall_judge.enabled = enabled
-            actual = bool(_load_layer_switches(store, cfg).get('judge', enabled))
-            return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True, 'persistence_path': rel}
+            if judge is None or not hasattr(judge, 'set_enabled'):
+                return {'ok': False, 'error': '想起判官模块未就绪或不支持持久化开关', 'status_code': 503}
+            judge.set_enabled(enabled)
+            actual = bool(judge.status().get('enabled'))
+            return {'ok': True, 'layer_id': layer_id, 'enabled': actual, 'persisted': True}
 
         if layer_id == 'association':
             mem = getattr(chat, 'memory', None)
-            if mem is not None and hasattr(mem, 'set_association_enabled'):
-                status = mem.set_association_enabled(enabled)
-                return {
-                    'ok': True, 'layer_id': layer_id, 'enabled': bool(status['enabled']),
-                    'effective_mode': status['effective_mode'],
-                    'recall_association': status, 'persisted': True,
-                    'persistence_path': status.get('persistence_path', ''),
-                }
-            persisted, rel = _save_layer_switch(store, cfg, layer_id, enabled)
-            if not persisted:
-                return {'ok': False, 'error': '联想候选开关无法持久化到磁盘，未修改配置', 'status_code': 503}
-            actual = bool(_load_layer_switches(store, cfg).get(layer_id, enabled))
-            return {'ok': True, 'layer_id': layer_id, 'enabled': actual,
-                    'persisted': True, 'persistence_path': rel}
+            if mem is None or not hasattr(mem, 'set_association_enabled'):
+                return {'ok': False, 'error': '联想候选模块未就绪或不支持持久化开关', 'status_code': 503}
+            status = mem.set_association_enabled(enabled)
+            return {
+                'ok': True, 'layer_id': layer_id, 'enabled': bool(status['enabled']),
+                'effective_mode': status['effective_mode'],
+                'recall_association': status, 'persisted': True,
+                'persistence_path': status.get('persistence_path', ''),
+            }
         return {'ok': False, 'error': f'未知的记忆层: {layer_id}', 'status_code': 404}
     except Exception as exc:
         return {'ok': False, 'error': f'切换失败: {exc}', 'status_code': 500}

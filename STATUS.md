@@ -1,5 +1,7 @@
 # 当前状态
 
+> 清理看屏误拦、桌面交互/文件死锁、MCP 开关打架与反人类 UI 交互：解除瞄一眼对全局自主活动总开关的绑定；普通聊天开放浏览器截图并收紧 `SENSITIVE_LABEL` 整窗误伤（保留 `IsPassword`、密码管理器与银行/收银台/付款确认拦截）；桌面文件补齐常见文本/数据/图片读取并解除用户改写后 `_own_file()` 死锁，收窄 `_SENSITIVE_NAME`/`_SENSITIVE_EXTENSIONS`；允许搜索框输入与已批准软件常规打字；收口 `mcp-services.json` 迁移开关并改小红书失败为短冷却自动恢复；修正记忆删除文案、解除手动巩固前置锁、同步体检调度器互斥、取消长任务完成强制弹窗、默认展开设置页「模型」「外观」并移除 `brain-layer-switches.json` 脑裂兜底。已通过定向 Python 与桌面前端单元测试；未合并、未部署。
+
 > 合并减法收口（#558）：退场旧经验注入（`experience_provider`）、记忆权重（`memory_weights` 及活跃度派生表/迁移/回填）、`profile_notes` 与 `event_migration`；桌面侧栏三分组与 `#activity-view` 静态声明归位 `chat.html`，退场 `workspace-inventory`；工作检查点并入 `investigation_checkpoint`（新建调查任务保留未关闭的 `work` 字段），`brain_backup` 恢复改为从备份回填当前健康 `brain.db` 并对 `sidecar_events`/`write_journal`/`event_sources` 统一过滤永久删除墓碑，`budget._totals_full()` 收敛至 `LedgerTotals()`，`config_registry` 改为只读投影，退场自动生成维护文档。已合入最新 `main`（#557）；未合并、未部署。
 
 > 桌面按钮收尾（#556）：成长和习得认知在认知页直接编辑，移除旧档案编辑副本；关系纠正原处保存。分离窗口的跨页跳转保留记忆、事件和请求编号；诊断快照、审批通知及 CSS 重载已接回实际入口。

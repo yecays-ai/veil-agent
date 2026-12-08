@@ -1434,7 +1434,7 @@ class GlanceController:
         return self.enabled()
 
     def _desktop_is_open(self):
-        if not self.enabled() or not self.activity.enabled() or self.hub.stopping or self.hub.stopped:
+        if not self.enabled() or self.hub.stopping or self.hub.stopped:
             return False
         return self.desktop_recent_unlocked(self.idle_seconds_limit)
 
@@ -1550,7 +1550,7 @@ class GlanceController:
 
     def should_yield(self):
         return (self.hub.stopping or self.hub.stopped or self.hub.autonomy_interrupted.is_set()
-                or not self.activity.enabled() or not self._desktop_is_open())
+                or not self._desktop_is_open())
 
     def run(self):
         self._claimed = False

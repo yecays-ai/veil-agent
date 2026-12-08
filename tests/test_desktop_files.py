@@ -62,6 +62,62 @@ class DesktopFileToolTests(unittest.TestCase):
         self.assertEqual(tools.tools, [])
         self.assertEqual(tools.invoke('desktop_create_file', {})[1], '被拒绝')
 
+    def test_created_formats_are_readable_and_user_edited_files_remain_editable(self):
+        from veil.tools.desktop_files import DesktopFileReadTools
+        self.tools.bind_own_work(self.root / 'ledger.json', self.root / 'versions', lambda: self.root / 'trash')
+        reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
+        for ext, body in [('.json', '{"a": 1}'), ('.csv', 'a,b\n1,2'), ('.html', '<p>hi</p>'),
+                          ('.xml', '<r/>'), ('.svg', '<svg/>'), ('.css', 'body{}')]:
+            _, state, _ = self.create(f'sample{ext}', body)
+            self.assertEqual(state, '成功', ext)
+            res, rstate, _ = reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': f'sample{ext}'})
+            self.assertEqual(rstate, '成功', ext)
+            self.assertEqual(res, body)
+        # User edits the file on disk (changing size and mtime): Peter can still rewrite or move to trash
+        target = self.root / 'Desktop' / 'sample.json'
+        target.write_text('{"a": 1, "edited_by": "lan"}', encoding='utf-8')
+        _, rewrite_state, _ = self.tools.invoke('desktop_create_file', {
+            'folder': 'desktop', 'path': 'sample.json', 'content': '{"a": 2}', 'replace': True,
+        })
+        self.assertEqual(rewrite_state, '成功')
+        _, trash_state, _ = self.tools.invoke('desktop_move_to_trash', {
+            'folder': 'desktop', 'path': 'sample.json',
+        })
+        self.assertEqual(trash_state, '成功')
+
+    def test_config_settings_profile_not_hidden_while_env_and_keys_blocked(self):
+        from veil.tools.desktop_files import DesktopFileReadTools
+        reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
+        (self.root / 'Desktop' / 'config.json').write_text('{"ok": true}', encoding='utf-8')
+        (self.root / 'Desktop' / 'settings.txt').write_text('theme=dark', encoding='utf-8')
+        (self.root / 'Desktop' / 'profile').mkdir()
+        (self.root / 'Desktop' / 'profile' / 'bio.py').write_text('x = 1', encoding='utf-8')
+        (self.root / 'Desktop' / '.env').write_text('SECRET=1', encoding='utf-8')
+        (self.root / 'Desktop' / 'private.key').write_text('KEY', encoding='utf-8')
+        listing, state, _ = reader.invoke('desktop_list', {'folder': 'desktop'})
+        self.assertEqual(state, '成功')
+        self.assertIn('config.json', listing)
+        self.assertIn('settings.txt', listing)
+        self.assertIn('profile', listing)
+        self.assertNotIn('.env', listing)
+        self.assertNotIn('private.key', listing)
+        self.assertEqual(reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': 'profile/bio.py'})[1], '成功')
+        self.assertEqual(reader.invoke('desktop_read_text_file', {'folder': 'desktop', 'path': '.env'})[1], '被拒绝')
+
+    def test_read_image_supports_webp_and_gif(self):
+        from veil.tools.desktop_files import DesktopFileReadTools
+        reader = DesktopFileReadTools(True, folder_for=self.tools.folder_for, platform_enabled=True)
+        gif_bytes = b'GIF89a' + (10).to_bytes(2, 'little') + (20).to_bytes(2, 'little') + b'\x00\x00\x00;'
+        webp_bytes = b'RIFF' + (22).to_bytes(4, 'little') + b'WEBPVP8L' + (10).to_bytes(4, 'little') + b'\x2f' + (0).to_bytes(4, 'little')
+        (self.root / 'Desktop' / 'a.gif').write_bytes(gif_bytes)
+        (self.root / 'Desktop' / 'b.webp').write_bytes(webp_bytes)
+        res_gif, state_gif, _ = reader.invoke('desktop_read_image', {'folder': 'desktop', 'path': 'a.gif'})
+        self.assertEqual(state_gif, '成功')
+        self.assertTrue(res_gif.image_data_uri.startswith('data:image/gif;base64,'))
+        res_webp, state_webp, _ = reader.invoke('desktop_read_image', {'folder': 'desktop', 'path': 'b.webp'})
+        self.assertEqual(state_webp, '成功')
+        self.assertTrue(res_webp.image_data_uri.startswith('data:image/webp;base64,'))
+
 
 if __name__ == '__main__':
     unittest.main()

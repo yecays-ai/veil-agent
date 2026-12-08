@@ -1650,7 +1650,7 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ execution engine
     def _due_check(self, state, values, *, trigger, force):
-        if not values['enabled']:
+        if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'
         cap = Decimal(str(values['daily_budget_cny']))
         if cap <= 0:
@@ -1911,7 +1911,7 @@ class CognitiveConsolidator:
                     self.recover_interrupted()
                     state = self._load_state()
                 if isinstance(state.get('pending_commit'), dict):
-                    if not values['enabled']:
+                    if not values['enabled'] and trigger != 'manual':
                         return {'ok': False, 'status': 'skipped', 'reason': 'disabled'}
                     if not force and state.get('cooldown_until'):
                         cd_dt = _parse_dt(state['cooldown_until'])
