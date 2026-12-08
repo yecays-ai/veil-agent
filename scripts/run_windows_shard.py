@@ -62,7 +62,7 @@ def plan():
     modules = defaultdict(list)
     for case in tests:
         modules[type(case).__module__].append(case)
-    groups = [[] for _ in range(SHARD_COUNT)]
+    assigned = {}
     loads = [0.0] * SHARD_COUNT
 
     def weight(name):
@@ -70,8 +70,12 @@ def plan():
 
     for name in sorted(modules, key=lambda name: (-weight(name), name)):
         i = min(range(SHARD_COUNT), key=loads.__getitem__)
-        groups[i].extend(modules[name])
+        assigned[name] = i
         loads[i] += weight(name)
+    # Balancing chooses the runner, not a new order for existing tests.
+    groups = [[] for _ in range(SHARD_COUNT)]
+    for case in tests:
+        groups[assigned[type(case).__module__]].append(case)
     return tests, groups
 
 

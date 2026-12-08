@@ -6,9 +6,11 @@ on:
   pull_request:
     paths:
       - scripts/repo_health.py
+      - scripts/repo_health_ci.py
       - .github/workflows/repo-health.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   weekly-file-sizes:
     runs-on: ubuntu-latest
@@ -21,3 +23,7 @@ jobs:
           python-version: '3.12'
       - name: Compare large files with last week
         run: python scripts/repo_health.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize recent Windows CI timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/repo_health_ci.py >> "$GITHUB_STEP_SUMMARY"
