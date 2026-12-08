@@ -227,7 +227,7 @@ class OwnDesktopWorkTests(unittest.TestCase):
         self.assertEqual([p.read_text(encoding='utf-8') for p in kept], ['<svg>1</svg>'])
         self.assertEqual(self.create('art/sun.svg', '<svg>3</svg>', True)[1], '成功')
 
-    def test_lans_files_and_files_she_changed_are_never_touched(self):
+    def test_lans_files_and_replacements_are_never_touched(self):
         hers = self.root / 'Desktop/diary.txt'
         hers.write_text('Lan wrote this', encoding='utf-8')
         self.assertEqual(self.create('diary.txt', 'x', True)[1], '被拒绝')
@@ -235,9 +235,14 @@ class OwnDesktopWorkTests(unittest.TestCase):
                          '被拒绝')
         self.assertEqual(hers.read_text(encoding='utf-8'), 'Lan wrote this')
         self.assertEqual(self.create('note.md', 'mine')[1], '成功')
-        (self.root / 'Desktop/note.md').write_text('Lan edited it', encoding='utf-8')
+        note = self.root / 'Desktop/note.md'
+        replacement = note.with_name('lan-note.md')
+        replacement.write_text('Lan replaced it', encoding='utf-8')
+        replacement.replace(note)
         self.assertEqual(self.create('note.md', 'mine again', True)[1], '被拒绝')
-        self.assertEqual((self.root / 'Desktop/note.md').read_text(encoding='utf-8'), 'Lan edited it')
+        self.assertEqual(self.tools.invoke('desktop_move_to_trash', {'folder': 'desktop', 'path': 'note.md'})[1],
+                         '被拒绝')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'Lan replaced it')
 
     def test_moves_own_file_into_lab_trash(self):
         self.assertEqual(self.create('mess/toy.html', '<b>toy</b>')[1], '成功')

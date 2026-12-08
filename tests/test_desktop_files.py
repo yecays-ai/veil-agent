@@ -80,11 +80,14 @@ class DesktopFileToolTests(unittest.TestCase):
             self.assertEqual(rstate, '成功', ext)
             self.assertEqual(res, body)
         target = self.root / 'Desktop' / 'sample.json'
-        target.write_text('{"a": 1, "edited_by": "lan"}', encoding='utf-8')
+        edited = '{"a": 1, "edited_by": "lan"}'
+        target.write_text(edited, encoding='utf-8')
         _, rewrite_state, _ = self.tools.invoke('desktop_create_file', {
             'folder': 'desktop', 'path': 'sample.json', 'content': '{"a": 2}', 'replace': True,
         })
         self.assertEqual(rewrite_state, '成功')
+        versions = list((self.root / 'versions').rglob('*sample.json'))
+        self.assertEqual([p.read_text(encoding='utf-8') for p in versions], [edited])
         _, trash_state, _ = self.tools.invoke('desktop_move_to_trash', {
             'folder': 'desktop', 'path': 'sample.json',
         })
