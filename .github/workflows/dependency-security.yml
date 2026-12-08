@@ -19,7 +19,6 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.lock.txt
-      - run: python -m pip install -r requirements.lock.txt
       - name: Audit main application lock
         id: project-audit
         continue-on-error: true

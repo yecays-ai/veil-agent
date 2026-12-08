@@ -1,7 +1,7 @@
 name: Windows desktop
 on:
   pull_request:
-    paths: ['desktop/**', 'veil/**', 'web_agent.py', 'veil_agent.py', 'requirements*.txt', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
