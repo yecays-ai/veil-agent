@@ -105,7 +105,8 @@ test('Brain Recall keeps the current turn view without loading retired P7 cards'
   const request = async url => {
     requested.push(String(url));
     return { ok: true, status: 200, json: async () => ({
-      items: [], total: 0, page: 1, limit: 20, trends: [],
+      items: [{ request_id: 'req-current', summary: '真实召回标题', model: 'fictional-current-model' }],
+      total: 1, page: 1, limit: 20, trends: [],
     }) };
   };
   const { window, request: req } = harness(request);
@@ -113,7 +114,10 @@ test('Brain Recall keeps the current turn view without loading retired P7 cards'
   await window.veilBrain.renderPage('brain-recall', host, req);
   assert.ok(requested.some(url => url.includes('/api/brain/recall-turns')));
   assert.ok(!requested.some(url => url.includes('/api/brain/p7-recall')));
-  assert.doesNotMatch(texts(host).join('\n'), /P7 召回与注入诊断/);
+  const out = texts(host).join('\n');
+  assert.match(out, /真实召回标题/);
+  assert.match(out, /fictional-current-model/);
+  assert.doesNotMatch(out, /P7 召回与注入诊断/);
 });
 
 test('Brain Health renders the H-8 P7 probes with evidence and action entry', async () => {
@@ -147,4 +151,24 @@ test('Brain Health renders the H-8 P7 probes with evidence and action entry', as
   const out = texts(host).join('\n');
   assert.match(out, /运行期召回、整理与注入异常统计/);
   assert.doesNotMatch(out, /P7-2/);
+});
+
+test('Brain Health can run the first scan when no report exists yet', async () => {
+  const settings = { enabled: true, schedule: 'daily_night' };
+  const request = async url => ({
+    ok: true, status: 200, json: async () => String(url).endsWith('/scan')
+      ? { report: { summary: { status_label: '首份巡检已完成' }, checks: [] } }
+      : { report: null, settings },
+  });
+  const { window } = harness(request);
+  const host = new Element('section');
+  await window.veilBrain.renderPage('brain-health', host, request);
+  const findButton = (node, label) => node.tag === 'button' && node.textContent === label
+    ? node : node.children.map(child => findButton(child, label)).find(Boolean);
+  assert.match(texts(host).join('\n'), /尚未运行检查/);
+  const scan = findButton(host, '立即全面检查');
+  assert.ok(scan, 'empty report must not hide the first-scan action');
+  await scan.listeners.click();
+  assert.match(texts(host).join('\n'), /首份巡检已完成/);
+  assert.ok(findButton(host, '保存巡检设置'), 'scan response must not discard live scheduling settings');
 });

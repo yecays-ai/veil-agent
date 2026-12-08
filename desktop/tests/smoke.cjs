@@ -27,7 +27,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await fs.writeFile(path.join(temp, 'desktop.json'), JSON.stringify({ root: temp, size: 320 }));
   const token = 'fictional_token_123456789';
   let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false, quotedSendStarted = false;
-  let relationshipPosted = null;
+  let relationshipPosted = null, failRelationshipOnce = true;
+  let relationshipRows = [
+    { id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', evidence_degraded: true },
+    { id: 'fictional-rel-2', text: 'Stale confirmed relation', status: 'confirmed', source: 'evidence', stale_ref: true },
+  ];
+  const relationshipRevision = '2026-12-01T12:00:00+00:00';
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
@@ -183,12 +188,25 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       if (req.headers['x-token'] !== token) {
         json(res, { error: 'token' }, 403); return;
       }
-      if (req.method === 'POST') relationshipPosted = await readBody(req);
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        if (body.action === 'save_relationship') {
+          relationshipPosted = body;
+          if (failRelationshipOnce) {
+            failRelationshipOnce = false;
+            json(res, { error: '测试：关系已被另一窗口修改' }, 409);
+            return;
+          }
+          relationshipRows = body.items.map(row => row.id === 'fictional-rel-1'
+            ? { ...row, source: 'lan', evidence_degraded: false }
+            : row);
+        }
+      }
       json(res, {
         persona: { text: 'Fictional authenticated profile' }, background: { text: '' },
         user_persona: null,
         learned: { available: true, sections: { facts: { text: '' }, growth: { text: '' } },
-          ongoing: { items: [] }, relationship: { items: [{ id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', evidence_degraded: true }] }, max_bytes: 6200 },
+          ongoing: { items: [] }, relationship: { updated_at: relationshipRevision, items: relationshipRows }, max_bytes: 6200 },
       });
     } else if (url.pathname === '/api/peter-page/versions') {
       json(res, { items: [{ time: new Date().toISOString(), reason: '确认周末出行偏好', diff: ['- 旧记录', '+ 新增旧书店偏好'] }] });
@@ -532,20 +550,32 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("brain-cognition")');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-cognition-view")?.hidden && [...document.querySelectorAll("#brain-cognition-view button")].some(button => button.textContent === "编辑关系")'), 'relationship editor entry missing');
   await chat.webContents.executeJavaScript('[...document.querySelectorAll("#brain-cognition-view button")].find(button => button.textContent === "编辑关系").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#peter-view")?.hidden && !!document.querySelector("#peter-relationship-save")'), 'single relationship editor did not open');
-  await chat.webContents.executeJavaScript('[...document.querySelectorAll("#peter-relationship button")].find(button => button.textContent === "确认生效").click()');
-  await wait(() => relationshipPosted?.action === 'save_relationship', 'relationship confirmation did not save');
+  const confirmationButton = '[...document.querySelectorAll("#peter-relationship button")].find(button => button.textContent === "确认生效")';
+  await wait(() => chat.webContents.executeJavaScript(`!document.querySelector("#peter-view")?.hidden && !!(${confirmationButton})`), 'relationship confirmation control did not load');
+  await chat.webContents.executeJavaScript(`(${confirmationButton}).click()`);
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector("#peter-learned-error")?.textContent.includes("另一窗口修改")'), 'relationship conflict was not shown');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#peter-relationship select")?.value'), 'uncertain', 'failed save falsely showed the relationship as confirmed');
+  assert.match(await chat.webContents.executeJavaScript('document.querySelector("#peter-relationship").textContent'), /不能直接重新确认/);
+  await chat.webContents.executeJavaScript(`(${confirmationButton}).click()`);
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector("#peter-relationship select")?.value === "confirmed"'), 'accepted relationship confirmation did not render');
+  assert.equal(relationshipPosted.action, 'save_relationship');
+  assert.equal(relationshipPosted.expected_updated_at, relationshipRevision);
   assert.equal(relationshipPosted.items[0].status, 'confirmed');
-  assert.equal(relationshipPosted.items[0].source, 'lan');
-  assert.equal(relationshipPosted.items[0].evidence_degraded, false);
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-budget]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#workspace-budget-view")?.textContent.includes("29.82")'), 'workspace-budget did not render');
-  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !document.querySelector("#brain-health-view .filter-bar select") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
+  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !!document.querySelector("#brain-health-view .filter-bar select") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
   for (const theme of ['rose', 'gold', 'blue', 'night']) {
     await chat.webContents.executeJavaScript(`document.querySelector('[data-visual-theme-pick=${theme}]').click()`);
     await wait(() => chat.webContents.executeJavaScript(`document.documentElement.dataset.visualTheme === '${theme}' && document.documentElement.dataset.theme === '${theme === 'night' ? 'dark' : 'light'}'`), `visual theme ${theme} failed`);
-    await new Promise(resolve => setTimeout(resolve, 200));
-    assert.equal(await chat.webContents.executeJavaScript(`document.documentElement.dataset.visualTheme === '${theme}'`), true, `visual theme ${theme} did not persist`);
+    await wait(async () => {
+      try {
+        const saved = JSON.parse(await fs.readFile(path.join(temp, 'desktop.json'), 'utf8'));
+        return saved.visualTheme === theme;
+      } catch (error) {
+        if (error instanceof SyntaxError) return false; // the settings write is still in flight
+        throw error;
+      }
+    }, `visual theme ${theme} did not persist to desktop settings`);
     if (process.env.VEIL_SLIM02_SCREENSHOT_DIR) {
       await fs.mkdir(process.env.VEIL_SLIM02_SCREENSHOT_DIR, { recursive: true });
       await fs.writeFile(path.join(process.env.VEIL_SLIM02_SCREENSHOT_DIR, `${theme}.png`), (await chat.capturePage()).toPNG());

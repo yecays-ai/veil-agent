@@ -27,7 +27,7 @@ test('recall and health pages never silently drop or mislabel data', () => {
   assert.match(brain, /payload\.text/);
   assert.doesNotMatch(brain, /slice\(0, 6000\)/);
   assert.match(brain, /report: res\.data\.report/);
-  assert.doesNotMatch(brain, /saveSchedBtn|healthSettings/);
+  assert.match(brain, /\/api\/brain\/health\/settings/);
 });
 
 test('detached pin bridge returns booleans with names chat.js actually calls', () => {

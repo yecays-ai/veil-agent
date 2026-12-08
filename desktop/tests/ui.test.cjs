@@ -148,7 +148,7 @@ test('activity polling preserves expanded rows and restored detached windows rem
   assert.match(js, /activityRowNodes\.get\(key\)/);
   assert.match(js, /list\.insertBefore\(row\.details,cursor\)/);
   assert.doesNotMatch(js, /const list=\$\('activity-timeline'\);list\.replaceChildren\(\)/);
-  assert.match(main, /async function showDesktopView\(view, channel\)[\s\S]*?await toggleChat\(\)[\s\S]*?detachedWindows\.get\(view\)[\s\S]*?restored\.focus\(\)/);
+  assert.match(main, /async function showDesktopView\(view, channel\)[\s\S]*?await toggleChat\(\)[\s\S]*?detachedWindows\.get\(view\)[\s\S]*?restored\.focus\(\)[\s\S]*?chat\.webContents\.send\(channel\)/);
   assert.match(main, /showActivity = \(\) => showDesktopView\('activity', 'desktop:show-activity'\)/);
   assert.match(main, /showAppearance = \(\) => showDesktopView\('more', 'desktop:show-settings'\)/);
   assert.match(main, /async function reconnectChat\(event\)[\s\S]*?fromChat\(event\) \|\| detachedViewFromEvent\(event\) === 'chat'/);
@@ -453,6 +453,9 @@ test('model settings fetch relay models without a text-only input dropdown', asy
   assert.doesNotMatch(js, /\$\('(?:builtin-)?model-modalities'\)/);
   assert.match(js, /\/api\/models\/fetch/);
   assert.doesNotMatch(html, /id="save-limits"/);
+  const modelPayload = js.slice(js.indexOf('function modelsPayload()'), js.indexOf('function openBuiltinForm'));
+  assert.ok(modelPayload.includes('function modelsPayload()'));
+  assert.doesNotMatch(modelPayload, /\blimits:/, 'model saves must not resend cached budget limits');
   assert.match(html, /id="open-budget-settings"/);
   assert.match(main, /'\/api\/models\/fetch'/);
 });
@@ -466,7 +469,7 @@ test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, 
   ]);
   assert.doesNotMatch(brainJs, /btn\('申请删除'/);
   assert.match(brainJs, /btn\('删除', 'sm danger'\)/);
-  assert.doesNotMatch(diagJs, /schedSel|saveSchedBtn/);
+  assert.match(diagJs, /btn\('立即全面检查'/);
   assert.match(foldJs, /title==='模型'\|\|title==='外观'/);
   assert.doesNotMatch(chatJs, /prompt\('填写完成依据：'\)/);
   assert.doesNotMatch(chatJs, /全局自主活动暂停中/);

@@ -315,7 +315,7 @@ window.createVeilBrainDiagnostics = function ({
       text: `期间新增：记忆 ${growth.memories_created ?? 0} 条 · 事件 ${growth.events_created ?? 0} 个 · 阶段 ${growth.event_stages ?? 0} 个 · 版本 ${growth.versions ?? 0} 条 · 认知版本变更 ${growth.learned_context_changes ?? 0} 条`,
     });
     lines.push({
-      text: `期间重复：${period.duplicates?.count ?? 0} 组 · 碎片：${period.fragments?.count ?? 0} 条 · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条`,
+      text: `期间重复：${period.duplicates?.count ?? 0} 组${period.fragments ? ` · 碎片：${period.fragments.count ?? 0} 条` : ''} · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条`,
     });
     const coverage = period.coverage || {};
     if (coverage.note) lines.push({ muted: true, text: `证据边界：${coverage.note}` });
@@ -342,13 +342,36 @@ window.createVeilBrainDiagnostics = function ({
   // =========================================================================
   // 6. Strictly Read-Only P5 Health Center (brain-health)
   // =========================================================================
+  function validHealthSettings(settings) {
+    return Boolean(settings && typeof settings === 'object'
+      && typeof settings.enabled === 'boolean'
+      && ['daily_night', 'every_6h', 'manual_only'].includes(settings.schedule));
+  }
+
   async function renderHealthWorkspace(host, req) {
-    host.replaceChildren(el('p', '', '正在加载健康检查报告…'));
+    host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
+    let healthSettings = null;
+    let healthControls = null;
+    let healthSaveSeq = 0;
     let filterFrom = '';
     let filterTo = '';
 
     async function drawHealth(payload) {
-      const report = payload?.report || payload || {};
+      const report = payload?.report || {};
+      // A scan response carries only the report; keep the saved settings instead of redrawing
+      // the form with defaults that a later save would write back to disk. A malformed/missing
+      // settings payload must not produce a saveable form: that form's defaults would overwrite
+      // the real schedule on the next save.
+      const candidate = payload && Object.prototype.hasOwnProperty.call(payload, 'settings')
+        ? payload.settings : healthSettings;
+      if (!validHealthSettings(candidate)) {
+        host.replaceChildren(renderEmptyState(
+          '巡检设置未能加载，已停止显示保存表单',
+          '为避免用默认值覆盖你的原配置，请检查后端服务后重新打开本页。'));
+        return;
+      }
+      const settings = candidate;
+      healthSettings = settings;
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -433,6 +456,77 @@ window.createVeilBrainDiagnostics = function ({
         kpis.append(box);
       }
 
+      // Auto-schedule setting bar
+      const schedBar = el('div', 'veil-card');
+      const schedHead = el('div', 'veil-card-head');
+      schedHead.append(el('h3', '', '定期只读巡检设置'), pill('不修改任何记忆'));
+      const controls = el('div', 'filter-bar');
+      const enabledChk = document.createElement('input');
+      enabledChk.type = 'checkbox';
+      const initialEnabled = Boolean(settings.enabled && settings.schedule !== 'manual_only');
+      enabledChk.checked = initialEnabled;
+      const chkLabel = el('label', '', '启用定期巡检 ');
+      chkLabel.prepend(enabledChk);
+      const schedSel = document.createElement('select');
+      for (const [val, txt] of [['daily_night', '每日夜间自动检查'], ['every_6h', '每 6 小时检查'], ['manual_only', '仅手动检查']]) {
+        const o = el('option', '', txt);
+        o.value = val;
+        schedSel.append(o);
+      }
+      schedSel.value = initialEnabled ? (settings.schedule || 'daily_night') : 'manual_only';
+      schedSel.disabled = !initialEnabled;
+      enabledChk.addEventListener('change', () => {
+        if (enabledChk.checked) {
+          schedSel.disabled = false;
+          if (schedSel.value === 'manual_only') schedSel.value = 'daily_night';
+        } else {
+          schedSel.value = 'manual_only';
+          schedSel.disabled = true;
+        }
+      });
+      schedSel.addEventListener('change', () => {
+        if (schedSel.value === 'manual_only') {
+          enabledChk.checked = false;
+          schedSel.disabled = true;
+        }
+      });
+      healthControls = { enabledChk, schedSel };
+      const saveSchedBtn = btn('保存巡检设置', 'sm');
+      const schedMsg = el('small', '', '');
+      saveSchedBtn.addEventListener('click', async () => {
+        const saveSeq = ++healthSaveSeq;
+        saveSchedBtn.disabled = true;
+        try {
+          const res = await reqJson(req, '/api/brain/health/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            // idle_only is not editable here; omitting it keeps whatever the backend has saved.
+            body: JSON.stringify({ enabled: enabledChk.checked, schedule: schedSel.value }),
+          });
+          if (saveSeq !== healthSaveSeq) return;  // a newer save owns the form
+          if (res.ok && res.data?.settings) {
+            healthSettings = res.data.settings;
+            // A concurrent manual scan may have rebuilt the form from the old cache; update the
+            // live controls too, otherwise the next save would write the old cycle back.
+            if (healthControls) {
+              const syncedEnabled = Boolean(healthSettings.enabled && healthSettings.schedule !== 'manual_only');
+              healthControls.enabledChk.checked = syncedEnabled;
+              healthControls.schedSel.value = syncedEnabled ? (healthSettings.schedule || 'daily_night') : 'manual_only';
+              healthControls.schedSel.disabled = !syncedEnabled;
+            }
+            schedMsg.textContent = '已保存设置';
+          } else {
+            schedMsg.textContent = res.data?.error || '保存失败';
+          }
+        } catch (err) {
+          schedMsg.textContent = err?.message || '保存失败';
+        } finally {
+          if (saveSeq === healthSaveSeq) saveSchedBtn.disabled = false;
+        }
+      });
+      controls.append(chkLabel, schedSel, saveSchedBtn, schedMsg);
+      schedBar.append(schedHead, controls);
+
       // Checks list (human summary upfront, technical evidence collapsed)
       const sorted = [...checks].sort((a, b) => {
         const score = c => (c.severity === 'error' ? 0 : c.severity === 'warn' ? 1 : 2);
@@ -497,7 +591,7 @@ window.createVeilBrainDiagnostics = function ({
             bannerMsg.textContent = res.data?.error || '巡检失败，请稍后重试。';
             return;
           }
-          await drawHealth({ report: res.data.report });
+          await drawHealth({ report: res.data.report, settings: healthSettings });
         } catch (err) {
           bannerMsg.textContent = err?.message || '巡检失败，请稍后重试。';
         } finally {
@@ -561,12 +655,14 @@ window.createVeilBrainDiagnostics = function ({
         });
       });
 
-      wrap.append(banner, rangeBar, ...(periodCard ? [periodCard] : []), kpis, checksWrap);
+      wrap.append(banner, rangeBar, ...(periodCard ? [periodCard] : []), kpis, schedBar, checksWrap);
       host.replaceChildren(wrap);
     }
 
     const healthRes = await reqJson(req, '/api/brain/health');
-    if (!healthRes.ok || !healthRes.data?.report) {
+    if (!healthRes.ok || !healthRes.data || !validHealthSettings(healthRes.data.settings)) {
+      // Do not render a writable settings form from defaults after a failed/partial read: a later
+      // save would silently overwrite the real schedule. Show the failure and let the user retry.
       host.replaceChildren(renderEmptyState('暂时无法读取健康巡检数据', '请检查后端服务后重新打开本页。'));
       return;
     }
