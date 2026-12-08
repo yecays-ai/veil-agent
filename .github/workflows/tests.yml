@@ -93,4 +93,6 @@ jobs:
           python veil_agent.py --help
       - name: Run complete regression
         if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
+        env:
+          VEIL_REQUIRE_MEMORY_UI: ${{ matrix.os == 'windows-latest' && matrix.python == '3.12' && '1' || '0' }}
         run: python -m unittest discover -s tests -v

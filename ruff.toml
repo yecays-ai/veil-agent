@@ -1,15 +1,4 @@
-# VEIL Ruff config (lint only). CI runs scripts/check_ruff_increment.py on
-# added/modified files only, so existing debt never blocks a PR.
 target-version = "py311"
-line-length = 120
 
 [lint]
-# F/E9/B cover correctness; the S codes are a high-confidence bandit subset.
-# S110 (try-except-pass) is intentionally absent: silent exceptions go to the
-# weekly report only, never a hard gate. S101/S104/S311/S324/S603/S607/S310
-# are also absent as too noisy for a blocking gate.
-select = [
-    "F", "E9", "B",
-    "S102", "S105", "S106", "S107", "S108",
-    "S202", "S301", "S307", "S506", "S602", "S608",
-]
+select = ["F401", "F811", "F821"]

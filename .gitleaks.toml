@@ -1,65 +1,7 @@
-# Gitleaks configuration for the VEIL repository (Gitleaks CLI v8.30.1).
-#
-# Pull requests are scanned with `gitleaks git --log-opts BASE..HEAD --redact`
-# from scripts/check_secret_scan.py. GitHub secret scanning is unavailable for
-# this repository, so the CLI owns the PR gate. Secrets must never be printed:
-# the wrapper keeps --redact and only reports file, line and rule id.
-#
-# Keep this file small and auditable. Every allowlist entry is a deliberate
-# decision to trust a path or a pattern; prefer regexes over path allowlists.
-
 [extend]
-# Upstream defaults cover provider tokens, private keys, generic API keys, etc.
 useDefault = true
 
 [[rules]]
 id = "veil-local-absolute-path"
-description = "Local machine absolute path (Peter-Agent checkout, Administrator profile, VEIL checkout)"
-# Matches drive-letter paths followed by the Peter-Agent checkout, the
-# Administrator profile or the VEIL checkout, in forward-slash, backslash,
-# file:/// URL, double-backslash-escaped and lower-case variants. The examples
-# are intentionally not written out here: this file itself must stay free of
-# machine-local absolute paths.
-# No `keywords` on purpose: the regex is cheap and a case-sensitive keyword
-# prefilter could hide a match.
-regex = '''(?i)\b[a-z]:[\\/]{1,2}(?:Peter-Agent|Users[\\/]{1,2}Administrator|VEIL[\\/]{1,2}veil-agent)'''
-
-# Public templates tracked in the repository. They only hold empty values or
-# fictional setup text; a real credential must never be pasted there.
-[[allowlists]]
-description = "Public example templates (.env.example, persona examples)"
-paths = [
-  '''(^|/)\.env\.example$''',
-  '''(^|/)persona/[^/]+\.example\.md$''',
-]
-
-# Synthetic fixtures already tracked under tests/fixtures (offline fake
-# character config, synthetic requirements sample, echo MCP server).
-[[allowlists]]
-description = "Synthetic test fixtures"
-paths = [
-  '''(^|/)tests/fixtures/''',
-]
-
-# Fictional credentials used by the tracked tests. Keep the pattern families
-# narrow so a real credential cannot match them.
-[[allowlists]]
-description = "Fictional credentials used by tracked tests"
-regexTarget = "line"
-regexes = [
-  '''sk-(?:testsecretkey|testsecret|1234567890abcdef|fictional|abcdef)[A-Za-z0-9]*''',
-  '''AbCdEf0123456789AbCdEf0123456789AbCdEf01''',
-  '''FAKE_KEY=abc123456789''',
-]
-
-# Fictional machine paths copy-pasted by tests, and placeholder paths kept in
-# historical docs/tickets since G1 replaced real paths with placeholders such as
-# <local-path>. The whole docs/tickets tree is deliberately NOT allowlisted:
-# a real local path pasted into an old ticket must still be caught.
-[[allowlists]]
-description = "Fictional profile paths in tests and placeholder paths in historical docs"
-regexTarget = "line"
-regexes = [
-  '''(?i)[a-z]:[\\/]{1,2}Users[\\/]{1,2}(?:lan|test|someone|secret)\b''',
-  '''<local-path>''',
-]
+description = "Machine-specific Windows path"
+regex = '''(?i)\b[a-z]:[\\/]{1,2}(?:Peter-Agent\b|Users[\\/]{1,2}[^\\/\s"']+[\\/]|VEIL[\\/]{1,2}veil-agent\b)'''

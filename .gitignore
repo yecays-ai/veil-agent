@@ -15,7 +15,6 @@ logs/
 # Python
 .local-tmp/
 __pycache__/
-.ruff_cache/
 *.py[cod]
 .venv/
 .runtime/

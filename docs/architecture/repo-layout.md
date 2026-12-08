@@ -49,6 +49,9 @@ veil-agent/
 │  ├─ windows/                低频 Windows 双击工具（含独立离线回滚脚本）
 │  ├─ dev/                    目录迁移映射表与导入改写脚本
 │  └─ workbench-verify/       工作台容器越权验证工具
+├─ research/                  研究与实验代码（不参与运行）
+│  ├─ experiments/            历史对比实验脚本
+│  └─ recall-lab/             召回离线实验框架
 ├─ docker/                    工作台容器镜像定义
 ├─ docs/                      项目文档、工单、报告、资产（docs/assets/）
 ├─ characters/  persona/      角色配置与本机人设（位置不变）
@@ -82,8 +85,8 @@ veil-agent/
 | `veil/core/`（6） | `veil_agent`, `agent_types`, `runtime_env`, `model_settings`, `config_registry`, `capability_state` |
 | `veil/server/`（3） | `web_agent`, `web_launcher`, `hub_screen_pop` |
 | `veil/prompts/`（1 + 原 `prompts/`） | `instructions` + 原 `prompts/` 全部文件与 `defaults/` |
-| `veil/persona/`（4） | `persona_versions`, `user_persona`, `voice_style`, `background` |
-| `veil/brain/storage/`（12） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `tag_governance` |
+| `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
+| `veil/brain/storage/`（13） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `event_migration`, `tag_governance` |
 | `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation` |
 | `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
 
@@ -99,7 +102,7 @@ P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码�
 其他整理项：
 - `github-token.cmd`、`workbench-switch.cmd`、`xiaohongshu-login.cmd`、`restore-persona.*`、`undo-voice-rules.*`、`打开-VEIL隔离预览.cmd` → `scripts/windows/`
 - `tools/workbench-verify/` → `scripts/workbench-verify/`
-- 已结案的实验与召回实验工具不再随主线发布；需要回查时用[历史版本](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。
+- 已结案的实验、召回实验工具和结果保存在[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)，不再随主线发布。
 - `life-calendar-preview.png` → `docs/assets/life-calendar-preview.png`
 
 ## 独立离线回滚与重新打包流程
