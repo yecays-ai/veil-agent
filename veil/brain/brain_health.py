@@ -13,13 +13,15 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.brain.health_checks import (
-    _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
-    _check_retrieval_index, _deadline_reached, _guard, _safe_title,
+    ORPHAN_SAMPLE_LIMIT, _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
+    _check_retrieval_index, _deadline_reached, _exact_duplicate_groups, _guard,
+    _json_load, _safe_title,
 )
 
 DEFAULT_HEALTH_SETTINGS = {
@@ -31,7 +33,7 @@ VALID_SCHEDULES = ('daily_night', 'every_6h', 'manual_only')
 _SCAN_LOCK = threading.Lock()
 _ACTIVE_SCAN = False
 _SETTINGS_LOCK = threading.Lock()
-ALL_CHECK_IDS = ('H-1', 'H-2', 'H-3', 'H-4', 'H-6', 'H-7')
+ALL_CHECK_IDS = ('H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7', 'H-8', 'H-9')
 # Ticket 478: the health report must identify the code that actually produced it. The module was
 # imported when the running process started; a newer checkout on disk must not be claimed.
 _PROCESS_STARTED_AT = datetime.now().astimezone().isoformat(timespec='seconds')
@@ -73,6 +75,23 @@ def _now_iso():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
 
 
+def _today_str():
+    return time.strftime('%Y-%m-%d')
+
+
+def _in_range(value, dt_from, dt_to):
+    if dt_from is None and dt_to is None:
+        return True
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return False
+    if dt_from is not None and parsed < dt_from:
+        return False
+    if dt_to is not None and parsed >= dt_to:
+        return False
+    return True
+
+
 def _range_bounds(from_date='', to_date=''):
     dt_from = None
     dt_to = None
@@ -81,6 +100,49 @@ def _range_bounds(from_date='', to_date=''):
     if isinstance(to_date, str) and to_date.strip():
         dt_to = datetime.strptime(to_date.strip()[:10], '%Y-%m-%d') + timedelta(days=1)
     return dt_from, dt_to
+
+
+def _read_jsonl(path, limit=2000):
+    rows, _truncated = _read_jsonl_scan(path, limit=limit)
+    return rows
+
+
+def _read_jsonl_scan(path, limit=None, predicate=None, deadline=None):
+    """Read a jsonl file in order.
+
+    ``limit`` keeps only the newest rows and reports truncation. ``predicate`` scans the whole
+    file and keeps every match, so an old date range is not dropped just because newer rows
+    filled a tail window. ``deadline`` uses the caller's existing scan budget; whatever was read
+    is returned with True so the caller can say the file was incomplete instead of reporting
+    partial counts as totals.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return [], False
+    rows = []
+    truncated = False
+    try:
+        with p.open(encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if deadline is not None and _deadline_reached(deadline):
+                    return ([row for row in rows if predicate(row)] if predicate is not None
+                            else rows), True
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+    except OSError:
+        return [], True
+    if predicate is not None:
+        return [row for row in rows if predicate(row)], False
+    if limit and len(rows) > limit:
+        return rows[-limit:], True
+    return rows, truncated
 
 
 def _role_dir(data_root, role_id):
@@ -178,13 +240,34 @@ def load_latest_report(root, role_id, from_date='', to_date=''):
 
 
 def load_snapshots(root, role_id, limit=30):
-    return []
+    snap_path = health_reports_dir(root, role_id) / 'health-snapshots.jsonl'
+    rows = _read_jsonl(snap_path, limit=limit)
+    return rows
 
 
 def _save_report(root, role_id, report):
-    """Persist the latest health report atomically."""
+    """Persist the snapshot and the latest report; either failure means the scan did not finish.
+
+    The snapshot is appended first: the scheduler decides when to scan again from the persisted
+    ``scanned_at``, so a half-saved report must never look complete to the next poll.
+    """
     rdir = health_reports_dir(root, role_id)
     rdir.mkdir(parents=True, exist_ok=True)
+    snap = {
+        'day': _today_str(),
+        'scanned_at': report.get('scanned_at'),
+        'active_memories': report.get('stats', {}).get('active_memories', 0),
+        'events_total': report.get('stats', {}).get('events_total', 0),
+        'warn_count': report.get('summary', {}).get('warn_count', 0),
+        'error_count': report.get('summary', {}).get('error_count', 0),
+        'incomplete': bool(report.get('incomplete')),
+    }
+    snap_path = rdir / 'health-snapshots.jsonl'
+    with snap_path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(snap, ensure_ascii=False) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+
     latest = rdir / 'latest.json'
     tmp = rdir / '.latest.tmp'
     with tmp.open('w', encoding='utf-8') as fh:
@@ -194,9 +277,463 @@ def _save_report(root, role_id, report):
     tmp.replace(latest)
 
 
+def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
+                        event_rows, event_total, events_sampled, stage_total, version_total,
+                        dangling_evidences, ev_link_issues, vec_by_id, dominant_dim):
+    # Period slice: only facts that are actually dated by the database are claimed.
+    # Whole-database health above stays labelled "current"; this block answers what changed
+    # inside [from_date, to_date] without pretending to reconstruct an unrecorded past state.
+    _guard(deadline)
+    created_in_range = [r for r in mem_rows if _in_range(r['created'], dt_from, dt_to)]
+    period_mems = [r for r in created_in_range
+                   if not r['is_tombstone'] and not r['is_deleted']]
+    period_ids = {r['id'] for r in period_mems}
+    period_events = [ev for ev in event_rows
+                     if _in_range((ev['created_at'] or ev['first_at']) if 'created_at' in ev.keys()
+                                  else ev['first_at'], dt_from, dt_to)]
+    period_event_ids = {ev['event_id'] for ev in period_events}
+    stage_times = conn.execute(
+        'SELECT at, event_id FROM event_stages LIMIT 20000').fetchall() if 'event_stages' in tables else []
+    period_stages = [row for row in stage_times if _in_range(row['at'], dt_from, dt_to)]
+    version_times = conn.execute(
+        'SELECT time FROM versions ORDER BY seq DESC LIMIT 20000').fetchall() if 'versions' in tables else []
+    period_versions = [row for row in version_times if _in_range(row['time'], dt_from, dt_to)]
+
+    p_dups = list(_exact_duplicate_groups(period_mems))
+    p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids]
+    p_dangling.extend(ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids)
+    p_index = []
+    for r in period_mems:
+        mid = r['id']
+        vr = vec_by_id.get(mid)
+        if (r['vector_state'] or 'ready') != 'ready':
+            p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                            'note': f"vector_state={r['vector_state']}（关键词检索可用）"})
+        elif vr is None:
+            p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                            'note': '状态为 ready 但缺少向量行'})
+        else:
+            dim = vr['dim'] or 0
+            if dim <= 0 or (dominant_dim and dim != dominant_dim):
+                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                                'note': (f"向量维度 {dim or '未知'} 与库内主导维度 "
+                                         f"{dominant_dim or '未知'} 不一致")})
+            elif vr['bytes'] is not None and vr['bytes'] != dim * 4:
+                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                                'note': f"向量字节数 {vr['bytes']} 与记录维度 {dim} 不符"})
+            if vr['content_hash'] and r['body_sha256'] and vr['content_hash'] != r['body_sha256']:
+                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                                'note': '正文修改后向量 content_hash 未同步'})
+
+    missing_mem_created = sum(
+        1 for r in mem_rows
+        if not r['is_tombstone'] and not r['is_deleted'] and _parse_dt(r['created']) is None)
+    missing_event_time = sum(
+        1 for ev in event_rows if _parse_dt(ev['first_at'] or ev['created_at'] if 'created_at' in ev.keys()
+                                            else ev['first_at']) is None)
+    period.update({
+        'status': 'available',
+        'growth': {
+            'memories_created': len(created_in_range),
+            'events_created': len(period_events),
+            'event_stages': len(period_stages),
+            'versions': len(period_versions),
+            'event_stages_total': stage_total,
+            'versions_total': version_total,
+        },
+        'duplicates': {'count': len(p_dups),
+                       'evidences': [{'label': ' / '.join(ids), 'note': '期间创建的记忆正文完全一致或规范化相同'}
+                                     for ids in p_dups[:10]]},
+        'dangling': {'count': len(p_dangling), 'evidences': p_dangling[:10]},
+        'index_anomalies': {'count': len(p_index), 'evidences': p_index[:10]},
+        'coverage': {
+            'memory_created_missing': missing_mem_created,
+            'event_time_missing_in_sample': missing_event_time,
+            'events_checked': len(event_rows),
+            'events_total': event_total,
+            'events_sampled': events_sampled,
+            'event_stages_checked': len(stage_times),
+            'event_stages_total': stage_total,
+            'versions_checked': len(version_times),
+            'versions_total': version_total,
+            'time_basis': 'memories.created / events.created_at|first_at / event_stages.at / versions.time',
+        },
+    })
+    if events_sampled or len(stage_times) < stage_total or len(version_times) < version_total:
+        period['coverage']['partial'] = True
+        period['coverage']['note'] = ('事件/阶段/版本超过单次取样上限，期间计数只覆盖已读取部分；'
+                                      '未读取部分没有被当成“不存在”。')
+    # Attach period slices to the checks they qualify, so the page can show both scopes.
+    check_period = {
+        'H-1': {key: period['growth'][key] for key in
+                ('memories_created', 'events_created', 'event_stages', 'versions')},
+        'H-2': {'duplicate_groups': len(p_dups)},
+        'H-3': {'dangling': len(p_dangling)},
+        'H-4': {'dangling': sum(1 for ev in ev_link_issues if ev.get('eventId') in period_event_ids)},
+        'H-7': {'index_anomalies': len(p_index)},
+    }
+    for check in checks:
+        if check['id'] in check_period:
+            check.update(period=check_period[check['id']], scope='current+range')
+
+
+def _recovery_counts(recovery):
+    return tuple(int(recovery.get(key) or 0) for key in
+                 ('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical'))
+
+
+def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
+                       range_requested, from_date, to_date, dt_from, dt_to):
+    failed_logs = []
+    timed_out = False
+
+    def read_log(path, limit):
+        # A selected date range must scan the whole file (not a newest-N tail); without a
+        # range keep the previous bounded tail. Both paths share the scan deadline.
+        if range_requested:
+            rows, failed = _read_jsonl_scan(
+                path, predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to),
+                deadline=deadline)
+        else:
+            rows, failed = _read_jsonl_scan(path, deadline=deadline)
+            rows = rows[-limit:]
+        if failed:
+            failed_logs.append(Path(path).name)
+        return rows
+
+    recall_rows = read_log(rdir / 'recall-diagnostics.jsonl', 600)
+    context_rows = read_log(rdir / 'context-log.jsonl', 600)
+    exp_fail_rows = read_log(rdir / 'experience-memory-failures.jsonl', 200)
+    page_err_rows = read_log(rdir / 'peter-page-errors.jsonl', 200)
+    if failed_logs:
+        timed_out = _deadline_reached(deadline)
+        checks.append({
+            'id': 'H-8',
+            'title': '运行期召回、整理与注入异常统计',
+            'severity': 'warn',
+            'status_label': '诊断日志读取失败，H-8 不可用',
+            'impact': ('无法完整读取 ' + '、'.join(failed_logs) + '；本次不汇报请求、缓存与 P7 '
+                       '注入数量，避免把读取失败当成零活动。请检查文件权限、占用或稍后重试。'
+                       + ('（日志扫描已到执行时限）' if timed_out else '')),
+            'object': 'recall-diagnostics.jsonl / context-log.jsonl / experience-memory-failures.jsonl / peter-page-errors.jsonl',
+            'basis': f"时间窗 [{from_date or '全部'}, {to_date or '今天'}] 日志统计",
+            'source': 'role runtime jsonl',
+            'confidence': '不可用（日志读取失败，未汇总为零）',
+            'evidences': [],
+            'scope': 'range' if range_requested else 'range (all logs)',
+            'period': {'from_date': from_date, 'to_date': to_date} if range_requested else None,
+            'complete': False,
+        })
+    else:
+        sent_context = [row for row in context_rows if row.get('sent') is True]
+        cache_rows = [row for row in sent_context if type(row.get('cached_tokens')) is int]
+        actual_input = sum(int(row.get('actual_input_tokens') or 0) for row in cache_rows)
+        cached_input = sum(int(row.get('cached_tokens') or 0) for row in cache_rows)
+        # Only records that were actually sent to the model count as P7 injections; a
+        # preflight row can carry the slot while the request is trimmed before dispatch.
+        p7_injected = sum(1 for row in sent_context
+                          if (row.get('p7_experience_hints') or {}).get('status') == 'injected')
+        omitted_by_request = {}
+        for row in sent_context:
+            rid = str(row.get('request_id') or '')
+            omitted_by_request[rid] = max(omitted_by_request.get(rid, 0),
+                                          int(row.get('empty_memory_notices_omitted') or 0))
+        empty_notices_omitted = sum(omitted_by_request.values())
+        # Ticket 478: "window" means the selected range or the log's retained span, never
+        # an implied lifetime. The recall and failure files are rings; report their caps.
+        def retained(rows, limit):
+            times = [str(row.get('time') or '') for row in rows if row.get('time')]
+            return {'rows': len(rows), 'limit': int(limit),
+                    'from': min(times) if times else '', 'to': max(times) if times else '',
+                    'truncated': len(rows) >= int(limit)}
+
+        recall_retained = retained(recall_rows, 240)
+        exp_retained = retained(exp_fail_rows, 20)
+        context_retained = retained(context_rows, 600)
+        window_from = from_date or recall_retained['from']
+        window_to = to_date or recall_retained['to']
+
+        judge_groups = Counter()
+        judge_fails = []
+        for row in recall_rows:
+            judgement = row.get('judge')
+            if not isinstance(judgement, dict) or judgement.get('status') != 'failed':
+                continue
+            reason = str(judgement.get('reason') or '')
+            detail = str(judgement.get('detail') or '')
+            if not reason:
+                group = 'unattributed'
+            elif reason == 'timeout':
+                group = f'timeout:{detail or "unknown"}'
+            else:
+                group = reason
+            judge_groups[group] += 1
+            judge_fails.append({'time': str(row.get('time') or ''), 'group': group,
+                                'detail': detail, 'candidates': judgement.get('candidates')})
+        degraded_groups = Counter()
+        for row in recall_rows:
+            retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
+            degraded = row.get('degraded') or retrieval.get('degraded') or retrieval.get('fallback')
+            if isinstance(degraded, dict):
+                degraded_groups[f"{degraded.get('stage') or '?'}:{degraded.get('reason') or '?'}:"
+                                f"{degraded.get('detail') or ''}"] += 1
+            elif degraded:
+                degraded_groups[f'retrieval:{degraded}'] += 1
+        degraded_count = sum(degraded_groups.values())
+        budget_drop_count = sum(1 for row in recall_rows if row.get('budget_dropped'))
+        # A judge failure with a degraded marker is one event, not two. Count distinct rows;
+        # the degraded breakdown is explanatory, not an additional alarm.
+        def recall_warning_count(rows):
+            total = 0
+            for row in rows:
+                judgement = row.get('judge')
+                retrieval = row.get('retrieval') if isinstance(row.get('retrieval'), dict) else {}
+                if (isinstance(judgement, dict) and judgement.get('status') == 'failed'
+                        or isinstance(row.get('degraded'), dict)
+                        or row.get('failure')
+                        or retrieval.get('degraded') or retrieval.get('fallback')
+                        or row.get('budget_dropped')):
+                    total += 1
+            return total
+
+        recall_warn_rows = recall_warning_count(recall_rows)
+        degraded_overlap = sum(
+            1 for row in recall_rows
+            if isinstance(row.get('degraded'), dict)
+            and isinstance(row.get('judge'), dict) and row['judge'].get('status') == 'failed')
+
+        # A default scan is a current-state check. Retained rows from an older process are
+        # useful history, but must not keep the current health light yellow after a restart.
+        process_started = _parse_dt(_PROCESS_STARTED_AT)
+
+        def current_process_rows(rows):
+            if range_requested:
+                return rows
+            return [row for row in rows if process_started
+                    and (row_time := _parse_dt(row.get('time'))) is not None
+                    and row_time >= process_started]
+
+        active_recall_window = current_process_rows(recall_rows)
+        active_exp_window = current_process_rows(exp_fail_rows)
+        active_page_window = current_process_rows(page_err_rows)
+
+        def experience_failures(rows):
+            groups = {'request_failed': 'request', 'cut_off': 'cut_off', 'unreadable': 'format',
+                      'unfixed_draft': 'quality', 'fact_mismatch': 'fact'}
+            kinds = (str(row.get('what') or 'unknown') for row in rows)
+            return Counter(groups.get(kind, kind) for kind in kinds)
+
+        exp_groups = experience_failures(exp_fail_rows)
+        active_exp_groups = experience_failures(active_exp_window)
+        # Quality/fact drafts are tracked as H-9 recovery, not a second H-8 fault.
+        operational = ('request', 'cut_off', 'format')
+        operational_exp_failures = sum(exp_groups[name] for name in operational)
+        active_operational_failures = sum(active_exp_groups[name] for name in operational)
+        recovery = (experience_status or {}).get('recovery') or {}
+        pending, needs_review, needs_source, recovered, covered, historical = _recovery_counts(recovery)
+        runtime_warns = (recall_warning_count(active_recall_window)
+                         + len(active_page_window) + active_operational_failures)
+        retained_warns = recall_warn_rows + len(page_err_rows) + operational_exp_failures
+        attrib = len(judge_fails) - judge_groups.get('unattributed', 0)
+        current_prefix = ('' if range_requested else
+                          f"当前进程（{_PROCESS_STARTED_AT} 起）运行降级/异常 {runtime_warns} 次；")
+        impact = (current_prefix +
+            f"窗口内检索样本 {len(recall_rows)} 轮：检索降级 {degraded_count} 次"
+            f"（其中判官失败 {degraded_overlap} 次，已包含在判官失败中），"
+            f"判官失败 {len(judge_fails)} 次（可归因 {attrib}，原因不可考 {judge_groups.get('unattributed', 0)}），"
+            f"预算裁剪 {budget_drop_count} 次，"
+            f"经历整理窗口失败 {len(exp_fail_rows)} 次（请求 {exp_groups.get('request', 0)} / "
+            f"截断 {exp_groups.get('cut_off', 0)} / 格式 {exp_groups.get('format', 0)} / "
+            f"质量 {exp_groups.get('quality', 0)} / 事实 {exp_groups.get('fact', 0)}）；"
+            f"待处理 {pending + needs_review + needs_source} 条（见 H-9），已恢复 {recovered}，已覆盖 {covered}，"
+            f"历史关闭 {historical}；认知页写入错误 {len(page_err_rows)} 次。"
+            f"统计窗口 {window_from or '未知'}..{window_to or '未知'}（检索日志保留 {recall_retained['rows']}/"
+            f"上限 {recall_retained['limit']} 行，失败日志保留 {exp_retained['rows']}/上限 {exp_retained['limit']} 行；"
+            f"窗口外不可见，不代表零）。"
+            f"实际发送 {len(sent_context)} 次；缓存用量已报告 {len(cache_rows)} 次"
+            + (f"（{cached_input}/{actual_input} tokens）" if actual_input else '')
+            + f"；后续工具请求省略空记忆提示 {empty_notices_omitted} 块；P7 槽位注入 {p7_injected} 次。")
+        evidences = []
+        for group, count in judge_groups.most_common(5):
+            label = '原因不可考（旧 schema）' if group == 'unattributed' else group
+            evidences.append({'label': f'判官失败 · {label}',
+                              'note': f'{count} 次', 'group': group,
+                              'basis': 'recall-diagnostics.jsonl judge.reason/detail'})
+        for group, count in degraded_groups.most_common(3):
+            evidences.append({'label': f'召回降级 · {group}',
+                              'note': f'{count} 次',
+                              'basis': 'recall-diagnostics.jsonl degraded'})
+        checks.append({
+            'id': 'H-8',
+            'title': '运行期召回、整理与注入异常统计',
+            'severity': 'warn' if runtime_warns else 'good',
+            'status_label': (f"{runtime_warns} 次运行降级/异常" if runtime_warns else
+                             ('运行平稳' if range_requested or not retained_warns else
+                              f"当前运行平稳（历史窗口 {retained_warns} 次）")),
+            'impact': impact,
+            'object': 'recall-diagnostics.jsonl / context-log.jsonl / experience-memory-failures.jsonl / peter-page-errors.jsonl',
+            'basis': f"统计窗口 {window_from or '全部'}..{window_to or '最新'}；日志保留窗口，不是完整生命周期",
+            'source': 'role runtime jsonl + experience ledger',
+            'confidence': '高可信（真实日志计数；旧 schema 无原因的行单独标为不可考）',
+            'evidences': evidences,
+            'scope': 'range' if range_requested else 'current+retained-history',
+            'period': {'from_date': from_date, 'to_date': to_date} if range_requested else None,
+            'window': {'from': window_from, 'to': window_to,
+                       'recall_rows': len(recall_rows), 'experience_rows': len(exp_fail_rows)},
+            'runtime': runtime_identity(),
+            'retention': {'recall': recall_retained, 'experience': exp_retained,
+                          'context': context_retained},
+            'breakdown': {'judge': dict(judge_groups), 'degraded': dict(degraded_groups),
+                          'experience': dict(exp_groups), 'recovery': {
+                              'pending': pending, 'needs_review': needs_review,
+                              'needs_source': needs_source, 'recovered': recovered,
+                              'covered': covered, 'historical': historical}},
+        })
+
+    return timed_out
+
+
+def _check_background_maintenance(rdir, experience_status, judge_status):
+    exp_avail = bool(experience_status and experience_status.get('available'))
+    exp_enabled = bool(experience_status and experience_status.get('enabled'))
+    exp_kept = int((experience_status or {}).get('failures_kept') or 0)
+    drafts_kept = int((experience_status or {}).get('drafts_kept') or 0)
+    last = (experience_status or {}).get('last') or {}
+    recovery = (experience_status or {}).get('recovery') or {}
+    pending, needs_review, needs_source, recovered, covered, historical = _recovery_counts(recovery)
+    last_terminal = _parse_dt(recovery.get('last_terminal_time'))
+    last_run = _parse_dt(last.get('time'))
+    last_error = (last.get('kind') == 'error'
+                  and not (last_terminal and last_run and last_terminal >= last_run))
+    judge_breaker = bool(judge_status and judge_status.get('breaker_open'))
+    backlog = pending + needs_review + needs_source
+    bg_warn = judge_breaker or last_error or backlog > 0
+    labels = [label for active, label in (
+        (judge_breaker, '判官已熔断'),
+        (last_error, '最近一次整理失败'), (backlog, f'待处理 {backlog} 条'),
+    ) if active]
+    status_label = ' · '.join(labels) if labels else '护栏正常'
+    last_text = ('无' if not last else
+                 f"{last.get('kind') or '?'} @ {last.get('time') or '?'}，"
+                 f"写入 {last.get('written', 0)}、更新 {last.get('updated', 0)}、"
+                 f"未修复 {last.get('unfixed', 0)}、拒绝 {last.get('rejected', 0)}、"
+                 f"延后 {last.get('deferred', 0)}"
+                 + (f"，{last.get('detail')}" if last.get('detail') else ''))
+    identity = runtime_identity()
+    impact = (
+        f"自动经历整理：{'已开启' if exp_enabled else '已关闭'}"
+        f"（可用={exp_avail}）；判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
+        f"最近一次整理：{last_text}。"
+        f"当前待处理 {backlog} 条（待自动 {pending} / 待人工 {needs_review} / 待补来源 {needs_source}），"
+        f"已恢复 {recovered}，已覆盖 {covered}，历史关闭 {historical}；"
+        f"失败日志保留 {exp_kept} 行（上限 20，其中草稿 {drafts_kept} 条），不是完整生命周期。"
+        f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。")
+    evidences = []
+    for item in (recovery.get('items') or [])[:6]:
+        if item.get('status') in ('recovered', 'covered', 'historical'):
+            continue
+        evidences.append({'label': f"{item.get('kind')} · {item.get('status')}",
+                          'note': f"{item.get('title') or item.get('memory_id') or item.get('ref')}"
+                                  f" · {item.get('time')}",
+                          'basis': 'experience-memory.jsonl recovery-state'})
+    return {
+        'id': 'H-9',
+        'title': '后台整理与写入保护机制状态',
+        'severity': 'warn' if bg_warn else 'good',
+        'status_label': status_label,
+        'impact': impact,
+        'object': 'brain-write-freeze / ExperienceMemory recovery ledger / RecallJudge',
+        'basis': '直接读取运行组件 status()、recovery-state 账本与锁标志文件',
+        'source': 'live runtime components',
+        'confidence': '高可信（实时状态读数；失败日志只作保留窗口证据）',
+        'evidences': evidences,
+        'scope': 'current',
+        'runtime': identity,
+        'recovery': {'pending': pending, 'needs_review': needs_review,
+                     'needs_source': needs_source, 'recovered': recovered,
+                     'covered': covered, 'historical': historical},
+    }
+
+
+def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out):
+    # Historical evidence is read from the existing daily snapshots. When it is absent the
+    # report says so explicitly instead of presenting today's numbers as that period's state.
+    snapshot_rows, snap_failed = _read_jsonl_scan(
+        health_reports_dir(root, role_id) / 'health-snapshots.jsonl',
+        predicate=lambda row: _in_range(row.get('scanned_at') or row.get('day'), dt_from, dt_to))
+    learned_rows, learned_failed = _read_jsonl_scan(
+        rdir / 'learned-context.versions.jsonl',
+        predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
+    period['growth']['learned_context_changes'] = len(learned_rows)
+    if snap_failed or learned_failed:
+        period.setdefault('coverage', {})['history_read_failed'] = True
+        period['coverage']['note'] = '历史快照或认知版本文件读不完整，期间覆盖不能当成完整。'
+    complete_snaps = [row for row in snapshot_rows if not row.get('incomplete')]
+    dropped_incomplete = len(snapshot_rows) - len(complete_snaps)
+    if len(complete_snaps) >= 2:
+        first_snap, last_snap = complete_snaps[0], complete_snaps[-1]
+        delta = {}
+        for key in ('active_memories', 'events_total', 'warn_count', 'error_count'):
+            try:
+                delta[key] = int(last_snap.get(key) or 0) - int(first_snap.get(key) or 0)
+            except (TypeError, ValueError):
+                delta[key] = None
+        period['historical_state'] = {
+            'available': True,
+            'delta_known': True,
+            'observations': len(complete_snaps),
+            'incomplete_snapshots_ignored': dropped_incomplete,
+            'first': {'at': first_snap.get('scanned_at') or first_snap.get('day'),
+                      'active_memories': first_snap.get('active_memories'),
+                      'events_total': first_snap.get('events_total')},
+            'last': {'at': last_snap.get('scanned_at') or last_snap.get('day'),
+                     'active_memories': last_snap.get('active_memories'),
+                     'events_total': last_snap.get('events_total')},
+            'delta': delta,
+            'basis': 'health-snapshots.jsonl（每日只读快照，不含未完成扫描）',
+            'limit': '快照只记录当日总量与告警数，不能还原期间内部健康状态；'
+                     '期间内部状态只能依据库内时间字段判断。',
+        }
+        first_at = _parse_dt(first_snap.get('scanned_at') or first_snap.get('day'))
+        if dt_from is not None and (first_at is None or first_at.date() > dt_from.date()):
+            period['historical_state']['coverage'] = 'partial'
+            period['historical_state']['reason'] = 'range_starts_before_first_snapshot'
+    elif len(complete_snaps) == 1:
+        only = complete_snaps[0]
+        period['historical_state'] = {
+            'available': True,
+            'delta_known': False,
+            'observations': 1,
+            'incomplete_snapshots_ignored': dropped_incomplete,
+            'first': {'at': only.get('scanned_at') or only.get('day'),
+                      'active_memories': only.get('active_memories'),
+                      'events_total': only.get('events_total')},
+            'last': {'at': only.get('scanned_at') or only.get('day'),
+                     'active_memories': only.get('active_memories'),
+                     'events_total': only.get('events_total')},
+            'delta': {'active_memories': None, 'events_total': None,
+                      'warn_count': None, 'error_count': None},
+            'reason': 'single_complete_snapshot',
+            'basis': 'health-snapshots.jsonl',
+            'limit': '只有一条完整快照，没有第二个观测值，变化未知，不能写成 0。',
+        }
+    else:
+        period['historical_state'] = {
+            'available': False,
+            'delta_known': False,
+            'reason': ('history_unreadable' if snap_failed else
+                       'only_incomplete_snapshots' if snapshot_rows else 'no_snapshot_in_range'),
+            'note': '该时间段没有可用的完整巡检快照；仅能依据 memories.created / events / versions '
+                    '等带时间字段的库内记录判断“期间变化”，不能虚构当时整体健康状态。',
+        }
+    if timed_out:
+        period['status'] = 'incomplete'
+        period['reason'] = 'scan_timeout_before_period_complete'
+
+
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     experience_status=None, judge_status=None,
-                    learned_status=None, timeout_s=5.0, vector_sample_limit=300,
+                    learned_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
     """Execute deterministic, strictly read-only P5 inspection against brain.db and logs."""
     global _ACTIVE_SCAN
@@ -231,7 +768,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             'status': 'unavailable' if range_requested else 'not_requested',
             'growth': {},
             **{key: {'count': 0, 'evidences': []} for key in
-               ('duplicates', 'fragments', 'dangling', 'index_anomalies')},
+               ('duplicates', 'dangling', 'index_anomalies')},
             'coverage': {},
             'historical_state': {'available': False, 'reason': 'not_requested'},
         }
@@ -312,6 +849,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             _guard(deadline)
             vector_rows = conn.execute(
                 'SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
+            _guard(deadline)
             tomb_rows = conn.execute('SELECT memory_id, deleted_at FROM tombstones').fetchall() if 'tombstones' in tables else []
 
             # Vector identity: never assume a dimension. `meta.embedding_model` is what the writer
@@ -352,7 +890,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             active_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] != 'archive']
             archived_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] == 'archive']
             live_ids = {r['id'] for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']}
-            active_ids = {r['id'] for r in active_mems}
 
             stats.update({
                 'active_memories': len(active_mems),
@@ -388,8 +925,8 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             })
 
             _check_duplicates(checks, active_mems)
-            _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
-            _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
+            dangling_evidences = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
+            ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
             # H-6: Data integrity & versions
             _guard(deadline)
             integrity_issues = []
@@ -429,14 +966,33 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 'evidences': all_h6[:15],
             })
 
-            _check_retrieval_index(checks, active_mems, live_ids, vector_rows,
-                                   vector_identity, dim_counts, [], deadline)
+            vec_by_id = _check_retrieval_index(checks, active_mems, live_ids, vector_rows,
+                                                vector_identity, dim_counts, [], deadline)
+            if range_requested:
+                _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline,
+                                    mem_rows=mem_rows, event_rows=event_rows, event_total=event_total,
+                                    events_sampled=events_sampled, stage_total=stage_total, version_total=version_total,
+                                    dangling_evidences=dangling_evidences,
+                                    ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, dominant_dim=dominant_dim)
         except _ScanTimeout:
             timed_out = True
         finally:
             conn.close()
 
         timed_out = timed_out or _deadline_reached(deadline)
+        # H-8/H-9 still run when the database stage finished inside the budget; once the
+        # budget is gone they stay unexecuted and the report says so explicitly.
+        rdir = _role_dir(root, role_id)
+        if not timed_out:
+            timed_out = _scan_runtime_logs(checks, rdir, deadline, experience_status,
+                                           range_requested=range_requested, from_date=from_date,
+                                           to_date=to_date, dt_from=dt_from, dt_to=dt_to)
+
+        if not timed_out:
+            checks.append(_check_background_maintenance(rdir, experience_status, judge_status))
+
+        if range_requested:
+            _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out)
 
         skipped_checks = []
         if timed_out:
@@ -534,7 +1090,7 @@ def export_report(report, fmt='markdown'):
             lines.append(f"- 期间新增记忆：{growth.get('memories_created', 0)} 条；"
                          f"事件：{growth.get('events_created', 0)} 个；阶段：{growth.get('event_stages', 0)} 个；"
                          f"版本：{growth.get('versions', 0)} 条；认知版本变更：{growth.get('learned_context_changes', 0)} 条")
-            for key, label in (('duplicates', '重复'), ('fragments', '碎片'),
+            for key, label in (('duplicates', '重复'),
                                ('dangling', '断链/悬空引用'), ('index_anomalies', '索引异常')):
                 section = period.get(key) or {}
                 lines.append(f"- 期间{label}：{section.get('count', 0)} 项")
@@ -664,6 +1220,18 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
 
 
 def start_health_scheduler(hub, *, interval_seconds=600, after_tick=None):
-    """Retired background veil-p5-health daemon thread; kept as a no-op for caller compatibility."""
-    return None
+    """Run the existing health and maintenance cadence without a model wake."""
+    def _loop():
+        last_run_at = 0.0
+        while not getattr(hub, 'stopped', False):
+            time.sleep(interval_seconds)
+            if getattr(hub, 'stopped', False):
+                continue
+            last_run_at, _ = _run_health_scheduler_tick(hub, last_run_at)
+            if after_tick:
+                after_tick(hub)
+
+    thread = threading.Thread(target=_loop, name='veil-p5-health', daemon=True)
+    thread.start()
+    return thread
 
