@@ -1,13 +1,7 @@
 /* Ticket 432: developer diagnostics page with explicit maintenance handoff.
    Loaded after chat.js, so api()/notify()/setPage()/openSnapshot() are available. */
 (function () {
-  var overview = null, links = [], budgetSummary = null, loading = false;
-  var CATEGORY_LABELS = {
-    chat: '日常聊天', autonomy: '自主活动', glance: '瞄一眼', delegate: '委派任务',
-    experience_memory: '经历整理', recall_judge: '想起判官',
-    calendar_agreements: '日历约定', cognitive_consolidation: '认知巩固'
-  };
-
+  var overview = null, links = [], loading = false;
   function $(id) { return document.getElementById(id); }
 
   function node(tag, className, text) {
@@ -18,27 +12,6 @@
   }
 
   function clear(host) { while (host && host.firstChild) host.removeChild(host.firstChild); }
-
-  function formatCny(value) {
-    if (value == null || value === '') return '0';
-    var raw = String(value).trim();
-    var num = Number(raw);
-    if (!isFinite(num)) return raw;
-    if (num === 0) return '0';
-    if (/[eE][+-]?\d+$/.test(raw)) {
-      var fixed = num.toFixed(8).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
-      return fixed === '-0' ? '0' : fixed;
-    }
-    if (raw.indexOf('.') >= 0) {
-      var parts = raw.split('.');
-      if (parts[1].length > 2) {
-        var trimmed = parts[1].replace(/0+$/, '');
-        if (!trimmed) return parts[0];
-        return parts[0] + '.' + (trimmed.length < 2 ? trimmed.padEnd(2, '0') : trimmed);
-      }
-    }
-    return raw;
-  }
 
   function makeFold(summaryText, openByDefault) {
     var details = document.createElement('details');
@@ -68,14 +41,13 @@
   function renderFailure(message) {
     overview = null;
     links = [];
-    budgetSummary = null;
-    ['diag-system', 'diag-modules', 'diag-recovery', 'diag-cost', 'diag-config', 'diag-issues', 'diag-links'].forEach(function (id) {
+    ['diag-system', 'diag-modules', 'diag-recovery', 'diag-config', 'diag-issues', 'diag-links'].forEach(function (id) {
       var host = $(id);
       if (!host) return;
       clear(host);
       host.appendChild(node('p', 'note-status expired', '诊断读取失败：' + message));
     });
-    ['diag-modules-summary', 'diag-recovery-summary', 'diag-cost-summary', 'diag-config-summary', 'diag-issues-summary'].forEach(function (id) {
+    ['diag-modules-summary', 'diag-recovery-summary', 'diag-config-summary', 'diag-issues-summary'].forEach(function (id) {
       var summary = $(id);
       if (summary) summary.textContent = '读取失败';
     });
@@ -415,78 +387,6 @@
     }
   }
 
-  function renderCostAndBrain(data, budget) {
-    var host = $('diag-cost');
-    if (!host) return;
-    clear(host);
-    var summary = $('diag-cost-summary');
-    var bh = data.brain_health || {};
-    var bhRow = row();
-    var bhSum = bh.summary || {};
-    var bhStatus = bh.scheduler && bh.scheduler.status === 'error'
-      ? '定时巡检异常'
-      : (bhSum.status_label || (bh.scanned_at ? '已完成' : '尚未巡检'));
-    bhRow.head.appendChild(node('strong', '', 'Brain P5 巡检'));
-    bhRow.head.appendChild(node('span', stateClass(
-      bh.scheduler && bh.scheduler.status === 'error' ? 'error' :
-        (bhSum.error_count ? 'error' : (bhSum.warn_count || bh.incomplete ? 'attention' : 'observed'))
-    ), bhStatus));
-    var bhBtn = node('button', 'veil-btn sm', '打开 Brain 巡检');
-    bhBtn.type = 'button';
-    bhBtn.onclick = function () { window.veilWorkspace.go('brain-health'); };
-    bhRow.head.appendChild(bhBtn);
-    meta(bhRow.box, '调度：' + (bh.enabled === false ? '已关闭' : (bh.schedule || 'daily_night'))
-      + (bh.scanned_at ? ' · 上次巡检 ' + shortTime(bh.scanned_at) : ''));
-    host.appendChild(bhRow.box);
-
-    if (budget && budget.daily) {
-      var dayRows = (Array.isArray(budget.breakdown) ? budget.breakdown : []).filter(function (r) {
-        return r.date === budget.day;
-      });
-      var spentToday = formatCny(budget.daily.spent_cny);
-      var limitToday = formatCny(budget.daily.limit_cny);
-      if (summary) summary.textContent = '今日 ¥' + spentToday + ' / ¥' + limitToday;
-      var totalRow = row();
-      totalRow.head.appendChild(node('strong', '', '今日账本汇总'));
-      totalRow.head.appendChild(node('span', 'note-status ' + (budget.ledger_unverified ? 'expired' : 'done'),
-        budget.ledger_unverified ? '待核实（已暂停付费）' : '¥' + spentToday + ' / ¥' + limitToday));
-      var budgetBtn = node('button', 'veil-btn sm primary', '预算管理与明细');
-      budgetBtn.type = 'button';
-      budgetBtn.onclick = function () { window.veilWorkspace.go('workspace-budget'); };
-      totalRow.head.appendChild(budgetBtn);
-      meta(totalRow.box, '本月 ¥' + formatCny(budget.monthly ? budget.monthly.spent_cny : 0)
-        + ' · 预留金额 ¥' + formatCny(budget.pending_cny || 0));
-      host.appendChild(totalRow.box);
-
-      if (dayRows.length) {
-        var costFold = makeFold('展开今日模块 × 模型明细（' + dayRows.length + ' 组）', false);
-        dayRows.slice(0, 12).forEach(function (r) {
-          var bRow = row();
-          bRow.head.appendChild(node('strong', '', (CATEGORY_LABELS[r.category] || r.category) + ' · ' + r.model));
-          bRow.head.appendChild(node('span', 'note-status', '¥' + formatCny(r.spent_cny) + ' · ' + (r.calls || 0) + ' 次'));
-          var cacheInfo = Number(r.cache_reported_calls || 0) > 0
-            ? '缓存 ' + Number(r.cached_tokens || 0).toLocaleString()
-            : (Number(r.cache_unknown_calls || 0) > 0 ? '缓存未知(' + r.cache_unknown_calls + '次)' : '缓存 0/未知');
-          meta(bRow.box, '输入 ' + Number(r.prompt_tokens || 0).toLocaleString()
-            + ' · 输出 ' + Number(r.completion_tokens || 0).toLocaleString()
-            + ' · ' + cacheInfo
-            + (Number(r.estimated_calls || 0) > 0 ? ' · 含估算 ' + r.estimated_calls + ' 次' : ''));
-          costFold.appendChild(bRow.box);
-        });
-        host.appendChild(costFold);
-      }
-    } else {
-      if (summary) summary.textContent = '账本未读取';
-      var fallbackRow = row();
-      fallbackRow.head.appendChild(node('strong', '', '费用账本'));
-      var openBudget = node('button', 'veil-btn sm', '打开预算与明细页');
-      openBudget.type = 'button';
-      openBudget.onclick = function () { window.veilWorkspace.go('workspace-budget'); };
-      fallbackRow.head.appendChild(openBudget);
-      host.appendChild(fallbackRow.box);
-    }
-  }
-
   function renderConfig(data) {
     var host = $('diag-config');
     if (!host) return;
@@ -780,17 +680,14 @@
     if (state) state.textContent = '读取中…';
     Promise.all([
       fetchJson('/api/diagnostics/overview'),
-      fetchJson('/api/diagnostics/links'),
-      fetchJson('/api/budget/summary').catch(function () { return null; })
+      fetchJson('/api/diagnostics/links')
     ]).then(function (all) {
       overview = all[0] || {};
       links = (all[1] || {}).items || [];
-      budgetSummary = all[2] || null;
       if (!overview.generated_at) throw new Error('返回里没有 overview 数据');
       renderLinks();
       renderRecovery(overview);
       renderModules(overview);
-      renderCostAndBrain(overview, budgetSummary);
       renderConfig(overview);
       var hoursEl = $('diag-hours');
       var modEl = $('diag-module');

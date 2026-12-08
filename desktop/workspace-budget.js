@@ -395,35 +395,33 @@
       }
     }
 
-    editForm.addEventListener('submit', async event => {
-      event.preventDefault();
-      saveBtn.disabled = true;
-      saveNote.textContent = '正在保存…';
+    async function submitBudget(button, note, action, success) {
+      button.disabled = true;
+      note.textContent = '正在保存…';
       try {
+        await action();
+        note.textContent = success;
+        await load();
+      } catch (error) {
+        note.textContent = error.message || '保存失败';
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    editForm.addEventListener('submit', event => {
+      event.preventDefault();
+      return submitBudget(saveBtn, saveNote, async () => {
         const res = await request('/api/models', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ limits: { daily_cny: dailyInput.value, monthly_cny: monthlyInput.value } }),
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw new Error(payload?.message || payload?.error || '保存失败');
-        const domDaily = document.getElementById('limit-daily');
-        const domMonthly = document.getElementById('limit-monthly');
-        if (domDaily) domDaily.value = dailyInput.value;
-        if (domMonthly) domMonthly.value = monthlyInput.value;
-        if (payload?.models && typeof window?.syncModelsView === 'function') {
-          window.syncModelsView(payload.models);
-        }
-        saveNote.textContent = '预算上限已保存，重启后保留';
-        await load();
-      } catch (err) {
-        saveNote.textContent = err.message || '保存失败';
-      } finally {
-        saveBtn.disabled = false;
-      }
+      }, '预算上限已保存，重启后保留');
     });
 
-    capForm.addEventListener('submit', async event => {
+    capForm.addEventListener('submit', event => {
       event.preventDefault();
       const limits = Object.fromEntries(Object.entries(capInputs)
         .filter(([key, input]) => input.value !== '' && String(input.value) !== (loadedCaps[key] ?? ''))
@@ -432,39 +430,29 @@
         capNote.textContent = '额度未改动。';
         return;
       }
-      capSave.disabled = true;
-      capNote.textContent = '正在保存…';
-      try {
+      return submitBudget(capSave, capNote, async () => {
         const res = await request('/api/budget/category', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ limits }),
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw Error(payload?.error || '保存失败');
-        capNote.textContent = '分类上限已保存。本次活动的参考额度不重算。';
-        await load();
-      } catch (error) { capNote.textContent = error.message || '保存失败'; }
-      finally { capSave.disabled = false; }
+      }, '分类上限已保存。本次活动的参考额度不重算。');
     });
 
-    expForm.addEventListener('submit', async event => {
+    expForm.addEventListener('submit', event => {
       event.preventDefault();
-      expSave.disabled = true;
-      expNote.textContent = '正在保存…';
-      try {
+      return submitBudget(expSave, expNote, async () => {
         const res = await request('/api/experience-memory', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ daily_budget_cny: expInput.value }),
         });
         const payload = await res.json().catch(() => null);
         if (!res.ok) throw Error(payload?.error || '保存失败');
-        expNote.textContent = '经历整理上限已保存，即时生效并持久化。';
-        await load();
-      } catch (error) { expNote.textContent = error.message || '保存失败'; }
-      finally { expSave.disabled = false; }
+      }, '经历整理上限已保存，即时生效并持久化。');
     });
 
-    consForm.addEventListener('submit', async event => {
+    consForm.addEventListener('submit', event => {
       event.preventDefault();
       const next = {
         enabled: Boolean(consEnInput.checked),
@@ -480,14 +468,11 @@
         consNote.textContent = '配置未改动。';
         return;
       }
-      consSave.disabled = true;
-      consNote.textContent = '正在保存…';
-      try {
+      return submitBudget(consSave, consNote, async () => {
         const body = { values: changed };
         if (consRevision !== null) body.expected_revision = consRevision;
         const res = await request('/api/brain/consolidation/settings', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
         const payload = await res.json().catch(() => null);
@@ -495,13 +480,7 @@
           if (res.status === 409) await load();
           throw new Error(payload?.error || '保存失败');
         }
-        consNote.textContent = '已保存并持久化，下次巩固周期生效，无需重启。';
-        await load();
-      } catch (err) {
-        consNote.textContent = err.message || '保存失败';
-      } finally {
-        consSave.disabled = false;
-      }
+      }, '已保存并持久化，下次巩固周期生效，无需重启。');
     });
 
     refresh.addEventListener('click', load);

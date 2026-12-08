@@ -209,15 +209,16 @@ async function toggleChat() {
     dialog.showErrorBox('VEIL · 暂时无法聊天', error.message);
   } finally { connecting = false; }
 }
-async function showActivity() {
-  const detached = detachedWindows.get('activity');
+async function showDesktopView(view, channel) {
+  const detached = detachedWindows.get(view);
   if (detached && !detached.isDestroyed()) { detached.show(); detached.focus(); return; }
   if (!chat || chat.isDestroyed()) await toggleChat();
-  const restored = detachedWindows.get('activity');
+  const restored = detachedWindows.get(view);
   if (restored && !restored.isDestroyed()) { restored.show(); restored.focus(); return; }
   if (chat && !chat.isDestroyed() && !chat.isVisible()) { chat.show(); chat.focus(); }
-  if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:show-activity');
+  if (chat && !chat.isDestroyed()) chat.webContents.send(channel);
 }
+const showActivity = () => showDesktopView('activity', 'desktop:show-activity');
 async function openApprovals() {
   if (!chat || chat.isDestroyed()) await toggleChat();
   const detached = detachedWindows.get('chat');
@@ -238,15 +239,7 @@ function notifyApproval(item) {
   note.show();
   return true;
 }
-async function showAppearance() {
-  const detached = detachedWindows.get('more');
-  if (detached && !detached.isDestroyed()) { detached.show(); detached.focus(); return; }
-  if (!chat || chat.isDestroyed()) await toggleChat();
-  const restored = detachedWindows.get('more');
-  if (restored && !restored.isDestroyed()) { restored.show(); restored.focus(); return; }
-  if (chat && !chat.isDestroyed() && !chat.isVisible()) { chat.show(); chat.focus(); }
-  if (chat && !chat.isDestroyed()) chat.webContents.send('desktop:show-settings');
-}
+const showAppearance = () => showDesktopView('more', 'desktop:show-settings');
 async function reconnectChat(event) {
   if (event && !(fromChat(event) || detachedViewFromEvent(event) === 'chat')) return false;
   if (connecting) return false;

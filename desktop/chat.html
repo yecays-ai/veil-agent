@@ -189,10 +189,6 @@
         <div id="diag-modules" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>Brain 巡检与费用明细</h3><small id="diag-cost-summary" class="muted"></small></div>
-        <div id="diag-cost" class="context-list"></div>
-      </section>
-      <section class="surface context-block diag-block">
         <div class="diag-block-head"><h3>配置校验</h3><small id="diag-config-summary" class="muted"></small></div>
         <div id="diag-config" class="context-list"></div>
       </section>
@@ -231,7 +227,7 @@
       <p class="setting-hint">只用于瞄一眼</p>
       <div class="setting-row"><span>记忆后台</span><select id="use-background" aria-label="记忆后台用的模型"></select></div>
       <p class="setting-hint" id="background-hint">重启后生效</p>
-      <div class="setting-row"><span>费用上限</span><label>每天 ¥<input id="limit-daily" type="number" min="0.01" max="1000" step="any" inputmode="decimal"></label><label>每月 ¥<input id="limit-monthly" type="number" min="0.01" max="30000" step="any" inputmode="decimal"></label><button id="save-limits" type="button">保存</button></div>
+      <div class="setting-row"><span>费用上限</span><button id="open-budget-settings" type="button">打开预算管理</button></div>
       <h4>接口</h4><div id="endpoint-list" class="model-list"><p class="muted">还没有接口</p></div>
       <button id="add-endpoint" type="button">添加接口</button>
       <form id="endpoint-form" class="model-form" hidden>
@@ -306,7 +302,6 @@
       <p class="wb-note">先在电脑上打开它，再添加</p>
     </article>
     <article class="surface appearance-card"><div class="section-heading"><div><h3>外观</h3></div><button id="reset-appearance" class="quiet-button">恢复默认</button></div>
-      <div class="setting-row"><span>主题</span><div class="segmented" role="group" aria-label="主题"><button data-theme-choice="light">日间</button><button data-theme-choice="dark">夜间</button></div></div>
       <label class="setting-row range-row" for="window-opacity"><span>整体透明度</span><input id="window-opacity" type="range" min="20" max="100" step="1"><output id="window-opacity-value"></output></label>
       <div class="opacity-settings" aria-label="各页面透明度"><p>单独调整页面</p>
         <label class="setting-row range-row" for="chat-opacity"><span>聊天</span><input id="chat-opacity" type="range" min="20" max="100" step="1"><output id="chat-opacity-value"></output></label>

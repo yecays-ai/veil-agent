@@ -189,6 +189,25 @@
       await save('relationship');
     };
     meta.append(status, source, lockBtn);
+    if (item.status === 'uncertain') {
+      var confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.textContent = '确认生效';
+      confirmBtn.onclick = async function () {
+        confirmBtn.disabled = true;
+        try {
+          await enqueue(() => doSave('relationship', true, item.id));
+        } finally {
+          confirmBtn.disabled = false;
+        }
+      };
+      meta.append(confirmBtn);
+    } else if (item.status === 'confirmed' && (item.evidence_degraded || item.stale_ref)) {
+      var warning = document.createElement('small');
+      warning.className = 'muted';
+      warning.textContent = '原引用已失效或不完整，不能直接重新确认。请核对内容，更新正文后保存。';
+      meta.append(warning);
+    }
     if (item.status === 'outdated') {
       var restoreBtn = document.createElement('button');
       restoreBtn.type = 'button';
@@ -435,9 +454,20 @@
       expected_updated_at: state.learned.relationship.updated_at };
     return null;
   }
-  async function doSave(card, renderPage) {
+  async function doSave(card, renderPage, confirmId) {
     var body = payload(card);
     if (!body) return false;
+    if (confirmId) {
+      var target = body.items.find(item => item.id === confirmId);
+      if (!target || target.status !== 'uncertain') {
+        showError('这条关系已变更，未确认。请重新查看。');
+        return false;
+      }
+      // Leave the on-screen state untouched until the server accepts the write.
+      body.items = body.items.map(item => item.id === confirmId
+        ? { ...item, status: 'confirmed' }
+        : item);
+    }
     var revision = revisions[card] || 0;
     // Review: while another card's save is in flight, Lan may still be editing the relationship rows.
     // Keep that local state instead of letting the server response become what a queued save reads.

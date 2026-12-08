@@ -53,7 +53,6 @@ body:not(.detached-window) .top-actions{margin-left:12px;gap:5px}
 #rail-toggle[aria-pressed="true"]{background:var(--veil-accent-soft);color:var(--veil-accent)}
 body:not(.detached-window) .page{grid-column:2;grid-row:2;min-width:0;min-height:0;background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))}
 body:not(.detached-window) #composer-footer{grid-column:2;grid-row:3;padding:10px 22px 14px;border:0;border-top:1px solid var(--veil-rule);background:rgb(var(--veil-canvas-rgb)/var(--window-alpha))}
-body:not(.detached-window) .composer{position:relative;width:min(100%,780px);max-width:780px;margin:auto;display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:end;gap:6px;padding:7px;border:1px solid var(--veil-rule-strong);border-radius:10px;background:var(--panel);box-shadow:0 4px 12px #1029380b}
 body:not(.detached-window) .composer:focus-within{border-color:var(--veil-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--veil-accent) 18%,transparent)}
 body:not(.detached-window) #composer-more,body:not(.detached-window) #voice-hold{width:36px;height:36px;min-width:36px;border:0;border-radius:7px;background:transparent;color:var(--veil-soft)}
 body:not(.detached-window) #composer-more:hover,body:not(.detached-window) #voice-hold:hover{background:var(--veil-canvas);color:var(--veil-accent)}
@@ -94,7 +93,6 @@ body.detached-window{background:rgb(var(--veil-canvas-rgb)/var(--window-alpha));
 body.detached-window .page{min-width:0;min-height:0;background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))}
 body.detached-window .page-heading h2{display:none}
 body.detached-window #composer-footer{padding:10px 14px 14px;border-color:var(--veil-rule);background:rgb(var(--veil-canvas-rgb)/var(--window-alpha))}
-body.detached-window[data-current-page="chat"] .composer{width:100%;max-width:none;margin:0;display:grid;grid-template-columns:40px minmax(0,1fr) 40px;padding:7px;border:1px solid var(--veil-rule-strong);border-radius:10px;background:var(--panel);box-shadow:none}
 body.detached-window[data-current-page="chat"] #send{width:38px;height:38px;border-radius:8px;background:var(--veil-accent);color:#fff}
 body.detached-window .surface{background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)))}
 body:not(.detached-window) .activity-heading,body:not(.detached-window) .activity-runtime,body:not(.detached-window) .activity-overview,body:not(.detached-window) .life-header,body:not(.detached-window) .context-heading{color:var(--veil-ink)}

@@ -26,8 +26,8 @@ test('recall and health pages never silently drop or mislabel data', () => {
   assert.match(brain, /recall_evidence_state === 'missing'/);
   assert.match(brain, /payload\.text/);
   assert.doesNotMatch(brain, /slice\(0, 6000\)/);
-  assert.match(brain, /healthSettings = settings/);
-  assert.match(brain, /report: res\.data\.report, settings: healthSettings/);
+  assert.match(brain, /report: res\.data\.report/);
+  assert.match(brain, /\/api\/brain\/health\/settings/);
 });
 
 test('detached pin bridge returns booleans with names chat.js actually calls', () => {
@@ -56,11 +56,8 @@ test('a new avatar is written before the old format file is deleted', () => {
 test('draft, request-sequence and form-state races stay fixed', () => {
   assert.match(brain, /submittedDraft/);
   assert.match(brain, /drafts\.get\(item\.memory_id\) === submittedDraft/);
-  assert.match(brain, /JSON\.stringify\(\{ enabled: enabledChk\.checked, schedule: schedSel\.value \}\)/);
   assert.match(brain, /listSeq/);
   assert.match(brain, /detailSeq/);
-  assert.match(brain, /healthSaveSeq/);
-  assert.match(brain, /healthControls = \{ enabledChk, schedSel \}/);
   assert.match(brain, /eventsRenderSeq/);
   assert.match(brain, /recallRenderSeq/);
   assert.match(brain, /renderSeq !== eventsRenderSeq/);

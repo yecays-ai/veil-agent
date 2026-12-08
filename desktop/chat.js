@@ -1980,21 +1980,20 @@ $('reconnect').onclick=async()=>{
   try{await window.veilDesktop.reconnect()}finally{button.disabled=false;button.textContent='重新连接'}
 };
 const APPEARANCE_KEY='veil-desktop-appearance-v1';
-const appearanceDefaults={theme:'light',windowOpacity:88,pageOpacity:{chat:88,activity:88,context:88,memory:88,mcp:88,more:88},bubbleOpacity:90,backgroundOpacity:100,petSize:320};
+const appearanceDefaults={windowOpacity:88,pageOpacity:{chat:88,activity:88,context:88,memory:88,mcp:88,more:88},bubbleOpacity:90,backgroundOpacity:100,petSize:320};
 function clampSetting(value,min,max,fallback){const n=Number(value);return Number.isFinite(n)?Math.max(min,Math.min(max,Math.round(n))):fallback}
 function loadAppearance(){
   try{
     const saved=JSON.parse(localStorage.getItem(APPEARANCE_KEY)||'{}');
     const pageOpacity={};
     for(const page of ['chat','activity','context','memory','mcp','more'])pageOpacity[page]=clampSetting(saved.pageOpacity?.[page],20,100,clampSetting(saved.windowOpacity,20,100,88));
-    return {theme:saved.theme==='dark'?'dark':'light',windowOpacity:clampSetting(saved.windowOpacity,20,100,88),pageOpacity,
+    return {windowOpacity:clampSetting(saved.windowOpacity,20,100,88),pageOpacity,
       bubbleOpacity:clampSetting(saved.bubbleOpacity,55,100,90),backgroundOpacity:clampSetting(saved.backgroundOpacity,0,100,100),petSize:clampSetting(saved.petSize,160,720,320)};
   }catch{return {...appearanceDefaults}}
 }
 let appearance=loadAppearance();
 function storeAppearance(){try{localStorage.setItem(APPEARANCE_KEY,JSON.stringify(appearance))}catch{}}
 function applyAppearance(){
-  document.documentElement.dataset.theme=appearance.theme;
   document.documentElement.style.setProperty('--window-alpha',String(appearance.windowOpacity/100));
   document.documentElement.style.setProperty('--bubble-alpha',String(appearance.bubbleOpacity/100));
   document.documentElement.style.setProperty('--background-opacity',String(appearance.backgroundOpacity/100));
@@ -2002,7 +2001,6 @@ function applyAppearance(){
     document.querySelector(`[data-page-view="${page}"]`)?.style.setProperty('--view-alpha',String(appearance.pageOpacity[page]/100));
     $(`${page}-opacity`).value=String(appearance.pageOpacity[page]);$(`${page}-opacity-value`).value=appearance.pageOpacity[page]+'%';
   }
-  document.querySelectorAll('[data-theme-choice]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.themeChoice===appearance.theme)));
   $('window-opacity').value=String(appearance.windowOpacity);$('window-opacity-value').value=appearance.windowOpacity+'%';
   $('bubble-opacity').value=String(appearance.bubbleOpacity);$('bubble-opacity-value').value=appearance.bubbleOpacity+'%';
   $('background-opacity').value=String(appearance.backgroundOpacity);$('background-opacity-value').value=appearance.backgroundOpacity+'%';
@@ -2013,10 +2011,7 @@ window.addEventListener('storage',event=>{
   if(event.key===APPEARANCE_KEY){appearance=loadAppearance();applyAppearance()}
   if(event.key===`${APPEARANCE_KEY}-css`){try{$('custom-css').value=event.newValue||'';applyCustomCSS(event.newValue||'')}catch{}}
 });
-document.querySelectorAll('[data-theme-choice]').forEach(button=>button.onclick=()=>{
-  appearance.theme=button.dataset.themeChoice;applyAppearance();if(document.body.dataset.currentPage==='life')renderLife();storeAppearance();window.veilDesktop.saveTheme(appearance.theme);
-});
-window.veilDesktop.saveTheme(appearance.theme).catch(()=>{});
+$('open-budget-settings').onclick=()=>window.veilWorkspace.go('workspace-budget');
 function setAllWindowOpacity(value){appearance.windowOpacity=clampSetting(value,20,100,88);for(const page of ['chat','activity','context','memory','mcp','more'])appearance.pageOpacity[page]=appearance.windowOpacity;applyAppearance();storeAppearance()}
 $('window-opacity').oninput=()=>setAllWindowOpacity($('window-opacity').value);
 for(const page of ['chat','activity','context','memory','mcp','more'])$(`${page}-opacity`).oninput=()=>{appearance.pageOpacity[page]=clampSetting($(`${page}-opacity`).value,20,100,88);applyAppearance();storeAppearance()};
@@ -2624,32 +2619,12 @@ window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener(
   }
   window.veilOpenAvatarModal=openAvatarModal;
 
-  function openCssQuickModal(){
-    openModal('聊天自定义 CSS（实时同步）',(body,close)=>{
-      const area=document.createElement('textarea');area.rows=10;area.style.width='100%';area.spellcheck=false;
-      area.value=$('custom-css')?.value||'';
-      const bar=document.createElement('div');bar.className='workspace-links';
-      const saveBtn=document.createElement('button');saveBtn.type='button';saveBtn.className='veil-btn primary';saveBtn.textContent='保存并应用';
-      saveBtn.onclick=async()=>{
-        try{
-          applyCustomCSS(area.value);
-          if($('custom-css'))$('custom-css').value=area.value;
-          localStorage.setItem(`${APPEARANCE_KEY}-css`,area.value);
-          await window.veilDesktop?.saveCustomCss?.(area.value);
-          notify('CSS 已保存并同步');close();
-        }catch(err){notify(err.message,'error')}
-      };
-      const fileBtn=document.createElement('button');fileBtn.type='button';fileBtn.className='veil-btn';fileBtn.textContent='打开 CSS 文件';
-      fileBtn.onclick=openCustomCssFile;
-      bar.append(saveBtn,fileBtn);
-      body.append(area,bar);
-    });
-  }
-
   document.getElementById('avatar-change')?.addEventListener('click',openAvatarModal);
   document.getElementById('detached-avatar-trigger')?.addEventListener('click',openAvatarModal);
   document.getElementById('open-avatar-modal')?.addEventListener('click',openAvatarModal);
-  document.getElementById('detached-css')?.addEventListener('click',openCssQuickModal);
+  document.getElementById('detached-css')?.addEventListener('click',async()=>{
+    if(!await window.veilDesktop.focusView('more'))notify('外观设置暂时打不开','error');
+  });
   col.addEventListener('click',e=>{if(e.target.closest('.msg-avatar-trigger'))openAvatarModal()});
 
   if(input){

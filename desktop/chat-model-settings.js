@@ -36,8 +36,6 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     fillModelSelect($('use-peter'),view,view.use.peter);fillModelSelect($('use-autonomy'),view,view.use.autonomy,true);fillModelSelect($('use-delegate'),view,view.use.delegate||'');fillModelSelect($('use-background'),view,view.use.background);fillModelSelect($('use-glance'),view,view.use.glance,true);
     $('models-migration').textContent=view.migration_notice||'';$('models-migration').hidden=!view.migration_notice;
     $('background-hint').textContent=view.background_restart?'重启后生效':('记忆模型用来整理记忆和短期便签。换了以后，完全退出 '+characterName()+' 再打开才生效。');
-    if(document.activeElement!==$('limit-daily'))$('limit-daily').value=view.limits.daily_cny;
-    if(document.activeElement!==$('limit-monthly'))$('limit-monthly').value=view.limits.monthly_cny;
     const endpoints=$('endpoint-list');endpoints.replaceChildren();
     if(!view.endpoints.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有接口';endpoints.append(p)}
     for(const e of view.endpoints){
@@ -60,7 +58,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     const use={...v.use};if(!v.use_explicit?.autonomy)delete use.autonomy;
     return {endpoints:v.endpoints.map(e=>({id:e.id,name:e.name,base_url:e.base_url})),
       models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','reasoning_field','input_modalities'])if(m[k]!==undefined)out[k]=m[k];return out}),
-      use,limits:{...v.limits},request_options:{...v.request_options},presets:{...v.presets},
+      use,request_options:{...v.request_options},presets:{...v.presets},
       builtin_overrides:{...v.builtin_overrides},output_limits:{...v.output_limits}};
   }
   function openBuiltinForm(model){
@@ -143,7 +141,6 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   $('model-advanced-apply').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const role=$('model-advanced-purpose').value;saveModels({request_options:{...modelsView.request_options,[role]:modelsView.presets[name]}},'预设已应用，下次请求生效。')};
   $('model-advanced-delete').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const presets={...modelsView.presets};delete presets[name];saveModels({presets},'预设已删除。')};
   function showModelsError(text){const el=$('models-error');el.textContent=text||'';el.hidden=!text}
-  window.syncModelsView=view=>{if(!view)return;modelsSignature='';renderModels(view)};
   async function saveModels(change,done){
     if(!modelsView)return false;
     if(modelsSaving){showModelsError('保存中，稍后再点');return false}
@@ -176,7 +173,6 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   $('use-delegate').onchange=e=>useModel('delegate',e.target.value);
   $('use-background').onchange=e=>useModel('background',e.target.value);
   $('use-glance').onchange=e=>useModel('glance',e.target.value);
-  $('save-limits').onclick=()=>saveModels({limits:{daily_cny:$('limit-daily').value,monthly_cny:$('limit-monthly').value}},'上限已保存');
   function openEndpointForm(e){
     editingEndpoint=e||null;$('endpoint-form').hidden=false;$('add-endpoint').hidden=true;
     $('endpoint-name').value=e?e.name:'';$('endpoint-url').value=e?e.base_url:'';$('endpoint-key').value='';

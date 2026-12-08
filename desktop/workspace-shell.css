@@ -1,4 +1,3 @@
-@import url('workspace-detail.css');
 
 /* ==========================================================================
    VEIL Unified Design System & 4-Theme Glassmorphism (Stage 3 Production)
@@ -230,34 +229,35 @@ body:not(.detached-window) .topbar {
 .theme-pills {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
+  gap: 5px !important;
+  padding: 4px 7px !important;
   border-radius: 999px;
-  background: var(--surface-muted);
+  background: var(--glass-card-strong) !important;
   border: 1px solid var(--veil-rule);
   -webkit-app-region: no-drag;
 }
 .theme-pill-btn {
-  width: 24px !important;
-  height: 24px !important;
-  min-width: 24px !important;
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px !important;
+  min-height: 16px !important;
   padding: 0 !important;
   border-radius: 50% !important;
-  border: 1px solid rgba(0, 0, 0, 0.10) !important;
-  font-size: 11px !important;
+  border: 1px solid rgba(0, 0, 0, 0.14) !important;
+  font-size: 10px !important;
   font-weight: 600;
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: transform 140ms ease, box-shadow 140ms ease;
+  transition: transform 150ms var(--ease-spring), box-shadow 150ms ease !important;
 }
-.theme-pill-btn.t-rose { background: #F0E8ED; color: #7C5166; }
-.theme-pill-btn.t-gold { background: #F2EDE3; color: #7B6342; }
-.theme-pill-btn.t-blue { background: #E8EDF3; color: #4A6582; }
-.theme-pill-btn.t-night { background: #262130; color: #E2C6D5; }
+.theme-pill-btn.t-rose { background: linear-gradient(135deg, #F3DFE8, #C29AAD) !important; color: #7C5166; }
+.theme-pill-btn.t-gold { background: linear-gradient(135deg, #F6EFE2, #C8AE85) !important; color: #7B6342; }
+.theme-pill-btn.t-blue { background: linear-gradient(135deg, #E3ECF5, #94ADC7) !important; color: #4A6582; }
+.theme-pill-btn.t-night { background: linear-gradient(135deg, #342D3F, #1E1A26) !important; color: #E2C6D5; }
 .theme-pill-btn[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px var(--veil-accent);
-  transform: scale(1.06);
+  box-shadow: 0 0 0 2px var(--veil-paper), 0 0 0 3.5px var(--veil-accent) !important;
+  transform: scale(1.1);
 }
 
 /* ==========================================================================
@@ -722,13 +722,6 @@ body:not(.detached-window) .topbar .top-actions {
     justify-content: flex-start;
   }
 }
-.theme-pills { gap: 3px !important; padding: 2px 4px !important; }
-.theme-pill-btn {
-  width: 20px !important;
-  height: 20px !important;
-  min-width: 20px !important;
-  font-size: 10px !important;
-}
 .top-actions button {
   height: 30px !important;
   min-height: 30px !important;
@@ -762,7 +755,6 @@ body:not(.detached-window) .topbar .top-actions {
 }
 .page button.primary,
 .page button[type="submit"],
-.page #save-limits,
 .page #apply-css,
 .page #life-new,
 .page #mcp-add,
@@ -775,7 +767,6 @@ body:not(.detached-window) .topbar .top-actions {
 }
 .page button.primary:hover:not(:disabled),
 .page button[type="submit"]:hover:not(:disabled),
-.page #save-limits:hover:not(:disabled),
 .page #apply-css:hover:not(:disabled),
 .page #life-new:hover:not(:disabled),
 .page #mcp-add:hover:not(:disabled) {
@@ -1176,29 +1167,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
 .health-badge-dot.good { background: var(--good); box-shadow: 0 0 0 4px var(--good-soft); }
 .health-badge-dot.warn { background: var(--warn); box-shadow: 0 0 0 4px var(--warn-soft); }
 
-/* macOS Swatch Theme Beads */
-.theme-pills {
-  gap: 5px !important;
-  padding: 4px 7px !important;
-  background: var(--glass-card-strong) !important;
-}
-.theme-pill-btn {
-  width: 16px !important;
-  height: 16px !important;
-  min-width: 16px !important;
-  min-height: 16px !important;
-  border: 1px solid rgba(0, 0, 0, 0.14) !important;
-  transition: transform 150ms var(--ease-spring), box-shadow 150ms ease !important;
-}
-.theme-pill-btn.t-rose { background: linear-gradient(135deg, #F3DFE8, #C29AAD) !important; }
-.theme-pill-btn.t-gold { background: linear-gradient(135deg, #F6EFE2, #C8AE85) !important; }
-.theme-pill-btn.t-blue { background: linear-gradient(135deg, #E3ECF5, #94ADC7) !important; }
-.theme-pill-btn.t-night { background: linear-gradient(135deg, #342D3F, #1E1A26) !important; }
-.theme-pill-btn[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px var(--veil-paper), 0 0 0 3.5px var(--veil-accent) !important;
-  transform: scale(1.1);
-}
-
 /* Tactile State Completeness on Buttons */
 .page button:focus-visible,
 .top-actions button:focus-visible,
@@ -1208,7 +1176,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
 }
 .page button.primary,
 .page button[type="submit"],
-.page #save-limits,
 .page #apply-css,
 .page #life-new,
 .page #mcp-add,

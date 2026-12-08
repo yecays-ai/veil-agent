@@ -109,7 +109,7 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(visual, /\.desktop-rail\{position:static;grid-column:3;grid-row:1\/4/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
   assert.match(css, /body:not\(\.detached-window\) \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
-  assert.match(css, /grid-template-columns:36px minmax\(0,1fr\) 38px/);
+  assert.match(visual, /body:not\(\.detached-window\) \.composer,body\.detached-window\[data-current-page="chat"\] \.composer\{display:flex;flex-wrap:wrap/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
   assert.match(css, /body:not\(\.detached-window\) #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
   assert.match(css, /#send\{grid-column:3;width:38px;height:38px/);
@@ -148,8 +148,9 @@ test('activity polling preserves expanded rows and restored detached windows rem
   assert.match(js, /activityRowNodes\.get\(key\)/);
   assert.match(js, /list\.insertBefore\(row\.details,cursor\)/);
   assert.doesNotMatch(js, /const list=\$\('activity-timeline'\);list\.replaceChildren\(\)/);
-  assert.match(main, /async function showActivity\(\)[\s\S]*?await toggleChat\(\)[\s\S]*?detachedWindows\.get\('activity'\)[\s\S]*?restored\.focus\(\)/);
-  assert.match(main, /async function showAppearance\(\)[\s\S]*?await toggleChat\(\)[\s\S]*?detachedWindows\.get\('more'\)[\s\S]*?restored\.focus\(\)/);
+  assert.match(main, /async function showDesktopView\(view, channel\)[\s\S]*?await toggleChat\(\)[\s\S]*?detachedWindows\.get\(view\)[\s\S]*?restored\.focus\(\)[\s\S]*?chat\.webContents\.send\(channel\)/);
+  assert.match(main, /showActivity = \(\) => showDesktopView\('activity', 'desktop:show-activity'\)/);
+  assert.match(main, /showAppearance = \(\) => showDesktopView\('more', 'desktop:show-settings'\)/);
   assert.match(main, /async function reconnectChat\(event\)[\s\S]*?fromChat\(event\) \|\| detachedViewFromEvent\(event\) === 'chat'/);
 });
 
@@ -427,14 +428,14 @@ test('diagnostics reads fail loudly and only configured maintenance links open (
 test('diagnostics page renders dependencies, recovery actions, log query filters and Brain/budget links (S2)', async () => {
   const [page, html, js] = await Promise.all([read('diagnostics-page.js'), read('chat.html'), read('chat.js')]);
   assert.match(html, /id="diag-recovery"/);
-  assert.match(html, /id="diag-cost"/);
+  assert.doesNotMatch(html, /id="diag-cost"/);
   assert.match(html, /id="diag-filters"/);
   assert.match(js, /function setPage\(name\)[\s\S]*if\(name==='diagnostics'&&window\.diagnosticsLoad\)window\.diagnosticsLoad\(\)/);
   assert.match(page, /'diag-hours'/);
   assert.match(page, /'diag-module'/);
   assert.match(page, /\/api\/diagnostics\/issues\?hours=/);
   assert.match(page, /&hours='\s*\+\s*encodeURIComponent\(copyHours\)/);
-  assert.match(page, /\/api\/budget\/summary/);
+  assert.doesNotMatch(page, /\/api\/budget\/summary/);
   assert.match(page, /veilWorkspace\.go\('brain-health'\)/);
   assert.match(page, /veilWorkspace\.go\('workspace-budget'\)/);
   assert.match(page, /上游影响：/);
@@ -451,11 +452,15 @@ test('model settings fetch relay models without a text-only input dropdown', asy
   assert.doesNotMatch(html, /id="(?:builtin-)?model-modalities"/);
   assert.doesNotMatch(js, /\$\('(?:builtin-)?model-modalities'\)/);
   assert.match(js, /\/api\/models\/fetch/);
-  assert.match(js, /window\.syncModelsView=/);
+  assert.doesNotMatch(html, /id="save-limits"/);
+  const modelPayload = js.slice(js.indexOf('function modelsPayload()'), js.indexOf('function openBuiltinForm'));
+  assert.ok(modelPayload.includes('function modelsPayload()'));
+  assert.doesNotMatch(modelPayload, /\blimits:/, 'model saves must not resend cached budget limits');
+  assert.match(html, /id="open-budget-settings"/);
   assert.match(main, /'\/api\/models\/fetch'/);
 });
 
-test('desktop UI fixes: memory delete wording, scheduler sync, fold-settings, glance status, and life-done', async () => {
+test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, glance status, and life-done', async () => {
   const [brainJs, diagJs, foldJs, chatJs] = await Promise.all([
     read('workspace-brain.js'),
     read('workspace-brain-diagnostics.js'),
@@ -464,7 +469,7 @@ test('desktop UI fixes: memory delete wording, scheduler sync, fold-settings, gl
   ]);
   assert.doesNotMatch(brainJs, /btn\('申请删除'/);
   assert.match(brainJs, /btn\('删除', 'sm danger'\)/);
-  assert.match(diagJs, /schedSel\.value\s*=\s*'manual_only'/);
+  assert.match(diagJs, /btn\('立即全面检查'/);
   assert.match(foldJs, /title==='模型'\|\|title==='外观'/);
   assert.doesNotMatch(chatJs, /prompt\('填写完成依据：'\)/);
   assert.doesNotMatch(chatJs, /全局自主活动暂停中/);

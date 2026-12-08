@@ -29,61 +29,6 @@ window.createVeilBrainDiagnostics = function ({
     filterBar.append(dateInp, purpSel, modelInp, searchBtn);
 
     const trendCard = el('article', 'veil-card');
-    const p7RecallCard = el('article', 'veil-card');
-    p7RecallCard.append(el('h3', '', 'P7 召回与注入诊断'), el('p', 'muted', '正在读取真实 P7 槽位…'));
-    async function loadP7Recall() {
-      const res = await reqJson(req, '/api/brain/p7-recall?limit=30');
-      if (!res.ok || !res.data?.available) {
-        p7RecallCard.replaceChildren(el('h3', '', 'P7 召回与注入诊断'),
-          el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
-        return;
-      }
-      const items = res.data.items || [];
-      p7RecallCard.replaceChildren(el('h3', '', `P7 召回与注入诊断（最近 ${items.length} 轮）`));
-      if (!items.length) {
-        p7RecallCard.append(el('p', 'muted', '暂无 P7 运行记录（默认关闭；开启并产生一次请求后这里会显示真实诊断）。'));
-        return;
-      }
-      for (const turn of items) {
-        const box = el('div', 'veil-subpanel');
-        box.append(
-          el('strong', '', `${formatTime(turn.time)} · ${turn.status} · 注入 ${turn.selected} 条 · ${turn.used_tokens}/${turn.budget_tokens} tokens`),
-          el('small', 'muted', `请求 ${turn.request_id || '—'}${turn.autonomy_run_id ? ' · 自主 ' + turn.autonomy_run_id : ''}`
-            + ` · Provider 候选 ${turn.provider_selected}`
-            + (turn.filter_reasons?.length ? ` · 过滤：${turn.filter_reasons.join('、')}` : '')),
-        );
-        for (const exp of (turn.injected_items || [])) {
-          const cur = exp.current || {};
-          box.append(el('div', 'reader-prose',
-            `[${exp.id}] 历史注入：${exp.status || 'unknown'} · ${exp.tier || '—'} · 匹配 ${typeof exp.match_score === 'number' ? exp.match_score.toFixed(3) : '—'}`
-            + (exp.content_source === 'current_fallback' ? ' · 旧记录未存正文，以下为当前回退' : '')
-            + `\n历史触发：${exp.trigger_condition || ''}\n历史指导：${exp.guidance || ''}`
-            + `\n当前状态：${cur.status || '—'} · ${cur.tier || '—'}`
-            + (cur.guidance ? `\n当前指导：${cur.guidance}` : '')
-            + (cur.superseded_by ? `\n已被 ${cur.superseded_by} 替代` : '')));
-        }
-        if (Array.isArray(turn.candidates) && turn.candidates.length) {
-          box.append(el('small', 'muted',
-            `候选召回 ${turn.candidate_pool || turn.candidates.length} 条（匹配上限 ${turn.item_limit || '—'}，列表上限 ${turn.candidates.length}${turn.candidates_truncated ? '，已截断' : ''}）`));
-          for (const cand of turn.candidates) {
-            const channels = cand.channels || {};
-            box.append(el('small', 'muted',
-              `· ${cand.id} · ${cand.decision} · 分 ${typeof cand.score === 'number' ? cand.score.toFixed(3) : '—'}`
-              + ` · 语义 ${typeof channels.semantic === 'number' ? channels.semantic.toFixed(2) : '—'}`
-              + ` · 情境 ${typeof channels.signal === 'number' ? channels.signal.toFixed(2) : '—'}`
-              + ` · 词法 ${typeof channels.lexical === 'number' ? channels.lexical.toFixed(2) : '—'}`
-              + (cand.reasons?.length ? ` · ${cand.reasons.join('、')}` : '')));
-          }
-        }
-        for (const delivery of (turn.delivery || [])) {
-          box.append(el('small', 'muted',
-            `反馈链路：${delivery.event_type}${delivery.outcome ? ' · ' + delivery.outcome : ''}`
-            + `${delivery.tool ? ' · ' + delivery.tool : ''}${delivery.state ? ' · ' + delivery.state : ''}`));
-        }
-        p7RecallCard.append(box);
-      }
-    }
-    loadP7Recall();
     const split = el('div', 'split-reader');
     const listPane = el('div', 'index-pane');
     const detailPane = el('article', 'veil-card reader-pane');
@@ -350,7 +295,7 @@ window.createVeilBrainDiagnostics = function ({
     }
 
     split.append(listPane, detailPane);
-    host.replaceChildren(filterBar, p7RecallCard, trendCard, split, pager);
+    host.replaceChildren(filterBar, trendCard, split, pager);
     await loadTurns();
     return;
   }
@@ -370,7 +315,7 @@ window.createVeilBrainDiagnostics = function ({
       text: `期间新增：记忆 ${growth.memories_created ?? 0} 条 · 事件 ${growth.events_created ?? 0} 个 · 阶段 ${growth.event_stages ?? 0} 个 · 版本 ${growth.versions ?? 0} 条 · 认知版本变更 ${growth.learned_context_changes ?? 0} 条`,
     });
     lines.push({
-      text: `期间重复：${period.duplicates?.count ?? 0} 组 · 碎片：${period.fragments?.count ?? 0} 条 · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条`,
+      text: `期间重复：${period.duplicates?.count ?? 0} 组${period.fragments ? ` · 碎片：${period.fragments.count ?? 0} 条` : ''} · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条`,
     });
     const coverage = period.coverage || {};
     if (coverage.note) lines.push({ muted: true, text: `证据边界：${coverage.note}` });
@@ -412,7 +357,7 @@ window.createVeilBrainDiagnostics = function ({
     let filterTo = '';
 
     async function drawHealth(payload) {
-      const report = payload?.report || payload || {};
+      const report = payload?.report || {};
       // A scan response carries only the report; keep the saved settings instead of redrawing
       // the form with defaults that a later save would write back to disk. A malformed/missing
       // settings payload must not produce a saveable form: that form's defaults would overwrite
