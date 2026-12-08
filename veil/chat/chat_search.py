@@ -573,6 +573,16 @@ def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
 def tool_activity_metadata(canonical_name, logged_name, args, result, state):
     metadata = nowhere_activity_metadata(canonical_name, logged_name, args, result, state)
     metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state))
+    receipt = getattr(result, 'memory_receipt', None) if state == '成功' else None
+    if receipt:
+        target_id, stage_count, edited = receipt
+        if isinstance(target_id, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', target_id):
+            if canonical_name == 'memory_timeline' and type(stage_count) is int and 0 <= stage_count <= 999999:
+                metadata.update(tool_target=f'event_id={target_id}',
+                                result_id=f'{stage_count} timeline stages at the time of the read')
+            elif canonical_name == 'trace' and edited is True:
+                metadata.update(tool_target=f'memory_id={target_id}',
+                                result_id='memory body edited; previous version kept; no timeline stages merged')
     return metadata
 
 

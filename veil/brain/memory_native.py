@@ -256,6 +256,15 @@ def dates_in(text):
 
 from veil.brain.storage.brain_authority import has_write_authority
 
+class MemoryToolResult(str):
+    """Tool text plus a small, program-produced receipt for the existing activity log."""
+
+    def __new__(cls, text, target_id, *, stage_count=None, edited=False):
+        result = super().__new__(cls, text)
+        result.memory_receipt = (target_id, stage_count, edited)
+        return result
+
+
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
@@ -725,7 +734,8 @@ class NativeMemoryTools:
         if not text:
             return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
         rendered, next_offset, total = text
-        return rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}'), '成功', event_id[:40]
+        feedback = rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}')
+        return MemoryToolResult(feedback, event_id.strip(), stage_count=total), '成功', event_id[:40]
 
     def _history(self, args):
         memory_id = args.get('memory_id')
@@ -798,8 +808,10 @@ class NativeMemoryTools:
         if old is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
+        edits_body = isinstance(args.get('content'), str) or (isinstance(old_str, str) and isinstance(new_str, str))
+        previous_body = self.memory.content_for(memory_id) if edits_body and not delete else None
         if not by_lan and isinstance(old_str, str) and old_str and isinstance(new_str, str):
-            body = (self.memory.content_for(memory_id) or '').replace(old_str, new_str, 1).strip()
+            body = (previous_body or '').replace(old_str, new_str, 1).strip()
             too_long = self._too_long(body)
             if too_long:
                 return (f'After that replacement the memory would be {too_long[0]} characters; the most this '
@@ -887,7 +899,12 @@ class NativeMemoryTools:
         feedback = (f'{result}\nComplete memory before the change (including metadata) has been saved. '
                     f'Reason for this operation: {edit_reason.strip() or "not provided"}. '
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
-        return self._bounded(feedback), '成功', f'{summary}（旧版本已留档）'
+        if (previous_body is not None and updated is not None and previous_body != updated
+                and not any(safe_args.get(key) for key in ('merge_into', 'archive', 'restore'))):
+            feedback = MemoryToolResult(self._bounded(feedback), memory_id, edited=True)
+        else:
+            feedback = self._bounded(feedback)
+        return feedback, '成功', f'{summary}（旧版本已留档）'
 
     def _save_version(self, memory_id, args, old, *, operation_reason=None):
         try:

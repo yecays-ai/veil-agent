@@ -129,6 +129,34 @@ class EventMemoryTests(unittest.TestCase):
         self.assertTrue(detail['versions'])
         self.assertEqual(len(detail['stages']), 3)
 
+    def test_native_timeline_and_trace_receipts_reach_the_follow_up_request(self):
+        from veil.core.veil_agent import Chat
+        from test_p23_tool_facts_and_capture import P23ToolFactsAndCaptureTests as fixture
+
+        self.save('The charcoal note arrived before dawn.', 'The charcoal note')
+        self.save('The charcoal note got a new drawing at noon.', 'The charcoal note')
+        event = next(iter(self.native.events.events().values()))
+        event_id, memory_id = event['event_id'], event['memory_id']
+        model = Mock(side_effect=[
+            (fixture.message([fixture.tool_call('memory_timeline', json.dumps({'event_id': event_id}), 'timeline')]), 50, 10, 0),
+            (fixture.message([fixture.tool_call('trace', json.dumps({
+                'bucket_id': memory_id, 'content': 'The charcoal note got a drawing.',
+                'edit_reason': 'Shorten the story'}), 'trace')]), 50, 10, 0),
+            (fixture.message(content='I combined the stages.'), 50, 10, 0),
+            (fixture.message(content='The stages still exist.'), 50, 10, 0),
+        ])
+        chat = Chat(self.cfg, self.store, self.budget, model, memory=self.memory,
+                    tools=self.tools, output=lambda _: None)
+        chat.send('Check and shorten the story.')
+        chat.send('Did that remove the extra stage?')
+        self.assertEqual(len(self.native.events.stages(event_id)), 2)
+        self.assertEqual(model.call_count, 4)
+        messages = model.call_args.args[0]
+        recent = '\n'.join(str(m.get('content')) for m in messages if m.get('role') == 'system')
+        self.assertIn(f'event_id={event_id} | result: 2 timeline stages at the time of the read', recent)
+        self.assertIn(f'memory_id={memory_id} | result: memory body edited; previous version kept; '
+                      'no timeline stages merged', recent)
+
     def test_a_different_thing_on_the_same_day_is_a_new_event(self):
         self.save('Nov 20 3:42 she was angry about the file list and meh on the charcoal note.',
                   'The file list was the argument')
