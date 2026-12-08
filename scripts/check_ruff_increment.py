@@ -30,7 +30,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,74 +47,17 @@ class ScanError(Exception):
     """A condition that prevents the incremental check from running."""
 
 
-def _run(command: list[str], repo: Path, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-    try:
-        return subprocess.run(
-            command,
-            cwd=str(repo),
-            input=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        raise ScanError(f"failed to run {command[0]!r}: {exc}") from exc
+def _git_result(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, timeout=60, check=False,
+    )
 
 
 def _git(repo: Path, *args: str) -> bytes:
-    result = _run(["git", "-C", str(repo), *args], repo)
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
-        hint = detail[-1] if detail else f"exit {result.returncode}"
-        raise ScanError(f"git {args[0]} failed: {hint}")
+    result = _git_result(repo, *args)
+    if result.returncode:
+        raise ScanError(f"git {args[0]} failed (exit {result.returncode})")
     return result.stdout
-
-
-def _verify_revision(repo: Path, revision: str) -> None:
-    result = _run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], repo)
-    if result.returncode != 0:
-        raise ScanError(f"not a valid git revision: {revision}")
-
-
-def _find_ruff_executable(candidate: str) -> list[str] | None:
-    path = Path(candidate).expanduser()
-    if path.is_file():
-        return [str(path)]
-    found = shutil.which(candidate)
-    return [found] if found else None
-
-
-def _probe_ruff(command: list[str], repo: Path) -> None:
-    result = _run([*command, "--version"], repo)
-    if result.returncode != 0:
-        raise ScanError("the Ruff executable cannot be started")
-
-
-def _resolve_ruff(explicit: str | None, repo: Path) -> list[str]:
-    if explicit:
-        command = _find_ruff_executable(explicit)
-        if command is None:
-            raise ScanError("--ruff does not point to a usable Ruff executable")
-        _probe_ruff(command, repo)
-        return command
-
-    from_environment = os.environ.get("RUFF_BIN", "").strip()
-    if from_environment:
-        command = _find_ruff_executable(from_environment)
-        if command is None:
-            raise ScanError("RUFF_BIN does not point to a usable Ruff executable")
-        _probe_ruff(command, repo)
-        return command
-
-    on_path = shutil.which("ruff")
-    if on_path:
-        return [on_path]
-
-    module_command = [sys.executable, "-m", "ruff"]
-    probe = _run([*module_command, "--version"], repo)
-    if probe.returncode == 0:
-        return module_command
-    raise ScanError("Ruff was not found via --ruff, RUFF_BIN, PATH, or 'python -m ruff'")
 
 
 def _normalize_message(message: str) -> str:
@@ -123,11 +65,11 @@ def _normalize_message(message: str) -> str:
 
 
 def _ruff_diagnostics(
-    command: list[str], config: Path, repo: Path, relative_path: str, content: bytes
+    config: Path, repo: Path, relative_path: str, content: bytes
 ) -> list[tuple[str, str, int, str]]:
-    result = _run(
+    result = subprocess.run(
         [
-            *command,
+            "ruff",
             "check",
             "--no-cache",
             "--config",
@@ -137,8 +79,7 @@ def _ruff_diagnostics(
             relative_path,
             "-",
         ],
-        repo,
-        stdin=content,
+        cwd=repo, input=content, capture_output=True, timeout=60, check=False,
     )
     if result.returncode not in (0, 1):
         detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
@@ -234,7 +175,7 @@ def _base_config(repo: Path, revision: str, fallback: Path):
     keeps that bypass closed. This PR itself introduces ruff.toml, so a base
     revision without one falls back to the working-tree config.
     """
-    result = _run(["git", "-C", str(repo), "show", f"{revision}:ruff.toml"], repo)
+    result = _git_result(repo, "show", f"{revision}:ruff.toml")
     if result.returncode != 0:
         if fallback.is_file():
             return fallback, None
@@ -250,9 +191,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Fail when a change adds new Ruff diagnostics compared with its base revision."
     )
     parser.add_argument("base", metavar="BASE", help="base git revision (for example, the PR base sha)")
-    parser.add_argument("head", metavar="HEAD", nargs="?", default="HEAD", help="head git revision (default: HEAD)")
+    parser.add_argument("head", metavar="HEAD", help="full head commit SHA")
     parser.add_argument("--repo", default=".", help="repository path (default: current directory)")
-    parser.add_argument("--ruff", default=None, help="path to the Ruff executable")
     return parser.parse_args(argv)
 
 
@@ -264,26 +204,22 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo).expanduser().resolve()
 
     try:
-        inside = _run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"], repo)
-        if inside.returncode != 0:
-            raise ScanError("the repository path is not a git working tree")
-        _verify_revision(repo, args.base)
-        _verify_revision(repo, args.head)
+        if not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (args.base, args.head)):
+            raise ScanError("base and head must be full commit SHAs")
         config, _config_holder = _base_config(repo, args.base, repo / "ruff.toml")
         changes = _changed_python_files(repo, args.base, args.head)
-        ruff = _resolve_ruff(args.ruff, repo)
 
         print(f"Ruff incremental check: {args.base}..{args.head}, {len(changes)} changed Python file(s)")
 
         new_issues: list[tuple[str, int, str, str]] = []
         for _kind, base_path, head_path in changes:
             head_content = _git(repo, "show", f"{args.head}:{head_path}")
-            head_diagnostics = _ruff_diagnostics(ruff, config, repo, head_path, head_content)
+            head_diagnostics = _ruff_diagnostics(config, repo, head_path, head_content)
             if base_path is None:
                 base_diagnostics: list[tuple[str, str, int, str]] = []
             else:
                 base_content = _git(repo, "show", f"{args.base}:{base_path}")
-                base_diagnostics = _ruff_diagnostics(ruff, config, repo, base_path, base_content)
+                base_diagnostics = _ruff_diagnostics(config, repo, base_path, base_content)
             for code, row, message, _normalized in _new_diagnostics(base_diagnostics, head_diagnostics):
                 new_issues.append((_report_path(head_path), row, code, message))
 
@@ -297,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ISSUES
         print("No new Ruff issues in changed Python files.")
         return EXIT_CLEAN
-    except ScanError as exc:
+    except (ScanError, OSError, subprocess.SubprocessError) as exc:
         print(f"error: {_redact(str(exc), repo)}", file=sys.stderr)
         return EXIT_ERROR
 

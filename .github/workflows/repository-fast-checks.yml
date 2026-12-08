@@ -30,5 +30,19 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           python scripts/check_forbidden_paths.py --base "$BASE" --head "$HEAD"
-          python scripts/check_secret_scan.py --base "$BASE" --head "$HEAD" --gitleaks "$RUNNER_TEMP/gitleaks"
+          # The path check above validates both event values as full commit SHAs.
+          # Never show scanner output or accept repository-controlled exceptions.
+          ignore="$(mktemp -d)/.gitleaksignore"
+          touch "$ignore"
+          trap 'rm -f "$ignore"; rmdir "$(dirname "$ignore")"' EXIT
+          rc=0
+          "$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml \
+            --log-opts="--diff-merges=first-parent ${BASE}..${HEAD}" \
+            --redact=100 --ignore-gitleaks-allow --gitleaks-ignore-path "$ignore" \
+            --exit-code 42 --no-banner . > /dev/null 2>&1 || rc=$?
+          case "$rc" in
+            0) echo "Introduced commits passed the secret scan." ;;
+            42) echo "Potential sensitive content detected; details withheld."; exit 1 ;;
+            *) echo "Secret scan failed; output withheld."; exit 2 ;;
+          esac
           python scripts/check_ruff_increment.py "$(git merge-base "$BASE" "$HEAD")" "$HEAD"
