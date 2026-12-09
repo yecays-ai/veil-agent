@@ -149,10 +149,6 @@ try{
   const savedSpeechDraft=sessionStorage.getItem(speechDraftKey);
   if(savedSpeechDraft!==null){box.value=savedSpeechDraft;speechDraftActive=true;resizeBox()}
 }catch(e){}
-if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
-  speechButton.disabled=true;
-  setSpeechStatus('error','无法录音，检查麦克风权限');
-}
 function speechMime(){
   for(const mime of ['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus','audio/mp4'])if(MediaRecorder.isTypeSupported?.(mime))return mime;
   return '';
@@ -228,7 +224,7 @@ function showEvent(e){
   }
   if(e.kind==='message_recalled'){
     const node=findMessageBubble(e.message_id);
-    if(node){closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
+    if(node){discardBubbleTranslation(node);closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
     return;
   }
   if(e.kind==='message_updated'){
@@ -240,6 +236,7 @@ function showEvent(e){
         if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);
         if(head)node.prepend(head);
         updateFavoriteBadge(node,node.dataset.favorite==='true');
+        if(!e.virtual_card)queueBubbleTranslation(node,e.text);
       }
       if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
       if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
@@ -254,7 +251,7 @@ function showEvent(e){
   if(e.kind==='reset'){
     closeMessageActions();
     multiSelect=false;selectedMessageIds.clear();updateSelectionBar();
-    col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+    clearBubbleTranslations();col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
     scrollIfFollowing(()=>add('notice',e.text,e.id,e.time));
     return;
   }
@@ -593,6 +590,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     updateFavoriteBadge(d,d.dataset.favorite==='true');
     d.classList.toggle('is-selected',selectedMessageIds.has(messageId));
     previousMessage={kind,time:stamp};
+    if(kind==='assistant'&&!media&&!virtualCard&&!virtualCardEvent)queueBubbleTranslation(d,text);
   }
   else if(kind==='approval'){
     d.className='approval';d.dataset.id=id;
@@ -611,8 +609,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       avatarImg.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
       avatarImg.alt=(characterName());
       avatarBtn.appendChild(avatarImg);
-      const nameTag=document.createElement('span');nameTag.className='msg-assistant-name';nameTag.textContent=characterName();
-      head.append(avatarBtn,nameTag);
+      head.append(avatarBtn);
       d.prepend(head);
     }
   }
@@ -668,7 +665,7 @@ function removeMessageBubble(messageId){
   if(!node)return;
   selectedMessageIds.delete(messageId);updateSelectionBar();
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
-  moveAssistantHeadToNext(node);
+  discardBubbleTranslation(node);moveAssistantHeadToNext(node);
   node.remove();
   const last=[...col.querySelectorAll('.msg')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
@@ -890,21 +887,6 @@ function updateSelectionBar(){
   const bar=$('selection-bar');if(!bar)return;
   bar.hidden=!multiSelect;$('selection-count').textContent=`已选 ${selectedMessageIds.size} 条`;
   $('selection-delete').disabled=selectedMessageIds.size===0;
-}
-function setBusy(b){
-  busy=b;const waiting=b||revealQueue.length>0;sendBtn.disabled=sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending;
-  voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
-  if(waiting&&!typing&&!stopped){typing=document.createElement('div');typing.id='typing';typing.innerHTML='<span></span><button type="button" class="stop-turn" title="让他说完这一步就停">停下</button>';typing.querySelector('button').addEventListener('click',stopTurn);col.appendChild(typing)}
-  if(waiting&&typing){typing.firstChild.textContent=transcribingVoice?'转写中…':($('title').textContent||'')+' 正在回复…';const stopButton=typing.querySelector('button');const canStop=(b||revealQueue.length>0)&&!transcribingVoice;stopButton.hidden=!canStop;stopButton.title=b?'让他说完这一步就停':'立即显示剩余消息';if(b&&stopButton.textContent!=='正在停…')stopButton.textContent='停下';if(!b){stopButton.disabled=false;stopButton.textContent='立即显示'}}
-  if((!waiting||stopped)&&typing){typing.remove();typing=null}
-}
-// Ticket 138: Lan can stop a reply that keeps going; Peter stops before his next step.
-async function stopTurn(e){
-  const button=e.currentTarget;
-  flushRevealQueue();
-  if(!busy){setBusy(busy);return}
-  button.disabled=true;const label=button.textContent;button.textContent='正在停…';
-  try{const r=await api('/api/stop',{});if(!r.ok){button.disabled=false;button.textContent=label}}catch(err){button.disabled=false;button.textContent=label}
 }
 async function api(path,body,timeoutMs=30000){
   const result=await window.veilDesktop.request(path,body,timeoutMs);
@@ -1812,7 +1794,7 @@ async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
   const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopping||stopped||sending||voiceSending||speechIsActive())return;
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||voiceSending||speechIsActive())return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
@@ -1897,9 +1879,9 @@ $('new-chat').onclick=()=>{
   if(confirm('开始新对话？旧聊天仍在本机'))send('/new');
 };
 $('capability-record').onclick=()=>{$('capability-details').open=!$('capability-details').open};
-sendBtn.onclick=()=>send();
+sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive())send()}
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive()&&sendBtn.dataset.mode!=='stop')send()}
 });
 box.addEventListener('input',()=>{resizeBox();if(speechDraftActive)saveSpeechDraft(box.value)});
 let typingTimer=null,lastTyping=null,lastTypingAt=0;
@@ -1915,7 +1897,7 @@ box.addEventListener('input',()=>{
   else typingTimer=setTimeout(()=>reportTyping(box.value.length>0),180);
 });
 $('request-reply').onclick=async()=>{
-  if(stopping||stopped)return;
+  if(stopReplyInFlight||stopping||stopped)return;
   const r=await api('/api/request-reply',{});
   if(!r.ok)add('error','没提交成功，稍后重试');
 };
@@ -2273,6 +2255,10 @@ if(detachedView&&['chat','activity','context','instructions','memory','life','mc
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
   $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView]));setPage(detachedView);
 }else{setPage('chat');box.focus()}
+if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+  speechButton.disabled=true;
+  setSpeechStatus('error','无法录音，检查麦克风权限');
+}
 setBusy(true);poll();
 
 let mcpView={enabled:false,services:[]},mcpEditing=null,mcpLoading=false,mcpReady=false,mcpSaving=false,mcpSaveQueue=Promise.resolve(),mcpGeneration=0,mcpSignature='',mcpActionError='';
