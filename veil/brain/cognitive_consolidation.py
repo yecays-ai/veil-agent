@@ -604,12 +604,12 @@ class CognitiveConsolidator:
     def _read_db_memories(self):
         db = self._db_path()
         if db is None or not db.is_file():
-            return [], {}, {}, {}
+            return [], {}, {}
         conn = connect_readonly(db)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'memories' not in tables:
-                return [], {}, {}, {}
+                return [], {}, {}
             pending_deletes = set()
             if 'delete_requests' in tables:
                 for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):

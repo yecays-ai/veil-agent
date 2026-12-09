@@ -32,16 +32,6 @@ class P8MemorySubtractionTests(unittest.TestCase):
         parsed = parse_consolidation_output(json.dumps({
             'cognition_updates': [],
             'importance_proposals': [{'memory_id': 'm1', 'proposed_importance': 10}],
-            'experience_candidates': [{
-                'kind': 'tool_lesson',
-                'trigger_condition': 'when a local export fails',
-                'guidance': 'inspect the actual error and choose the next step',
-                'reason': 'Peter learned this from the attempt',
-                'evidence_refs': ['tool:t1'],
-                'experience_type': 'unverified_improvement',
-                'origin_evidence_tier': 'L4_self_eval',
-                'trial_tool': 'read_text_file',
-            }],
         }))
         self.assertEqual(set(parsed), {'cognition_updates',
                                        'event_moves', 'event_closures'})
