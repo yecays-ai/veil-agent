@@ -18,7 +18,7 @@ GET = {'/api/health', '/api/events', '/api/stickers', '/api/config/overview', '/
        '/api/pending-approvals'}
 POST = {'/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media', '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply', '/api/life',
         '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/stickers/upload',
-        '/api/voice', '/api/voice/retry', '/api/voice-style', '/api/transcribe'}
+        '/api/voice', '/api/voice/retry', '/api/voice-style'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
 MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
@@ -27,7 +27,7 @@ BODY_LIMITS = {'/api/life': 20_000, '/api/request-reply': 32,
                '/api/models/use': 2048}
 UPSTREAM_TIMEOUT = {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
-                    '/api/transcribe': 65, '/api/stickers/upload': 55}
+                    '/api/stickers/upload': 55}
 
 
 def valid_message_action(body):
@@ -158,7 +158,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
 
     def _post_body(self, path, query):
         size = int(self.headers.get('Content-Length') or 0)
-        bulk = path in {'/api/voice', '/api/transcribe', '/api/stickers/upload'}
+        bulk = path in {'/api/voice', '/api/stickers/upload'}
         limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
         if not 0 <= size <= limit or self.headers.get('Transfer-Encoding'):
             raise ValueError('invalid body')

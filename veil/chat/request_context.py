@@ -1096,6 +1096,7 @@ class InitialRequest:
         if processing_batch and new_ids:
             chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
                 'batch_id': processing_batch, 'message_ids': list(self.mids), 'state': 'pending', 'at': now()})
+            chat.publish_read_progress(new_ids[-1])
         # Re-evaluate only input-dependent context, not the whole preparation pipeline.
         old_context = {id(message) for message in self.recalled_memories}
         old_context.update(id(message) for message in (self.background_message,)

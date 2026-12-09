@@ -7,7 +7,7 @@ import signal
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, UserError
+from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, UserError, now
 
 
 @contextmanager
@@ -35,6 +35,41 @@ def memory_ref_fields(chat):
 
 
 class MessageDelivery:
+
+    def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
+        if opening_turn:
+            self.opening_pending = False
+        if not autonomy:
+            self.history, self.rounds = self.recent()
+            if processing_batch:
+                state = ('replied' if self.sent_messages or (isinstance(reply, str) and reply.strip())
+                         else 'reply_later' if self.reply_later_called else 'silent')
+                # A real reply or explicitly choosing silence counts as read, not a timeout or pause.
+                read = state == 'replied' or (state == 'silent' and self.silent_chosen and not self.user_stop.is_set())
+                latest_id = message_ids[-1] if read and message_ids else None
+                record = {'batch_id': processing_batch, 'state': state, 'at': now()}
+                if latest_id:
+                    record['read_message_id'] = latest_id
+                self.store.append(f'{self.cfg.id}/message-processing.jsonl', record)
+                if latest_id:
+                    self.output(ChatOutput('', message_id=latest_id, receipt='message_read'))
+        self.autonomy_mode = False
+        return reply
+
+    def publish_read_progress(self, message_id):
+        self.output(ChatOutput('', message_id=message_id, receipt='message_processing'))
+
+    def emit_reply_bubbles(self, output, reply):
+        """Emit each saved natural bubble for an ordinary assistant reply."""
+        if self.reply_displayed:
+            return
+        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
+        for part, msg_id in bubbles:
+            output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
+                              request_id=self.last_reply_request_id,
+                              memory_refs=self.turn_memory_refs))
+
+    @staticmethod
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
         from veil.life.virtual_cards import VirtualCardError, build_card
 

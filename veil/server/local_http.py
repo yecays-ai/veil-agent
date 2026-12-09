@@ -462,28 +462,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(201, {'ok': True, 'media': media})
         return
 
-    def _post_transcribe(self):
-        try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
-            mime, encoded = body.get('mime'), body.get('data')
-            if not isinstance(mime, str) or mime not in VOICE_TYPES or not isinstance(encoded, str):
-                raise ValueError
-            raw = base64.b64decode(encoded, validate=True)
-            if not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES:
-                raise ValueError
-        except (ValueError, TypeError, base64.binascii.Error):
-            self._send(400, {'error': 'invalid voice'})
-            return
-        transcript, error = self.hub.transcribe_voice_bytes(raw, mime, 'dictation' + VOICE_TYPES[mime])
-        self._send(200, {'ok': True, 'transcript': transcript or '',
-                         'transcription_error': error or ''})
-        return
-
     def _post_voice(self):
         try:
             length = int(self.headers.get('Content-Length') or 0)

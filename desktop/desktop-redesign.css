@@ -101,7 +101,7 @@ body:not(.detached-window) #composer-footer{grid-column:2;grid-row:3;border-top:
 body:not(.detached-window) .voice-tools{display:none;position:absolute;z-index:12;left:0;bottom:52px;gap:3px;padding:6px;border:1px solid var(--veil-rule);border-radius:10px;background:var(--veil-paper);box-shadow:0 12px 30px rgba(82,71,60,.15)}
 body:not(.detached-window) .composer.tools-open .voice-tools{display:flex}
 body:not(.detached-window) #composer-more,body:not(.detached-window) .voice-tools button,body:not(.detached-window) #voice-hold,body:not(.detached-window) #request-reply{display:grid;place-items:center;width:36px;height:36px;min-width:36px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--veil-soft)}
-body:not(.detached-window) #composer-more:hover,body:not(.detached-window) .voice-tools button:hover,body:not(.detached-window) #voice-hold:hover,body:not(.detached-window) #request-reply:hover{background:#eeeae3;color:var(--veil-ink)}
+body:not(.detached-window) .voice-tools button:hover,body:not(.detached-window) #voice-hold:hover,body:not(.detached-window) #request-reply:hover{background:#eeeae3;color:var(--veil-ink)}
 body:not(.detached-window) .chat-input-shell{grid-column:2;position:relative;display:flex;align-items:flex-end;min-width:0}
 body:not(.detached-window) #box{width:100%;min-height:36px;max-height:110px;padding:7px 40px 7px 8px;border:0;border-radius:0;background:transparent;color:var(--veil-ink);font-size:14px;outline:0}
 body:not(.detached-window) #voice-hold{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px}
@@ -139,7 +139,8 @@ body.sidebar-collapsed #sidebar-toggle{position:absolute;left:51px;top:17px;widt
 body.sidebar-collapsed .navigation .nav-item svg{width:18px;height:18px}
 
 /* Chat reads like a conversation, not a stack of cards. */
-body:not(.detached-window) #log{padding:28px 30px 22px;background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))!important}
+body:not(.detached-window) #log{padding:28px 30px 22px}
+html:not(.mobile) body:not(.detached-window) #log{background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))!important}
 #col{max-width:760px;gap:13px}
 .msg{border:0;border-radius:13px;padding:11px 14px;line-height:1.7;box-shadow:none}
 .msg.assistant{max-width:78%;background:rgb(var(--veil-assistant-bubble)/var(--bubble-alpha,.9));color:var(--veil-ink);border-radius:12px 12px 12px 3px}
@@ -190,7 +191,7 @@ body.detached-window[data-current-page="chat"] #voice-hold{position:absolute;rig
 body.detached-window[data-current-page="chat"] #request-reply{display:none;position:absolute;z-index:12;left:136px;bottom:52px;border:1px solid var(--veil-rule);background:var(--veil-paper);box-shadow:0 12px 30px rgba(82,71,60,.15)}
 body.detached-window[data-current-page="chat"] .composer.tools-open #request-reply{display:grid}
 body.detached-window[data-current-page="chat"] #send{grid-column:3;width:38px;height:38px;border-radius:9px;background:var(--veil-clay);color:white}
-body.detached-window[data-current-page="chat"] #speech-status,body.detached-window[data-current-page="chat"] .voice-record-status{position:absolute;bottom:calc(100% + 8px);left:8px;right:auto;max-width:calc(100% - 16px)}
+body.detached-window[data-current-page="chat"] .voice-record-status{position:absolute;bottom:calc(100% + 8px);left:8px;right:auto;max-width:calc(100% - 16px)}
 
 :root[data-theme="dark"]{--surface-rgb:48 46 41;--surface-2-rgb:48 46 41;--bubble-rgb:61 59 53;--user-rgb:73 64 57;--text:#f1ede5;--muted:#c0b9ae;--accent:#a8b7a0;--line:#49463f;--veil-shell:#24231f;--veil-canvas:#302e29;--veil-chat-canvas:#302e29;--veil-paper:#38352f;--veil-sidebar:#292824;--veil-rail:#292824;--veil-ink:#f1ede5;--veil-soft:#c0b9ae;--veil-rule:#49463f;--veil-rule-strong:#5b564d;--veil-clay:#a58c80;--veil-sage:#a8b7a0;--veil-assistant-bubble:61 59 53;--veil-user-bubble:73 64 57;--veil-shell-rgb:36 35 31;--veil-canvas-rgb:48 46 41;--veil-sidebar-rgb:41 40 36;--veil-rail-rgb:41 40 36}
 :root[data-theme="dark"] .rail-approval{background:#514333;border-color:#6a5540}

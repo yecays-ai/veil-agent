@@ -163,24 +163,66 @@ body:not(.detached-window) #composer-footer {
   background: var(--custom-composer-area-bg, rgb(var(--veil-canvas-rgb) / var(--window-alpha)));
   border-top: 1px solid var(--veil-rule);
 }
+/* One composer for the two clients: the capsule surrounds text and mic only. */
 #composer {
-  background: var(--custom-composer-bg, var(--glass-card-strong)) !important;
-  border: var(--custom-composer-border, 1px solid var(--veil-rule-strong)) !important;
-  border-radius: var(--custom-composer-radius, 24px) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.04) !important;
-  padding: 5px 7px !important;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 #composer .chat-input-shell {
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  padding: 0 2px !important;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  padding: 0 3px 0 0;
+  border: var(--custom-composer-border, 1px solid var(--veil-rule-strong));
+  border-radius: var(--custom-composer-radius, 21px);
+  background: var(--custom-composer-bg, color-mix(in srgb, var(--veil-paper) 72%, transparent));
 }
 #composer #box {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 10px 0 10px 14px;
+  line-height: 20px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+#composer .chat-input-shell #voice-hold {
+  position: static;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  margin: 0;
+}
+#composer > :is(#composer-more, #request-reply, #send) {
+  flex: 0 0 auto;
+  align-self: center;
+}
+#composer #composer-tray {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+#composer > #composer-more {
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
 }
 #composer #send {
   background: var(--veil-accent) !important;
@@ -246,3 +288,16 @@ body.detached-window[data-current-page="chat"] #log .col {
 body.detached-window[data-current-page="chat"] #log .msg {
   max-width: 88%;
 }
+
+/* Shared wallpaper editor; the preview frame takes the current device's aspect ratio. */
+#wallpaper-crop{max-width:calc(100% - 24px);max-height:calc(100% - 32px);box-sizing:border-box;padding:18px;border:1px solid var(--line,#dadce0);border-radius:16px;background:rgb(var(--veil-canvas-rgb,var(--surface-rgb)));color:var(--text)}
+#wallpaper-crop::backdrop{background:rgba(0,0,0,.46)}
+#wallpaper-crop h2{margin:0;font-size:18px}
+#wallpaper-crop p{margin:6px 0 12px;font-size:13px}
+.wallpaper-crop-frame{position:relative;margin:0 auto;overflow:hidden;border-radius:8px;touch-action:none;user-select:none;cursor:grab}
+.wallpaper-crop-frame:active{cursor:grabbing}
+.wallpaper-crop-frame img{position:absolute;left:50%;top:50%;max-width:none;pointer-events:none}
+#wallpaper-crop label{display:flex;align-items:center;gap:12px;margin:12px 0;font-size:14px}
+#wallpaper-crop input{flex:1;min-width:0;min-height:36px}
+#wallpaper-crop footer{display:flex;justify-content:flex-end;gap:8px}
+#wallpaper-crop footer button{min-height:40px}

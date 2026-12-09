@@ -412,7 +412,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(mediaPermission.canCheckChatMedia(null,'media',{mediaType:'audio',requestingUrl,isMainFrame:true},chat),false);
   assert.equal(await chat.webContents.executeJavaScript('typeof window.veilDesktop.request'), 'function');
   assert.equal(await chat.webContents.executeJavaScript('typeof require'), 'undefined');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-toggle").disabled'), false);
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-toggle") === null'), true);
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=mcp]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#mcp-status").textContent.includes("0 个服务")'), 'MCP panel did not load');
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-add").click();document.querySelector("#mcp-id").value="echo";document.querySelector("#mcp-command").value="python";document.querySelector("#mcp-form").requestSubmit()');

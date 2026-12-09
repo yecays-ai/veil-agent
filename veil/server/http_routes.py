@@ -987,9 +987,6 @@ class ApiRoutes:
         if url.path == '/api/media':
             self._post_media()
             return
-        if url.path == '/api/transcribe':
-            self._post_transcribe()
-            return
         if url.path == '/api/voice':
             self._post_voice()
             return

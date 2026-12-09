@@ -582,7 +582,7 @@ function allowedChatRequest(pathname, method) {
     return false;
   }
   return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
-    '/api/transcribe', '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
+    '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
     '/api/message/action', '/api/chat/translate', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
     '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
@@ -722,11 +722,18 @@ ipcMain.handle('chat:choose-background', async event => {
   if (!mime) throw new Error('请选用 PNG、JPG 或 WebP 图片。');
   const info = await fs.stat(source);
   if (!info.isFile() || info.size > 8 * 1024 * 1024) throw new Error('图片必须小于 8 MB。');
-  const destination = path.join(app.getPath('userData'), `appearance-background${ext}`);
-  await fs.mkdir(app.getPath('userData'), { recursive: true });
-  await fs.copyFile(source, destination);
-  settings.backgroundExt = ext; await save();
-  return { name: path.basename(source), dataUrl: `data:${mime};base64,${(await fs.readFile(destination)).toString('base64')}` };
+  return { name: path.basename(source), dataUrl: `data:${mime};base64,${(await fs.readFile(source)).toString('base64')}` };
+});
+ipcMain.handle('chat:save-background', async (event, dataUrl) => {
+  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) throw new Error('不能保存背景图片。');
+  const prefix = 'data:image/jpeg;base64,';
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith(prefix) || dataUrl.length > 7_000_000) throw new Error('背景图片无效或过大。');
+  const bytes = Buffer.from(dataUrl.slice(prefix.length), 'base64');
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('背景图片无效。');
+  const destination = path.join(app.getPath('userData'), 'appearance-background.jpg');
+  await fs.writeFile(destination + '.tmp', bytes);
+  await fs.rename(destination + '.tmp', destination);
+  settings.backgroundExt = '.jpg'; await save();
 });
 ipcMain.handle('chat:choose-folder', async event => {
   if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return null;
