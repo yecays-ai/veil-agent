@@ -180,7 +180,6 @@ def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
-    from veil.brain.p7_console import recover_feedback_state
     from veil.chat.chat_search import unresolved_autonomous_actions, verify_saved_lab_writes
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
@@ -276,15 +275,6 @@ def publish_maintenance(hub):
             elif service.get('status') == 'connected' and name in services.recovered:
                 emit(key, '', f'MCP 服务 {name} 已重新连接。此前未核实的操作仍需核实。')
 
-    def feedback():
-        result = recover_feedback_state(hub)
-        if result.get('error') == 'delete_not_committed':
-            emit('feedback', 'not_committed', '有一笔反馈删除未写入删除记录。请先核对原记录，再决定是否重试。')
-        elif not result['ok']:
-            emit('feedback', 'pending', '已授权的反馈删除仍有本机状态待同步。历史备份清除需单独核验。')
-        elif result['recovered']:
-            emit('feedback', '', '已完成本机反馈删除状态同步。历史备份清除需单独核验。')
-
     def runtime():
         if is_unverified(chat.budget.store.root):
             emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
@@ -336,7 +326,7 @@ def publish_maintenance(hub):
         if crash.is_file():
             emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
 
-    for publish in (feedback, health, experience, mcp, runtime, autonomy, service):
+    for publish in (health, experience, mcp, runtime, autonomy, service):
         try:
             publish()
         except Exception:

@@ -84,7 +84,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                                          profile=profile, now_fn=lambda: now[0])
             values = cons.settings()
             _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-            memories, _, _, _ = cons._read_db_memories()
+            memories, _, _ = cons._read_db_memories()
             old = next(m for m in memories if m['event_id'] == old_eid)
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
@@ -117,7 +117,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
             ]
             known = {m['id']: m['fingerprint'] for m in memories[:2]}
-            with patch.object(cons, '_read_db_memories', return_value=(memories, {}, {}, {})):
+            with patch.object(cons, '_read_db_memories', return_value=(memories, {}, {})):
                 batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                              {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
             self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
@@ -280,7 +280,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                     'cognition_updates': [],
                     'event_moves': [],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 120, 20, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -305,7 +304,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertNotIn('existing_experience_candidates', payload)
             self.assertNotIn('experience_feedback', payload)
             self.assertNotIn('legacy-p7', json.dumps(payload))
-            self.assertEqual(cons.all_experience_candidates()[0]['id'], 'legacy-p7')
+            self.assertEqual(cons._load_state()['experience_candidates'][0]['id'], 'legacy-p7')
 
             # Same night (later before next day_end): does not retry.
             now[0] = '2026-12-04T02:00:00+08:00'
@@ -381,7 +380,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                         },
                     ],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 150, 40, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -463,7 +461,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                         {'event_ref': f'event:{eid}', 'evidence_ref': f'chat:{ref}',
                          'evidence_quote': quote, 'reason': quote},
                     ],
-                    'experience_candidates': [],
                 }), 120, 25, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -577,7 +574,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                     ],
                     'event_moves': [],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 120, 30, 0, 'stop'
 
             cons2 = CognitiveConsolidator(

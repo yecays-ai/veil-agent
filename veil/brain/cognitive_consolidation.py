@@ -2,12 +2,9 @@
 
 Periodically synthesizes cognitively valuable new experiences (shared chat memories, events,
 and audited autonomous activities) together with relevant past anchors and current Learned
-Context, producing:
-  1. New or revised cognition submitted strictly through S3 LearnedContext.submit_candidate()
-     (enforcing 4-section budgets, evidence provenance,
-     version history, and Lan lock/correction/veto sovereignty — never a parallel store).
-  2. Structured, versioned situational experience candidates reserved for P7's experience-driven
-     behavior layer (status machine: uncertain/confirmed/outdated/vetoed, never injected into HEAD).
+Context, producing new or revised cognition submitted strictly through S3
+LearnedContext.submit_candidate() (enforcing 4-section budgets, evidence provenance,
+version history, and Lan lock/correction/veto sovereignty — never a parallel store).
 
 Default disabled (`enabled=False`) for safe gray-scale rollout, with independent scheduling,
 daily cost cap in the shared Budget ledger, crash recovery, idempotency, and redacted run logs.
@@ -31,10 +28,6 @@ from openai import APITimeoutError
 
 from veil import prompts
 from veil.chat.chat_search import autonomy_tool_refs
-from veil.brain.experience_feedback import (
-    ExperienceFeedbackLedger,
-    VALID_EVIDENCE_REF_RE, discard_purged_feedback,
-)
 from veil.brain.learned_evidence import (
     SOURCE_REF, _EvidenceBudget,
     _lexical_tokens,
@@ -42,7 +35,7 @@ from veil.brain.learned_evidence import (
     _norm_text,
 )
 from veil.brain.consolidation_state import (
-    MAX_ANALYZED_FEEDBACK, MAX_PROCESSED_FEEDBACK, MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
+    MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
     _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -107,30 +100,6 @@ def _now():
 def _clip(text, limit=240):
     value = ' '.join(str(text or '').split()).strip()
     return value if len(value) <= limit else value[:max(1, limit - 1)] + '…'
-
-
-FEEDBACK_SELECTION_MAX = 16
-
-
-def _fair_feedback_slice(items, limit):
-    """Bound a feedback batch without starving either end of the backlog.
-
-    Initial selection, the exact subset actually sent after byte-budget trimming and the persisted
-    analysed markers all use this helper. A naive head slice after trimming would keep only the
-    oldest feedback again and permanently starve the newest Lan decisions (or a newest-first slice
-    would starve the oldest backlog); this keeps both ends for limit >= 2 and the newest item for a
-    one-item budget.
-    """
-    values = list(items or ())
-    if limit is None or limit >= len(values):
-        return values
-    if limit <= 0:
-        return []
-    if limit == 1:
-        return values[-1:]
-    older = (limit + 1) // 2
-    newer = limit - older
-    return values[:older] + (values[-newer:] if newer else [])
 
 
 def _sha(payload):
@@ -220,7 +189,7 @@ def parse_consolidation_output(raw_text):
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
     allowed = {'cognition_updates'}
-    if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures'} != allowed:
+    if set(parsed.keys()) - {'importance_proposals', 'event_moves', 'event_closures'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
     updates = []
@@ -284,7 +253,7 @@ def parse_consolidation_output(raw_text):
 
 
 class CognitiveConsolidator:
-    """Role-scoped background cognitive consolidation with S3/S6-1/S6-2 collaboration and P7 contract."""
+    """Role-scoped background cognitive consolidation with S3/S6-1/S6-2 collaboration."""
 
     def __init__(self, cfg, store, budget, model, *, memory=None, profile=None, now_fn=None):
         self.cfg = cfg
@@ -299,7 +268,6 @@ class CognitiveConsolidator:
         self._settings = None
         self._settings_sig = None
         self._scheduler = None
-        self.feedback_ledger = ExperienceFeedbackLedger(store, cfg.id, now_fn=self._now) if store is not None else None
         self.recover_interrupted()
 
     # ------------------------------------------------------------------ paths & settings
@@ -429,8 +397,6 @@ class CognitiveConsolidator:
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
         for key, cap in (
             ('processed_batches', MAX_PROCESSED_BATCHES),
-            ('processed_feedback_ids', MAX_PROCESSED_FEEDBACK),
-            ('analyzed_feedback_ids', MAX_ANALYZED_FEEDBACK),
             ('reflection_operations', MAX_REFLECTION_OPERATIONS),
         ):
             mapping = state.get(key)
@@ -460,7 +426,7 @@ class CognitiveConsolidator:
             self._write_state_locked(state)
 
     def _write_state_locked(self, state):
-        self.store.replace(self.state_path(), discard_purged_feedback(state, self.feedback_ledger))
+        self.store.replace(self.state_path(), state)
 
     _build_run_record = staticmethod(build_run_record)
 
@@ -716,12 +682,6 @@ class CognitiveConsolidator:
                     if ref and SOURCE_REF.fullmatch(ref):
                         user_chat_refs.setdefault(sr['memory_id'], set()).add(ref)
 
-            relations_by_mem = {}
-            if 'relations' in tables:
-                for rr in conn.execute('SELECT memory_id, target_id FROM relations LIMIT 2000'):
-                    relations_by_mem.setdefault(rr['memory_id'], set()).add(rr['target_id'])
-                    relations_by_mem.setdefault(rr['target_id'], set()).add(rr['memory_id'])
-
             memories = []
             for row in rows:
                 mid = row['id']
@@ -775,7 +735,7 @@ class CognitiveConsolidator:
                     'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
                     'fingerprint': fp,
                 })
-            return memories, events_by_mem, relations_by_mem, activation_by_mem
+            return memories, events_by_mem, activation_by_mem
         finally:
             conn.close()
 
@@ -888,7 +848,7 @@ class CognitiveConsolidator:
 
     def select_batch(self, state, values):
         """Incrementally select high-value new experiences + relevant historical anchors."""
-        memories, _, relations_by_mem, _ = self._read_db_memories()
+        memories, _, _ = self._read_db_memories()
         processed_mem = state.get('processed_memories') or {}
         processed_auto = state.get('processed_autonomy') or {}
 
@@ -947,17 +907,13 @@ class CognitiveConsolidator:
 
         # Build relevance set to select historical anchors that connect to the new batch.
         new_tokens = set()
-        linked_ids = set()
         for mem in chosen_new:
             new_tokens.update(_lexical_tokens(mem['title'] + ' ' + mem['body'][:240] + ' ' + mem['why_remembered']))
-            linked_ids.update(relations_by_mem.get(mem['id']) or ())
         for auto in chosen_auto:
             new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
 
         def anchor_score(mem):
             score = 0.0
-            if mem['id'] in linked_ids:
-                score += 10.0
             toks = _lexical_tokens(mem['title'] + ' ' + mem['body'][:200] + ' ' + mem['why_remembered'])
             overlap = len(toks & new_tokens)
             score += min(8.0, float(overlap) * 1.2)
@@ -1027,7 +983,7 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ step 2: model analysis
     def _build_payload(self, batch, *, excerpt_chars=260, anchor_limit=None, new_limit=None,
-                       auto_limit=None, feedback_limit=None):
+                       auto_limit=None):
         def pack_mem(m):
             item = {
                 'ref': 'memory:' + m['id'],
@@ -1057,9 +1013,6 @@ class CognitiveConsolidator:
         new_slice = batch['new_memories'][:new_limit] if new_limit is not None else batch['new_memories']
         anchor_slice = batch['anchor_memories'][:anchor_limit] if anchor_limit is not None else batch['anchor_memories']
         auto_slice = batch['autonomy_items'][:auto_limit] if auto_limit is not None else batch['autonomy_items']
-        feedback_pool = [fb for fb in (batch.get('feedback_items') or ())
-                         if fb.get('event_type') != 'delivery_sent']
-        feedback_slice = _fair_feedback_slice(feedback_pool, feedback_limit)
         return {
             'as_of': self._now(),
             **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
@@ -1098,14 +1051,11 @@ class CognitiveConsolidator:
         }
 
     @staticmethod
-    def _build_sent_batch(batch, cur_new, cur_anc, cur_auto, cur_feedback=None):
+    def _build_sent_batch(batch, cur_new, cur_anc, cur_auto):
         """Rebuild exact batch metadata matching the trimmed subset actually sent to the model."""
         sent_new = list(batch['new_memories'][:cur_new])
         sent_anc = list(batch['anchor_memories'][:cur_anc])
         sent_auto = list(batch['autonomy_items'][:cur_auto])
-        feedback_pool = [fb for fb in (batch.get('feedback_items') or ())
-                         if fb.get('event_type') != 'delivery_sent']
-        sent_fb = _fair_feedback_slice(feedback_pool, cur_feedback)
         existing = batch['existing_cognition']
         batch_refs = set()
         mem_by_id = {}
@@ -1124,14 +1074,6 @@ class CognitiveConsolidator:
             oid = str(ongoing.get('id') or '').strip()
             if oid:
                 batch_refs.add('ongoing:' + oid)
-        for fb in sent_fb:
-            # Reflection refs are model-supplied and only format-checked. A `chat:` ref may name a
-            # nonexistent or assistant turn, so it must never grant "user source" grounding here.
-            refs = [str(fb.get('evidence_ref') or '').strip()]
-            refs.extend(item for item in (fb.get('evidence_refs') or ()) if isinstance(item, str))
-            for ref in refs:
-                if ref and not ref.startswith('chat:') and VALID_EVIDENCE_REF_RE.fullmatch(ref):
-                    batch_refs.add(ref)
         batch_key = _sha([
             [(m['id'], m['fingerprint']) for m in sent_new],
             [(a['started_at'], a['fingerprint']) for a in sent_auto],
@@ -1143,15 +1085,12 @@ class CognitiveConsolidator:
             'new_memories': sent_new,
             'anchor_memories': sent_anc,
             'autonomy_items': sent_auto,
-            'feedback_items': sent_fb,
             'batch_refs': batch_refs,
             'mem_by_id': mem_by_id,
             'auto_by_id': auto_by_id,
             'new_count': len(sent_new) + len(sent_auto),
             'trimmed_new_count': len(batch['new_memories']) - len(sent_new),
             'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
-            'selected_feedback_count': len(feedback_pool),
-            'trimmed_feedback_count': len(feedback_pool) - len(sent_fb),
         }
 
     def _fit_messages(self, system, batch, max_bytes):
@@ -1161,14 +1100,12 @@ class CognitiveConsolidator:
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])
         auto_n = len(batch['autonomy_items'])
-        feedback_n = len(batch.get('feedback_items') or [])
         for excerpt_chars in (260, 180, 120):
-            cur_new, cur_anc, cur_auto, cur_feedback = new_n, anc_n, auto_n, feedback_n
+            cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
             for _ in range(16):
                 payload = self._build_payload(
                     batch, excerpt_chars=excerpt_chars,
                     new_limit=cur_new, anchor_limit=cur_anc, auto_limit=cur_auto,
-                    feedback_limit=cur_feedback,
                 )
                 if _contains_secret(payload, system):
                     return None, 0, 'sensitive_payload', None
@@ -1179,7 +1116,7 @@ class CognitiveConsolidator:
                 ]
                 size = request_byte_size(messages)
                 if size <= max_bytes:
-                    sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto, cur_feedback)
+                    sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
                     return messages, size, '', sent_batch
                 if cur_anc > 2:
                     cur_anc = max(2, cur_anc - 2)
@@ -1193,10 +1130,6 @@ class CognitiveConsolidator:
                     cur_anc -= 1
                 elif cur_auto > 0 and cur_new > 0:
                     cur_auto = 0
-                elif cur_new > 0 and cur_feedback > 0:
-                    cur_new = 0
-                elif cur_feedback > 1:
-                    cur_feedback = max(1, cur_feedback // 2)
                 else:
                     break
         return None, 0, 'payload_too_large', None
@@ -1449,7 +1382,6 @@ class CognitiveConsolidator:
         batch_refs = batch['batch_refs']
         mem_by_id = batch['mem_by_id']
         auto_by_id = batch.get('auto_by_id') or {}
-        feedback_items = batch.get('feedback_items') or ()
         existing = self._existing_cognition_snapshot()
 
         existing_corpus = []
@@ -1462,7 +1394,6 @@ class CognitiveConsolidator:
 
         summary = {
             'cognition_updates': [],
-            'experience_candidates': [],
             'event_moves': [],
             'event_closures': [],
             'reverify': {'checked': False, 'changed': False},
@@ -1743,7 +1674,6 @@ class CognitiveConsolidator:
             'new_memories': list(batch['new_memories']),
             'anchor_memories': list(batch['anchor_memories']),
             'autonomy_items': list(batch['autonomy_items']),
-            'feedback_items': list(batch.get('feedback_items') or []),
             'batch_refs': sorted(batch['batch_refs']),
             'inputs_summary': CognitiveConsolidator._inputs_summary_for(batch),
             'existing_cognition': {s: (batch.get('existing_cognition') or {}).get(s, '') for s in ('facts', 'growth')},
@@ -1756,7 +1686,6 @@ class CognitiveConsolidator:
         new_mems = list(raw.get('new_memories') or [])
         anc_mems = list(raw.get('anchor_memories') or [])
         autos = list(raw.get('autonomy_items') or [])
-        feedback_items = list(raw.get('feedback_items') or [])
         mem_by_id = {m['id']: m for m in (*new_mems, *anc_mems) if isinstance(m, dict) and m.get('id')}
         auto_by_id = {a['id']: a for a in autos if isinstance(a, dict) and a.get('id')}
         return {
@@ -2064,13 +1993,6 @@ class CognitiveConsolidator:
             self._run_lock.release()
 
     # ------------------------------------------------------------------ legacy read-only history
-    def all_experience_candidates(self):
-        """Read-only historical experience rows (newest first) for export and inspection."""
-        with self.mutex:
-            state = self._load_state()
-            rows = list(state.get('experience_candidates') or [])
-        return [dict(row) for row in reversed(rows) if isinstance(row, dict)]
-
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
         values = self.settings()
         with self.mutex:
@@ -2102,13 +2024,6 @@ class CognitiveConsolidator:
             eff_text = '已启用 · 每晚检查增量' if nights == 1 else f'已启用 · 每 {nights} 晚检查增量'
 
         exps = [dict(r) for r in reversed(state.get('experience_candidates') or []) if isinstance(r, dict)]
-        exp_counts = {
-            'total': len(exps),
-            'confirmed': sum(1 for e in exps if e.get('status') == 'confirmed'),
-            'uncertain': sum(1 for e in exps if e.get('status') == 'uncertain'),
-            'outdated': sum(1 for e in exps if e.get('status') == 'outdated'),
-            'vetoed': sum(1 for e in exps if e.get('status') == 'vetoed'),
-        }
         page = max(1, int(experience_page or 1))
         limit = max(1, min(500, int(experience_limit or 100)))
         start = (page - 1) * limit
@@ -2139,9 +2054,6 @@ class CognitiveConsolidator:
             },
             'budget': budget_info,
             'totals': dict(state.get('totals') or {}),
-            'p7_interface': {
-                'counts': exp_counts,
-            },
             'experience_candidates': exps[start:start + limit],
             'experience_paging': {
                 'page': page, 'limit': limit,

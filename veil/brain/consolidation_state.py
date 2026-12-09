@@ -5,10 +5,6 @@ from datetime import datetime, timezone
 
 POLICY_VERSION = 's6-3.v1'
 
-MAX_PROCESSED_FEEDBACK = 4000
-
-MAX_ANALYZED_FEEDBACK = 4000
-
 MAX_REFLECTION_OPERATIONS = 2000
 
 
@@ -89,8 +85,6 @@ def _empty_state():
         'version': 1,
         'processed_memories': {},
         'processed_autonomy': {},
-        'processed_feedback_ids': {},
-        'analyzed_feedback_ids': {},
         'reflection_operations': {},
         'processed_batches': {},
         'in_flight': None,
@@ -116,12 +110,9 @@ def _empty_state():
             'cognition_revised': 0,
             'cognition_blocked': 0,
             'semantic_queued': 0,
-            'experience_created': 0,
-            'experience_revised': 0,
         },
         'experience_candidates': [],
         'pending_cognition_updates': [],
-        'vetoed_experiences': [],
     }
 
 
@@ -145,17 +136,6 @@ def _redact_run_for_log(record):
                     'effective_status': u.get('effective_status', ''),
                 }
                 for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
-            ],
-            'experience_candidates': [
-                {
-                    'id': e.get('id', ''),
-                    'kind': e.get('kind', ''),
-                    'status': e.get('status', ''),
-                    'supersedes_id': e.get('supersedes_id', ''),
-                    'outcome': e.get('outcome', ''),
-                    'evidence_refs': list(e.get('evidence_refs') or []),
-                }
-                for e in (res.get('experience_candidates') or []) if isinstance(e, dict)
             ],
             'event_moves': [dict(item) for item in (res.get('event_moves') or []) if isinstance(item, dict)],
             'event_closures': [dict(item) for item in (res.get('event_closures') or []) if isinstance(item, dict)],

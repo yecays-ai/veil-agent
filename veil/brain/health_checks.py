@@ -124,46 +124,8 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
                     'note': '合并目标无效或自环（悬空引用，仅报告）',
                     'basis': 'sidecar_state.merged_into vs memories.id',
                 })
-    relation_linked_ids = set()
-    relations_complete = True
-    if 'relations' in tables:
-        cursor = None
-        while True:
-            if _deadline_reached(deadline):
-                relations_complete = False
-                break
-            if cursor is None:
-                relation_rows = conn.execute(
-                    'SELECT memory_id, ord, target_id FROM relations '
-                    'ORDER BY memory_id, ord LIMIT 1000').fetchall()
-            else:
-                relation_rows = conn.execute(
-                    'SELECT memory_id, ord, target_id FROM relations '
-                    'WHERE memory_id > ? OR (memory_id = ? AND ord > ?) '
-                    'ORDER BY memory_id, ord LIMIT 1000',
-                    (cursor[0], cursor[0], cursor[1])).fetchall()
-            if not relation_rows:
-                break
-            for rel in relation_rows:
-                src, target = rel['memory_id'], rel['target_id']
-                if isinstance(src, str) and src in live_ids:
-                    relation_linked_ids.add(src)
-                if isinstance(target, str):
-                    if target in live_ids:
-                        relation_linked_ids.add(target)
-                    elif src in live_ids:
-                        dangling_evidences.append({
-                            'category': 'dangling', 'memId': src,
-                            'label': f"{src} → {target}",
-                            'note': 'relations 目标不存在或已删除（悬空引用，仅报告）',
-                            'basis': 'relations.target_id vs memories.id',
-                        })
-            if len(relation_rows) < 1000:
-                break
-            last = relation_rows[-1]
-            cursor = (last['memory_id'], last['ord'])
     _guard(deadline)
-    linked_memory_ids = set(sidecar_linked_ids) | set(relation_linked_ids)
+    linked_memory_ids = set(sidecar_linked_ids)
     if 'events' in tables:
         linked_memory_ids.update(
             row[0] for row in conn.execute(
@@ -183,8 +145,8 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
     unlinked_memes = []
     unlinked_mem_total = 0
     unlinked_mem_truncated = False
-    if relations_complete and ('events' in tables or 'sources' in tables or 'quotes' in tables
-                               or 'event_sources' in tables):
+    if ('events' in tables or 'sources' in tables or 'quotes' in tables
+            or 'event_sources' in tables):
         candidates = [row for row in active_mems if row['id'] not in linked_memory_ids]
         candidates.sort(key=lambda row: row['created'] or '', reverse=True)
         unlinked_mem_total = len(candidates)
@@ -195,11 +157,9 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
                 'category': 'unlinked', 'memId': mid,
                 'label': _safe_title(row['title'] or row['name'], mid),
                 'note': (f"创建于 {row['created'] or '未知时间'}；无事件、无来源、无引述、"
-                         f"无 sidecar 关联或关系链接（仅提示，不代表无价值）"),
-                'basis': 'memories × events/event_sources/sources/quotes/sidecar_state/relations 反连接',
+                         f"无 sidecar 关联（仅提示，不代表无价值）"),
+                'basis': 'memories × events/event_sources/sources/quotes/sidecar_state 反连接',
             })
-    elif not relations_complete:
-        unlinked_mem_truncated = True
 
     unlinked_events = []
     unlinked_event_total = 0
@@ -238,9 +198,7 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
         link_notes.append(f"{unlinked_mem_total} 条活跃记忆无任何关联")
     if unlinked_event_total:
         link_notes.append(f"{unlinked_event_total} 个事件无任何关联")
-    if not relations_complete:
-        link_notes.append('关系表未在时限内读完；无关联记忆本次不判定，避免把未扫描的关联报成孤立')
-    elif unlinked_mem_truncated or unlinked_event_truncated:
+    if unlinked_mem_truncated or unlinked_event_truncated:
         link_notes.append('无关联明细只列出前 15 条；计数是全量')
     checks.append({
         'id': 'H-3',
@@ -252,8 +210,8 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
                     if dangling_evidences else '未发现悬空引用；')
                    + ('；'.join(link_notes) + '。' if link_notes else '所有可解析引用均指向有效对象。')
                    + ' 无关联只表示当前没有可追溯连接，不等于无价值；本检查只报告，不自动删除、合并或归档。'),
-        'object': ('sidecar_state.links_json/merged_into、relations、events.memory_id；'
-                   'memories × events/sources/quotes/sidecar_state/relations'),
+        'object': ('sidecar_state.links_json/merged_into、events.memory_id；'
+                   'memories × events/sources/quotes/sidecar_state'),
         'basis': ('悬空引用=精确外键核验；无关联=反连接核验（不看正文质量，不做价值判断）'
                   + ('；事件取样上限 500' if unlinked_event_truncated else '')),
         'source': 'brain.db (mode=ro)',

@@ -189,12 +189,6 @@ class RecallRotationTests(unittest.TestCase):
         memory.rollback_recall()
         self.assertEqual(memory.rotation.last, first)
 
-    def test_same_event_by_link_shows_only_one(self):
-        memory = self.memory(recall={'association_enabled': False})
-        refs = self.recall(memory, 'garden roses')[1]
-        self.assertEqual(refs, ['garden'])
-        self.assertEqual(memory.last_recall_skipped['same_event'], 1)
-
     def test_same_event_by_stored_vector_similarity(self):
         rows = {'a': {'content': 'picnic by the river'}, 'b': {'content': 'picnic by the river again'},
                 'c': {'content': 'picnic in the rain'}}
@@ -335,14 +329,6 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(len(refs), 3)
         self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
         self.assertEqual(memory.last_recall_skipped['same_event'], 0)
-
-    def test_ombre_event_links_make_a_directory_too_and_a_lone_memory_gets_none(self):
-        memory = self.memory(recall={'association_enabled': False})
-        text, refs = self.recall(memory, 'garden roses planted spring')
-        self.assertEqual(refs, ['garden'])
-        self.assertIn('(this one)', text)
-        self.assertNotIn('one stage of a longer experience', self.recall(self.story(recall={'association_enabled': False}),
-                                                                          'teapots lone')[0])
 
     def test_experience_stages_gives_the_other_stages_both_ways_and_skips_deleted_ones(self):
         """Ticket 368: the tidying asks for the same chain the recall directory uses."""

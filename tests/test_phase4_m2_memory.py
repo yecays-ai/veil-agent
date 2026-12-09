@@ -139,7 +139,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
                 updates = [
                     {**common, 'kind': 'rewrite', 'text': lan_text + '\n\nI can listen without fixing everything.'},
                 ]
-                return json.dumps({'cognition_updates': updates, 'experience_candidates': []}), 100, 30, 0, 'stop'
+                return json.dumps({'cognition_updates': updates}), 100, 30, 0, 'stop'
 
             cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
                                          now_fn=lambda: '2026-12-03T23:40:00+08:00')
@@ -315,6 +315,5 @@ class Phase4M2MemoryTests(unittest.TestCase):
             persisted = json.loads((role_dir / 'experience-injection.json').read_text(encoding='utf-8'))
             self.assertTrue(persisted['enabled'])
             self.assertEqual(persisted['_revision'], 3)
-            fb_lines = (role_dir / 'experience-feedback.jsonl').read_text(encoding='utf-8').strip().splitlines()
-            self.assertEqual([json.loads(line) for line in fb_lines], [old_feedback])
-            self.assertEqual(chat.consolidation.all_experience_candidates()[0]['id'], 'exp-1')
+            state = json.loads((role_dir / 'cognitive-consolidation-state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['experience_candidates'][0]['id'], 'exp-1')

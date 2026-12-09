@@ -73,7 +73,7 @@ function harness(request) {
   return { window, document, request };
 }
 
-test('Brain Cognition renders the P7 provenance controls for a returned candidate', async () => {
+test('Brain Cognition renders historical experience rows without retired provenance controls', async () => {
   const candidate = {
     id: 'exp-abc', kind: 'tool_lesson', experience_type: 'success',
     domain: 'work_method', status: 'confirmed', origin_evidence_tier: 'L2_objective_action',
@@ -86,7 +86,7 @@ test('Brain Cognition renders the P7 provenance controls for a returned candidat
     if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({
       available: true, effective: { code: 'active', status_text: '已启用' }, budget: {},
       settings: { enabled: true }, experience_candidates: [candidate],
-      recent_runs: [], totals: {}, p7_interface: { counts: {} },
+      recent_runs: [], totals: {},
     }) };
     return { ok: true, status: 200, json: async () => ({ items: [], summary: {}, days: [] }) };
   };
@@ -94,10 +94,10 @@ test('Brain Cognition renders the P7 provenance controls for a returned candidat
   const host = new Element('section');
   await window.veilBrain.renderPage('brain-cognition', host, req);
   const out = texts(host).join('\n');
-  assert.match(out, /来源、演化与反馈/);
+  assert.match(out, /历史情境经验/);
   assert.match(out, /成功经验/);
   assert.match(out, /read the file first/);
-  assert.doesNotMatch(out, /驳回|否决/);
+  assert.doesNotMatch(out, /来源、演化与反馈|反馈账本|驳回|否决/);
 });
 
 test('Brain Recall keeps the current turn view without loading retired P7 cards', async () => {

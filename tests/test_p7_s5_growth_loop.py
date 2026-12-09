@@ -1,18 +1,7 @@
-"""P7-S5 M6: U-09 objective feedback -> verification -> promotion -> growth, as one closed loop.
+"""Dream 认知巩固的 growth 主闭环测试（假模型、离线）。
 
-Every test below runs offline on fictional data with fake **models** only. The program entry points
-are the production ones:
-
-    real ``Chat.send`` tool loop -> real ``FilesystemTools`` executor -> real tools.jsonl
-    -> ``ExperienceFeedbackLedger`` (tool_outcome / trial_outcome / delivery_sent)
-    -> ``CognitiveConsolidator.sync_feedback_stats`` (Chat finalize calls it itself)
-    -> real ``LearnedContext`` growth section via ``CognitiveConsolidator.run_once``.
-
-One deliberate substitution is documented where it is made: the pinned filesystem MCP stdio server
-(``@modelcontextprotocol/server-filesystem``) is not installed in CI and downloading it would be a
-network dependency, so the transport is an in-process loopback worker that reads the **real** files
-in the temp workspace. ``FilesystemTools`` itself (tool schema, path validation, policy, execution
-accounting) and the file read are the production code path; only the stdio hop is replaced.
+保留两条真实入口断言：有据事实写入 facts、growth 接近上限时先压缩再写入。
+P7 独立经验注入与反馈账本已退役，本文件不再覆盖那套链路。
 """
 from __future__ import annotations
 
@@ -124,74 +113,6 @@ tool_groups = [{groups}]
         encoding="utf-8",
     )
     return load_character(root, role)
-
-
-def _candidate(exp_id: str, *, trigger: str, guidance: str, domain: str,
-               kind: str = "tool_lesson", experience_type: str = "success",
-               refs=(), status: str = "confirmed", promoted_by: str = "lan",
-               exceptions=()) -> dict:
-    return {
-        "id": exp_id,
-        "schema_version": "p7.experience.v1",
-        "content_key": exp_id,
-        "kind": kind,
-        "experience_type": experience_type,
-        "domain": domain,
-        "trigger_condition": trigger,
-        "guidance": guidance,
-        "reason": "fictional acceptance reason",
-        "exceptions": list(exceptions),
-        "evidence_refs": list(refs),
-        "origin_evidence_tier": "L4_legacy_unverified",
-        "status": status,
-        "promoted_by": promoted_by,
-        "decided_by": "lan",
-        "locked": False,
-        "created_at": "2026-11-29T10:00:00+08:00",
-        "updated_at": "2026-11-29T10:00:00+08:00",
-    }
-
-
-def _seed(chat, candidates):
-    validator = EvidenceValidator(chat.cfg, chat.store, memory=chat.memory, profile=chat.profile)
-    state = chat.consolidation._load_state()
-    rows = []
-    for candidate in candidates:
-        refs = list(candidate.get("evidence_refs") or ())
-        candidate = dict(candidate)
-        candidate["evidence_fingerprints"] = validator.current_fingerprints(refs, milliseconds=2000)
-        rows.append(candidate)
-    state["experience_candidates"] = list(state.get("experience_candidates") or []) + rows
-    chat.consolidation._save_state(state)
-    return rows
-
-
-def _enable(chat, **values):
-    settings = {"enabled": True}
-    settings.update(values)
-    result = chat.experience_hint_provider.update_settings(settings, expected_revision=1)
-    if not result.get("ok"):
-        raise AssertionError(f"cannot enable P7: {result}")
-    return result
-
-
-def _feedback_rows(chat) -> list[dict]:
-    return [row for row in chat.experience_feedback.read_active_rows()]
-
-
-def _candidate_row(chat, exp_id: str) -> dict:
-    return next(row for row in chat.consolidation.all_experience_candidates()
-                if row.get("id") == exp_id)
-
-
-def _system_text(messages) -> str:
-    return "\n".join(str(message.get("content") or "") for message in messages
-                     if isinstance(message, dict) and message.get("role") == "system")
-
-
-def _has_hint_block(messages) -> bool:
-    text = _system_text(messages)
-    return "EXPERIENCE_DATA" in text and "END_EXPERIENCE_DATA" in text
 
 
 # --------------------------------------------------------------------------- fake models
@@ -410,7 +331,6 @@ class GrowthSedimentationTests(P7S5GrowthLoopTestBase):
                 "replace_old_text": "", "reason": "Lan explicitly stated the boundary",
                 "evidence_refs": ["memory:mem-fact"], "claim_status": "evidence_backed",
             }],
-            "experience_candidates": [],
         })
         chat.consolidation.update_settings({
             "enabled": True, "min_new_items": 1, "daily_budget_cny": 0.50,
@@ -451,7 +371,6 @@ class TightGrowthBudgetTests(P7S5GrowthLoopTestBase):
                     "claim_status": "evidence_backed",
                 },
             ],
-            "experience_candidates": [],
         }
         chat.consolidation.model = _CaptureConsolidationModel(payload)
         chat.consolidation.update_settings({"enabled": True, "min_new_items": 1, "daily_budget_cny": 0.50})

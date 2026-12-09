@@ -18,27 +18,23 @@ function chatRequestGate() {
   return vm.runInContext(mainSource.slice(start, end) + '; allowedChatRequest', context);
 }
 
-test('Historical experience routes remain while the retired switch is rejected', () => {
+test('Retired P7 routes are rejected', () => {
   const allowed = chatRequestGate();
   assert.equal(allowed('/api/brain/experience-injection', 'GET'), false);
   assert.equal(allowed('/api/brain/experience-injection?x=1', 'GET'), false);
   assert.equal(allowed('/api/brain/experience-injection', 'POST'), false);
-  assert.equal(allowed('/api/brain/experience-detail?id=exp-1', 'GET'), true);
-  assert.equal(allowed('/api/brain/experience-detail?id=../x', 'GET'), false);
-  assert.equal(allowed('/api/brain/experience-detail?id=exp-1&x=1', 'GET'), false);
-  assert.equal(allowed('/api/brain/experience-feedback?exp_id=exp-1&limit=200', 'GET'), true);
-  assert.equal(allowed('/api/brain/experience-feedback?limit=abc', 'GET'), false);
-  assert.equal(allowed('/api/brain/experience-feedback', 'POST'), true);
-  assert.equal(allowed('/api/brain/p7-recall?limit=30', 'GET'), true);
-  assert.equal(allowed('/api/brain/p7-recall?limit=9999', 'GET'), false);
+  assert.equal(allowed('/api/brain/experience-detail?id=exp-1', 'GET'), false);
+  assert.equal(allowed('/api/brain/experience-feedback?exp_id=exp-1&limit=200', 'GET'), false);
+  assert.equal(allowed('/api/brain/experience-feedback', 'POST'), false);
+  assert.equal(allowed('/api/brain/p7-recall?limit=30', 'GET'), false);
 });
 
-test('Brain relationship tab renders provenance, diff and feedback management', () => {
-  for (const marker of [
-    '来源、演化与反馈', '来源与演化', 'diff_from_previous', '反馈账本',
-    '删除并停止参与统计', '恢复参与统计', '永久删除', '加载更早经验', '已被', '锁定', '解锁',
-  ]) {
+test('Brain cognition keeps historical experiences without retired feedback management', () => {
+  for (const marker of ['历史情境经验', '加载更早经验', '已被', '锁定', '解锁']) {
     assert.ok(brainSource.includes(marker), marker);
+  }
+  for (const retired of ['来源、演化与反馈', '反馈账本', '删除并停止参与统计', '恢复参与统计', '永久删除']) {
+    assert.ok(!brainSource.includes(retired), retired);
   }
 });
 

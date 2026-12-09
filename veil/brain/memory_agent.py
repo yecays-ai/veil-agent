@@ -1011,11 +1011,8 @@ class Memory(RecallDelivery):
                 for key in dict.fromkeys(keys):
                     row = reader.memory(key)
                     if row is None:
-                        metas[key] = {'links': []}
+                        metas[key] = {}
                         continue
-                    links = [(r[0], r[1]) for r in reader.connection.execute(
-                        'SELECT target_id, type FROM relations WHERE memory_id=? AND status="active" ORDER BY ord',
-                        (key,))]
                     metas[key] = {
                         'id': row['id'], 'title': row['title'] or row['name'] or '',
                         'created': row['created'] or '', 'type': row['type'] or '',
@@ -1025,7 +1022,7 @@ class Memory(RecallDelivery):
                         'last_active': row.get('last_active') or '',
                         'effective_importance': row.get('effective_importance'),
                         'dynamic_importance': row.get('dynamic_importance'),
-                        'body': row['body'] or '', 'links': links}
+                        'body': row['body'] or ''}
                 return metas
             return self._brain_read(_read, default={})
         from veil.brain.recall.recall_rotation import front_matter
@@ -1063,21 +1060,6 @@ class Memory(RecallDelivery):
                 adjacency.setdefault(target, set()).add(key)
         return adjacency
 
-    def _ombre_event_sources(self):
-        """Ticket 365: {memory_id: ids whose links point at it with an event type} from Brain relations."""
-        from veil.brain.recall.recall_rotation import EVENT_LINKS
-        def _read(reader):
-            sources = {}
-            for memory_id, target_id, kind in reader.connection.execute(
-                    'SELECT memory_id,target_id,type FROM relations WHERE status="active"'):
-                if kind in EVENT_LINKS and isinstance(memory_id, str) and isinstance(target_id, str):
-                    sources.setdefault(target_id, set()).add(memory_id)
-            return sources
-        return self._brain_read(
-            _read, default={},
-            on_error=lambda exc: self.retrieval_failure('event_sources', exc),
-        )
-
     def recently_created(self, since, limit=8):
         """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first."""
         from veil.brain.recall.recall_rotation import created_key
@@ -1097,23 +1079,14 @@ class Memory(RecallDelivery):
 
     def experience_stages(self, key):
         """Ticket 368: the other visible memories that are stages of the same experience as `key` (Peter's own
-        link_to notes in both directions, Ombre's same_event / continuation links), nearest first. Any failure
-        only means no stages are shown."""
-        from veil.brain.recall.recall_rotation import EVENT_LINKS, experience_chain, front_matter
+        link_to notes in both directions), nearest first. Any failure only means no stages are shown."""
+        from veil.brain.recall.recall_rotation import experience_chain
         try:
-            adjacency, inbound, metas = self._event_adjacency(), self._ombre_event_sources(), {}
-
-            def links_of(memory_id):
-                if memory_id not in metas:
-                    try:
-                        metas[memory_id] = front_matter(self.raw_content_for(memory_id))
-                    except Exception:
-                        metas[memory_id] = {'links': []}
-                return metas[memory_id]['links']
+            adjacency = self._event_adjacency()
 
             def neighbours(memory_id):
-                return (set(adjacency.get(memory_id, ())) | inbound.get(memory_id, set())
-                        | {target for target, kind in links_of(memory_id) if kind in EVENT_LINKS})
+                return set(adjacency.get(memory_id, ()))
+
             return [member for member in experience_chain(key, neighbours)[1:]
                     if self.refresh_visibility(member) and self.visible([(member, '')])]
         except Exception as exc:
@@ -1124,23 +1097,20 @@ class Memory(RecallDelivery):
         """Ticket 365: {memory_id: one line} for each recalled memory that is one stage of a longer experience: the
         others' dates and titles, so Peter sees the whole thing instead of one slice. Hidden, archived or deleted
         stages are left out; any failure just means no line for that memory."""
-        from veil.brain.recall.recall_rotation import EVENT_LINKS, directory_line, experience_chain, front_matter
+        from veil.brain.recall.recall_rotation import directory_line, experience_chain, front_matter
         cache = {}
         event_of = event_of or {}
-        inbound = self._ombre_event_sources()
 
         def meta_of(key):
             if key not in metas:
                 try:
                     metas[key] = front_matter(self.raw_content_for(key))
                 except Exception:
-                    metas[key] = {'links': []}
+                    metas[key] = {}
             return metas[key]
 
         def neighbours(key):
-            found = set(adjacency.get(key, ())) | inbound.get(key, set())
-            found.update(target for target, kind in meta_of(key)['links'] if kind in EVENT_LINKS)
-            return found
+            return set(adjacency.get(key, ()))
 
         lines = {}
         for key, _ in kept:
