@@ -9,6 +9,8 @@ from threading import BoundedSemaphore
 
 from dotenv import dotenv_values
 
+from veil import prompts
+
 _SLOT = BoundedSemaphore(1)
 
 
@@ -23,8 +25,7 @@ def _translate(text, key):
     body = json.dumps({
         "model": "tencent/Hunyuan-MT-7B",
         "messages": [{"role": "user", "content":
-                      "Translate the following text into Simplified Chinese. Return only the translation."
-                      "\n\n" + text}],
+                      prompts.text("chat.bubble_translation") + "\n\n" + text}],
         "temperature": 0.1,
         "max_tokens": 2500,
     })
