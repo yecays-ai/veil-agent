@@ -458,7 +458,7 @@ def load_character(root, character_id):
                 nested = raw_profile.get('relationship_base')
                 if isinstance(nested, dict):
                     from veil.brain.relationship_base import settings as relationship_settings
-                    profile['relationship_base'] = relationship_settings({'relationship_base': nested})
+                    profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
         user_persona = cfg.get('user_persona')
         if user_persona is not None:
             user_file = user_persona.get('file')
