@@ -620,11 +620,7 @@ class CognitiveConsolidator:
             sidecar_links_by_mem = {}
             if 'sidecar_state' in tables:
                 sc_cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
-                select_cols = ['memory_id']
-                for opt in ('locked', 'links_json', 'merged_into'):
-                    if opt in sc_cols:
-                        select_cols.append(opt)
-                sc_rows = conn.execute(f"SELECT {', '.join(select_cols)} FROM sidecar_state").fetchall()
+                sc_rows = conn.execute('SELECT * FROM sidecar_state').fetchall()
                 merged_mems = {
                     str(sr['memory_id']) for sr in sc_rows
                     if 'merged_into' in sc_cols and sr['memory_id'] and str(sr['merged_into'] or '').strip()
