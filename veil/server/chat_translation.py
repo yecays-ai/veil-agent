@@ -61,11 +61,14 @@ def _price_allows_translation(_window):
 
 
 def eligible(text):
-    if not isinstance(text, str) or len(text) > 3000 or re.search(r"https?://|\x60", text):
+    if not isinstance(text, str) or len(text) > 3000 or re.search(r"https?://|\x60{3}", text):
         return False
-    if re.search(r"[\u3400-\u9fff]", text):
-        return bool(re.search(r"[A-Za-z]{2,}", text))
-    return bool(re.search(r"[A-Za-z]", text))
+    prose = re.sub(r"\x60[^\x60\n]+\x60", " ", text)
+    if "\x60" in prose:
+        return False
+    if re.search(r"[\u3400-\u9fff]", prose):
+        return bool(re.search(r"[A-Za-z]{2,}", prose))
+    return bool(re.search(r"[A-Za-z]", prose))
 
 
 @lru_cache(maxsize=256)

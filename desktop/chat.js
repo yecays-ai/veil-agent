@@ -621,7 +621,7 @@ function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
   for(let node=col.lastElementChild;node;node=node.previousElementSibling){
     if(node.classList.contains('think-block'))return (node.dataset.requestId||'')===(requestId||'')?node:null;
-    if(node.classList.contains('msg'))return null;
+    if(node!==typing&&node.classList.contains('msg'))return null;
   }
   return null;
 }

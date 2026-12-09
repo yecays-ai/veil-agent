@@ -38,9 +38,10 @@ function clearBubbleTranslations(){
   bubbleTranslationRequests.clear();
 }
 function isBubbleTranslationText(text){
-  return typeof text==='string'&&text.length<=3000&&
-    !/https?:\/\/|\x60/.test(text)&&(/[\u3400-\u9fff]/.test(text)
-      ?/[A-Za-z]{2,}/.test(text):/[A-Za-z]/.test(text));
+  if(typeof text!=='string'||text.length>3000||/https?:\/\/|\x60{3}/.test(text))return false;
+  const prose=text.replace(/\x60[^\x60\n]+\x60/g,' ');
+  return !/\x60/.test(prose)&&(/[\u3400-\u9fff]/.test(prose)
+    ?/[A-Za-z]{2,}/.test(prose):/[A-Za-z]/.test(prose));
 }
 function queueBubbleTranslation(node,text){
   discardBubbleTranslation(node);

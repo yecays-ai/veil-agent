@@ -35,15 +35,17 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
         conn = connect.return_value
         conn.getresponse.return_value = response
         result = (200, {"translation": "这张画午饭前需要一份草稿。"})
-        assert translate("The sketch needs a 草稿 before lunch.") == result
-        assert translate("The sketch needs a 草稿 before lunch.") == result
+        original = "The sketch needs a 草稿. Open `go-ios` before lunch."
+        assert translate(original) == result
+        assert translate(original) == result
         method, path, payload, _ = conn.request.call_args.args
         assert (method, path) == ("POST", "/v1/chat/completions")
         data = json.loads(payload)
         assert data["model"] == "tencent/Hunyuan-MT-7B"
         assert len(data["messages"]) == 1
         assert "Keep existing Simplified Chinese words and names" in data["messages"][0]["content"]
-        assert data["messages"][0]["content"].endswith("\n\nThe sketch needs a 草稿 before lunch.")
+        assert "Keep inline code and tool names unchanged" in data["messages"][0]["content"]
+        assert data["messages"][0]["content"].endswith("\n\n" + original)
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.close.assert_called_once()
         ledger = budget.store.read_incremental("costs.jsonl")
@@ -130,7 +132,9 @@ class MixedBubbleEligibilityTests(TestCase):
         self.assertTrue(eligible("只要 it works 就行"))
         self.assertTrue(eligible("等我一下，okay"))
         self.assertTrue(eligible("Ready for lunch?"))
-        for text in ("已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看"):
+        self.assertTrue(eligible("Try `go-ios` again later."))
+        for text in ("已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看",
+                     "`go-ios`", "Run this:\n```\nprintln()\n```", "Open `go-ios first"):
             with self.subTest(text=text):
                 self.assertFalse(eligible(text))
 

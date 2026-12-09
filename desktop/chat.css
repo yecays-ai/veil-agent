@@ -184,7 +184,7 @@ body{isolation:isolate}
 .models-error{color:var(--danger)}
 
 #favorites-filter[aria-pressed="true"]{background:var(--panel-2);border-color:var(--accent);color:var(--accent)}
-#col.only-favorites .msg:not(.is-favorite),#col.only-favorites .timestamp,#col.only-favorites .notice{display:none}
+#col.only-favorites .msg:not(.is-favorite,#typing),#col.only-favorites .timestamp,#col.only-favorites .notice{display:none}
 #col.only-favorites:not(:has(.msg.is-favorite)){min-height:100%}
 #col.only-favorites:not(:has(.msg.is-favorite))::before{content:"还没有收藏的消息\A在聊天中右键点击消息，选择「收藏」";display:block;align-self:center;margin:auto;padding:24px 32px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);text-align:center;white-space:pre-line;line-height:2;font-size:13px;box-shadow:0 6px 24px #0000000a}
 #sticker-panel{max-width:820px;margin:0 0 8px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);padding:8px;display:flex;flex-direction:column;gap:6px;max-height:min(52vh,420px)}

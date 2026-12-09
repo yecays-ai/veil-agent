@@ -95,6 +95,12 @@ test('mixed-language assistant bubbles are translated without queueing Chinese-o
   assert.equal(candidate('Ready for 午饭 yet?'), true);
   assert.equal(candidate('只要 it works 就行'), true);
   assert.equal(candidate('Ready for lunch?'), true);
+  const tick=String.fromCharCode(96);
+  assert.equal(candidate('Try '+tick+'go-ios'+tick+' again later.'), true);
+  assert.equal(candidate('用 '+tick+'go-ios'+tick+' 看看'), false);
+  assert.equal(candidate(tick+'go-ios'+tick), false);
+  assert.equal(candidate('Run this:\n'+tick.repeat(3)+'\nprintln()\n'+tick.repeat(3)), false);
+  assert.equal(candidate('Open '+tick+'go-ios first'), false);
   assert.equal(candidate('等我一下，okay'), true);
   assert.equal(candidate('已经好了'), false);
   assert.equal(candidate('看 https://example.invalid when ready'), false);
