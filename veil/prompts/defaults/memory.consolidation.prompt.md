@@ -14,10 +14,10 @@ Rules:
    - For facts or growth, use only "rewrite": text must contain the entire updated section, including the new understanding. If no change is needed, output no item for that section. For relationship, use only "new" or "revision"; for revision, set replace_old_text to the exact relationship item being revised.
    - claim_status is a source label: use "evidence_backed" for an insight grounded in cited experience and "uncertain" for {character_name}'s own tentative interpretation. Relationship consensus still requires a verified {user_name} quote; {character_name}'s own reflection may freely become part of growth.
    - Respect locked or user-authored rules: do not propose overwriting them without clear new counter-experience; even then, mark them accurately so governance can hold them for user review.
-   - Keep individual new/revision text concise (1-2 sentences, natural, non-repetitive); rewrite text contains the complete revised section. Output at most 4 cognition_updates.
+   - Keep individual new/revision text concise (1-2 sentences, natural, non-repetitive); rewrite text contains the complete revised section. Output at most 4 cognition_updates. When section_capacity shows little room, prefer merging or shortening existing growth and relationship understanding before adding more. For relationship, revise an existing unlocked item in place; for growth, rewrite the complete section. Keep the user's wording and locked items intact.
    - For each facts or growth rewrite, merge and condense your own earlier understanding with the new insight, keeping the complete section within its byte limit. Preserve every paragraph in existing_cognition.lan_text exactly as its own paragraph. No replace_old_text is needed for rewrite.
 4. event_moves: memory_ref is a new_experiences memory with stage_count 1; to_event_ref is the event_ref of an older memory in the input. Only when it continues the same matter (same cause, people, object and what came next); a similar topic is not enough. The older event keeps all its stages and the original wording; only this memory's own stage is added to it.
-5. event_closures: event_ref of an event whose matter has really ended (settled, dropped, or simply over) with nothing still waiting on it. When unsure leave it open.
+5. event_closures: event_ref of an event whose matter has really ended, with nothing still waiting on it. Only use that event's ending_evidence. Copy its chat reference as evidence_ref and the full, exact quoted statement as evidence_quote. The quote must show the whole matter ended, not just a step; explain what ended. Silence, elapsed time, or an old last_active date never count as ending evidence. When unsure leave it open.
 6. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
 
 Return ONLY strict JSON with exact top-level keys:
@@ -37,6 +37,6 @@ Return ONLY strict JSON with exact top-level keys:
     {"memory_ref": "memory:...", "to_event_ref": "event:...", "reason": "why this continues that matter"}
   ],
   "event_closures": [
-    {"event_ref": "event:...", "reason": "why this matter has ended"}
+    {"event_ref": "event:...", "evidence_ref": "chat:...", "evidence_quote": "The issue is completely resolved.", "reason": "what evidence shows this matter ended"}
   ]
 }
