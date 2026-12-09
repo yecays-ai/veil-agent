@@ -43,7 +43,7 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.consolidation_state import (
     MAX_ANALYZED_FEEDBACK, MAX_PROCESSED_FEEDBACK, MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log,
+    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
@@ -269,6 +269,13 @@ def parse_consolidation_output(raw_text):
             reason = str(row.get('reason') or '').strip()
             if not reason or any(not value for value in values.values()):
                 continue
+            if key == 'event_closures':
+                refs = row.get('evidence_refs')
+                if not isinstance(refs, list) or not refs or not all(isinstance(ref, str) for ref in refs):
+                    continue
+                values['evidence_refs'] = [ref.strip() for ref in refs[:6] if ref.strip()]
+                if not values['evidence_refs']:
+                    continue
             out.append({**values, 'reason': reason[:300]})
 
     return {
@@ -457,35 +464,7 @@ class CognitiveConsolidator:
     def _write_state_locked(self, state):
         self.store.replace(self.state_path(), discard_purged_feedback(state, self.feedback_ledger))
 
-    @staticmethod
-    def _build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
-                          batch_key='', inputs=None, results=None, cost_cny=0.0,
-                          original_cost_cny=None, resumed_from_pending_commit=None,
-                          prompt_tokens=None, completion_tokens=None,
-                          cached_tokens=None, cache_status=None, duration_ms=None):
-        rec = {
-            'run_id': run_id,
-            'started_at': started_at,
-            'finished_at': finished_at,
-            'trigger': trigger,
-            'status': status,
-            'reason': reason,
-            'batch_key': batch_key,
-            'policy_version': POLICY_VERSION,
-            'inputs': inputs if inputs is not None else {},
-            'results': results if results is not None else {},
-            'cost_cny': cost_cny,
-        }
-        if original_cost_cny is not None:
-            rec['original_cost_cny'] = original_cost_cny
-        if resumed_from_pending_commit is not None:
-            rec['resumed_from_pending_commit'] = resumed_from_pending_commit
-        for key, val in (('prompt_tokens', prompt_tokens), ('completion_tokens', completion_tokens),
-                         ('cached_tokens', cached_tokens), ('cache_status', cache_status),
-                         ('duration_ms', duration_ms)):
-            if val is not None:
-                rec[key] = val
-        return rec
+    _build_run_record = staticmethod(build_run_record)
 
     def _append_run(self, record):
         self.store.append(self.runs_path(), _redact_run_for_log(record))
@@ -786,6 +765,7 @@ class CognitiveConsolidator:
                     'meaning': str(row['meaning'] or ''),
                     'why_remembered': str(row['why_remembered'] or ''),
                     'event_id': ev_id,
+                    'event_status': str(ev.get('status') or '') if ev else '',
                     'event_title': str(ev.get('title') or '') if ev else '',
                     'event_story': str(ev.get('story') or '') if ev else '',
                     'stage_count': sc,
@@ -984,10 +964,25 @@ class CognitiveConsolidator:
                 score += 2.0
             return score
 
+        # A changed event fingerprint makes a previously seen memory new again. The rest of
+        # the unselected library can still anchor this pass without marking it processed.
+        old_mems.extend(m for m in new_mems if m['id'] not in chosen_ids)
         old_scored = [(anchor_score(m), m) for m in old_mems]
         old_scored = [pair for pair in old_scored if pair[0] >= 2.0]
         old_scored.sort(key=lambda pair: (-pair[0], -pair[1]['importance'], pair[1]['id']))
-        chosen_anchors = [m for _, m in old_scored[:int(values['max_anchor_memories'])]]
+        anchor_limit = int(values['max_anchor_memories'])
+        chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
+        # Reserve a small rotating window for quiet open events. Age only decides what
+        # the model sees; it never decides whether an event is finished.
+        quiet = sorted((m for m in old_mems if m.get('event_status') == 'open' and m['id'] not in chosen_ids),
+                       key=lambda m: (m['last_active'] or m['created'], m['id']))
+        if quiet and anchor_limit:
+            start = int((state.get('totals') or {}).get('completed') or 0) * 2 % len(quiet)
+            for offset in range(min(2, anchor_limit, len(quiet))):
+                mem = quiet[(start + offset) % len(quiet)]
+                if mem['id'] not in {a['id'] for a in chosen_anchors}:
+                    chosen_anchors.insert(0, mem)
+                    chosen_anchors = chosen_anchors[:anchor_limit]
 
         existing = self._existing_cognition_snapshot()
         batch_key = _sha([
@@ -1185,12 +1180,14 @@ class CognitiveConsolidator:
                 if size <= max_bytes:
                     sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto, cur_feedback)
                     return messages, size, '', sent_batch
-                if cur_anc > 0:
+                if cur_anc > 2:
                     cur_anc = max(0, cur_anc - 2)
                 elif cur_auto > 1:
                     cur_auto = max(1, cur_auto - 2)
                 elif cur_new > 1:
                     cur_new = max(1, cur_new - 2)
+                elif cur_anc > 0:
+                    cur_anc = max(0, cur_anc - 1)
                 elif cur_auto > 0 and cur_new > 0:
                     cur_auto = 0
                 elif cur_new > 0 and cur_feedback > 0:
@@ -1615,7 +1612,13 @@ class CognitiveConsolidator:
             summary['event_moves'].append(entry)
         for op in closures:
             entry = {'event_ref': op['event_ref']}
-            if not op['event_ref'].startswith('event:') or op['event_ref'] not in batch_refs:
+            event_memories = [m for m in batch['mem_by_id'].values()
+                              if 'event:' + m['event_id'] == op['event_ref']]
+            evidence = set(op['evidence_refs'])
+            grounded = any(('memory:' + m['id'] in evidence or evidence.intersection(m['chat_refs']))
+                           for m in event_memories)
+            if (not op['event_ref'].startswith('event:') or op['event_ref'] not in batch_refs
+                    or not evidence.issubset(batch_refs) or not grounded):
                 summary['rejected_ungrounded'] += 1
                 continue
             entry['outcome'] = ('events_unavailable' if events is None else events.close_event(
@@ -1720,20 +1723,7 @@ class CognitiveConsolidator:
             detail = 'No Dream run was recorded. The reason is not known.'
         return {'date': previous.date().isoformat(), 'summary': detail}
 
-    @staticmethod
-    def _inputs_summary_for(batch):
-        audit_stats = batch.get('autonomy_audit_stats') or {}
-        return {
-            'new_memory_ids': [m['id'] for m in batch['new_memories']],
-            'anchor_memory_ids': [m['id'] for m in batch['anchor_memories']],
-            'autonomy_ids': [a['id'] for a in batch['autonomy_items']],
-            'trimmed_new_count': int(batch.get('trimmed_new_count') or 0),
-            'trimmed_auto_count': int(batch.get('trimmed_auto_count') or 0),
-            'excluded_autonomy_unclean': int(audit_stats.get('excluded_unclean') or 0),
-            'excluded_autonomy_unaudited': int(audit_stats.get('excluded_unaudited') or 0),
-            'existing_relationship_count': len(batch['existing_cognition']['relationship_items']),
-            'existing_experience_count': len(batch.get('existing_experiences') or ()),
-        }
+    _inputs_summary_for = staticmethod(inputs_summary_for)
 
     @staticmethod
     def _serialize_sent_batch(batch):

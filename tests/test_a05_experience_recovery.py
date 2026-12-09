@@ -15,6 +15,42 @@ class A05RecoveryTests(Fixture):
     def long_english(self, text):
         self.add([row(DAY1, '10:00', 'user', text + ' ' + 'filler ' * 600, 'u0')])
 
+    def test_missing_message_ids_are_recovered_from_verified_chat_source(self):
+        self.add([row(DAY1, '10:00', 'user', 'We finished the small garden plan.', 'u0')])
+        self.store.append('fake/experience-memory.jsonl', {
+            'kind': 'manual-review', 'source_key': 'chat:12-u0', 'message_ids': [],
+            'items': [{'ref': 'd0', 'kind': 'entry', 'title': 'Garden plan',
+                       'draft': 'We finished the small garden plan.'}],
+            'time': f'{DAY1}T11:00:00+08:00',
+        })
+        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.assertEqual(self.feature.recovery_summary()['recovered'], 1)
+        self.assertEqual(len(self.ombre.items), 1)
+
+    def test_fifteen_unverifiable_drafts_are_archived_only_in_isolated_ledger(self):
+        for number in range(15):
+            source_key = 'chat:missing' if number < 8 else ''
+            self.store.append('fake/experience-memory.jsonl', {
+                'kind': 'manual-review', 'source_key': source_key,
+                'message_ids': ['missing'] if number < 8 else [],
+                'items': [{'ref': f'd{number}', 'kind': 'entry', 'title': f'Draft {number}',
+                           'draft': 'A draft without verified evidence.', 'problem': 'repeats a stretch'}],
+                'time': f'{DAY1}T11:00:00+08:00',
+            })
+            if number < 8:
+                self.store.append('fake/experience-memory.jsonl', {
+                    'kind': 'recovery-state', 'source_key': source_key, 'ref': f'd{number}',
+                    'status': 'needs-review', 'time': f'{DAY1}T11:01:00+08:00',
+                })
+        for _ in range(5):
+            self.assertEqual(self.feature.run_if_due(), 'not_due')
+        summary = self.feature.recovery_summary()
+        self.assertEqual(summary['archived'], 15)
+        self.assertEqual(summary['needs-review'] + summary['needs-source'], 0)
+        self.assertEqual(len(self.ombre.items), 0)
+        self.assertEqual(self.feature.run_if_due(), 'not_due')
+        self.assertEqual(self.feature.recovery_summary()['archived'], 15)
+
     def test_facts_filenames_numbers_and_technical_terms_are_not_rejected(self):
         self.long_english(FACT)
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
@@ -51,7 +87,7 @@ class A05RecoveryTests(Fixture):
         restarted = self.make()
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
         self.assertEqual(len(self.ombre.items), 0)
-        self.assertEqual(restarted.recovery_summary()['needs-review'], 1)
+        self.assertGreaterEqual(restarted.recovery_summary()['archived'], 1)
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
 
     def test_valid_later_entry_keeps_original_index_when_earlier_entry_is_rejected(self):
@@ -73,12 +109,12 @@ class A05RecoveryTests(Fixture):
             'kind': 'entry', 'title': 'legacy', 'draft': 'a legacy draft', 'problem': 'word for word',
         })
         self.assertEqual(self.feature.run_if_due(), 'not_due')
-        self.assertEqual(self.feature.recovery_summary()['needs-source'], 1)
+        self.assertEqual(self.feature.recovery_summary()['archived'], 1)
         for number in range(25):
             self.feature._record_failure('fix', 'unfixed_draft', kind='entry', title=f'e{number}',
                                          draft=f'draft {number}', problem='word for word')
         self.assertEqual(len(self.store.read('fake/experience-memory-failures.jsonl')), 20)
-        self.assertEqual(self.feature.recovery_summary()['needs-source'], 1)
+        self.assertEqual(self.feature.recovery_summary()['archived'], 1)
 
     def test_unreadable_is_repaired_once_then_saved(self):
         self.add(long_talk(DAY1))

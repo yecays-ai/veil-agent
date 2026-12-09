@@ -46,6 +46,61 @@ def _make_env(tmp_dir, *, now_ref=None):
 
 
 class Phase4M3DreamTests(unittest.TestCase):
+    def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            for title in ('Old garden plan', 'New weather note'):
+                self.assertEqual(native.invoke('hold', {
+                    'title': title, 'content': title + ' remains in progress.',
+                    'why_remembered': 'A shared matter',
+                })[1], '成功')
+            old_eid = next(iter(native.events.events()))
+            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory,
+                                         profile=profile, now_fn=lambda: now[0])
+            values = cons.settings()
+            memories, _, _, _ = cons._read_db_memories()
+            old = next(m for m in memories if m['event_id'] == old_eid)
+            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
+                                       'totals': {'completed': 0}}, values)
+            self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
+            sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
+            summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
+            cons._apply_event_ops({'event_closures': [{
+                'event_ref': 'event:' + old['event_id'], 'reason': 'It is old',
+                'evidence_refs': ['memory:unrelated'],
+            }]}, sent, summary)
+            self.assertEqual(summary['rejected_ungrounded'], 1)
+            self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
+
+    def test_payload_trimming_keeps_an_anchor_before_extra_new_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
+            self.addCleanup(memory.__exit__, None, None, None)
+            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile)
+            sample = {'id': 'old', 'fingerprint': 'old-fp', 'title': 'A past conversation',
+                      'body': 'We talked about the garden and agreed on a plan.',
+                      'created': '2026-11-01T10:00:00+08:00', 'importance': 5,
+                      'pinned': False, 'deliveries': 0, 'distinct_days': 0,
+                      'why_remembered': 'Shared plan', 'meaning': '', 'event_id': 'event-old',
+                      'stage_count': 1, 'event_story': '', 'chat_refs': []}
+            batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
+                                      for i in range(4)],
+                     'anchor_memories': [sample], 'autonomy_items': [],
+                     'existing_cognition': cons._existing_cognition_snapshot(), 'batch_refs': set(),
+                     'mem_by_id': {}, 'auto_by_id': {}}
+            from veil.chat.request_context import request_byte_size
+            payload = cons._build_payload(batch, new_limit=2)
+            limit = request_byte_size([{'role': 'system', 'content': 'dream'},
+                                       {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False,
+                                                                            allow_nan=False)}])
+            _, _, error, sent = cons._fit_messages('dream', batch, limit)
+            self.assertEqual(error, '')
+            self.assertEqual(len(sent['anchor_memories']), 1)
+            self.assertEqual(len(sent['new_memories']), 2)
+
     def test_missed_night_is_context_for_the_next_dream_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             previous = datetime.now(timezone(timedelta(hours=8))).date()
@@ -142,7 +197,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
         moves = [{'memory_ref': f'memory:{i}', 'to_event_ref': 'event:destination', 'reason': 'continues'}
                  for i in range(6)]
-        closures = [{'event_ref': f'event:{i}', 'reason': 'settled'} for i in range(6)]
+        closures = [{'event_ref': f'event:{i}', 'evidence_refs': [f'memory:{i}'],
+                     'reason': 'settled'} for i in range(6)]
         result = parse_consolidation_output(json.dumps({
             'cognition_updates': [], 'event_moves': moves, 'event_closures': closures,
         }))
@@ -345,7 +401,8 @@ class Phase4M3DreamTests(unittest.TestCase):
                     'cognition_updates': [],
                     'event_moves': [],
                     'event_closures': [
-                        {'event_ref': f'event:{eid}', 'reason': 'Router issue is completely settled.'},
+                        {'event_ref': f'event:{eid}', 'evidence_refs': [f'memory:{mid}'],
+                         'reason': 'Router issue is completely settled.'},
                     ],
                     'experience_candidates': [],
                 }), 120, 25, 0, 'stop'
