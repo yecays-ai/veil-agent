@@ -20,11 +20,12 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import replace
 from decimal import Decimal
 
 from veil import prompts
+from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS
 
 COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
@@ -203,6 +204,9 @@ class RecallJudge:
         self._last_turn = 0.0
         self._keeper = None
         self._keeper_stop = threading.Event()
+        self._keeper_lock = threading.Lock()
+        self._warm_lock = threading.Lock()
+        self._warming = None
         self._closed = False
 
     # --- the switch (Lan's): a file read every turn, so turning it off acts at once, nothing else changes ---
@@ -229,11 +233,13 @@ class RecallJudge:
         return bool(self.enabled() and self.model is not None and not self.breaker_open())
 
     def close(self):
-        self._closed = True
-        self._keeper_stop.set()
-        keeper = self._keeper
-        if keeper is not None and keeper.is_alive():
-            keeper.join(timeout=1.0)
+        with self._keeper_lock:
+            self._closed = True
+            self._keeper_stop.set()
+            keeper, warming = self._keeper, self._warming
+        for thread in (keeper, warming):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
         self._pool.shutdown(wait=False)
 
     # --- one turn ---------------------------------------------------------------------------------------
@@ -282,17 +288,25 @@ class RecallJudge:
                 self._embed('hello')
             except Exception:
                 pass
-            self._warm_model()
         self._pool.submit(build)
+        self._warm_model_async()
 
     def prefetch(self, query):
         """Start embedding her sentence now, so it overlaps with Ombre's own search instead of adding to it."""
         self._touch_connections()
-        future = self._pool.submit(self._embed, query)
+        try:
+            future = self._pool.submit(self._embed, query)
+        except RuntimeError:
+            # The judge was closed between the touch and the submit: hand the caller its normal
+            # technical-failure path instead of raising out of the chat turn.
+            future = Future()
+            future.set_exception(JudgeFailed('closed'))
+            return future
         # On the first turn after an idle pause both sockets are cold; this warm-up runs beside the
         # embedding so the judge call starts on a kept-alive connection instead of paying its own
-        # handshake after the embedding wait.
-        self._pool.submit(self._warm_model)
+        # handshake after the embedding wait. It gets its own daemon thread: the free listing can
+        # block far longer than one embedding and must never hold a recall worker.
+        self._warm_model_async()
         # A memory write between turns makes the book index reload from brain.db; that read needs no
         # query vector, so it runs now, while the embedding is in flight, instead of after the wait
         # (it measured 0.31 s of the old synchronous turn).
@@ -312,21 +326,38 @@ class RecallJudge:
         books nothing and costs nothing. Both providers keep an idle socket open long past one chat
         turn (>=120 s measured here) while httpx drops it after five seconds; this is what turns the
         next turn's two handshakes into reused sockets."""
-        if self._closed:
-            return
-        self._last_turn = self.clock()
-        if self._keeper is not None and self._keeper.is_alive():
-            return
-        self._keeper_stop.clear()
-        self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive',
-                                        daemon=True)
-        self._keeper.start()
+        with self._keeper_lock:
+            if self._closed:
+                return
+            self._last_turn = self.clock()
+            if self._keeper is not None and self._keeper.is_alive():
+                return
+            self._keeper_stop.clear()
+            self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive',
+                                            daemon=True)
+            self._keeper.start()
 
     def _keep_connections(self):
-        while not self._keeper_stop.wait(KEEPALIVE_PING_SECONDS):
-            if self.clock() - self._last_turn > KEEPALIVE_WINDOW_SECONDS:
-                return
-            self._ping_connections()
+        try:
+            while not self._keeper_stop.is_set():
+                if not self.active():
+                    return  # switched off or paused: stop sending provider traffic at once
+                remaining = KEEPALIVE_WINDOW_SECONDS - (self.clock() - self._last_turn)
+                if remaining <= 0:
+                    with self._keeper_lock:
+                        if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS:
+                            continue  # a new turn arrived while this keeper was about to expire
+                        self._keeper = None
+                        return
+                if self._keeper_stop.wait(min(KEEPALIVE_PING_SECONDS, remaining)):
+                    return
+                if (self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS
+                        and self.active()):
+                    self._ping_connections()
+        finally:
+            with self._keeper_lock:
+                if self._keeper is threading.current_thread():
+                    self._keeper = None
 
     def _ping_connections(self):
         ping = getattr(self._embedder, 'ping', None)
@@ -337,12 +368,20 @@ class RecallJudge:
                 pass
         self._warm_model()
 
+    def _warm_model_async(self):
+        """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
+        with self._warm_lock:
+            if self._closed or (self._warming is not None and self._warming.is_alive()):
+                return
+            self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
+            self._warming.start()
+
     def _warm_model(self):
         factory = getattr(self.model, 'provider_client', None)
         if not callable(factory):
             return
         try:
-            factory(dict(self.cfg.provider)).models.list()
+            factory(dict(self.cfg.provider)).models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
         except Exception:
             pass
 

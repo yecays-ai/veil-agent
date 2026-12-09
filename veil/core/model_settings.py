@@ -36,6 +36,7 @@ ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记
 # previous one therefore paid a fresh DNS/TCP/TLS handshake every time - measured 1.3-1.8 s cold
 # against 0.40 s warm for the embedding host and 1.0 s cold against 0.45 s warm for the judge host.
 CONNECTION_KEEPALIVE_SECONDS = 90.0
+CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
 
 
 def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):

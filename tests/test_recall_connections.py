@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from veil.brain.recall import recall_judge
-from veil.brain.recall.recall_judge import DEFAULTS, RecallJudge
+from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, RecallJudge
 from veil.brain.recall.recall_relevance import QueryEmbedder
 from veil.core.veil_agent import make_model
 
@@ -108,23 +108,27 @@ class _CountingEmbedder:
 class _CountingModel:
     def __init__(self):
         self.warms = 0
+        self.last_timeout = None
 
     def provider_client(self, _provider):
         model = self
 
         class _Client:
-            models = SimpleNamespace(list=lambda: model._warm_call())
+            models = SimpleNamespace(list=lambda **kwargs: model._warm_call(**kwargs))
 
         return _Client()
 
-    def _warm_call(self):
+    def _warm_call(self, **kwargs):
         self.warms += 1
+        self.last_timeout = kwargs.get('timeout')
 
 
 class KeeperTests(unittest.TestCase):
     def make_judge(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
         cfg = SimpleNamespace(id='fake', provider={'model': 'judge-model'})
-        memory = SimpleNamespace(cfg=cfg)
+        memory = SimpleNamespace(cfg=cfg, store=SimpleNamespace(root=Path(root.name)))
         judge = RecallJudge(memory, cfg, _CountingModel(), dict(DEFAULTS))
         self.addCleanup(judge.close)
         judge._embedder = _CountingEmbedder()
@@ -140,8 +144,8 @@ class KeeperTests(unittest.TestCase):
             self.assertGreaterEqual(embedder.pings, 2, 'the embedding socket must stay open')
             self.assertGreaterEqual(model.warms, 2, 'the judge socket must stay open')
             time.sleep(0.2)
-            self.assertFalse(judge._keeper.is_alive(),
-                             'the keeper must stop itself once no turn came for a while')
+            self.assertTrue(judge._keeper is None or not judge._keeper.is_alive(),
+                            'the keeper must stop itself once no turn came for a while')
             quiet = (embedder.pings, model.warms)
             time.sleep(0.1)
             self.assertEqual((embedder.pings, model.warms), quiet)
@@ -157,11 +161,20 @@ class KeeperTests(unittest.TestCase):
     def test_start_up_opens_the_judge_socket_too(self):
         judge = self.make_judge()
         judge.warm()
-        self.assertIsNotNone(judge._pool.submit(lambda: None))
         deadline = time.monotonic() + 2.0
         while judge.model.warms == 0 and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(judge.model.warms, 1)
+        self.assertEqual(judge.model.last_timeout, recall_judge.CONNECTION_WARM_TIMEOUT_SECONDS,
+                         'the free warm-up must stay far below the chat timeout')
+
+    def test_prefetch_after_close_returns_a_failed_future_instead_of_raising(self):
+        judge = self.make_judge()
+        judge.close()
+        future = judge.prefetch('after close')
+        self.assertIsNotNone(future)
+        with self.assertRaises(JudgeFailed):
+            future.result()
 
 
 class MakeModelWarmTests(unittest.TestCase):

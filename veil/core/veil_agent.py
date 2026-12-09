@@ -2735,7 +2735,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             cache_key = (p['base_url'], key.strip())
             if cache_key not in clients:
                 clients[cache_key] = OpenAI(api_key=key.strip(), base_url=p['base_url'], max_retries=0,
-                                            timeout=timeout, http_client=connection_pool(timeout) if provider is not None else None)
+                                            timeout=timeout, http_client=connection_pool(timeout) if (provider is not None or purpose == 'background') else None)
             return clients[cache_key]
 
     if not current().get('missing'):

@@ -14,7 +14,8 @@ import threading
 from threading import local
 
 from veil.core.agent_types import RequestNotSent
-from veil.core.model_settings import CONNECTION_KEEPALIVE_SECONDS, connection_pool
+from veil.core.model_settings import (CONNECTION_KEEPALIVE_SECONDS, CONNECTION_WARM_TIMEOUT_SECONDS,
+                                     connection_pool)
 from pathlib import Path
 
 
@@ -119,7 +120,7 @@ class QueryEmbedder:
         except Exception:
             return
         try:
-            client.models.list()
+            client.models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
         except Exception:
             pass
 
