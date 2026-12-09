@@ -31,7 +31,6 @@ TOOL_ACCESS = {
     'mcp__galatea_garden__get_tool_schema': 'rd',
     'mcp__galatea_garden__list_activity': 'rd',
     'mcp__galatea_garden__list_games': 'rd',
-    'mcp__galatea_garden__list_notifications': 'r',
     'mcp__galatea_garden__list_threads': 'rd',
     'mcp__galatea_garden__nostos_status': 'r',
     'mcp__github__github_read': 'rd',

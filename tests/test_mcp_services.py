@@ -620,14 +620,15 @@ class GardenCaptureTests(unittest.TestCase):
         self.assertNotIn('$schema', normalized)
         self.assertEqual(normalized['properties']['to']['type'], 'string')
         self.assertNotIn('anyOf', normalized['properties']['to'])
-        self.assertEqual(normalized['properties']['decisions']['type'], 'array')
-        self.assertEqual(normalized['properties']['decisions']['description'], 'optional decisions')
-        self.assertNotIn('anyOf', normalized['properties']['decisions'])
+        self.assertTrue(normalized['properties']['to']['nullable'])
+        self.assertEqual(normalized['properties']['decisions'], raw['properties']['decisions'])
         with tempfile.TemporaryDirectory() as tmp:
             manager = MCPServices(Path(tmp) / 'mcp.json')
             self.assertFalse(manager.needs_checkpoint('mcp__nowhere__where_am_i'))
             self.assertFalse(manager.needs_checkpoint('mcp__nowhere__look_around'))
             self.assertFalse(manager.needs_checkpoint('mcp__galatea_garden__list_threads'))
+            # Listing notifications marks returned items consumed on this service.
+            self.assertTrue(manager.needs_checkpoint('mcp__galatea_garden__list_notifications'))
             self.assertTrue(manager.needs_checkpoint('mcp__nowhere__open_door'))
             self.assertTrue(manager.needs_checkpoint('mcp__galatea_garden__create_reply'))
 

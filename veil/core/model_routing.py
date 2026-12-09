@@ -110,6 +110,10 @@ def _can_auto_resume(failures):
     )
 
 
+def _is_tool_schema_rejection(status, detail):
+    return status in (400, 429) and 'schema type field' in detail and 'functiondeclaration' in detail
+
+
 def classify_provider_error(exc):
     """Return (kind, retryable_same_candidate, allow_failover, retry_after_seconds)."""
     if isinstance(exc, (BudgetExceeded, TooLong, ModelStopped, KeyboardInterrupt, EOFError)):
@@ -125,6 +129,8 @@ def classify_provider_error(exc):
     retry_after = _retry_after_seconds(exc)
     if any(marker in lowered for marker in CONTEXT_LIMIT_MARKERS):
         return 'context_limit', False, True, None
+    if _is_tool_schema_rejection(status, lowered):
+        return 'tool_schema_rejected', False, True, None
     if status in (401, 403) or name in ('AuthenticationError', 'PermissionDeniedError'):
         return 'auth', False, True, None
     if status == 429 or name == 'RateLimitError':
@@ -157,6 +163,8 @@ def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None, l
         '上下文长度超过', '超过最大上下文', '输入 token 超过'))
     if input_limit:
         kind = '模型输入上下文上限'
+    elif _is_tool_schema_rejection(status, lowered):
+        kind = '接口不接受本轮工具的参数定义'
     if log_error:
         detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
         run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''

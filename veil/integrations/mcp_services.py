@@ -670,13 +670,17 @@ class MCPServices:
         node = {key: value for key, value in schema.items() if key != '$schema'}
         for key in ('anyOf', 'oneOf'):
             variants = node.get(key)
-            if 'type' not in node and isinstance(variants, list):
-                non_null = [v for v in variants if isinstance(v, dict) and v.get('type') != 'null']
-                if non_null:
-                    primary = next((v for v in non_null if isinstance(v.get('type'), str)), non_null[0])
-                    chosen = cls._normalize_schema(primary)
-                    node.pop(key, None)
-                    node = {**chosen, **node}
+            if not isinstance(variants, list):
+                continue
+            # The relay rejects a missing outer type for T|null. Don't discard
+            # legal alternatives when the schema really is a union.
+            typed = [v for v in variants if isinstance(v, dict)
+                     and isinstance(v.get('type'), str) and v['type'] != 'null']
+            if 'type' not in node and len(variants) == 2 and {'type': 'null'} in variants and len(typed) == 1:
+                node.pop(key)
+                node = {**cls._normalize_schema(typed[0]), **node, 'nullable': True}
+            else:
+                node[key] = [cls._normalize_schema(v) for v in variants]
         if isinstance(node.get('properties'), dict):
             node['properties'] = {k: cls._normalize_schema(v) for k, v in node['properties'].items()}
         if isinstance(node.get('items'), dict):

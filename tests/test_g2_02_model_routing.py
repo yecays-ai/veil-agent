@@ -202,6 +202,18 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
+    def test_schema_rejection_wrapped_as_429_does_not_retry_same_route(self):
+        def rejected(_req):
+            return httpx.Response(429, json={'error': {'message': (
+                "functionDeclaration mcp__nowhere__open_door intent schema didn't specify the schema type field")}})
+        harness = FakeProviderHarness({'fake-primary': rejected})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaisesRegex(RequestFailed, '工具的参数定义'):
+                chat.send('Use a tool')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
+        self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
+
     def test_1_transient_rate_limit_bounded_retry_with_independent_ledger_entries(self):
         attempts = {'primary': 0}
 

@@ -548,7 +548,7 @@ def sticker_write_requested(args):
     return isinstance(args, dict) and args.get('add') is not None
 
 
-def run_tool(library, args, lab_reader=None):
+def run_tool(library, args, lab_reader=None, *, send_tool='send_message'):
     """Returns (result_text_or_StickerImageResult, state). Never raises for bad input."""
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
@@ -577,7 +577,8 @@ def run_tool(library, args, lab_reader=None):
                 if snapshot.get('suffix') == '.svg':
                     raw = check_svg(raw.decode('utf-8', errors='replace'))
             sticker = library.add_bytes(pack_ref, args['add'], raw, by='peter', create_pack=True)
-            return (f'Saved. Send it with send_message sticker: "{sticker["pack"]}/{sticker["name"]}".', '成功')
+            hint = f' Send it with {send_tool} sticker: "{sticker["pack"]}/{sticker["name"]}".' if send_tool else ''
+            return ('Saved.' + hint, '成功')
         if args.get('svg') is not None or args.get('file') is not None:
             return 'svg and file are only used together with add.', '被拒绝'
         if args.get('look') is not None:
@@ -602,8 +603,8 @@ def run_tool(library, args, lab_reader=None):
             return 'No such pack. The pack names are in this tool\'s description.', '被拒绝'
         shown = names[:MAX_NAMES_LISTED]
         extra = f'\n(+{len(names) - len(shown)} more not listed)' if len(names) > len(shown) else ''
-        return (f'Pack {pack_name}, {len(names)} stickers. Send one with send_message sticker: "{pack_name}/name".\n'
-                + '\n'.join(shown) + extra), '成功'
+        hint = f' Send one with {send_tool} sticker: "{pack_name}/name".' if send_tool else ''
+        return (f'Pack {pack_name}, {len(names)} stickers.{hint}\n' + '\n'.join(shown) + extra), '成功'
     except StickerError as exc:
         return str(exc), '被拒绝'
     except OSError:

@@ -51,7 +51,7 @@ from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
-from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection, request_failed
+from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MILLION
 from veil.core.character_config import (
@@ -2231,7 +2231,10 @@ class Chat(MessageDelivery):
                     sticker_args = json.loads(call.function.arguments or '{}')
                 except ValueError:
                     sticker_args = None
-                result, state = stickers.run_tool(self.sticker_library, sticker_args, self.attachment_reader)
+                send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
+                result, state = stickers.run_tool(
+                    self.sticker_library, sticker_args, self.attachment_reader,
+                    send_tool=send_name if self._resolve_tool_name(send_name, offered) else None)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
                 result, state, summary = self.life_records.invoke(json.loads(call.function.arguments or '{}'))
