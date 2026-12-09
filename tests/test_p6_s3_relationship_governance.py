@@ -434,6 +434,28 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_five_saved_consensuses_reach_chat_and_autonomous_model_requests(self):
+        # Use the production request builder with a fake provider, not just the selector.
+        topics = ("Quiet mornings", "Weekend plans", "Asking first", "Say it directly", "Taking a break")
+        notes = [topic + ": " + chr(97 + i) * 244 for i, topic in enumerate(topics)]
+        lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
+        lc.save_relationship([
+            {'id': f'consensus{i}', 'text': note, 'status': 'confirmed', 'locked': True}
+            for i, note in enumerate(notes)
+        ])
+
+        chat = Chat(self.cfg, self.store, self.budget, self.model, output=lambda _: None)
+        chat.send('hello')
+        chat.send('autonomous wake', autonomy=True)
+        self.assertEqual(len(self.model.requests), 2)
+        for request in self.model.requests:
+            blocks = [message['content'] for message in request['messages']
+                      if message.get('role') == 'system'
+                      and message['content'].startswith('CURRENT BETWEEN YOU AND LAN')]
+            self.assertEqual(len(blocks), 1)
+            for note in notes:
+                self.assertIn(note, blocks[0])
+
     def test_unsafe_compression_omits_locked_item_and_autonomy_receives_full_base(self):
         long_rule = (
             '在讨论技术方案和工作排期时，不要急着给安慰或空话，要先直接给出结论和依据；'
