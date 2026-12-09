@@ -321,7 +321,7 @@ function receiveEvent(e,initial){
     roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false;
     showEvent(e);
     setBusy(busy);
-  }else{revealQueue.push(e);revealNext()}
+  }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
 
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
@@ -667,7 +667,7 @@ function removeMessageBubble(messageId){
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
   discardBubbleTranslation(node);moveAssistantHeadToNext(node);
   node.remove();
-  const last=[...col.querySelectorAll('.msg')].at(-1);
+  const last=[...col.querySelectorAll('.msg[data-time]')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
 }
 function closeMessageActions(){
@@ -1594,7 +1594,7 @@ function renderImagePreviews(){
     const cancel=document.createElement('button');cancel.type='button';cancel.textContent='×';cancel.title='取消这张';cancel.setAttribute('aria-label','取消这张图片');cancel.onclick=()=>removeImage(image);image.cancel=cancel;slot.appendChild(cancel);
     imagePreview.appendChild(slot);
   });
-  imagePreview.hidden=!selectedImages.length;
+  imagePreview.hidden=!selectedImages.length;setBusy(busy);
 }
 async function detectImageType(file){
   if(IMAGE_TYPES.has(file.type))return file.type;
@@ -1637,10 +1637,9 @@ async function prepareImage(file,mime){
 async function chooseImages(files){
   const list=[...files].filter(Boolean);
   if(!list.length)return;
-  const choice=++imageChoice;
   const room=MAX_IMAGES-selectedImages.length;
   if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
-  choosingImage=true;syncComposing();
+  const choice=++imageChoice;choosingImage=true;syncComposing();setBusy(busy);
   let problem='';
   try{
     for(const file of list.slice(0,room)){
@@ -1655,8 +1654,7 @@ async function chooseImages(files){
     imageFile.value='';
     if(problem)add('error',problem);
   }finally{
-    choosingImage=false;
-    syncComposing();
+    if(choice===imageChoice){choosingImage=false;syncComposing();setBusy(busy)}
   }
 }
 imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
@@ -1794,7 +1792,7 @@ async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
   const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||voiceSending||speechIsActive())return;
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||choosingImage||voiceSending||speechIsActive())return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
@@ -1871,7 +1869,7 @@ async function send(text){
   }
   finally{
     for(const image of attached)if(image.cancel)image.cancel.disabled=false;
-    sending=false;log.scrollTop=log.scrollHeight
+    sending=false;setBusy(busy);log.scrollTop=log.scrollHeight
   }
 }
 $('new-chat').onclick=()=>{
@@ -1883,7 +1881,7 @@ sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive()&&sendBtn.dataset.mode!=='stop')send()}
 });
-box.addEventListener('input',()=>{resizeBox();if(speechDraftActive)saveSpeechDraft(box.value)});
+box.addEventListener('input',()=>{resizeBox();setBusy(busy);if(speechDraftActive)saveSpeechDraft(box.value)});
 let typingTimer=null,lastTyping=null,lastTypingAt=0;
 function reportTyping(value){
   // Ticket 150: keep telling the service while keys are still being pressed, so Peter waits for her next line.

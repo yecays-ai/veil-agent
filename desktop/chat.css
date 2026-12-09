@@ -384,8 +384,9 @@ body{isolation:isolate}
 .msg.assistant .msg-translation{margin-top:5px;color:inherit;opacity:.74;font-size:.88em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .typing-avatar{width:36px;height:36px;object-fit:cover;border-radius:50%}
-.typing-indicator{display:flex;align-items:center;gap:4px;min-height:25px;padding:0 9px;background:var(--panel);border:1px solid var(--line);border-radius:999px}
-.typing-indicator i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:typing-pulse 1.2s ease-in-out infinite}
+#typing .typing-indicator{display:flex;align-items:center;gap:5px;min-height:1lh;margin:0}
+.typing-stop-draft{min-width:34px;min-height:34px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px}
+.typing-indicator i{width:6px;height:6px;border-radius:50%;background:currentColor;animation:typing-pulse 1.2s ease-in-out infinite}
 .typing-indicator i:nth-child(2){animation-delay:.14s}.typing-indicator i:nth-child(3){animation-delay:.28s}
 @keyframes typing-pulse{0%,60%,100%{opacity:.38}30%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.typing-indicator i{animation:none}}
