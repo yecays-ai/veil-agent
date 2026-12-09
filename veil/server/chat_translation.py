@@ -4,9 +4,10 @@ import http.client
 import json
 import re
 from collections import deque
+from concurrent.futures import Future, TimeoutError
 from functools import lru_cache
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from urllib.request import Request, urlopen
 
@@ -15,7 +16,9 @@ from dotenv import dotenv_values
 from veil import prompts
 from veil.core.agent_types import UserError
 
-_SLOT = BoundedSemaphore(1)
+_SLOT = BoundedSemaphore(3)
+_LOCK = Lock()
+_ACTIVE = {}
 _CALLS = deque()
 _HOURLY_LIMIT = 120
 _MODEL = "tencent/Hunyuan-MT-7B"
@@ -67,18 +70,19 @@ def eligible(text):
 
 @lru_cache(maxsize=256)
 def _translate(text, key, budget, character):
-    now = monotonic()
-    while _CALLS and now - _CALLS[0] >= 3600:
-        _CALLS.popleft()
-    if len(_CALLS) >= _HOURLY_LIMIT:
-        raise TranslationLimit
-    if not _price_allows_translation(int(now // _PRICE_FRESHNESS)):
-        raise TranslationBudgetBlocked
-    try:
-        reservation = budget.reserve_amount(character, _MODEL, 0, "bubble-translation")
-    except (UserError, OSError) as exc:
-        raise TranslationBudgetBlocked from exc
-    _CALLS.append(now)
+    with _LOCK:
+        now = monotonic()
+        while _CALLS and now - _CALLS[0] >= 3600:
+            _CALLS.popleft()
+        if len(_CALLS) >= _HOURLY_LIMIT:
+            raise TranslationLimit
+        if not _price_allows_translation(int(now // _PRICE_FRESHNESS)):
+            raise TranslationBudgetBlocked
+        try:
+            reservation = budget.reserve_amount(character, _MODEL, 0, "bubble-translation")
+        except (UserError, OSError) as exc:
+            raise TranslationBudgetBlocked from exc
+        _CALLS.append(now)
     body = json.dumps({
         "model": _MODEL,
         "messages": [{"role": "user", "content":
@@ -117,10 +121,32 @@ def translate_bubble(text, config_root, budget, character):
     key = (values.get("VEIL_TRANSLATION_SILICONFLOW_KEY") or "").strip()
     if not key:
         return 503, {"code": "translation_not_configured", "error": "translation not configured"}
+    args = (text, key, budget, character)
+    with _LOCK:
+        pending = _ACTIVE.get(args)
+        if pending is None:
+            _ACTIVE[args] = Future()
+    if pending is not None:
+        try:
+            return pending.result(timeout=11)
+        except TimeoutError:
+            return 429, {"error": "translation busy"}
+    try:
+        result = _translate_response(args)
+        _ACTIVE[args].set_result(result)
+        return result
+    finally:
+        with _LOCK:
+            unfinished = _ACTIVE.pop(args)
+        if not unfinished.done():
+            unfinished.set_result((502, {"error": "translation unavailable"}))
+
+
+def _translate_response(args):
     if not _SLOT.acquire(timeout=2):
         return 429, {"error": "translation busy"}
     try:
-        return 200, {"translation": _translate(text, key, budget, character)}
+        return 200, {"translation": _translate(*args)}
     except TranslationBudgetBlocked:
         return 429, {"code": "translation_budget_blocked", "error": "translation budget blocked"}
     except TranslationLimit:

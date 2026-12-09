@@ -101,3 +101,54 @@ test('mixed-language assistant bubbles are translated without queueing Chinese-o
   assert.equal(candidate('Ready for 午饭 yet?', 'user'), false);
   assert.equal(candidate('Ready for 午饭 yet?', 'assistant', 'fake-media'), false);
 });
+
+test('live replies start translation before reveal, share it with rendering and do not queue behind a slow bubble', async () => {
+  let intersect;
+  const started = new Map();
+  const response = translated => ({ok:true, status:200, json:async()=>({translation:translated})});
+  const browser = {
+    document:{hidden:false,getElementById:()=>null,createElement:()=>({})},
+    localStorage:{getItem:()=>'on'}, window:{addEventListener(){}},
+    log:{scrollHeight:100,scrollTop:0,clientHeight:100},
+    STICKER_MARK:/^\[表情包：/,
+    IntersectionObserver:class{
+      constructor(callback){intersect=callback}
+      observe(){} unobserve(){} disconnect(){}
+    },
+    col:{querySelectorAll:()=>[]},
+    scrollIfFollowing:fn=>fn(),
+    api:(_, {text})=>new Promise(resolve=>{
+      assert.ok(!started.has(text),'same original should share one request');
+      started.set(text,resolve);
+    }),
+  };
+  const bubbles = fs.readFileSync(path.join(__dirname, '..', 'chat-bubbles.js'), 'utf8');
+  vm.runInNewContext(bubbles + '\nthis.prefetch=prefetchLiveBubble; this.queue=queueBubbleTranslation; this.toggle=setBubbleTranslationEnabled;', browser);
+  const event = text => ({kind:'assistant',text});
+  browser.prefetch({...event('A voice message'),media:{kind:'voice'}});
+  browser.prefetch(event('[表情包：pack/hey]'));
+  const phrases=['First slow message','Second fast message','Third message','Fourth queued message'];
+  for(const phrase of phrases)browser.prefetch(event(phrase));
+  assert.deepEqual([...started.keys()],phrases.slice(0,3));
+  const bubble = text => {
+    const attrs = new Set();
+    return {isConnected:true,classList:{contains:c=>c==='assistant'},dataset:{messageText:text},
+      removeAttribute:k=>attrs.delete(k),toggleAttribute:(k,v)=>v?attrs.add(k):attrs.delete(k),
+      hasAttribute:k=>attrs.has(k),querySelector:()=>null,
+      append(line){this.translation=line.textContent}};
+  };
+  const second=bubble(phrases[1]), first=bubble(phrases[0]);
+  for(const target of [first,second])browser.queue(target,target.dataset.messageText);
+  intersect([first,second].map(target=>({target,isIntersecting:true})));
+  started.get(phrases[1])(response('第二句'));
+  await new Promise(setImmediate);
+  assert.equal(second.translation,'第二句');
+  assert.equal(first.translation,undefined);
+  assert.ok(started.has(phrases[3]));
+  browser.toggle(false);
+  for(const phrase of [phrases[0],...phrases.slice(2)])started.get(phrase)(response('不显示'));
+  await new Promise(setImmediate);
+  browser.prefetch(event('Must not translate'));
+  assert.equal(started.size,4);
+  assert.equal(first.translation,undefined);
+});

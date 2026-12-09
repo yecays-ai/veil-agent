@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -132,3 +133,50 @@ class MixedBubbleEligibilityTests(TestCase):
         for text in ("已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看"):
             with self.subTest(text=text):
                 self.assertFalse(eligible(text))
+
+
+class ParallelBubbleTranslationTests(TestCase):
+    def test_different_bubble_requests_overlap_without_retranslating_duplicates(self):
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from tempfile import TemporaryDirectory
+        from threading import Event
+
+        slow_started, release_slow = Event(), Event()
+        fast_finished, duplicate_waiting = Event(), Event()
+        requests = []
+
+        def fake_translate(text, *_):
+            requests.append(text)
+            if text.startswith("Slow"):
+                slow_started.set()
+                if not release_slow.wait(6):
+                    raise AssertionError("test did not release slow translation")
+                return "慢的一句"
+            fast_finished.set()
+            return "快的一句"
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                duplicate_waiting.set()
+                return super().result(timeout=timeout)
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=synthetic\n")
+            _, translate = _translator(root)
+            with patch("veil.server.chat_translation._translate", side_effect=fake_translate), \
+                 patch("veil.server.chat_translation.Future", ObservedFuture), \
+                 ThreadPoolExecutor(max_workers=3) as executor:
+                slow = executor.submit(translate, "Slow original")
+                try:
+                    self.assertTrue(slow_started.wait(3))
+                    duplicate = executor.submit(translate, "Slow original")
+                    self.assertTrue(duplicate_waiting.wait(3))
+                    fast = executor.submit(translate, "Fast original")
+                    self.assertTrue(fast_finished.wait(3))
+                    self.assertEqual(fast.result(timeout=1), (200, {"translation": "快的一句"}))
+                    self.assertFalse(slow.done())
+                finally:
+                    release_slow.set()
+                self.assertEqual(slow.result(timeout=3), duplicate.result(timeout=3))
+            self.assertEqual(requests, ["Slow original", "Fast original"])

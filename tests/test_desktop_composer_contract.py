@@ -399,7 +399,7 @@ class DesktopComposerContract(unittest.TestCase):
           return script.slice(offset, finish);
         };
 
-        const rendered = [];
+        const rendered = [], prefetched = [];
         let typingRemoved = false;
         const col = {
           appendChild() {},
@@ -434,6 +434,7 @@ class DesktopComposerContract(unittest.TestCase):
           MediaRecorder: function() {},
           speechIsActive: () => ctx.speechState === 'listening' || ctx.speechState === 'processing' || !!ctx.speechRecorder || ctx.speechPermissionPending,
           bubbleDelay: () => 2400,
+          prefetchLiveBubble: e => prefetched.push(e.id),
           showEvent: e => rendered.push({ id: e.id, kind: e.kind, text: e.text }),
           add: () => {},
           syncComposing: () => {},
@@ -458,6 +459,7 @@ class DesktopComposerContract(unittest.TestCase):
           // 1. User event must flush pending assistant revealQueue immediately and render in order.
           ctx.receiveEvent({ id: 1, kind: 'assistant', text: 'delayed reply' }, false);
           assert.equal(ctx.revealQueue.length, 1);
+          assert.deepEqual(prefetched,[1]);
           assert.equal(rendered.length, 0);
 
           // Busy + revealQueue must NOT disable voiceHold or block startVoice / startSpeech.

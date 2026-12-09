@@ -321,7 +321,7 @@ function receiveEvent(e,initial){
     roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false;
     showEvent(e);
     setBusy(busy);
-  }else{revealQueue.push(e);revealNext()}
+  }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
 
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
