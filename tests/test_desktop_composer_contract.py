@@ -406,6 +406,7 @@ class DesktopComposerContract(unittest.TestCase):
         };
         const timers = [];
         let micCalls = 0;
+        const replyButton={dataset:{},setAttribute(){}};
         const ctx = vm.createContext({
           revealQueue: [], revealTimer: null, roundStartedAt: Date.now(), roundHasReply: false,
           displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
@@ -419,7 +420,7 @@ class DesktopComposerContract(unittest.TestCase):
           voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
           box: { value: '' }, selectedImages: [], choosingImage: false,
           col,
-          $: () => null,
+          $: id => id==='request-reply'?replyButton:null,
           document: {
             createElement() {
               return {
@@ -466,13 +467,15 @@ class DesktopComposerContract(unittest.TestCase):
           ctx.setBusy(true);
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
-          assert.equal(ctx.typing.children[1].className, 'msg assistant typing-indicator');
-          assert.equal(ctx.typing.lastElementChild.hidden, true);
+          assert.equal(ctx.typing.className, 'msg assistant');
+          assert.equal(ctx.typing.children[1].className, 'typing-indicator');
+          assert.equal(ctx.typing.children.length,2,'no stop button in the transcript');
+          assert.equal(replyButton.dataset.mode,'request');
           ctx.box.value = 'second line while Peter replies';
           ctx.setBusy(true);
           assert.equal(ctx.sendBtn.dataset.mode, 'send');
           assert.equal(ctx.sendBtn.disabled, false);
-          assert.equal(ctx.typing.lastElementChild.hidden, false);
+          assert.equal(replyButton.dataset.mode,'stop','stop moves beside the still-active send button');
           ctx.box.value = '';
           ctx.selectedImages.push({});
           ctx.choosingImage = true;

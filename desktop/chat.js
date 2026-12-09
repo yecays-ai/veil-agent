@@ -1894,11 +1894,7 @@ box.addEventListener('input',()=>{
   if(box.value.length>0)reportTyping(true);
   else typingTimer=setTimeout(()=>reportTyping(box.value.length>0),180);
 });
-$('request-reply').onclick=async()=>{
-  if(stopReplyInFlight||stopping||stopped)return;
-  const r=await api('/api/request-reply',{});
-  if(!r.ok)add('error','没提交成功，稍后重试');
-};
+$('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>send(b.dataset.cmd));
 $('activity-toggle').onclick=async()=>{
   $('activity-toggle').disabled=true;
