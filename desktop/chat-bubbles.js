@@ -67,14 +67,14 @@ async function drainBubbleTranslations(){
       const revision=bubbleTranslationRevision;
       const current=()=>revision===bubbleTranslationRevision&&node.isConnected&&node.dataset.messageText===text;
       try{
-        let result=await api('/api/chat/translate',{text},10000);
+        let result=await api('/api/chat/translate',{text},12500);
         let data=await result.json();
         if(!current())continue;
         // Only retry transient failures, once; disabling translation cancels the retry.
-        if([0,429,502,503].includes(result.status)&&!['translation_not_configured','translation_limit'].includes(data.code)){
+        if([0,429,502,503].includes(result.status)&&!['translation_not_configured','translation_limit','translation_budget_blocked'].includes(data.code)){
           await new Promise(resolve=>setTimeout(resolve,1200));
           if(!current())continue;
-          result=await api('/api/chat/translate',{text},10000);
+          result=await api('/api/chat/translate',{text},12500);
           data=await result.json();
         }
         if(revision!==bubbleTranslationRevision)continue;
@@ -84,8 +84,11 @@ async function drainBubbleTranslations(){
           break;
         }
         if(!result.ok){
-          if(data.code==='translation_limit'&&bubbleTranslationStatus)bubbleTranslationStatus.textContent='这一小时的自动翻译已达上限。';
-          if(data.code==='translation_limit'&&bubbleTranslationStatus)bubbleTranslationStatus.hidden=false;
+          const notice={
+            translation_limit:'这一小时的自动翻译已达上限。',
+            translation_budget_blocked:'暂时不能确认免费或预算可用，已暂停翻译。'
+          }[data.code];
+          if(notice&&bubbleTranslationStatus){bubbleTranslationStatus.textContent=notice;bubbleTranslationStatus.hidden=false;}
           continue;
         }
         if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
