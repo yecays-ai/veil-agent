@@ -123,6 +123,17 @@ class StickerToolTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('打人', text)
 
+    def test_list_and_save_only_suggest_the_enabled_send_tool(self):
+        args = {'pack': '丑猫'}
+        text, _ = run_tool(self.library, args, send_tool='bubble_up')
+        self.assertIn('bubble_up sticker:', text)
+        self.assertNotIn('send_message', text)
+        text, _ = run_tool(self.library, args, send_tool=None)
+        self.assertNotIn('Send one', text)
+        text, state = run_tool(self.library, {'pack': '我的', 'add': '红圆', 'svg': SVG}, send_tool='bubble_up')
+        self.assertEqual(state, '成功')
+        self.assertIn('bubble_up sticker:', text)
+
     def test_peter_looks_only_when_he_asks(self):
         text, state = run_tool(self.library, {'pack': '丑猫', 'look': '打人'})
         self.assertEqual(state, '成功')

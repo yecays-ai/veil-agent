@@ -558,6 +558,8 @@ class WindowsObservationTools:
                                  and 'minimized' not in str(item.get('state', ''))), None)
                 behind_veil = True
             if not selected:
+                if behind_veil:
+                    raise ObservationError('Only VEIL is visible in front; no other non-minimized window is behind it.')
                 raise ObservationError('The foreground window is protected or could not be identified safely.')
             result = {
                 'window_id': selected['id'],

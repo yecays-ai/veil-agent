@@ -51,7 +51,7 @@ from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
-from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection, request_failed
+from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MILLION
 from veil.core.character_config import (
@@ -1593,9 +1593,6 @@ class Chat(MessageDelivery):
             except UserError:
                 pass
 
-    def _request_failed(self, exc, request_id='', autonomy=False, *, provider=None):
-        return request_failed(self, exc, request_id, autonomy, provider=provider)
-
     _is_image_input_rejection = staticmethod(is_image_input_rejection)
 
     def switch_model(self, name, provider):
@@ -2234,7 +2231,10 @@ class Chat(MessageDelivery):
                     sticker_args = json.loads(call.function.arguments or '{}')
                 except ValueError:
                     sticker_args = None
-                result, state = stickers.run_tool(self.sticker_library, sticker_args, self.attachment_reader)
+                send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
+                result, state = stickers.run_tool(
+                    self.sticker_library, sticker_args, self.attachment_reader,
+                    send_tool=send_name if self._resolve_tool_name(send_name, offered) else None)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
                 result, state, summary = self.life_records.invoke(json.loads(call.function.arguments or '{}'))
@@ -2430,13 +2430,13 @@ class Chat(MessageDelivery):
         if command is None:
             return ex.ExecutorResult('The workbench is not installed on this computer.', '出错')
         provider = self.cfg.provider
-        key = (dotenv_values(ROOT / '.env', interpolate=False, encoding='utf-8-sig').get(provider['api_key_env']) or '').strip()
+        cfg_root = Path(self.cfg.root).resolve() if isinstance(getattr(self.cfg, 'root', None), str) and self.cfg.root.strip() else ROOT
+        key = (dotenv_values(cfg_root / '.env', interpolate=False, encoding='utf-8-sig').get(provider['api_key_env']) or '').strip()
         if not key:
             return ex.ExecutorResult('The workbench has no API key for the current model.', '出错')
-        # Ticket 247: one file root. The workbench works in Peter's workspace (the folder his file tools use);
-        # the old separate data/<role>/workbench folder is merged into it once.
         role = Path(self.store.root) / self.cfg.id
-        workspace = (ROOT / (self.cfg.tools or {}).get('folder', f'data/{self.cfg.id}/workspace')).resolve()
+        tool_workspace = getattr(getattr(self.tools, 'files', self.tools), 'workspace', None)
+        workspace = Path(tool_workspace).resolve() if tool_workspace is not None else (cfg_root / (self.cfg.tools or {}).get('folder', f'data/{self.cfg.id}/workspace')).resolve()
         workspace.mkdir(parents=True, exist_ok=True)
         from veil.tools import workbench_scope
         workbench_scope.merge_legacy_workbench(role / 'workbench', workspace)

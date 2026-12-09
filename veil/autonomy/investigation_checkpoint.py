@@ -29,6 +29,11 @@ def _parse_time(value):
         return None
 
 
+def _recent_work_evidence(item):
+    stamp = _parse_time(item.get('time'))
+    return stamp is None or datetime.now(stamp.tzinfo) - stamp <= WORK_KEEP_FOR
+
+
 def _signature(name, arguments):
     encoded = json.dumps(arguments, ensure_ascii=False,
                          sort_keys=True, separators=(',', ':')).encode('utf-8')
@@ -155,6 +160,8 @@ class InvestigationCheckpoint:
 
         autonomous_receipts = None
         previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
+        # A partial wake can contain completed writes. Keep their receipts protected;
+        # the read-only classification below allows harmless lookups to repeat.
         interrupted_wake = (previous[0].get('started_at') if previous and
                             previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
         previous_finished = timeline_time(previous[0].get('finished_at')) if previous else float('-inf')
@@ -167,7 +174,7 @@ class InvestigationCheckpoint:
                 if not side_effect:
                     return None
             if side_effect is None:
-                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'}
             if autonomy and side_effect:
                 from veil.chat.chat_search import (
                     autonomous_action_receipts, safe_tool_activity_detail, side_effect_receipts,
@@ -265,7 +272,7 @@ class InvestigationCheckpoint:
             from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:
                 side_effect = (sticker_write_requested(arguments) if canonical == 'stickers'
-                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search'})
+                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'})
                 if canonical in WINDOWS_INTERACTION_TOOL_NAMES and canonical not in READ_ONLY_TOOLS:
                     side_effect = True
                 if canonical.startswith('mcp__'):
@@ -314,8 +321,15 @@ class InvestigationCheckpoint:
 
     def _work_evidence(self, task):
         confirmed, unconfirmed, failed = [], [], []
-        for item in (task or {}).get('evidence') or []:
+        if not isinstance(task, dict):
+            return confirmed, unconfirmed, failed
+        task_stamp = _parse_time(task.get('updated_at'))
+        if task_stamp is not None and datetime.now(task_stamp.tzinfo) - task_stamp > WORK_KEEP_FOR:
+            return confirmed, unconfirmed, failed
+        for item in task.get('evidence') or []:
             if not isinstance(item, dict):
+                continue
+            if not _recent_work_evidence(item):
                 continue
             state = item.get('state')
             if state in ('成功', '部分完成') and item.get('read_only') is False:
@@ -480,7 +494,11 @@ class InvestigationCheckpoint:
             if value.get('injected_key') == key and dropped <= already:
                 return ''
             self.pending_work_injection = {'id': value['id'], 'key': key, 'dropped': dropped}
-        return self._render_work(value)
+        visible = dict(value)
+        for field in ('confirmed', 'unconfirmed', 'failed'):
+            visible[field] = [row for row in value.get(field) or ()
+                              if isinstance(row, dict) and _recent_work_evidence(row)]
+        return self._render_work(visible)
 
     def confirm_work_injection(self):
         """Advance the injection cursor only after the request actually goes out."""

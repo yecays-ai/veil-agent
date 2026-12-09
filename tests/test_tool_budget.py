@@ -14,7 +14,7 @@ from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZ
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'lab', 'self', 'desktop_files',
-                'garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
+                'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.brain.experience_feedback', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.desktop_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',

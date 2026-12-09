@@ -662,6 +662,37 @@ class MCPServices:
             self.failed.discard(service['id'])
             return worker
 
+    @classmethod
+    def _normalize_schema(cls, schema):
+        """Normalize MCP JSON Schema so strict providers accept nullable fields."""
+        if not isinstance(schema, dict):
+            return schema
+        node = {key: value for key, value in schema.items() if key != '$schema'}
+        for key in ('anyOf', 'oneOf'):
+            variants = node.get(key)
+            if not isinstance(variants, list):
+                continue
+            # The relay rejects a missing outer type for T|null. Don't discard
+            # legal alternatives when the schema really is a union.
+            typed = [v for v in variants if isinstance(v, dict)
+                     and isinstance(v.get('type'), str) and v['type'] != 'null']
+            if 'type' not in node and len(variants) == 2 and {'type': 'null'} in variants and len(typed) == 1:
+                node.pop(key)
+                node = {**cls._normalize_schema(typed[0]), **node, 'nullable': True}
+            else:
+                node[key] = [cls._normalize_schema(v) for v in variants]
+        for field in ('properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas', 'dependencies'):
+            if isinstance(node.get(field), dict):
+                node[field] = {k: cls._normalize_schema(v) for k, v in node[field].items()}
+        for field in ('items', 'prefixItems', 'allOf'):
+            if isinstance(node.get(field), list):
+                node[field] = [cls._normalize_schema(v) for v in node[field]]
+        for field in ('items', 'additionalItems', 'additionalProperties', 'unevaluatedProperties',
+                      'unevaluatedItems', 'propertyNames', 'contains', 'not', 'if', 'then', 'else', 'contentSchema'):
+            if isinstance(node.get(field), dict):
+                node[field] = cls._normalize_schema(node[field])
+        return node
+
     def schemas(self, retry=False):
         result = []
         for service in list(self.config['services']):
@@ -673,7 +704,7 @@ class MCPServices:
                     result.append({'type': 'function', 'function': {
                         'name': f"{TOOL_PREFIX}{service['id']}__{tool.name}",
                         'description': f"MCP 服务 {service['id']}：{tool.description}",
-                        'parameters': {key: value for key, value in tool.inputSchema.items() if key != '$schema'}}})
+                        'parameters': self._normalize_schema(tool.inputSchema)}})
                 continue
             worker = self._worker(service, retry=retry)
             if not worker or not worker.ready.done():
@@ -684,7 +715,7 @@ class MCPServices:
                     self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                     continue
                 params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
-                params = {key: value for key, value in params.items() if key != '$schema'}
+                params = self._normalize_schema(params)
                 if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
                     props = dict(params.get('properties') or {})
                     props['capture'] = {
@@ -729,6 +760,9 @@ class MCPServices:
         match = re.fullmatch(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)', name)
         if not match:
             return True
+        from veil.tools.tool_access import tools_with
+        if name in tools_with('r'):
+            return False
         with self.lock:
             service = next((item for item in self.config['services'] if item['id'] == match.group(1)), None)
             if service and service.get('builtin'):

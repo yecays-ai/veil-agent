@@ -108,7 +108,7 @@ max_steps = 20
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]
 # Keep web tools directly available (1.4 KB) so Peter can search and browse without an extra expand step.
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "garden_forum", "garden_play", "garden_more", "nowhere", "xiaohongshu", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "xiaohongshu", "other"]
 max_result_bytes = 8192
 python_sandbox = true
 

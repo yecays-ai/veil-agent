@@ -79,7 +79,7 @@ MODULE_DEPENDENCIES = {
 GROUP_LABELS = {
     'web': '上网', 'github': 'GitHub', 'desktop_control': '操控桌面',
     'memory_admin': '整理记忆', 'build': '干活', 'desktop_files': '桌面文件',
-    'garden_forum': '花园论坛', 'garden_play': '花园游戏', 'garden_more': '花园其他',
+    'garden_forum': '花园论坛', 'garden_play': '花园游戏', 'garden_games': '花园桌游', 'garden_more': '花园其他',
     'nowhere': '乌有乡', 'xiaohongshu': '小红书', 'social': '社交',
     'other': '未分组的新工具', 'lab': '实验台与工作区文件', 'self': '作息与记录',
 }
@@ -97,6 +97,11 @@ DENIAL_SUBCLASS = {
 
 
 def _parse_time(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value).astimezone()
+        except (OSError, OverflowError, ValueError):
+            return None
     try:
         parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError):
@@ -1443,28 +1448,29 @@ def snapshots(root, role, request_id, limit=8):
 
 # -------------------------------------------------------------- overview
 
-def _branch(git_dir):
-    try:
-        head = (Path(git_dir) / 'HEAD').read_text(encoding='utf-8').strip()
-        return head.split('refs/heads/', 1)[1] if 'refs/heads/' in head else 'detached'
-    except (OSError, ValueError):
-        return ''
+def _git_info(project_root):
+    """Read (commit, branch, origin/main) from a regular repo or git worktree."""
+    git_dir = Path(project_root) / '.git'
+    if git_dir.is_file():
+        text = _guard(lambda: git_dir.read_text(encoding='utf-8').strip()) or ''
+        git_dir = (git_dir.parent / text.split(':', 1)[1].strip()).resolve() if text.startswith('gitdir:') else git_dir
+    common_rel = _guard(lambda: (git_dir / 'commondir').read_text(encoding='utf-8').strip()) or ''
+    common_dir = (git_dir / common_rel).resolve() if common_rel else git_dir
+    head = _guard(lambda: (git_dir / 'HEAD').read_text(encoding='utf-8').strip()) or ''
+    if not head:
+        return '', '', ''
 
+    def read_ref(ref):
+        for base in (git_dir, common_dir):
+            val = _guard(lambda b=base: (b / ref).read_text(encoding='utf-8').strip())
+            if val:
+                return val[:12]
+        packed = _guard(lambda: (common_dir / 'packed-refs').read_text(encoding='utf-8').splitlines()) or ()
+        return next((line.split(' ', 1)[0][:12] for line in packed if line.endswith(' ' + ref)), '')
 
-def _remote_commit(git_dir):
-    git_dir = Path(git_dir)
-    loose = git_dir / 'refs' / 'remotes' / 'origin' / 'main'
-    try:
-        return loose.read_text(encoding='utf-8').strip()[:12]
-    except (OSError, ValueError):
-        pass
-    try:
-        for line in (git_dir / 'packed-refs').read_text(encoding='utf-8').splitlines():
-            if line.endswith('refs/remotes/origin/main'):
-                return line.split(' ', 1)[0][:12]
-    except (OSError, ValueError):
-        pass
-    return ''
+    branch = head.split('refs/heads/', 1)[1] if 'refs/heads/' in head else 'detached'
+    commit = read_ref(head.split(' ', 1)[1].strip()) if head.startswith('ref:') else head[:12]
+    return commit, branch, read_ref('refs/remotes/origin/main')
 
 
 def _memory_bytes():
@@ -1528,18 +1534,9 @@ def _dir_size(root, limit=4000):
 
 def service_info(root, role, hub=None):
     from veil.paths import PROJECT_ROOT
-    git_dir = PROJECT_ROOT / '.git'
-    head = ''
-    try:
-        head = (git_dir / 'HEAD').read_text(encoding='utf-8').strip()
-        if head.startswith('ref:'):
-            ref_path = git_dir / head.split(' ', 1)[1].strip()
-            head = ref_path.read_text(encoding='utf-8').strip() if ref_path.is_file() else ''
-        head = head[:12]
-    except (OSError, ValueError):
-        head = ''
+    head, branch, remote = _git_info(PROJECT_ROOT)
     data_bytes, data_complete = _dir_size(root)
-    news = {'commit': head, 'branch': _branch(git_dir), 'remote_commit': _remote_commit(git_dir),
+    news = {'commit': head, 'branch': branch, 'remote_commit': remote,
             'python': platform.python_version(),
             'platform': f'{platform.system()} {platform.release()} {platform.machine()}',
             'cpu_count': os.cpu_count() or 0, 'memory': _memory_bytes(),

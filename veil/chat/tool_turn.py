@@ -945,7 +945,9 @@ class ToolTurn:
                     and state != '成功'):
                 # Keep the program's own failure text, so a refusal or error can be diagnosed
                 # from the log. Successful results stay out: they can hold page or window text.
-                log_detail = f'{log_detail} {str(execution.result)[:400]}'
+                result_text = str(execution.result or '').strip()[:400]
+                if result_text and result_text not in str(log_detail or ''):
+                    log_detail = f'{log_detail} {result_text}'
             if state != '成功' and execution.failure_detail:
                 # Ticket 415: the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.

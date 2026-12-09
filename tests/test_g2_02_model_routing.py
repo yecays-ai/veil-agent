@@ -202,6 +202,18 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
+    def test_schema_rejection_wrapped_as_429_does_not_retry_same_route(self):
+        def rejected(_req):
+            return httpx.Response(429, json={'error': {'message': (
+                "functionDeclaration mcp__nowhere__open_door intent schema didn't specify the schema type field")}})
+        harness = FakeProviderHarness({'fake-primary': rejected})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaisesRegex(RequestFailed, '工具的参数定义'):
+                chat.send('Use a tool')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
+        self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
+
     def test_1_transient_rate_limit_bounded_retry_with_independent_ledger_entries(self):
         attempts = {'primary': 0}
 
@@ -766,6 +778,19 @@ class G202ModelRoutingTests(unittest.TestCase):
             reply2 = chat.send('Next turn')
         self.assertEqual(reply2, 'Next turn back on default.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
+
+    def test_all_failed_dispatch_logs_provider_error_once_per_attempt(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'temporarily down'}}),
+        })
+        _, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Ping while down')
+        errors = store.read('test/provider-errors.jsonl')
+        # 1 initial attempt + 1 retry = 2 logged errors, no duplicate trailing entry without candidate_id.
+        self.assertEqual(len(errors), len(harness.calls))
+        self.assertTrue(all(row.get('candidate_id') == 'builtin:primary' for row in errors))
 
 
 if __name__ == '__main__':
