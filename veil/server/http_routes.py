@@ -1047,6 +1047,10 @@ class ApiRoutes:
         except ValueError:
             self._send(400, {'error': 'bad request'})
             return
+        if url.path == '/api/chat/translate':
+            from veil.server.chat_translation import translate_bubble
+            self._send(*translate_bubble(body.get('text'), self.hub.config_root))
+            return
         if url.path == '/api/message/action':
             self._post_message_action(body)
             return

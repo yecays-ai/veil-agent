@@ -6,6 +6,7 @@ const speechButton=$('speech-toggle'), speechStatus=$('speech-status');
 const speechDraftKey='veil-speech-draft';
 let speechRecorder=null,speechStream=null,speechChunks=[],speechSession=null,speechState='idle',speechPermissionPending=false,speechCancelled=false,speechDraftActive=false,speechTimer=null,speechErrorTimer=null;
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
+let stopReplyPending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
 let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, activityEnabled=false, exiting=false;
 let pollFailures=0;
@@ -149,10 +150,6 @@ try{
   const savedSpeechDraft=sessionStorage.getItem(speechDraftKey);
   if(savedSpeechDraft!==null){box.value=savedSpeechDraft;speechDraftActive=true;resizeBox()}
 }catch(e){}
-if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
-  speechButton.disabled=true;
-  setSpeechStatus('error','无法录音，检查麦克风权限');
-}
 function speechMime(){
   for(const mime of ['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus','audio/mp4'])if(MediaRecorder.isTypeSupported?.(mime))return mime;
   return '';
@@ -240,6 +237,7 @@ function showEvent(e){
         if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);
         if(head)node.prepend(head);
         updateFavoriteBadge(node,node.dataset.favorite==='true');
+        if(!e.virtual_card)queueBubbleTranslation(node,e.text);
       }
       if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
       if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
@@ -593,6 +591,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     updateFavoriteBadge(d,d.dataset.favorite==='true');
     d.classList.toggle('is-selected',selectedMessageIds.has(messageId));
     previousMessage={kind,time:stamp};
+    if(kind==='assistant'&&!media&&!virtualCard&&!virtualCardEvent)queueBubbleTranslation(d,text);
   }
   else if(kind==='approval'){
     d.className='approval';d.dataset.id=id;
@@ -611,14 +610,53 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       avatarImg.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
       avatarImg.alt=(characterName());
       avatarBtn.appendChild(avatarImg);
-      const nameTag=document.createElement('span');nameTag.className='msg-assistant-name';nameTag.textContent=characterName();
-      head.append(avatarBtn,nameTag);
+      head.append(avatarBtn);
       d.prepend(head);
     }
   }
   if(typing)col.insertBefore(d,typing);else col.appendChild(d);
   if(kind==='error')recentErrors.set(text,{at:Date.now(),count:1,node:d});
   return d;
+}
+const bubbleTranslationQueue=new Map();
+let bubbleTranslationRunning=false,bubbleTranslationUnavailable=false;
+const bubbleTranslationObserver=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    if(!isIntersecting)continue;
+    bubbleTranslationObserver.unobserve(target);
+    const text=target.dataset.messageText;
+    if(text)bubbleTranslationQueue.set(target,text);
+  }
+  void drainBubbleTranslations();
+},{root:log});
+function queueBubbleTranslation(node,text){
+  if(bubbleTranslationUnavailable||!node.classList.contains('assistant')||
+     node.classList.contains('sticker-msg')||node.dataset.mediaId||
+     typeof text!=='string'||text.length>3000||
+     !/[a-z]/i.test(text)||/[\u3400-\u9fff]|https?:\/\/|\x60/.test(text))return;
+  bubbleTranslationObserver.observe(node);
+}
+async function drainBubbleTranslations(){
+  if(bubbleTranslationRunning||bubbleTranslationUnavailable)return;
+  bubbleTranslationRunning=true;
+  try{
+    for(const [node,text] of bubbleTranslationQueue){
+      bubbleTranslationQueue.delete(node);
+      if(!node.isConnected||node.dataset.messageText!==text)continue;
+      try{
+        const result=await api('/api/chat/translate',{text},10000);
+        if(result.status===404||result.status===503){
+          bubbleTranslationUnavailable=true;bubbleTranslationObserver.disconnect();bubbleTranslationQueue.clear();break;
+        }
+        if(!result.ok)continue;
+        const {translation}=await result.json();
+        if(typeof translation!=='string'||!translation||!node.isConnected||node.dataset.messageText!==text)continue;
+        const line=document.createElement('div');
+        line.className='msg-translation';line.lang='zh-Hans';line.textContent=translation;
+        scrollIfFollowing(()=>{node.querySelector('.msg-translation')?.remove();node.append(line)});
+      }catch(_){/* The original message remains available. */}
+    }
+  }finally{bubbleTranslationRunning=false}
 }
 function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
@@ -892,19 +930,45 @@ function updateSelectionBar(){
   $('selection-delete').disabled=selectedMessageIds.size===0;
 }
 function setBusy(b){
-  busy=b;const waiting=b||revealQueue.length>0;sendBtn.disabled=sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending;
+  busy=b;
+  if(!b)stopReplyPending=false;
+  const waiting=b||revealQueue.length>0,canStop=waiting&&!transcribingVoice&&!stopping&&!stopped;
+  const mode=canStop?'stop':'send';
+  if(sendBtn.dataset.mode!==mode){
+    sendBtn.dataset.mode=mode;
+    sendBtn.innerHTML=window.veilIcon(mode,18);
+  }
+  const label=canStop?(stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息'):'发送';
+  sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
+  sendBtn.disabled=canStop?stopReplyPending:(sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending);
   voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
-  if(waiting&&!typing&&!stopped){typing=document.createElement('div');typing.id='typing';typing.innerHTML='<span></span><button type="button" class="stop-turn" title="让他说完这一步就停">停下</button>';typing.querySelector('button').addEventListener('click',stopTurn);col.appendChild(typing)}
-  if(waiting&&typing){typing.firstChild.textContent=transcribingVoice?'转写中…':($('title').textContent||'')+' 正在回复…';const stopButton=typing.querySelector('button');const canStop=(b||revealQueue.length>0)&&!transcribingVoice;stopButton.hidden=!canStop;stopButton.title=b?'让他说完这一步就停':'立即显示剩余消息';if(b&&stopButton.textContent!=='正在停…')stopButton.textContent='停下';if(!b){stopButton.disabled=false;stopButton.textContent='立即显示'}}
+  if(waiting&&!typing&&!stopped){
+    scrollIfFollowing(()=>{
+      typing=document.createElement('div');typing.id='typing';typing.setAttribute('role','status');
+      const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
+      avatar.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
+      const indicator=document.createElement('span');indicator.className='typing-indicator';
+      typing.append(avatar,indicator);col.appendChild(typing);
+    });
+  }
+  if(waiting&&typing){
+    const indicator=typing.lastElementChild;
+    if(indicator.dataset.kind!==(transcribingVoice?'voice':'reply')){
+      indicator.dataset.kind=transcribingVoice?'voice':'reply';
+      indicator.innerHTML=transcribingVoice?'转写中…':'<i></i><i></i><i></i>';
+      typing.setAttribute('aria-label',transcribingVoice?'正在转写语音':'正在回复');
+    }
+  }
   if((!waiting||stopped)&&typing){typing.remove();typing=null}
 }
-// Ticket 138: Lan can stop a reply that keeps going; Peter stops before his next step.
-async function stopTurn(e){
-  const button=e.currentTarget;
+async function stopTurn(){
+  if(stopReplyPending||transcribingVoice||stopping||stopped)return;
   flushRevealQueue();
-  if(!busy){setBusy(busy);return}
-  button.disabled=true;const label=button.textContent;button.textContent='正在停…';
-  try{const r=await api('/api/stop',{});if(!r.ok){button.disabled=false;button.textContent=label}}catch(err){button.disabled=false;button.textContent=label}
+  if(!busy){setBusy(false);return}
+  stopReplyPending=true;setBusy(busy);
+  try{
+    if(!(await api('/api/stop',{})).ok)throw Error('stop failed');
+  }catch(_){stopReplyPending=false;setBusy(busy);notify('没能停止回复，请再试一次','error')}
 }
 async function api(path,body,timeoutMs=30000){
   const result=await window.veilDesktop.request(path,body,timeoutMs);
@@ -1897,9 +1961,9 @@ $('new-chat').onclick=()=>{
   if(confirm('开始新对话？旧聊天仍在本机'))send('/new');
 };
 $('capability-record').onclick=()=>{$('capability-details').open=!$('capability-details').open};
-sendBtn.onclick=()=>send();
+sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
-  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive())send()}
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive()&&sendBtn.dataset.mode!=='stop')send()}
 });
 box.addEventListener('input',()=>{resizeBox();if(speechDraftActive)saveSpeechDraft(box.value)});
 let typingTimer=null,lastTyping=null,lastTypingAt=0;
@@ -2273,6 +2337,10 @@ if(detachedView&&['chat','activity','context','instructions','memory','life','mc
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
   $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView]));setPage(detachedView);
 }else{setPage('chat');box.focus()}
+if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+  speechButton.disabled=true;
+  setSpeechStatus('error','无法录音，检查麦克风权限');
+}
 setBusy(true);poll();
 
 let mcpView={enabled:false,services:[]},mcpEditing=null,mcpLoading=false,mcpReady=false,mcpSaving=false,mcpSaveQueue=Promise.resolve(),mcpGeneration=0,mcpSignature='',mcpActionError='';

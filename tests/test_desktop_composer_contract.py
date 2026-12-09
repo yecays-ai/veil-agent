@@ -396,11 +396,6 @@ class DesktopComposerContract(unittest.TestCase):
         };
 
         const rendered = [];
-        const stopButton = {
-          hidden: true, disabled: false, textContent: '停下', title: '',
-          listeners: {},
-          addEventListener(ev, fn) { this.listeners[ev] = fn; },
-        };
         let typingRemoved = false;
         const col = {
           appendChild() {},
@@ -410,21 +405,22 @@ class DesktopComposerContract(unittest.TestCase):
         const ctx = vm.createContext({
           revealQueue: [], revealTimer: null, roundStartedAt: Date.now(), roundHasReply: false,
           displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
-          busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null,
+          busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null, stopReplyPending: false,
           sending: false, voiceSending: false, voiceRecorder: null, voicePermissionPending: false,
           speechRecorder: null, speechPermissionPending: false, speechState: 'idle',
           speechCancelled: false, speechSession: null, speechDraftActive: false,
-          sendBtn: { disabled: false },
+          sendBtn: { disabled: false, dataset: {}, setAttribute() {} },
+          window: { veilIcon: name => name },
+          scrollIfFollowing: action => action(),
           voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
           box: { value: '' },
           col,
-          $: id => id === 'title' ? { textContent: 'Peter' } : { hidden: false, textContent: '' },
+          $: () => null,
           document: {
             createElement() {
               return {
-                id: '', innerHTML: '',
-                firstChild: { textContent: '' },
-                querySelector: () => stopButton,
+                id: '', innerHTML: '', dataset: {}, setAttribute() {},
+                append(...children) { this.lastElementChild = children.at(-1); },
                 remove() { typingRemoved = true; },
               };
             },
@@ -462,6 +458,7 @@ class DesktopComposerContract(unittest.TestCase):
           // Busy + revealQueue must NOT disable voiceHold or block startVoice / startSpeech.
           ctx.setBusy(true);
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
+          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
           await ctx.startVoice();
           await ctx.startSpeech();
           assert.equal(micCalls, 2, 'startVoice and startSpeech both proceed while busy');
@@ -470,12 +467,13 @@ class DesktopComposerContract(unittest.TestCase):
           assert.equal(ctx.revealQueue.length, 0);
           assert.deepEqual(rendered.map(r => r.text), ['delayed reply', 'steer message']);
 
-          // 2. When busy=false but revealQueue has items, stopButton stays visible and stopTurn flushes it.
+          // 2. The composer control reveals queued bubbles immediately without making a stop request.
           rendered.length = 0;
           ctx.receiveEvent({ id: 3, kind: 'assistant', text: 'queued tail' }, false);
           ctx.setBusy(false);
-          assert.equal(stopButton.hidden, false, 'stopButton stays visible while revealQueue has items');
-          await ctx.stopTurn({ currentTarget: stopButton });
+          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
+          await ctx.stopTurn();
+          assert.equal(ctx.sendBtn.dataset.mode, 'send');
           assert.equal(ctx.revealQueue.length, 0);
           assert.deepEqual(rendered.map(r => r.text), ['queued tail']);
           assert.equal(typingRemoved, true);
