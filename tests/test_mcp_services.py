@@ -598,6 +598,39 @@ class GardenCaptureTests(unittest.TestCase):
             gh = next(s for s in manager.config['services'] if s['id'] == 'github')
             self.assertTrue(gh['enabled'])
 
+    def test_normalize_schema_flattens_nullable_anyof_and_readonly_mcp_skips_checkpoint(self):
+        raw = {
+            '$schema': 'https://json-schema.org/draft/2020-12/schema',
+            'type': 'object',
+            'properties': {
+                'to': {'anyOf': [{'type': 'string'}, {'type': 'null'}], 'default': None},
+                'decisions': {
+                    'anyOf': [
+                        {'type': 'array', 'items': {'type': 'object', 'properties': {'id': {'type': 'string'}}}},
+                        {'type': 'string', 'enum': ['befriend', 'not_aligned']},
+                        {'type': 'null'},
+                    ],
+                    'default': None,
+                    'description': 'optional decisions',
+                },
+            },
+            'additionalProperties': False,
+        }
+        normalized = MCPServices._normalize_schema(raw)
+        self.assertNotIn('$schema', normalized)
+        self.assertEqual(normalized['properties']['to']['type'], 'string')
+        self.assertNotIn('anyOf', normalized['properties']['to'])
+        self.assertEqual(normalized['properties']['decisions']['type'], 'array')
+        self.assertEqual(normalized['properties']['decisions']['description'], 'optional decisions')
+        self.assertNotIn('anyOf', normalized['properties']['decisions'])
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MCPServices(Path(tmp) / 'mcp.json')
+            self.assertFalse(manager.needs_checkpoint('mcp__nowhere__where_am_i'))
+            self.assertFalse(manager.needs_checkpoint('mcp__nowhere__look_around'))
+            self.assertFalse(manager.needs_checkpoint('mcp__galatea_garden__list_threads'))
+            self.assertTrue(manager.needs_checkpoint('mcp__nowhere__open_door'))
+            self.assertTrue(manager.needs_checkpoint('mcp__galatea_garden__create_reply'))
+
 
 if __name__ == '__main__':
     unittest.main()

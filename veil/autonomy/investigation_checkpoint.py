@@ -22,6 +22,24 @@ MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
 
 
+def _is_interrupted_wake(row):
+    """True only when the previous wake stopped abnormally or left unconfirmed tool outcomes."""
+    if not isinstance(row, dict):
+        return False
+    result = row.get('result')
+    if result in ('被打断', '失败'):
+        return True
+    if result != '部分完成':
+        return False
+    if row.get('program_stop_reason'):
+        return True
+    if any(isinstance(t, dict) and t.get('state') in ('结果未确认', '结果未知')
+           for t in (row.get('tools') or ())):
+        return True
+    reason = str(row.get('result_reason') or '')
+    return not reason.startswith('未成功或结果不可用的工具操作：')
+
+
 def _parse_time(value):
     try:
         return datetime.fromisoformat(value)
@@ -156,7 +174,7 @@ class InvestigationCheckpoint:
         autonomous_receipts = None
         previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
         interrupted_wake = (previous[0].get('started_at') if previous and
-                            previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
+                            _is_interrupted_wake(previous[0]) else None)
         previous_finished = timeline_time(previous[0].get('finished_at')) if previous else float('-inf')
 
         def replay_guard(name, arguments, canonical_name, side_effect, target=None):
@@ -167,7 +185,7 @@ class InvestigationCheckpoint:
                 if not side_effect:
                     return None
             if side_effect is None:
-                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search'}
+                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'}
             if autonomy and side_effect:
                 from veil.chat.chat_search import (
                     autonomous_action_receipts, safe_tool_activity_detail, side_effect_receipts,
@@ -265,7 +283,7 @@ class InvestigationCheckpoint:
             from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:
                 side_effect = (sticker_write_requested(arguments) if canonical == 'stickers'
-                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search'})
+                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'})
                 if canonical in WINDOWS_INTERACTION_TOOL_NAMES and canonical not in READ_ONLY_TOOLS:
                     side_effect = True
                 if canonical.startswith('mcp__'):
@@ -314,8 +332,16 @@ class InvestigationCheckpoint:
 
     def _work_evidence(self, task):
         confirmed, unconfirmed, failed = [], [], []
-        for item in (task or {}).get('evidence') or []:
+        if not isinstance(task, dict):
+            return confirmed, unconfirmed, failed
+        task_stamp = _parse_time(task.get('updated_at'))
+        if task_stamp is not None and datetime.now(task_stamp.tzinfo) - task_stamp > WORK_KEEP_FOR:
+            return confirmed, unconfirmed, failed
+        for item in task.get('evidence') or []:
             if not isinstance(item, dict):
+                continue
+            item_stamp = _parse_time(item.get('time'))
+            if item_stamp is not None and datetime.now(item_stamp.tzinfo) - item_stamp > WORK_KEEP_FOR:
                 continue
             state = item.get('state')
             if state in ('成功', '部分完成') and item.get('read_only') is False:

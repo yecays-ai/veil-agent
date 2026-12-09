@@ -448,6 +448,27 @@ class ReviewFixTests(Base):
         self.assertIn('时间未知', line)
         self.assertIn('本次运行内', line)
 
+    def test_service_info_formats_float_started_at_and_reads_git_worktree(self):
+        repo = self.root / 'repo'
+        common_git = repo / '.git'
+        wt_git = common_git / 'worktrees' / 'wt1'
+        (common_git / 'refs' / 'heads').mkdir(parents=True)
+        (common_git / 'refs' / 'remotes' / 'origin').mkdir(parents=True)
+        wt_git.mkdir(parents=True)
+        (common_git / 'refs' / 'heads' / 'feat').write_text('1234567890abcdef1234567890abcdef12345678\n', encoding='utf-8')
+        (common_git / 'refs' / 'remotes' / 'origin' / 'main').write_text('fedcba0987654321fedcba0987654321fedcba09\n', encoding='utf-8')
+        (wt_git / 'HEAD').write_text('ref: refs/heads/feat\n', encoding='utf-8')
+        (wt_git / 'commondir').write_text('../..\n', encoding='utf-8')
+        wt = self.root / 'wt1'
+        wt.mkdir()
+        (wt / '.git').write_text(f'gitdir: {wt_git}\n', encoding='utf-8')
+
+        self.assertEqual(diagnostics._git_info(wt), ('1234567890ab', 'feat', 'fedcba098765'))
+        hub = SimpleNamespace(started_at=1700000000.5, ready=True, stopped=False, chat=None)
+        info = diagnostics.service_info(self.root, self.role, hub=hub)
+        self.assertTrue(info['started_at'])
+        self.assertIsInstance(info['uptime_seconds'], int)
+
 
 class SyncTests(unittest.TestCase):
     def test_group_labels_cover_every_registered_group(self):

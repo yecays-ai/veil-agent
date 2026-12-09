@@ -314,6 +314,18 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(data['window_id'], 'w-' + '3' * 24)
         self.assertIn('VEIL itself is in front', data['note'])
 
+    def test_foreground_only_veil_visible_reports_accurate_reason_not_protected(self):
+        backend = FakeBackend(windows=[
+            {'id': 'w-' + '1' * 24, 'app': 'Veil', 'process': 'veil.exe',
+             'title': 'VEIL · Peter', 'state': 'visible, foreground', 'foreground': True},
+            {'id': 'w-' + '2' * 24, 'app': 'Chrome', 'process': 'chrome.exe',
+             'title': 'tab', 'state': 'minimized', 'foreground': False},
+        ])
+        result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
+        self.assertEqual(state, '出错')
+        self.assertIn('Only VEIL is visible in front', str(result))
+        self.assertNotIn('protected', str(result).lower())
+
     def test_normal_chat_captures_browser_screenshot(self):
         backend = FakeBackend(
             windows=[{

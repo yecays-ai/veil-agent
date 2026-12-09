@@ -136,7 +136,7 @@ def classify_provider_error(exc):
     return 'provider_error', False, False, None
 
 
-def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None):
+def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None, log_error=True):
     """Ticket 135: say which kind of provider failure it was and keep the provider's own words
     in a local file (keys redacted) so a wrong relay setting can be diagnosed.
 
@@ -157,23 +157,24 @@ def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None):
         '上下文长度超过', '超过最大上下文', '输入 token 超过'))
     if input_limit:
         kind = '模型输入上下文上限'
-    detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
-    run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
-    source = ('glance' if run_id.startswith('glance:') else
-              'autonomy' if run_id else 'chat')
-    try:
-        chat.store.append(f'{chat.cfg.id}/provider-errors.jsonl', {
-            'time': now(), 'model': provider.get('model'),
-            'base_url': provider.get('base_url'), 'status': status,
-            'input_context_limit': input_limit,
-            'type': type(exc).__name__, 'detail': detail,
-            'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id})
-        if input_limit:
-            chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
-                'time': now(), 'code': 'provider_input_context_limit',
-                'model': provider.get('model'), 'status': status})
-    except (OSError, UserError):
-        pass
+    if log_error:
+        detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
+        run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
+        source = ('glance' if run_id.startswith('glance:') else
+                  'autonomy' if run_id else 'chat')
+        try:
+            chat.store.append(f'{chat.cfg.id}/provider-errors.jsonl', {
+                'time': now(), 'model': provider.get('model'),
+                'base_url': provider.get('base_url'), 'status': status,
+                'input_context_limit': input_limit,
+                'type': type(exc).__name__, 'detail': detail,
+                'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id})
+            if input_limit:
+                chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
+                    'time': now(), 'code': 'provider_input_context_limit',
+                    'model': provider.get('model'), 'status': status})
+        except (OSError, UserError):
+            pass
     return RequestFailed(f'请求失败，未自动重试；输入已保存，本次保留预留费用。（{kind}，'
                          f'模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
 
@@ -879,7 +880,9 @@ class ModelRouter:
                 item['reason'] == 'budget_insufficient' for item in failed_reasons):
             raise last_exc
         if last_exc is not None and last_cand_cfg is not None:
-            err = chat._request_failed(last_exc, request_id, autonomy=autonomy, provider=last_cand_cfg.provider)
+            # Already logged with candidate_id and channel by _log_provider_error above.
+            err = request_failed(chat, last_exc, request_id, autonomy=autonomy,
+                                 provider=last_cand_cfg.provider, log_error=False)
         else:
             reasons_text = ', '.join(f"{r['id']}:{r['reason']}" for r in failed_reasons) or 'no_candidates'
             if failed_reasons and all(r['reason'] == 'missing_key' for r in failed_reasons):

@@ -117,6 +117,86 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('already completed',
                       checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
 
+    def test_completed_wake_with_tool_error_does_not_lock_next_wake_replay(self):
+        from veil.autonomy.investigation_checkpoint import tool_arguments_hash
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': '2026-12-09T19:30:00+08:00',
+            'finished_at': '2026-12-09T19:39:00+08:00',
+            'result': '部分完成',
+            'result_reason': '未成功或结果不可用的工具操作：workbench（出错）',
+            'tools': [{'tool': 'mcp__nowhere__walk', 'state': '成功'}, {'tool': 'workbench', 'state': '出错'}],
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'req-1', 'call_id': 'req-1:0:c1', 'tool': 'mcp__nowhere__walk',
+            'canonical_name': 'mcp__nowhere__walk', 'state': '成功', 'side_effect': True,
+            'autonomy_run_id': '2026-12-09T19:30:00+08:00',
+            'arguments_hash': tool_arguments_hash('{}'),
+        })
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        guard = checkpoint.tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None,
+        )
+        self.assertIsNone(guard('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+
+        # A genuinely interrupted wake (e.g. crash or program stop) still blocks replay.
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': '2026-12-09T20:00:00+08:00',
+            'finished_at': '2026-12-09T20:05:00+08:00',
+            'result': '部分完成',
+            'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
+            'tools': [{'tool': 'mcp__nowhere__walk', 'state': '成功'}],
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'req-2', 'call_id': 'req-2:0:c1', 'tool': 'mcp__nowhere__walk',
+            'canonical_name': 'mcp__nowhere__walk', 'state': '成功', 'side_effect': True,
+            'autonomy_run_id': '2026-12-09T20:00:00+08:00',
+            'arguments_hash': tool_arguments_hash('{}'),
+        })
+        guard2 = checkpoint.tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None,
+        )
+        self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+
+    def test_workbench_reads_env_and_workspace_from_config_root_and_tools(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from veil.core.budget import Budget
+        from veil.core.character_config import Character
+        from veil.core.veil_agent import Chat
+        from veil.tools import executor_opencode as ex
+
+        cfg_dir = Path(self.tmp.name) / 'cfg-root'
+        cfg_dir.mkdir()
+        (cfg_dir / '.env').write_text('CUSTOM_WB_KEY=secret-from-config-root\n', encoding='utf-8')
+        ws_dir = Path(self.tmp.name) / 'external-data' / 'test' / 'workspace'
+        ws_dir.mkdir(parents=True)
+        cfg = Character(
+            id='test', name='Test', persona='p', history_rounds=5, max_output_tokens=200,
+            provider={'model': 'fake', 'base_url': 'http://127.0.0.1/v1', 'api_key_env': 'CUSTOM_WB_KEY',
+                      'max_input_tokens': 8000, 'input_cny_per_million': 0, 'output_cny_per_million': 0},
+            provider_name='fake', memory={}, tools={'enabled': True, 'max_steps': 5}, autonomy={},
+            executor={'enabled': True, 'command': 'opencode', 'max_seconds': 5, 'repeat_limit': 1, 'run_budget_cny': '0.5'},
+            root=str(cfg_dir),
+        )
+        chat = Chat(cfg, self.store, Budget(self.store), Mock(),
+                    tools=SimpleNamespace(files=SimpleNamespace(workspace=ws_dir)),
+                    output=lambda *_: None)
+        seen = {}
+
+        def fake_run(task, **kwargs):
+            seen.update(kwargs)
+            return ex.ExecutorResult('ok', '成功')
+
+        with patch('veil.core.veil_agent.ROOT', Path(self.tmp.name) / 'worktree-without-env'), \
+                patch.object(ex, 'find_command', return_value='opencode'), \
+                patch.object(ex, 'run', side_effect=fake_run):
+            res = chat._run_workbench('write a note', 'req-wb', autonomy=False)
+        self.assertEqual(res.state, '成功')
+        self.assertEqual(seen['key'], 'secret-from-config-root')
+        self.assertEqual(Path(seen['workdir']).resolve(), ws_dir.resolve())
+
     def test_production_alias_exclusion_uses_canonical_name(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         checkpoint.record('Stay quiet.', 'request-1', 'ghost_mode', {},

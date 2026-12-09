@@ -767,6 +767,19 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(reply2, 'Next turn back on default.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
 
+    def test_all_failed_dispatch_logs_provider_error_once_per_attempt(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'temporarily down'}}),
+        })
+        _, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Ping while down')
+        errors = store.read('test/provider-errors.jsonl')
+        # 1 initial attempt + 1 retry = 2 logged errors, no duplicate trailing entry without candidate_id.
+        self.assertEqual(len(errors), len(harness.calls))
+        self.assertTrue(all(row.get('candidate_id') == 'builtin:primary' for row in errors))
+
 
 if __name__ == '__main__':
     unittest.main()

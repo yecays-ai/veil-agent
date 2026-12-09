@@ -195,6 +195,18 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(reloaded['id'], saved['id'])
         self.assertEqual(reloaded['status'], 'open')
 
+    def test_stale_investigation_evidence_is_not_copied_into_new_work(self):
+        old_time = (datetime.now().astimezone() - timedelta(hours=72)).isoformat()
+        payload = {
+            'id': 'old-i1', 'goal': 'old month-ago topic', 'request_id': 'r-old',
+            'status': 'interrupted', 'reason': 'tool_failure', 'updated_at': old_time,
+            'evidence': [evidence(tool='write_file', path='lab/old.txt', state='成功', read_only=False, when=old_time)],
+        }
+        self.checkpoint._save(payload)
+        self.long_tasks.task = {'task_id': 't1', 'title': 'Current task', 'goal': 'finish',
+                                'status': 'active', 'next_step': 'step 2', 'updated_at': now()}
+        self.assertIsNone(self.checkpoint.capture_work())
+
     def test_peter_config_enables_the_checkpoint(self):
         import tomllib
         root = Path(__file__).resolve().parents[1]
