@@ -571,7 +571,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     d.dataset.messageText=text;
     d.dataset.time=time||'';
     d.dataset.favorite=String(favorite===true);
-    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d));window.veilMobile?.bindMessageActions(d,event=>{if(messageActionLayer?.dataset.messageId!==messageId)showMessageActions(event,d)})}
+    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;if(window.veilMobile)window.veilMobile.bindMessageActions(d,event=>{if(!multiSelect)showMessageActions(event,d)});else d.addEventListener('contextmenu',event=>showMessageActions(event,d))}
     if(requestId)d.dataset.requestId=requestId;
     if(media?.filename)d.dataset.mediaFilename=media.filename;
     if(media&&media.kind==='voice'){

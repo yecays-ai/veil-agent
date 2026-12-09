@@ -678,7 +678,7 @@ body.sidebar-collapsed .workspace-nav-group{border-bottom:1px solid var(--line);
    Global Unified Controls, Non-Overlapping Topbar, Bento Grids & Rail Feed
    ========================================================================== */
 
-body:not(.detached-window) .topbar {
+:where(html:not(.mobile)) body:not(.detached-window) .topbar {
   display: flex !important;
   flex-wrap: wrap !important;
   align-items: center !important;
