@@ -192,3 +192,37 @@ async function requestReply(event){
   const r=await api('/api/request-reply',{});
   if(!r.ok)add('error','没提交成功，稍后重试');
 }
+
+// Shared-element motion: measure the source, render once, animate only the confirmed bubble.
+// Reference: https://motion.dev/examples/js-shared-view-animation
+const pendingBubbleMotion=new Map();
+const bubbleMotionAllowed=()=>!document.hidden&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+function rememberBubbleOrigin(id){
+  if(!bubbleMotionAllowed())return;
+  if(pendingBubbleMotion.size>=8)pendingBubbleMotion.delete(pendingBubbleMotion.keys().next().value);
+  pendingBubbleMotion.set(id,{rect:box.getBoundingClientRect(),at:performance.now()});
+}
+function renderBubbleWithMotion(event,render,live=false){
+  const reply=event.kind==='assistant'&&live==='first-reply'&&typing?.querySelector('.typing-indicator[data-kind="reply"]');
+  const origin=event.kind==='user'?pendingBubbleMotion.get(event.request_id):null;
+  if(event.kind==='user')pendingBubbleMotion.delete(event.request_id);
+  const freshOrigin=origin&&performance.now()-origin.at<8000&&origin.rect.width>0?origin.rect:null;
+  const follow=live&&bubbleMotionAllowed()&&log.scrollHeight-log.scrollTop-log.clientHeight<80;
+  const source=follow&&(freshOrigin||reply?.getBoundingClientRect?.());
+  const node=render();
+  if(!source||!node||typeof node.animate!=='function')return node;
+  requestAnimationFrame(()=>{
+    if(!node.isConnected||!bubbleMotionAllowed()||log.scrollHeight-log.scrollTop-log.clientHeight>=80)return;
+    const to=node.getBoundingClientRect(),view=log.getBoundingClientRect();
+    if(to.bottom<=view.top||to.top>=view.bottom)return;
+    // Avoid a long sweep if a keyboard resize or a reconnect changed the coordinate space.
+    const cap=(n,max)=>Math.max(-max,Math.min(max,n));
+    const x=cap((freshOrigin?source.right-to.right:source.left-to.left),92);
+    const y=cap(source.top+source.height/2-to.top-to.height/2,96);
+    node.animate([
+      {transform:'translate('+x+'px,'+y+'px) scale(.96)',opacity:freshOrigin ? .55 : .24,transformOrigin:freshOrigin?'right center':'left center'},
+      {transform:'none',opacity:1,transformOrigin:freshOrigin?'right center':'left center'}
+    ],{duration:freshOrigin?240:200,easing:'cubic-bezier(.2,.75,.25,1)'});
+  });
+  return node;
+}
