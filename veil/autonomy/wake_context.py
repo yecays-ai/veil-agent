@@ -140,7 +140,9 @@ def _last_user_source(chat_rows, stamp):
     for row in reversed(chat_rows or ()):
         if not isinstance(row, dict) or row.get('role') != 'user' or row.get('recalled'):
             continue
-        source = str(row.get('source') or '').strip().lower()
+        source = row.get('source')
+        if source not in ('phone', 'desktop'):
+            return ''
         when_text = ''
         raw_time = row.get('time')
         if isinstance(raw_time, str) and raw_time:
@@ -149,8 +151,7 @@ def _last_user_source(chat_rows, stamp):
                 when_text = dt.strftime('%H:%M') if dt.date() == stamp.date() else dt.strftime('%Y-%m-%d %H:%M')
             except ValueError:
                 when_text = ''
-        label = 'phone' if source == 'phone' else (source or 'desktop')
-        return f'last chat message from {label}' + (f' at {when_text}' if when_text else '')
+        return f'last chat message from {source}' + (f' at {when_text}' if when_text else '')
     return ''
 
 
@@ -161,10 +162,11 @@ def presence_text(controller, chat_rows, stamp):
     clock = getattr(glance, '_input_clock', None)
     if clock is not None:
         try:
-            idle = max(0.0, float(clock.idle_seconds()))
-            last_dt = stamp - timedelta(seconds=int(idle))
-            at_text = last_dt.strftime('%H:%M') if last_dt.date() == stamp.date() else last_dt.strftime('%Y-%m-%d %H:%M')
-            parts.append(f'last computer keyboard/mouse input at {at_text} ({_format_duration(idle)})')
+            idle = clock.observed_idle_seconds()
+            if idle is not None:
+                last_dt = stamp - timedelta(seconds=int(idle))
+                at_text = last_dt.strftime('%H:%M') if last_dt.date() == stamp.date() else last_dt.strftime('%Y-%m-%d %H:%M')
+                parts.append(f'last computer keyboard/mouse input at {at_text} ({_format_duration(idle)})')
         except Exception:
             pass
     lock_label = _desktop_lock_label(controller, glance)

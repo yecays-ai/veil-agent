@@ -681,12 +681,16 @@ class MCPServices:
                 node = {**cls._normalize_schema(typed[0]), **node, 'nullable': True}
             else:
                 node[key] = [cls._normalize_schema(v) for v in variants]
-        if isinstance(node.get('properties'), dict):
-            node['properties'] = {k: cls._normalize_schema(v) for k, v in node['properties'].items()}
-        if isinstance(node.get('items'), dict):
-            node['items'] = cls._normalize_schema(node['items'])
-        if isinstance(node.get('additionalProperties'), dict):
-            node['additionalProperties'] = cls._normalize_schema(node['additionalProperties'])
+        for field in ('properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas', 'dependencies'):
+            if isinstance(node.get(field), dict):
+                node[field] = {k: cls._normalize_schema(v) for k, v in node[field].items()}
+        for field in ('items', 'prefixItems', 'allOf'):
+            if isinstance(node.get(field), list):
+                node[field] = [cls._normalize_schema(v) for v in node[field]]
+        for field in ('items', 'additionalItems', 'additionalProperties', 'unevaluatedProperties',
+                      'unevaluatedItems', 'propertyNames', 'contains', 'not', 'if', 'then', 'else', 'contentSchema'):
+            if isinstance(node.get(field), dict):
+                node[field] = cls._normalize_schema(node[field])
         return node
 
     def schemas(self, retry=False):

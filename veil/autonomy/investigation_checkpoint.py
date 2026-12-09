@@ -22,29 +22,16 @@ MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
 
 
-def _is_interrupted_wake(row):
-    """True only when the previous wake stopped abnormally or left unconfirmed tool outcomes."""
-    if not isinstance(row, dict):
-        return False
-    result = row.get('result')
-    if result in ('被打断', '失败'):
-        return True
-    if result != '部分完成':
-        return False
-    if row.get('program_stop_reason'):
-        return True
-    if any(isinstance(t, dict) and t.get('state') in ('结果未确认', '结果未知')
-           for t in (row.get('tools') or ())):
-        return True
-    reason = str(row.get('result_reason') or '')
-    return not reason.startswith('未成功或结果不可用的工具操作：')
-
-
 def _parse_time(value):
     try:
         return datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return None
+
+
+def _recent_work_evidence(item):
+    stamp = _parse_time(item.get('time'))
+    return stamp is None or datetime.now(stamp.tzinfo) - stamp <= WORK_KEEP_FOR
 
 
 def _signature(name, arguments):
@@ -173,8 +160,10 @@ class InvestigationCheckpoint:
 
         autonomous_receipts = None
         previous = self.store.read_tail(f'{self.character_id}/autonomy.jsonl', 1) if autonomy else []
+        # A partial wake can contain completed writes. Keep their receipts protected;
+        # the read-only classification below allows harmless lookups to repeat.
         interrupted_wake = (previous[0].get('started_at') if previous and
-                            _is_interrupted_wake(previous[0]) else None)
+                            previous[0].get('result') in ('部分完成', '被打断', '失败') else None)
         previous_finished = timeline_time(previous[0].get('finished_at')) if previous else float('-inf')
 
         def replay_guard(name, arguments, canonical_name, side_effect, target=None):
@@ -340,8 +329,7 @@ class InvestigationCheckpoint:
         for item in task.get('evidence') or []:
             if not isinstance(item, dict):
                 continue
-            item_stamp = _parse_time(item.get('time'))
-            if item_stamp is not None and datetime.now(item_stamp.tzinfo) - item_stamp > WORK_KEEP_FOR:
+            if not _recent_work_evidence(item):
                 continue
             state = item.get('state')
             if state in ('成功', '部分完成') and item.get('read_only') is False:
@@ -506,7 +494,11 @@ class InvestigationCheckpoint:
             if value.get('injected_key') == key and dropped <= already:
                 return ''
             self.pending_work_injection = {'id': value['id'], 'key': key, 'dropped': dropped}
-        return self._render_work(value)
+        visible = dict(value)
+        for field in ('confirmed', 'unconfirmed', 'failed'):
+            visible[field] = [row for row in value.get(field) or ()
+                              if isinstance(row, dict) and _recent_work_evidence(row)]
+        return self._render_work(visible)
 
     def confirm_work_injection(self):
         """Advance the injection cursor only after the request actually goes out."""

@@ -54,7 +54,7 @@ class IdleClock:
     def __init__(self, last_input_ms, now_ms):
         self.last_input_ms, self.now_ms = last_input_ms, now_ms
         self.own_input_until = 0
-        self.human_input = now_ms()
+        self.started_at_ms = self.human_input = now_ms()
 
     def note_program_input(self):
         self.own_input_until = self.now_ms()
@@ -68,6 +68,11 @@ class IdleClock:
         if last > self.own_input_until + OWN_INPUT_MARGIN_MS:
             self.human_input = max(self.human_input, last)
         return max(0, self.now_ms() - self.human_input) / 1000
+
+
+    def observed_idle_seconds(self):
+        idle = self.idle_seconds()
+        return idle if self.human_input != self.started_at_ms else None
 
 
 def _windows_input_clock():

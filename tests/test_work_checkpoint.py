@@ -130,6 +130,19 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(self.checkpoint.work_view()['status'], 'expired')
         self.assertEqual(self.checkpoint.work_context('conversation:1', 0), '')
 
+    def test_stale_evidence_is_not_injected_from_a_recent_saved_work_checkpoint(self):
+        self.make([evidence()])
+        self.checkpoint.capture_work()
+        value = self.checkpoint.read()
+        value['work']['confirmed'][0]['time'] = (datetime.now().astimezone() - timedelta(hours=49)).isoformat()
+        value['work']['confirmed'][0]['path'] = 'lab/stale.html'
+        value['work']['confirmed'].append(self.checkpoint._work_row(evidence(path='lab/recent.html')))
+        self.checkpoint._save(value)
+        block = self.checkpoint.work_context('fresh', 0)
+        self.assertNotIn('lab/stale.html', block)
+        self.assertIn('lab/recent.html', block)
+        self.assertIn('lab/stale.html', repr(self.checkpoint.read()['work']))
+
     def test_new_work_replaces_a_closed_one(self):
         self.make([evidence()])
         self.checkpoint.capture_work()

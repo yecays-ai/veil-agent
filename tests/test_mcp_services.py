@@ -598,6 +598,16 @@ class GardenCaptureTests(unittest.TestCase):
             gh = next(s for s in manager.config['services'] if s['id'] == 'github')
             self.assertTrue(gh['enabled'])
 
+    def test_normalize_nested_schemas_but_never_rewrite_default_values(self):
+        optional = {'anyOf': [{'type': 'string'}, {'type': 'null'}]}
+        sample = {'$defs': {'field': optional},
+                  'allOf': [{'properties': {'value': optional}}],
+                  'prefixItems': [optional], 'default': optional}
+        fixed = MCPServices._normalize_schema(sample)
+        self.assertEqual(fixed['$defs']['field'], {'type': 'string', 'nullable': True})
+        self.assertEqual(fixed['allOf'][0]['properties']['value'], fixed['prefixItems'][0])
+        self.assertEqual(fixed['default'], optional)
+
     def test_normalize_schema_flattens_nullable_anyof_and_readonly_mcp_skips_checkpoint(self):
         raw = {
             '$schema': 'https://json-schema.org/draft/2020-12/schema',

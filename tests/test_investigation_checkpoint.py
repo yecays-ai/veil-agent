@@ -117,7 +117,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIn('already completed',
                       checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
 
-    def test_completed_wake_with_tool_error_does_not_lock_next_wake_replay(self):
+    def test_partial_wake_blocks_replayed_write_but_allows_read_only(self):
         from veil.autonomy.investigation_checkpoint import tool_arguments_hash
         self.store.append('test/autonomy.jsonl', {
             'started_at': '2026-12-09T19:30:00+08:00',
@@ -137,7 +137,8 @@ class InvestigationCheckpointTests(unittest.TestCase):
             autonomy=True, checkpoint_resuming=False, history_events=[],
             regeneration_parent_message_id=None, retry_of_request_id=None,
         )
-        self.assertIsNone(guard('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+        self.assertIn('do not replay', guard('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+        self.assertIsNone(guard('mcp__nowhere__where_am_i', {}, 'mcp__nowhere__where_am_i', False))
 
         # A genuinely interrupted wake (e.g. crash or program stop) still blocks replay.
         self.store.append('test/autonomy.jsonl', {
@@ -202,7 +203,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
         from veil.autonomy.wake_context import presence_text
 
         stamp = datetime(2026, 12, 9, 22, 20, tzinfo=timezone(timedelta(hours=8)))
-        clock = SimpleNamespace(idle_seconds=lambda: 6120.0)
+        clock = SimpleNamespace(observed_idle_seconds=lambda: 6120.0)
         controller = SimpleNamespace(
             glance=SimpleNamespace(_input_clock=clock, platform_enabled=False),
             _desktop_lock_probe=lambda: 'desktop unlocked',
@@ -218,6 +219,18 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
         bare = SimpleNamespace(glance=None)
         self.assertEqual(presence_text(bare, [], stamp), '')
+        self.assertNotIn('last chat message from desktop', presence_text(
+            controller, [{'role': 'user', 'time': rows[0]['time']}], stamp))
+
+    def test_idle_clock_never_reports_program_start_as_recent_human_input(self):
+        from veil.windows.desktop_access import IdleClock
+        ticks = [10_000]
+        last_input = [8_000]
+        clock = IdleClock(lambda: last_input[0], lambda: ticks[0])
+        ticks[0] = 15_000
+        self.assertIsNone(clock.observed_idle_seconds())
+        last_input[0] = 14_000
+        self.assertEqual(clock.observed_idle_seconds(), 1)
 
     def test_production_alias_exclusion_uses_canonical_name(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
