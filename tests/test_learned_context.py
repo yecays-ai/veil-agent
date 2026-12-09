@@ -150,7 +150,9 @@ class LearnedContextTests(unittest.TestCase):
         })
         result, state, _ = small.invoke('profile_append', {'text': 'x' * 60, 'section': 'growth'})
         self.assertEqual(state, '被拒绝')
-        self.assertIn('growth limit is 40', result)
+        self.assertIn('growth is full', result)
+        self.assertIn('40 UTF-8 bytes', result)
+        self.assertIn('profile_replace', result)
         self.assertEqual(small.read()['growth']['text'], '')
         # Another section with available budget still succeeds.
         _, rel_state, _ = small.invoke('profile_append', {

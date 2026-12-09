@@ -44,6 +44,12 @@ SECTION_BUDGETS = {
     'relationship': 1500,
     'ongoing': 900,
 }
+TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
+
+
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_replace'):
+    return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
+            f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
 # Ticket 422: the stable relationship base. Each item is one thing Peter currently understands about
 # the two of them. `confirmed` and `uncertain` reach the model (the uncertain ones labelled as his
@@ -313,6 +319,16 @@ class LearnedContext(LearnedEvidence):
             return sum(_text_bytes(item.get('text', '')) for item in items
                        if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
         return 0
+
+    def _capacity_receipt(self, data, section, result):
+        used, limit = self._section_bytes(data, section), self.section_budgets[section]
+        left = max(0, limit - used)
+        tool = 'ongoing_update' if section == 'ongoing' else 'profile_replace'
+        hint = f' Only {left} UTF-8 bytes remain in {section}; make room with {tool} before writing more.'
+        # Old persisted receipts used to include a now-stale byte count.
+        message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
+        return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.'
+                + (hint if left <= TIGHT_REMAINING_BYTES else ''), *result[1:])
 
     def section_budget_status(self, data=None):
         if data is None:
@@ -1249,7 +1265,7 @@ class LearnedContext(LearnedEvidence):
             except UserError as exc:
                 return str(exc), '被拒绝', name
             if replayed is not None:
-                return replayed
+                return self._capacity_receipt(data, section, replayed)
             before = data[section]['text']
             before_bytes = self._section_bytes(data, section)
             if name == 'profile_append':
@@ -1285,16 +1301,8 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, section)
             limit = self.section_budgets[section]
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'{section} would be {after_bytes} bytes; the {section} limit is {limit} '
-                    f'({over} over). Nothing was changed. Merge or shorten {section} first; '
-                    f'other sections are unaffected.'
-                ), '被拒绝', name
-            result = (
-                f'Saved. {section} is now {after_bytes} of {limit} bytes; '
-                f'it takes effect from the next request.'
-            ), '成功', name
+                return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
+            result = ('Saved. It takes effect from the next request.', '成功', name)
             if name == 'profile_append':
                 guard = {'kind': 'section_append', 'section': section,
                          'paragraph': _norm_text(candidate)}
@@ -1303,7 +1311,7 @@ class LearnedContext(LearnedEvidence):
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result, guard=guard)
             self._commit_with_version(name, old_data, data)
-            return result
+            return self._capacity_receipt(data, section, result)
 
     def _invoke_relationship(self, name, args, operation_id=None):
         """Ticket 422 / P6-S3: Peter updates the stable relationship base through unified governance."""
@@ -1321,7 +1329,7 @@ class LearnedContext(LearnedEvidence):
             except UserError as exc:
                 return str(exc), '被拒绝', name
             if replayed is not None:
-                return replayed
+                return self._capacity_receipt(data, 'relationship', replayed)
             before = json.loads(json.dumps(data, ensure_ascii=False))
             before_bytes = self._section_bytes(data, 'relationship')
             block = data.setdefault('relationship', {'items': [], 'updated_at': ''})
@@ -1372,11 +1380,10 @@ class LearnedContext(LearnedEvidence):
                                            'text': _norm_text(existing.get('text')),
                                            'sources': sorted(str(source) for source in existing.get('sources') or [])})
                             self._commit_with_version(name + '_refresh_evidence', before, data)
-                            return result
-                    return (
-                        f'Relationship note already exists ({existing["id"]}, {existing["status"]}, '
-                        f'{existing["source"]}). Nothing duplicated.'
-                    ), '成功', name
+                            return self._capacity_receipt(data, 'relationship', result)
+                    message = (f'Relationship note already exists ({existing["id"]}, {existing["status"]}, '
+                               f'{existing["source"]}). Nothing duplicated.')
+                    return self._capacity_receipt(data, 'relationship', (message, '成功', name))
                 provenance = self._relationship_provenance(requested, raw_sources, claim_text=clean_text, data=data)
                 error = self._automatic_write_error(data, clean_text, source=provenance['source'])
                 if error:
@@ -1479,13 +1486,8 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, 'relationship')
             limit = self.section_budgets['relationship']
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'relationship would be {after_bytes} bytes; the relationship limit is {limit} '
-                    f'({over} over). Nothing was changed. Merge or retire outdated/low-priority items first.'
-                ), '被拒绝', name
-            result = (' '.join([message, *notes,
-                                f'relationship: {after_bytes} of {limit} bytes used.']), '成功', name)
+                return _full_section('relationship', before_bytes, after_bytes, limit), '被拒绝', name
+            result = (' '.join([message, *notes]), '成功', name)
             if name == 'profile_append':
                 guard = {'kind': 'relationship_item', 'id': items[-1]['id'],
                          'status': items[-1].get('status'),
@@ -1501,7 +1503,7 @@ class LearnedContext(LearnedEvidence):
             if key is not None:
                 self._remember_idempotent(data, key, fingerprint, result, guard=guard)
             self._commit_with_version(name, before, data)
-            return result
+            return self._capacity_receipt(data, 'relationship', result)
 
     def _invoke_ongoing(self, args, operation_id=None):
         action = args.get('action')
@@ -1520,7 +1522,7 @@ class LearnedContext(LearnedEvidence):
             except UserError as exc:
                 return str(exc), '被拒绝', 'ongoing_update'
             if replayed is not None:
-                return replayed
+                return self._capacity_receipt(data, 'ongoing', replayed)
             before = json.loads(json.dumps(data, ensure_ascii=False))
             before_bytes = self._section_bytes(data, 'ongoing')
             items = data['ongoing']['items']
@@ -1579,14 +1581,9 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, 'ongoing')
             limit = self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'ongoing would be {after_bytes} bytes; the ongoing limit is {limit} '
-                    f'({over} over). Nothing was changed.'
-                ), '被拒绝', 'ongoing_update'
+                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
             data['ongoing']['updated_at'] = now
-            result = (f'{message} ongoing: {after_bytes} of {limit} bytes used.',
-                      '成功', 'ongoing_update')
+            result = (message, '成功', 'ongoing_update')
             guard_id = item['id'] if action in ('update', 'complete', 'reopen') else items[-1]['id']
             guarded = item if action in ('update', 'complete', 'reopen') else items[-1]
             if key is not None:
@@ -1595,7 +1592,7 @@ class LearnedContext(LearnedEvidence):
                                                  'status': guarded.get('status'),
                                                  'text': _norm_text(guarded.get('text'))})
             self._commit_with_version(f'ongoing_{action}', before, data)
-            return result
+            return self._capacity_receipt(data, 'ongoing', result)
 
     def _list_ongoing(self, args, limit=20):
         """Ticket 413: finished items are not injected, so he reads them on request, with the time."""

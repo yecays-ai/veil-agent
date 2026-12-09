@@ -146,7 +146,8 @@ daily_budget_cny = "1"
 
 [profile]
 # Ticket 394: Learned Context replaces the single about-lan.md blob. The old file is kept as the
-# migration source; facts, growth, ongoing and the relationship items share one 4,000-byte budget.
+# migration source; facts/growth/relationship/ongoing have independent byte budgets now (see
+# learned_context.SECTION_BUDGETS), and max_bytes below is only the legacy pre-migration cap.
 file = "learned-context.json"
 learned = true
 legacy_file = "about-lan.md"
@@ -157,7 +158,7 @@ max_bytes = 4000
 # values, add this table right here (before the next section):
 # [profile.relationship_base]
 # enabled = true
-# max_chars = 480
+# max_chars = 1700   # optional hard cap; omit to derive it from the configured storage budget
 # max_items = 8
 # A relationship item Peter saves only counts as current ("confirmed") when it cites a message Lan
 # actually sent (chat:<message_id>, verified against this role's chat log). A memory/event pointer alone
