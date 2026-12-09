@@ -623,6 +623,20 @@ output_cny_per_million = "8"
         self.assertIsNone(hub.pending_media_info(first['id']))
         self.assertFalse((media_root / '.uploads' / first['filename']).exists())
 
+    def test_pending_upload_retry_reuses_slot_at_capacity(self):
+        hub = Hub('Test', ActivityState(self.store.root / 'test' / 'retry-state.json'),
+                  media_root=self.store.root / 'test' / 'retry-media')
+        png = b'\x89PNG\r\n\x1a\nfictional'
+        nonce = '1' * 32
+        with patch('veil.server.web_agent.MAX_PENDING_MEDIA', 1):
+            first = hub.save_media('image/png', png, 'first.png', upload_id=nonce)
+            self.assertIsNotNone(first)
+            self.assertEqual(hub.save_media('image/png', png, 'first.png', upload_id=nonce), first)
+            self.assertIsNone(hub.save_media('image/png', png + b'x', 'first.png', upload_id=nonce))
+            self.assertIsNone(hub.save_media('image/png', png, 'other.png', upload_id=nonce))
+            self.assertIsNone(hub.save_media('image/png', png, 'first.png', upload_id='2' * 32))
+        self.assertEqual(list(hub.pending_media), [first['id']])
+
     def test_image_request_rejects_bad_metadata_and_commands(self):
         self.hub.busy = False
         png = base64.b64encode(b'\x89PNG\r\n\x1a\nfictional').decode()
@@ -1202,7 +1216,7 @@ output_cny_per_million = "8"
         self.assertTrue(all(datetime.fromisoformat(item['at']).utcoffset().total_seconds() == 0
                             for item in updates))
 
-    def test_exit_is_accepted_before_shutdown_and_completes_after_saved_chat(self):
+    def test_exit_saves_the_user_message_without_publishing_the_late_reply(self):
         gate = threading.Event()
         model_started = threading.Event()
 
@@ -1240,7 +1254,8 @@ output_cny_per_million = "8"
         self.assertTrue(self.hub.snapshot(0)['stopped'])
         self.assertEqual(self.call('/api/exit', {}), (200, {'ok': True, 'state': 'stopped'}))
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')],
-                         ['keep this message', 'A fictional reply'])
+                         ['keep this message'])
+        self.assertFalse(any(e['kind'] == 'assistant' for e in self.hub.events))
 
     def test_terminal_pause_commands_are_persisted_without_model_calls(self):
         results = {}

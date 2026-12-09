@@ -116,6 +116,21 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(self.assistant_rows(), [])
         self.assertTrue(self.balanced())
 
+    def test_stop_discards_completed_plain_reply_but_settles_actual_usage(self):
+        chat = None
+
+        def model(*args, **kwargs):
+            chat.user_stop.set()
+            return 'never shown', 100, 20, 0
+
+        chat = Chat(replace(self.cfg, tools={'enabled': False}), self.store,
+                    self.budget, model, output=[].append)
+        with self.assertRaises(RequestFailed) as result:
+            chat.send('fictional')
+        self.assertIn('已停止', str(result.exception))
+        self.assertEqual(self.assistant_rows(), [])
+        self.assertTrue(self.balanced())
+
     def test_stop_abandons_a_model_request_that_is_still_waiting(self):
         import threading
         import time

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from contextlib import nullcontext
 from decimal import Decimal
 
+from veil.autonomy import phone_push
 from veil.core.agent_types import identity_text, user_name, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny
 
 
@@ -149,7 +150,14 @@ def connect_approval_timeline(hub, chat, publish_removed=None):
     if publish_removed is not None:
         chat.message_removed = publish_removed
     chat.pending_approvals.request_guard = hub.cond
-    chat.publish_timeline = chat.pending_approvals.on_request = lambda row: _push_receipt(hub, row)
+    chat.publish_timeline = lambda row: _push_receipt(hub, row)
+    chat.pending_approvals.on_request = lambda row: publish_approval_request(hub, row)
+
+
+def publish_approval_request(hub, row=None):
+    if row is not None:
+        _push_receipt(hub, row)
+    phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval')
 
 
 def _push_receipt(hub, row):

@@ -148,6 +148,14 @@ class LifeRecords:
         with self.store.mutex:
             rows=self.read()
             key=body.get('id')
+            creation=body.get('create_id')
+            if creation is not None:
+                if (actor!='user' or key is not None or not isinstance(creation,str)
+                        or not re.fullmatch(r'[a-f0-9]{32}',creation)):
+                    raise ValueError('invalid creation id')
+                existing=next((r for r in rows if r.get('id')==creation),None)
+                if existing:
+                    return effective(existing)
             prior=next((r for r in rows if r.get('id')==key),None) if key else None
             if key and not prior: raise ValueError('record not found')
             if expected_revision is not None and (not prior or prior.get('revision',0)!=expected_revision):
@@ -200,7 +208,7 @@ class LifeRecords:
             try: calendar_date.fromisoformat(date)
             except ValueError: raise ValueError('invalid record date') from None
             stamp=now()
-            row={'id':key or secrets.token_hex(12),
+            row={'id':key or creation or secrets.token_hex(12),
                 'revision':(prior.get('revision',0) if prior else 0)+1,
                 'kind':kind,'title':title.strip(),
                 'content':content,'owner':owner,'date':date,'time':time,'state':state,'mood':mood,'repeat':repeat,

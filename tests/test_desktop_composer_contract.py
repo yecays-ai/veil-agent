@@ -89,6 +89,7 @@ class DesktopComposerContract(unittest.TestCase):
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
           crypto: {randomUUID: () => 'fx' + (++uuid)},
+          newMessageId: () => 'fx' + (++uuid),
           api: async (path, body) => {
             posts.push({path, body});
             const next = responses.shift() || {ok: true};
@@ -194,6 +195,7 @@ class DesktopComposerContract(unittest.TestCase):
         const posts = [];
         const fakeImage = { name: 'fixture.png' };
         const ctx = vm.createContext({
+          composerPanel: null,
           $: node, box: node('box'), imageFile: node('image-file'),
           log: node('log'), imageButton: node('image-button'), speechButton: node('speech-toggle'),
           stickerButton: node('sticker-button'), stickerManage: false,
@@ -511,7 +513,11 @@ class DesktopComposerContract(unittest.TestCase):
           let stopReply;
           ctx.api=()=>new Promise(resolve=>{stopReply=resolve});
           ctx.setBusy(true);
+          ctx.receiveEvent({ id: 4, kind: 'assistant', text: 'saved bubble' }, false);
+          rendered.length = 0;
           const waiting=ctx.stopTurn();
+          assert.equal(rendered.length,0,'an active stop is not Fast Forward');
+          assert.equal(ctx.revealQueue.length,1);
           ctx.setBusy(false);
           assert.equal(ctx.sendBtn.disabled,true);
           stopReply({ok:true});

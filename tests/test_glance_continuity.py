@@ -81,6 +81,25 @@ class GlanceContinuityTests(unittest.TestCase):
                          ['Caught you browsing the fictional AI forum!'])
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', json.dumps(tool_rows))
 
+    def test_confirmed_danmaku_and_followup_chat_share_a_bark_notification(self):
+        from veil.autonomy import phone_push
+        from veil.core.agent_types import ChatOutput
+        from unittest.mock import patch
+
+        stamp = now()
+        hub, pop_id = self.shell(stamp)
+        self.chat.autonomy_run_id = 'glance:' + stamp
+        self.chat.autonomy_message_output = phone_push.for_wake(hub.output, self.cfg)
+        shown = {'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}
+        with patch.object(phone_push, 'notify') as notify:
+            notify.assert_not_called()
+            self.assertTrue(hub.record_screen_pop_event(shown))
+            self.assertEqual([event['kind'] for event in hub.events], ['system'])
+            self.assertTrue(hub.record_screen_pop_event(shown))
+            self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
+            self.chat.autonomy_message_output(ChatOutput('visible bubble', message_id='saved'))
+            notify.assert_called_once_with(self.cfg, 'danmaku')
+
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):
         self.shown_glance()
         cfg = replace(self.cfg, glance={'enabled': True})

@@ -448,7 +448,10 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             if not isinstance(mime, str) or not isinstance(encoded, str):
                 raise ValueError
             raw = base64.b64decode(encoded, validate=True)
-            media = self.hub.save_media(mime, raw, body.get('name', 'image'))
+            upload_id = body.get('upload_id')
+            if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r'[a-f0-9]{32}', upload_id)):
+                raise ValueError
+            media = self.hub.save_media(mime, raw, body.get('name', 'image'), upload_id=upload_id) if upload_id else self.hub.save_media(mime, raw, body.get('name', 'image'))
             if not media:
                 raise ValueError
         except (ValueError, base64.binascii.Error):

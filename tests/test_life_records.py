@@ -12,6 +12,19 @@ from veil.core.agent_types import now
 
 
 class LifeRecordsTest(unittest.TestCase):
+    def test_same_create_operation_returns_existing_record_without_another_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store=SimpleNamespace(root=Path(folder),mutex=threading.RLock())
+            records=LifeRecords(store,'fixture')
+            body={'kind':'note','title':'Same text is allowed','date':'2026-11-23'}
+            first=records.write({**body,'create_id':'a'*32},'user')
+            retry=records.write({**body,'create_id':'a'*32},'user')
+            separate=records.write({**body,'create_id':'b'*32},'user')
+            self.assertEqual(retry['id'],first['id'])
+            self.assertEqual(retry['revision'],first['revision'])
+            self.assertNotEqual(separate['id'],first['id'])
+            self.assertEqual(len(records.read()),2)
+
     def test_reminder_claims_once_and_skips_inactive_events(self):
         temp_root=Path.cwd() / '.task-test-temp'
         temp_root.mkdir(exist_ok=True)

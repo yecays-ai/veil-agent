@@ -1,10 +1,10 @@
-"""Opt-in lock-screen ping for a delivered autonomous message."""
+"""Opt-in lock-screen reminders for messages and requests."""
 from functools import wraps
 from http.client import HTTPSConnection, HTTPException
 import json
 import logging
 import re
-from threading import Thread
+from threading import Lock, Thread
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -27,6 +27,8 @@ def _send(payload):
 
 
 def _payload(cfg):
+    if cfg is None:
+        return None
     values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
     try:
         target = urlsplit((values.get('VEIL_BARK_TEST_LINK') or '').strip())
@@ -50,23 +52,36 @@ def _payload(cfg):
     return payload
 
 
+def notify(cfg, kind):
+    body = {'chat': '给你发了一条新消息', 'danmaku': '给你发了一条弹幕',
+            'approval': '有个申请待你确认'}[kind]
+    try:
+        payload = _payload(cfg)
+        if payload:
+            Thread(target=_send, args=({**payload, 'body': body},), daemon=True, name='veil-bark-push').start()
+    except (OSError, RuntimeError, ValueError):
+        logging.warning('Bark phone notification could not start')
+
+
 def for_wake(output, cfg):
-    """Keep chat delivery unchanged; only the first saved bubble in this wake rings."""
+    """Only the first chat bubble or confirmed danmaku in the wake rings."""
     sent = False
+    lock = Lock()
+
+    def notify_once(kind):
+        nonlocal sent
+        with lock:
+            if sent:
+                return
+            sent = True
+        notify(cfg, kind)
 
     @wraps(output)
     def deliver(message):
-        nonlocal sent
         output(message)
-        if (sent or not getattr(message, 'message_id', None) or getattr(message, 'is_error', False)
-                or getattr(message, 'virtual_card_event', None)):
-            return
-        sent = True
-        try:
-            payload = _payload(cfg)
-            if payload:
-                Thread(target=_send, args=(payload,), daemon=True, name='veil-bark-push').start()
-        except (OSError, RuntimeError, ValueError):
-            logging.warning('Bark phone notification could not start')
+        if (getattr(message, 'message_id', None) and not getattr(message, 'is_error', False)
+                and not getattr(message, 'virtual_card_event', None)):
+            notify_once('chat')
 
+    deliver.notify_danmaku = lambda: notify_once('danmaku')
     return deliver

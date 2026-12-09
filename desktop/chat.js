@@ -20,10 +20,10 @@ const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
 const canSyncComposing=canLoadChatMedia;
-const composingClientId=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('win-'+Math.random().toString(36).slice(2)+'-'+Date.now().toString(36));
+const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),composingClientId=newMessageId();
 let selectedImages=[];const awaitingImages=new Map();
 const MAX_IMAGES=6;
-let imageUploading=false,choosingImage=false,pickerOpen=false;
+let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
 let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
@@ -435,7 +435,7 @@ function createAttachmentCard(attachment){
   heading.append(name,size);card.appendChild(heading);
   if(attachment.view==='html'&&attachment.mime==='text/html'){
     const open=document.createElement('button');open.type='button';open.className='msg-file-open';open.textContent='在浏览器中打开';
-    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
+    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id, attachment.filename)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
     card.appendChild(open);
   }else if(attachment.view==='text'&&attachment.mime==='text/plain'){
     const details=document.createElement('details');details.className='msg-file-text';
@@ -571,7 +571,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     d.dataset.messageText=text;
     d.dataset.time=time||'';
     d.dataset.favorite=String(favorite===true);
-    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d))}
+    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d));window.veilMobile?.bindMessageActions(d,event=>{if(messageActionLayer?.dataset.messageId!==messageId)showMessageActions(event,d)})}
     if(requestId)d.dataset.requestId=requestId;
     if(media?.filename)d.dataset.mediaFilename=media.filename;
     if(media&&media.kind==='voice'){
@@ -715,10 +715,11 @@ function memoryDisplay(raw){
   const parsed=Date.parse(date);if(Number.isFinite(parsed))date=new Date(parsed).toLocaleString();
   return {date,tags:tags.slice(0,3),body:match[2].trim()};
 }
-async function readRawMemory(memoryId){
+async function readRawMemory(memoryId,messageId){
   let offset=0,version='',text='';
   do{
     const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
+    if(messageId&&document.documentElement.classList.contains('mobile'))params.set('message_id',messageId);
     const response=await api('/api/memory/read?'+params.toString());const page=await response.json();
     if(!response.ok)throw new Error(page.error||'这条记忆读不了');
     if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
@@ -749,7 +750,7 @@ async function showMessageMemory(node){
       const heading=document.createElement('h3');heading.textContent='Memory';
       const body=document.createElement('pre');body.textContent='正在读取…';section.append(heading,body);content.appendChild(section);
       try{
-        const text=await readRawMemory(memoryId);
+        const text=await readRawMemory(memoryId,node.dataset.messageId);
         const memory=memoryDisplay(text);const kind=data.kinds&&typeof data.kinds[memoryId]==='string'?data.kinds[memoryId]:'';heading.textContent=[kind,memory.date,...memory.tags].filter(Boolean).join(' · ')||'Memory';
         body.textContent=memory.body||'（空记忆）';
       }catch(error){body.textContent=error.message||'这条记忆读不了'}
@@ -874,7 +875,7 @@ async function runMessageAction(action,messageId,extra={}){
   try{
     const response=await api('/api/message/action',{action,message_id:messageId,...extra});
     const result=await response.json();
-    if(!response.ok||!result.ok)throw new Error(result.message||'Message action failed.');
+    if(!response.ok||!result.ok)throw new Error(result.message||result.error||'Message action failed.');
     notify(result.message||'Done');
     if(action==='delete'&&extra.message_ids){multiSelect=false;selectedMessageIds.clear();updateSelectionBar();refreshMessageSelection()}
     if(action==='regenerate')setBusy(true);
@@ -1068,10 +1069,10 @@ function showLife(x){$('life-detail').classList.add('open');$('life-detail').inn
 // The form no longer asks for a mood or an owner: who wrote it is filled in automatically. Events may take a time.
 function lifeForm(x={}){const d=$('life-detail');d.classList.add('open');d.innerHTML='<button class="life-close" type="button">关闭</button><h2>写下一条记录</h2><label class="life-field">类型<select id="lf-kind"><option value="event">日历记录</option><option value="note">待办便签</option><option value="plan">长期计划</option></select></label><label class="life-field">标题<input id="lf-title"></label><label class="life-field">内容<textarea id="lf-content" rows="7"></textarea></label><label class="life-field">日期<input id="lf-date" type="date"></label><label class="life-field" id="lf-time-field">几点（可不填，不填就是全天）<input id="lf-time" type="time" step="60"></label><label class="life-field" id="lf-remind-field"><input id="lf-remind" type="checkbox"> 提醒我 <select id="lf-remind-before"><option value="0">准点</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option></select><small id="lf-remind-hint">填了几点才能提醒</small></label><label class="life-field">每天重复（0 点自动变回未完成）<select id="lf-repeat"><option value="none">不重复</option><option value="daily">每天重复</option></select></label><p class="life-form-writer"></p><button id="lf-save" class="life-add">保存记录</button>';d.querySelector('.life-close').onclick=()=>d.classList.remove('open');d.querySelector('#lf-kind').value=x.kind||'event';for(const id of ['lf-kind','lf-date'])d.querySelector('#'+id).disabled=!!x.source;d.querySelector('#lf-title').value=x.title||'';d.querySelector('#lf-content').value=x.content||'';d.querySelector('#lf-date').value=x.date||lifeToday();d.querySelector('#lf-time').value=x.time||'';d.querySelector('#lf-remind').checked=!!x.remind;d.querySelector('#lf-remind-before').value=String(x.remind_before||0);d.querySelector('.life-form-writer').textContent=x.id?lifeWriter(x)+' 写的这一条':'保存后算你写的';
   const syncKind=()=>{const kind=d.querySelector('#lf-kind').value,note=kind==='note';d.querySelector('#lf-repeat').disabled=!note||!!x.source;if(!note)d.querySelector('#lf-repeat').value='none';const event=kind==='event';d.querySelector('#lf-time-field').hidden=!event;d.querySelector('#lf-time').disabled=!event||!!x.source;d.querySelector('#lf-remind-field').hidden=!event;const available=event&&!!d.querySelector('#lf-time').value&&!x.source;d.querySelector('#lf-remind').disabled=!available;d.querySelector('#lf-remind-before').disabled=!available;d.querySelector('#lf-remind-hint').hidden=available;if(!available)d.querySelector('#lf-remind').checked=false};d.querySelector('#lf-kind').onchange=syncKind;d.querySelector('#lf-time').onchange=syncKind;d.querySelector('#lf-repeat').value=x.repeat||'none';syncKind();
-  d.querySelector('#lf-save').onclick=()=>{if(x.source==='long_task_update'){saveLife({id:x.id,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value});return}
+  const save=d.querySelector('#lf-save'),createId=x.id?null:newMessageId().replaceAll('-','');save.onclick=async()=>{if(x.source==='long_task_update'){saveLife({id:x.id,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value});return}
     const kind=d.querySelector('#lf-kind').value,date=d.querySelector('#lf-date').value,time=kind==='event'?d.querySelector('#lf-time').value:'';
     if(time&&!date){notify('写时间也要写日期','error');return}if(time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)){notify('24 小时制，如 09:30','error');return}
-    saveLife({...(x.id?{id:x.id}:{}),kind,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value,date,time,repeat:d.querySelector('#lf-repeat').value,remind:kind==='event'&&!!time&&d.querySelector('#lf-remind').checked,remind_before:Number(d.querySelector('#lf-remind-before').value)})}}
+    save.disabled=true;try{await saveLife({...(x.id?{id:x.id}:{create_id:createId}),kind,title:d.querySelector('#lf-title').value,content:d.querySelector('#lf-content').value,date,time,repeat:d.querySelector('#lf-repeat').value,remind:kind==='event'&&!!time&&d.querySelector('#lf-remind').checked,remind_before:Number(d.querySelector('#lf-remind-before').value)})}finally{save.disabled=false}}}
 async function saveLife(x,quiet){lifeRevision++;let r,d;try{r=await api('/api/life',x);d=await r.json()}catch(e){notify('结果未确认，刷新生活页核对','error');await loadLife();return null}if(r.status===0){notify('结果未确认，刷新生活页核对','error');await loadLife();return null}if(!r.ok){notify(d.error||'保存失败','error');return false}if(!d.record){await loadLife();return true}const i=lifeRows.findIndex(y=>y.id===d.record.id);if(i<0)lifeRows.unshift(d.record);else lifeRows[i]=d.record;renderLife();if(quiet){await loadLife();return true}showLife(d.record);return true}
 // A grey line in chat says Peter changed one of Lan's records; clicking it opens that record on the life page.
 // When the life page lives in its own window, or this is a detached chat window, the window that shows it opens it.
@@ -1648,7 +1649,7 @@ async function chooseImages(files){
       let prepared;
       try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
       if(choice!==imageChoice)return;
-      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:crypto.randomUUID()});
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:newMessageId()});
       renderImagePreviews();
     }
     imageFile.value='';
@@ -1717,7 +1718,7 @@ async function finishVoice(){
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
     try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
   }catch(e){
-    const id='local-'+crypto.randomUUID(),localUrl=URL.createObjectURL(blob);
+    const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
     savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
     unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
@@ -1755,7 +1756,7 @@ async function uploadImage(image){
   if(!image)return null;
   if(image.media)return image.media;
   const dataUrl=await fileAsDataUrl(image.file), comma=dataUrl.indexOf(',');
-  const r=await api('/api/media',{mime:image.mime,name:image.file.name,data:dataUrl.slice(comma+1)});
+  const r=await api('/api/media',{mime:image.mime,name:image.file.name,upload_id:image.key.replaceAll('-',''),data:dataUrl.slice(comma+1)});
   if(!r.ok)throw new Error('image upload failed');
   const result=await r.json();image.media=result.media;return image.media;
 }
@@ -1764,7 +1765,7 @@ async function sendOneImage(image,caption){
   // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
   // sends the same full payload for the same id; if the server explicitly rejected the request before
   // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
-  if(!image.requestPayload)image.requestPayload={requestId:'image-'+crypto.randomUUID(),caption};
+  if(!image.requestPayload)image.requestPayload={requestId:'image-'+newMessageId(),caption};
   const {requestId,caption:lockedCaption}=image.requestPayload;
   try{
     const media=await uploadImage(image);
@@ -1797,7 +1798,7 @@ async function send(text){
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
   const payloadKey=text+'\0'+attached.map(item=>item.key).join(',');
-  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||crypto.randomUUID()):crypto.randomUUID();
+  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox&&!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);
   sending=true;setBusy(busy);
   try{
@@ -2153,7 +2154,6 @@ function refreshRailDate(){const now=new Date();$('rail-date-label').textContent
 refreshRailDate();
 const composerMore=$('composer-more'),composerNode=$('composer');
 const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
-let composerPanel=null,composerFollowingBottom=true;
 function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stickerManage=false;composerNode.classList.toggle('tools-open',panel==='plus');composerNode.classList.toggle('stickers-open',panel==='stickers');composerMore.setAttribute('aria-expanded',String(panel!==null));composerTray.hidden=panel!=='plus';stickerPanel.hidden=panel!=='stickers';$('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));syncComposing()}
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});

@@ -879,7 +879,7 @@ max_result_bytes = 200
                           if row.get('role') == 'assistant'], ['A partial sentence'])
         self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
 
-    def test_user_stop_during_continuation_keeps_returned_text(self):
+    def test_user_stop_during_continuation_drops_unsent_draft(self):
         output = []
         calls = [0]
         chat = None
@@ -891,10 +891,9 @@ max_result_bytes = 200
             return self.message(content='A partial sentence'), 100, 50, 0, 'length'
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
 
-        self.assertEqual(chat.send('finish this'), 'A partial sentenceand finished.')
-        self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')
-                          if row.get('role') == 'assistant'], ['A partial sentenceand finished.'])
-        self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
+        with self.assertRaisesRegex(RequestFailed, '已停止'):
+            chat.send('finish this')
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read('test/chat.jsonl')))
 
     def test_long_continuation_overlap_is_removed(self):
         repeated = 'already said ' * 200

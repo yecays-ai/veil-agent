@@ -850,27 +850,27 @@ class Hub(ScreenPopMixin):
             row = self.pending_media.get(media_id)
             return dict(row) if row else None
 
-    def save_media(self, mime, raw, original_name='image'):
+    def save_media(self, mime, raw, original_name='image', upload_id=None):
         if (self.media_root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str)
                 or not raw or len(raw) > MAX_MEDIA_BYTES):
             return None
         suffix, signature = MEDIA_TYPES[mime]
         if not raw.startswith(signature) or (mime == 'image/webp' and raw[8:12] != b'WEBP'):
             return None
-        media_id = secrets.token_hex(16)
+        media_id = (hmac.digest(json.dumps([upload_id, mime, original_name]).encode(),
+                                raw, 'sha256').hex()[:32] if upload_id else secrets.token_hex(16))
         filename = media_id + suffix
-        row = {'id': media_id, 'filename': filename, 'mime': mime,
-               'name': Path(original_name).name[:120] or 'image'}
+        row = dict(id=media_id, filename=filename, mime=mime, name=Path(original_name).name[:120] or 'image')
         with self.media_lock:
             cutoff = time.monotonic() - PENDING_MEDIA_TTL
-            expired = [media_id for media_id, created in self.pending_media_times.items()
-                       if created <= cutoff]
-            for expired_id in expired:
+            for expired_id in [key for key, created in self.pending_media_times.items() if created <= cutoff]:
                 expired_row = self.pending_media.pop(expired_id, None)
                 self.pending_media_times.pop(expired_id, None)
                 if expired_row:
                     (self.upload_root / expired_row['filename']).unlink(missing_ok=True)
-            if len(self.pending_media) >= MAX_PENDING_MEDIA:
+            if media_id in self.pending_media:
+                return dict(self.pending_media[media_id])
+            if media_id in self.media_index or len(self.pending_media) >= MAX_PENDING_MEDIA:
                 return None
             pending_path = self.upload_root / filename
             try:
@@ -1255,7 +1255,6 @@ class Hub(ScreenPopMixin):
             replacement = index.with_suffix('.tmp')
             moved = False
             try:
-                import os
                 with source.open('rb+') as image_handle:
                     os.fsync(image_handle.fileno())
                 source.replace(target)
@@ -1827,11 +1826,11 @@ class Hub(ScreenPopMixin):
                 pass
 
     def approval(self, prompt):
-        # Same sentence the terminal shows; the page offers two buttons for y/N.
         with self.cond:
             while not self.answers.empty():
                 self.answers.get_nowait()
             self.pending = self.push('approval', prompt)
+        settings_notices.publish_approval_request(self)
         deadline = time.monotonic() + APPROVAL_WAIT_SECONDS
         while True:
             try:
