@@ -1,8 +1,9 @@
 import json
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from veil.core.budget import Budget
-from veil.server.chat_translation import _has_zero_price, translate_bubble
+from veil.server.chat_translation import _has_zero_price, eligible, translate_bubble
 from veil.system.ledger_recovery import Store
 
 
@@ -26,21 +27,21 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
     (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-translation-key\n")
     response = Mock(status=200)
     response.read.return_value = json.dumps({
-        "choices": [{"message": {"content": "晚安，亲爱的。"}, "finish_reason": "stop"}],
+        "choices": [{"message": {"content": "这张画午饭前需要一份草稿。"}, "finish_reason": "stop"}],
     }).encode()
     with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
          patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         conn = connect.return_value
         conn.getresponse.return_value = response
-        result = (200, {"translation": "晚安，亲爱的。"})
-        assert translate("Good night, darling.") == result
-        assert translate("Good night, darling.") == result
+        result = (200, {"translation": "这张画午饭前需要一份草稿。"})
+        assert translate("The sketch needs a 草稿 before lunch.") == result
+        assert translate("The sketch needs a 草稿 before lunch.") == result
         method, path, payload, _ = conn.request.call_args.args
         assert (method, path) == ("POST", "/v1/chat/completions")
         data = json.loads(payload)
         assert data["model"] == "tencent/Hunyuan-MT-7B"
         assert len(data["messages"]) == 1
-        assert data["messages"][0]["content"].endswith("\n\nGood night, darling.")
+        assert data["messages"][0]["content"].endswith("\n\nThe sketch needs a 草稿 before lunch.")
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.close.assert_called_once()
         ledger = budget.store.read_incremental("costs.jsonl")
@@ -120,3 +121,12 @@ def test_shared_spend_limit_blocks_before_sending(tmp_path):
         status, data = translate("If the shared budget is exceeded, do not translate.")
         assert (status, data["code"]) == (429, "translation_budget_blocked")
         connect.assert_not_called()
+
+class MixedBubbleEligibilityTests(TestCase):
+    def test_mixed_sentence_does_not_skip_and_non_translation_cases_stay_out(self):
+        self.assertTrue(eligible("Ready for 午饭 yet?"))
+        self.assertTrue(eligible("只要 it works 就行"))
+        self.assertTrue(eligible("Ready for lunch?"))
+        for text in ("已经好了", "Peter，已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看"):
+            with self.subTest(text=text):
+                self.assertFalse(eligible(text))

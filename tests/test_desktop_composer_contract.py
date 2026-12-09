@@ -413,7 +413,7 @@ class DesktopComposerContract(unittest.TestCase):
           window: { veilIcon: name => name },
           scrollIfFollowing: action => action(),
           voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
-          box: { value: '' },
+          box: { value: '' }, selectedImages: [],
           col,
           $: () => null,
           document: {
@@ -459,6 +459,18 @@ class DesktopComposerContract(unittest.TestCase):
           // Busy + revealQueue must NOT disable voiceHold or block startVoice / startSpeech.
           ctx.setBusy(true);
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
+          assert.equal(ctx.sendBtn.dataset.mode, 'stop');
+          assert.equal(ctx.typing.lastElementChild.className, 'msg assistant typing-indicator');
+          ctx.box.value = 'second line while Peter replies';
+          ctx.setBusy(true);
+          assert.equal(ctx.sendBtn.dataset.mode, 'send');
+          assert.equal(ctx.sendBtn.disabled, false);
+          ctx.box.value = '';
+          ctx.selectedImages.push({});
+          ctx.setBusy(true);
+          assert.equal(ctx.sendBtn.dataset.mode, 'send');
+          ctx.selectedImages.pop();
+          ctx.setBusy(true);
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
           await ctx.startVoice();
           await ctx.startSpeech();

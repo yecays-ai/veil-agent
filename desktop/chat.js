@@ -1594,7 +1594,7 @@ function renderImagePreviews(){
     const cancel=document.createElement('button');cancel.type='button';cancel.textContent='×';cancel.title='取消这张';cancel.setAttribute('aria-label','取消这张图片');cancel.onclick=()=>removeImage(image);image.cancel=cancel;slot.appendChild(cancel);
     imagePreview.appendChild(slot);
   });
-  imagePreview.hidden=!selectedImages.length;
+  imagePreview.hidden=!selectedImages.length;setBusy(busy);
 }
 async function detectImageType(file){
   if(IMAGE_TYPES.has(file.type))return file.type;
@@ -1871,7 +1871,7 @@ async function send(text){
   }
   finally{
     for(const image of attached)if(image.cancel)image.cancel.disabled=false;
-    sending=false;log.scrollTop=log.scrollHeight
+    sending=false;setBusy(busy);log.scrollTop=log.scrollHeight
   }
 }
 $('new-chat').onclick=()=>{
@@ -1883,7 +1883,7 @@ sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!speechIsActive()&&sendBtn.dataset.mode!=='stop')send()}
 });
-box.addEventListener('input',()=>{resizeBox();if(speechDraftActive)saveSpeechDraft(box.value)});
+box.addEventListener('input',()=>{resizeBox();setBusy(busy);if(speechDraftActive)saveSpeechDraft(box.value)});
 let typingTimer=null,lastTyping=null,lastTypingAt=0;
 function reportTyping(value){
   // Ticket 150: keep telling the service while keys are still being pressed, so Peter waits for her next line.

@@ -51,7 +51,8 @@ function queueBubbleTranslation(node,text){
   discardBubbleTranslation(node);
   const eligible=node.classList.contains('assistant')&&!node.classList.contains('sticker-msg')&&
     !node.dataset.mediaId&&typeof text==='string'&&text.length<=3000&&
-    /[a-z]/i.test(text)&&!/[\u3400-\u9fff]|https?:\/\/|\x60/.test(text);
+    !/https?:\/\/|\x60/.test(text)&&(/[\u3400-\u9fff]/.test(text)
+      ?(text.match(/[A-Za-z]{2,}/g)||[]).length>=2:/[A-Za-z]/.test(text));
   node.toggleAttribute('data-translation-candidate',eligible);
   if(!eligible||!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
   bubbleTranslationObserver??=new IntersectionObserver(bubbleVisibilityChanged,{root:log});
@@ -106,7 +107,8 @@ let stopReplyPending=false, stopReplyInFlight=false;
 function setBusy(b){
   busy=b;
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
-  const waiting=b||revealQueue.length>0,canStop=waiting&&!transcribingVoice&&!stopping&&!stopped;
+  const waiting=b||revealQueue.length>0;
+  const canStop=waiting&&!box.value.trim()&&!selectedImages.length&&!transcribingVoice&&!stopping&&!stopped;
   const mode=canStop?'stop':'send';
   if(sendBtn.dataset.mode!==mode)sendBtn.dataset.mode=mode;
   const label=stopReplyInFlight?'正在停止回复':canStop?(stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息'):'发送';
@@ -118,7 +120,7 @@ function setBusy(b){
       typing=document.createElement('div');typing.id='typing';typing.setAttribute('role','status');
       const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
       avatar.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
-      const indicator=document.createElement('span');indicator.className='typing-indicator';
+      const indicator=document.createElement('span');indicator.className='msg assistant typing-indicator';
       typing.append(avatar,indicator);col.appendChild(typing);
     });
   }

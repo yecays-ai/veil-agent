@@ -77,3 +77,27 @@ test('voice time stays unknown until a real duration is available', () => {
   assert.equal(voice.formatVoiceTime(0.5), '0:01');
   assert.equal(voice.formatVoiceTime(63), '1:03');
 });
+
+test('mixed-language assistant bubbles are translated without queueing Chinese-only or media bubbles', () => {
+  const browser = {
+    document: { getElementById: () => null },
+    localStorage: { getItem: () => null },
+    window: { addEventListener() {} },
+  };
+  const bubbles = fs.readFileSync(path.join(__dirname, '..', 'chat-bubbles.js'), 'utf8');
+  vm.runInNewContext(bubbles + '\nthis.queue = queueBubbleTranslation;', browser);
+  const candidate = (text, type = 'assistant', mediaId = undefined) => {
+    let eligible;
+    browser.queue({classList:{contains:c=>c===type}, dataset:{mediaId},
+      querySelector:()=>null, removeAttribute(){}, toggleAttribute:(_,value)=>{eligible=value}}, text);
+    return eligible;
+  };
+  assert.equal(candidate('Ready for 午饭 yet?'), true);
+  assert.equal(candidate('只要 it works 就行'), true);
+  assert.equal(candidate('Ready for lunch?'), true);
+  assert.equal(candidate('Peter，已经好了'), false);
+  assert.equal(candidate('已经好了'), false);
+  assert.equal(candidate('看 https://example.invalid when ready'), false);
+  assert.equal(candidate('Ready for 午饭 yet?', 'user'), false);
+  assert.equal(candidate('Ready for 午饭 yet?', 'assistant', 'fake-media'), false);
+});
