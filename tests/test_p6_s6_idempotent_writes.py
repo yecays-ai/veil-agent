@@ -44,6 +44,17 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertEqual('Lan likes blue.', self.profile.read()['facts']['text'])
         self.assertEqual(1, self.profile.read()['facts']['text'].count('Lan likes blue.'))
 
+    def test_replayed_capacity_receipt_reflects_a_later_write_without_rewriting(self):
+        self.profile.section_budgets['facts'] = 350
+        args = {'section': 'facts', 'text': 'Original fact.'}
+        first = self.write('profile_append', args, 'original')
+        self.assertNotIn('bytes remain', first[0])
+        self.write('profile_append', {'section': 'facts', 'text': 'X' * 300}, 'other')
+        before = self.profile.path.read_bytes()
+        replay = self.write('profile_append', args, 'original')
+        self.assertIn('34 UTF-8 bytes remain', replay[0])
+        self.assertEqual(self.profile.path.read_bytes(), before)
+
     def test_replace_retry_after_old_text_is_gone_returns_original_success(self):
         self.write('profile_append', {'section': 'growth', 'text': 'Old note.'}, 'old')
         args = {'section': 'growth', 'old_text': 'Old note.', 'new_text': 'New note.'}
@@ -262,7 +273,9 @@ class IdempotentWriteTests(unittest.TestCase):
         self.write('profile_append', {'section': 'facts', 'text': 'Beta push.'}, 'beta')
         versions = self.versions_count()
         again = self.write('profile_append', args, 'alpha')
-        self.assertEqual(first, again)
+        self.assertEqual(first[1:], again[1:])
+        self.assertIn('11 of 1800 UTF-8 bytes', first[0])
+        self.assertIn('23 of 1800 UTF-8 bytes', again[0])
         self.assertEqual('成功', again[1])
         self.assertEqual(versions, self.versions_count())
         self.assertEqual(1, self.profile.read()['facts']['text'].count('Alpha stay.'))

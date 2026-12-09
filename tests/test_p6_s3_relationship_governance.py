@@ -185,6 +185,17 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         for text in texts:
             self.assertIn(text, base['text'])
 
+    def test_configured_storage_budget_should_fit_unless_presentation_is_explicitly_capped(self):
+        config = {'section_budgets': {'relationship': 2150},
+                  'relationship_base': {'max_items': 12}}
+        self.lc.section_budgets['relationship'] = 2150
+        notes = [{'id': f'r{i}', 'text': f'item{i} ' + chr(97+i) * 172, 'status': 'uncertain'}
+                 for i in range(12)]
+        self.lc.save_relationship(notes)
+        self.assertEqual(build_relationship_base(self.lc, config)['selected_count'], 12)
+        config['relationship_base']['max_chars'] = 1700
+        self.assertEqual(build_relationship_base(self.lc, config)['reason'], 'space')
+
     def test_budget_is_utf8_bytes_and_near_full_success_says_how_to_merge(self):
         limit = self.lc.section_budgets['facts']
         path = self.root / 'peter' / 'learned-context.json'
@@ -200,8 +211,10 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertIn(f'{limit} of {limit} UTF-8 bytes', message)
         self.assertIn('Only 0 UTF-8 bytes remain', message)
         # A character-count limit would let this through; the byte limit refuses it and explains how.
+        before = path.read_bytes()
         message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
         self.assertEqual(state, '被拒绝')
+        self.assertEqual(path.read_bytes(), before)
         self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
         self.assertIn('profile_replace', message)
         # Dream keys its rejected_budget retry accounting on this token; keep it in refusals.
@@ -224,8 +237,14 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': own_note})
         self.assertEqual(state, '成功')
         self.assertIn(f'{limit - 5} of {limit} UTF-8 bytes used', message)
+        before = self.lc.path.read_bytes()
         message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': '新约定'})
         self.assertEqual(state, '被拒绝')
+        self.assertEqual(self.lc.path.read_bytes(), before)
+        repeated, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': own_note})
+        self.assertEqual(state, '成功')
+        self.assertIn('Only 5 UTF-8 bytes remain', repeated)
+        self.assertEqual(self.lc.path.read_bytes(), before)
         self.assertIn('relationship is full', message)
         self.assertIn('profile_replace', message)
         locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')

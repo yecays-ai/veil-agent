@@ -20,6 +20,7 @@ DROP_LIST_LIMIT = 40
 
 _SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
 _STATUS_RANK = {'confirmed': 0, 'uncertain': 1}
+_UNCERTAIN_PREFIX = '(not confirmed yet) '
 _NOTE_MARKER = re.compile(r'^(?:[-*+•]\s+|\d{1,3}[.)]\s+)')
 
 
@@ -30,10 +31,17 @@ def settings(profile_cfg):
     result = dict(DEFAULTS)
     if raw.get('enabled') is False:
         result['enabled'] = False
-    for key, low, high in (('max_chars', 80, 4000), ('max_items', 1, 40)):
-        value = raw.get(key)
-        if type(value) is int and low <= value <= high:
-            result[key] = value
+    max_items = raw.get('max_items')
+    if type(max_items) is int and 1 <= max_items <= 40:
+        result['max_items'] = max_items
+    budgets = (profile_cfg or {}).get('section_budgets')
+    stored = budgets.get('relationship') if isinstance(budgets, dict) else None
+    stored = stored if type(stored) is int and stored > 0 else 1500
+    per_item = len(_UNCERTAIN_PREFIX) + 1  # prefix and line separator
+    result['max_chars'] = max(DEFAULT_MAX_CHARS, stored + result['max_items'] * per_item)
+    max_chars = raw.get('max_chars')
+    if type(max_chars) is int and 80 <= max_chars <= 4000:
+        result['max_chars'] = max_chars
     return result
 
 
@@ -56,7 +64,7 @@ def _effective_status(item):
 def _line(item):
     text = _normal(item.get('text'))
     if _effective_status(item) == 'uncertain':
-        return '(not confirmed yet) ' + text
+        return _UNCERTAIN_PREFIX + text
     return text
 
 

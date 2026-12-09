@@ -158,7 +158,7 @@ max_bytes = 4000
 # values, add this table right here (before the next section):
 # [profile.relationship_base]
 # enabled = true
-# max_chars = 1700   # keep >= the relationship section budget + 20 * max_items (uncertain markers) + separators
+# max_chars = 1700   # optional hard cap; omit to derive it from the configured storage budget
 # max_items = 8
 # A relationship item Peter saves only counts as current ("confirmed") when it cites a message Lan
 # actually sent (chat:<message_id>, verified against this role's chat log). A memory/event pointer alone
