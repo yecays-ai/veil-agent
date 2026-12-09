@@ -50,7 +50,7 @@ from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
-from veil.core.model_settings import SettingsError
+from veil.core.model_settings import SettingsError, connection_pool
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.autonomy.delegate_agent import TOOL_SCHEMA as DELEGATE_TOOL
 from veil.core.budget import ActivityState, Budget, MILLION
@@ -2734,8 +2734,8 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         with lock:
             cache_key = (p['base_url'], key.strip())
             if cache_key not in clients:
-                clients[cache_key] = OpenAI(api_key=key.strip(), base_url=p['base_url'],
-                                            max_retries=0, timeout=timeout)
+                clients[cache_key] = OpenAI(api_key=key.strip(), base_url=p['base_url'], max_retries=0,
+                                            timeout=timeout, http_client=connection_pool(timeout) if provider is not None else None)
             return clients[cache_key]
 
     if not current().get('missing'):
@@ -2812,7 +2812,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         result = (choice.message.content, usage.prompt_tokens, usage.completion_tokens, cached)
         return result + (choice.finish_reason,) if detail else result
 
-    call.raw = _call  # lock-free; callers that already hold the model-settings locks use it
+    call.raw, call.provider_client = _call, client_for  # lock-free; the recall warm-up opens the connection with it
     return ModelClients(clients, lock), call
 
 

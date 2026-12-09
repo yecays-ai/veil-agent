@@ -10,9 +10,11 @@ import array
 import json
 import math
 import sqlite3
+import threading
 from threading import local
 
 from veil.core.agent_types import RequestNotSent
+from veil.core.model_settings import CONNECTION_KEEPALIVE_SECONDS, connection_pool
 from pathlib import Path
 
 
@@ -65,25 +67,36 @@ def all_vectors(db_path):
 class QueryEmbedder:
     """One small embeddings call with the memory provider's own key; the text is not stored."""
 
-    def __init__(self, base_url, model, api_key, timeout=20):
+    def __init__(self, base_url, model, api_key, timeout=20,
+                 keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
         self.base_url, self.model, self.api_key, self.timeout = base_url, model, api_key, timeout
+        self.keepalive_seconds = keepalive_seconds
         self._client = None
+        self._client_lock = threading.Lock()
         self._usage = local()
 
     @property
     def usage_tokens(self):
         return getattr(self._usage, 'tokens', None)
 
+    def _ensure_client(self):
+        if self._client is not None:
+            return self._client
+        with self._client_lock:
+            if self._client is None:
+                try:
+                    from openai import OpenAI
+                    self._client = OpenAI(api_key=self.api_key, base_url=self.base_url,
+                                          timeout=self.timeout, max_retries=0,
+                                          http_client=connection_pool(self.timeout, self.keepalive_seconds))
+                except Exception as exc:
+                    raise RequestNotSent('Embedding client could not start.') from exc
+        return self._client
+
     def embed(self, text):
         self._usage.tokens = None
-        if self._client is None:
-            try:
-                from openai import OpenAI
-                self._client = OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=self.timeout,
-                                      max_retries=0)
-            except Exception as exc:
-                raise RequestNotSent('Embedding client could not start.') from exc
-        response = self._client.embeddings.create(model=self.model, input=text[:4000])
+        client = self._ensure_client()
+        response = client.embeddings.create(model=self.model, input=text[:4000])
         usage = getattr(response, 'usage', None)
         prompt_tokens = getattr(usage, 'prompt_tokens', None)
         # This request always sends non-empty text, so zero tokens is an impossible report.
@@ -94,6 +107,21 @@ class QueryEmbedder:
         if not vector:
             raise ValueError('empty embedding')
         return vector
+
+    def ping(self):
+        """Open or reuse the pooled connection with a free model listing; no embedding is requested.
+
+        The judge and the argument parser both need the same host later in the turn, so keeping this
+        socket warm is what saves the handshake. An error response still proves the socket is up;
+        only a connection failure matters and the caller ignores that too."""
+        try:
+            client = self._ensure_client()
+        except Exception:
+            return
+        try:
+            client.models.list()
+        except Exception:
+            pass
 
     def close(self):
         if self._client is not None:

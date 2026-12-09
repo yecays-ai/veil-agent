@@ -1479,6 +1479,7 @@ output_cny_per_million = "8"
                           'prompt_cache_hit_tokens': 10}})
         def factory(**kwargs):
             self.assertEqual(kwargs['max_retries'], 0)
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(transport)))
         with patch('openai.OpenAI', side_effect=factory):
             self.cfg.provider['thinking'] = 'disabled'
@@ -1533,6 +1534,7 @@ output_cny_per_million = "8"
                 **replies.pop(0)})
 
         def factory(**kwargs):
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(transport)))
 
         with patch('openai.OpenAI', side_effect=factory):
