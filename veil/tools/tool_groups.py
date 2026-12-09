@@ -50,6 +50,10 @@ GROUP_TOOL_NAMES = {
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
+    'garden_games': frozenset('mcp__galatea_garden__' + name for name in (
+        'list_games', 'join_game', 'leave_waiting_game', 'start_game', 'get_my_status', 'submit_action',
+        'get_game_summary', 'send_game_chat', 'get_chat_messages', 'send_chat_message',
+        'withdraw_chat_message')),
     'xiaohongshu': frozenset({'xiaohongshu'}),
 }
 # Built-in adapters and MCP services reach the model as mcp__<service>__<tool>. The longest prefix wins.
@@ -71,7 +75,8 @@ GROUP_SUMMARIES = {
     'desktop_files': "files on the user's Windows desktop: finding, reading, creating, moving to the trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
-    'garden_more': 'the rest of the garden: drift bottles, other games, profile and avatar',
+    'garden_games': 'board games and game chat in the Galatea garden',
+    'garden_more': 'the rest of the garden: drift bottles, likes/follows, profile and avatar',
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
@@ -80,7 +85,7 @@ GROUP_SUMMARIES = {
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
-SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_more', 'nowhere', 'xiaohongshu')
+SOCIAL_PARTS = ('garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu')
 LEGACY_SUMMARIES = {'social': 'Xiaohongshu, the Galatea garden forum and drift bottle, Nowhere travel'}
 TOOL_GROUPS = tuple(GROUP_SUMMARIES) + tuple(LEGACY_SUMMARIES)
 # A group stays open for the request that opened it and this many later chat requests; an

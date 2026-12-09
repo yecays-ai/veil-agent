@@ -197,6 +197,28 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertEqual(seen['key'], 'secret-from-config-root')
         self.assertEqual(Path(seen['workdir']).resolve(), ws_dir.resolve())
 
+    def test_wake_presence_text_reports_idle_lock_and_phone_source(self):
+        from types import SimpleNamespace
+        from veil.autonomy.wake_context import presence_text
+
+        stamp = datetime(2026, 12, 9, 22, 20, tzinfo=timezone(timedelta(hours=8)))
+        clock = SimpleNamespace(idle_seconds=lambda: 6120.0)
+        controller = SimpleNamespace(
+            glance=SimpleNamespace(_input_clock=clock, platform_enabled=False),
+            _desktop_lock_probe=lambda: 'desktop unlocked',
+        )
+        rows = [
+            {'role': 'user', 'time': '2026-12-09T22:15:00+08:00', 'source': 'phone', 'content': 'hi'},
+            {'role': 'assistant', 'time': '2026-12-09T22:16:00+08:00', 'content': 'hey'},
+        ]
+        line = presence_text(controller, rows, stamp)
+        self.assertIn('20:38 (1h 42m ago)', line)
+        self.assertIn('desktop unlocked', line)
+        self.assertIn('last chat message from phone at 22:15', line)
+
+        bare = SimpleNamespace(glance=None)
+        self.assertEqual(presence_text(bare, [], stamp), '')
+
     def test_production_alias_exclusion_uses_canonical_name(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         checkpoint.record('Stay quiet.', 'request-1', 'ghost_mode', {},

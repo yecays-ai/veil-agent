@@ -227,7 +227,7 @@ def activities_since(store, cfg, since, until):
 # visited, never what he read or wrote there; autonomy_history has the rest.
 ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
+    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
     ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'),
     ('build', 'the workbench'))
 
@@ -1116,9 +1116,9 @@ class AutonomyController:
                 and any(service.get('managed') == 'nowhere' and service.get('enabled')
                         for service in mcp_config.config.get('services', []))):
             travel_option = identity_text(prompts.text('autonomy.travel.option'), self.chat.cfg) + '\n'
-        text = (
-            f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
-            f'{scheduled_reason}'
+        presence = wake_context.presence_text(self, rows, stamp)
+        text = (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
+            + (f'{presence}\n' if presence else '') + f'{scheduled_reason}'
             + prompts.text('autonomy.wake.header') + '\n'
             f'{task_text}'
             f'{life_text}'
