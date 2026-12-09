@@ -8,7 +8,6 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_event_memory import StubModel
 from test_phase4_m2_memory import _ScriptedModel
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.event_memory import CLOSED_FINISHED, EventMemory, is_finished, is_retired
+from veil.brain.event_memory import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -84,7 +83,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                                          profile=profile, now_fn=lambda: now[0])
             values = cons.settings()
             _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-            memories, _, _, _ = cons._read_db_memories()
+            memories, _, _ = cons._read_db_memories()
             old = next(m for m in memories if m['event_id'] == old_eid)
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
@@ -117,7 +116,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
             ]
             known = {m['id']: m['fingerprint'] for m in memories[:2]}
-            with patch.object(cons, '_read_db_memories', return_value=(memories, {}, {}, {})):
+            with patch.object(cons, '_read_db_memories', return_value=(memories, {}, {})):
                 batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                              {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
             self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
@@ -280,7 +279,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                     'cognition_updates': [],
                     'event_moves': [],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 120, 20, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -305,7 +303,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertNotIn('existing_experience_candidates', payload)
             self.assertNotIn('experience_feedback', payload)
             self.assertNotIn('legacy-p7', json.dumps(payload))
-            self.assertEqual(cons.all_experience_candidates()[0]['id'], 'legacy-p7')
+            self.assertEqual(cons._load_state()['experience_candidates'][0]['id'], 'legacy-p7')
 
             # Same night (later before next day_end): does not retry.
             now[0] = '2026-12-04T02:00:00+08:00'
@@ -381,7 +379,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                         },
                     ],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 150, 40, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -463,7 +460,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                         {'event_ref': f'event:{eid}', 'evidence_ref': f'chat:{ref}',
                          'evidence_quote': quote, 'reason': quote},
                     ],
-                    'experience_candidates': [],
                 }), 120, 25, 0, 'stop'
 
             cons = CognitiveConsolidator(
@@ -577,7 +573,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                     ],
                     'event_moves': [],
                     'event_closures': [],
-                    'experience_candidates': [],
                 }), 120, 30, 0, 'stop'
 
             cons2 = CognitiveConsolidator(
@@ -595,6 +590,75 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertTrue(resumed['resumed_from_pending_commit'])
             self.assertEqual(len(model_calls), 1)
             self.assertIn('pour-over coffee beans', profile.context() or '')
+
+    def test_parse_consolidation_output_ignores_legacy_experience_candidates(self):
+        from veil.brain.cognitive_consolidation import parse_consolidation_output
+
+        raw = json.dumps({
+            'cognition_updates': [
+                {
+                    'kind': 'rewrite',
+                    'section': 'facts',
+                    'text': 'Lan drinks tea in the morning.',
+                    'reason': 'Observed across chats.',
+                    'evidence_refs': ['memory:m1'],
+                    'claim_status': 'evidence_backed',
+                },
+            ],
+            'experience_candidates': [{'kind': 'legacy', 'summary': 'should be ignored'}],
+            'event_moves': [],
+            'event_closures': [],
+        })
+        parsed = parse_consolidation_output(raw)
+        self.assertEqual(len(parsed['cognition_updates']), 1)
+        self.assertNotIn('experience_candidates', parsed)
+
+    def test_select_batch_boosts_sidecar_linked_historical_anchor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = ['2026-12-01T10:00:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(root, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, st1, _ = native.invoke('hold', {
+                'title': 'Alpha notebook',
+                'content': 'Bought an orange stationery notebook at the corner shop.',
+                'why_remembered': 'Everyday note',
+                'importance': 4,
+            })
+            self.assertEqual(st1, '成功')
+            now[0] = '2026-12-09T23:30:00+08:00'
+            _, st2, _ = native.invoke('hold', {
+                'title': 'Oslo rainfall',
+                'content': 'Unexpected thunder shower started near Oslo harbour at midnight.',
+                'why_remembered': 'Weather log',
+                'importance': 4,
+            })
+            self.assertEqual(st2, '成功')
+
+            db_path = root / 'data' / cfg.id / 'brain.db'
+            with closing(sqlite3.connect(db_path)) as conn:
+                ids = [r[0] for r in conn.execute('SELECT id FROM memories ORDER BY created ASC, id ASC')]
+                self.assertEqual(len(ids), 2)
+                old_id, new_id = ids[0], ids[1]
+                conn.execute("UPDATE events SET status='uncertain' WHERE memory_id=?", (old_id,))
+                conn.commit()
+            native.sidecar.link(new_id, old_id)
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'),
+                memory=memory, profile=profile, now_fn=lambda: '2026-12-09T23:30:00+08:00',
+            )
+            memories, _, _ = cons._read_db_memories()
+            by_id = {m['id']: m for m in memories}
+            self.assertIn(old_id, by_id[new_id]['links'])
+            self.assertIn(new_id, by_id[old_id]['links'])
+
+            state = cons._load_state()
+            state['processed_memories'][old_id] = by_id[old_id]['fingerprint']
+            batch = cons.select_batch(state, cons.settings())
+            self.assertEqual([m['id'] for m in batch['new_memories']], [new_id])
+            self.assertIn(old_id, [m['id'] for m in batch['anchor_memories']])
 
 
 if __name__ == '__main__':

@@ -39,22 +39,6 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 - 桌面版设置只在「桌面版没有运行，并且当前位置还没有这些文件」时写回原位置；否则放进恢复目录所在文件夹里新建的 `restored-desktop-data-*` 文件夹，屏幕会写明；要使用就先完全关闭 VEIL，再手动复制进 `%APPDATA%\VEIL Desktop`。恢复不会覆盖正在使用的桌面配置。
 - 恢复旧备份后，旧记忆/事件回到备份当时的版本；备份之后新增的记忆和事件会合并回 live 库（同时保留 safety copy 与可读导出），不会被旧备份直接清空。费用账本会自动与恢复前的账本对账，补回备份之后的花费（见 docs/data-repair-and-ledger.md）。供应商已收的费用不会撤销，恢复后请用 `/cost` 核对今日与本月花费。
 
-## 永久删除经历反馈后的历史副本
-
-桌面「来源、演化与反馈」的已删除记录会显示反馈 ID。本机账本和派生状态同步完成后，另行授权的离线备份处理沿用备份命令。关闭 VEIL 和其他备份、恢复进程。以下变量是已获准读取的项目、角色、备份位置和删除 ID。把计划保存在受控本机位置，放在被清点的目录之外。
-
-```powershell
-$backupArgs = @('--root', $project, '--scope', $backupDirectory)
-.venv\Scripts\python.exe -m veil.system.backup_restore purge-feedback plan @backupArgs --role $role --event-id $deletedId | Set-Content -Encoding UTF8 $plan
-.venv\Scripts\python.exe -m veil.system.backup_restore purge-feedback apply @backupArgs --plan $plan
-.venv\Scripts\python.exe -m veil.system.backup_restore purge-feedback finalize @backupArgs --plan $plan
-```
-
-- **清点**只读。同一个角色可重复指定 `--event-id`，多个明确知悉的位置用多个 `--scope`。支持指定冷备份和 Brain bundle，或指定一个集合以清点其中的直属受控备份、恢复前安全目录和已识别暂存目录。同角色本机目录下的受支持反馈暂存文件也会纳入。计划用位置别名、校验值、代次和是否受影响标示范围。
-- **替换**需要输入该计划的 `REWRITE` 确认串。只按已记录的反馈 ID 处理账本、删除／恢复记录和明确关联的整理状态；无关记录、费用、权限和角色数据按校验保留。程序用净化代次在临时位置实际恢复验证，再替换，原件暂时保留。
-- **清除**需要对同一计划另输 `ERASE` 确认串。原件仍在时只会给出待清除回执。中断后用同一计划重跑相应阶段。遇到新副本、哈希变化或损坏，先保留现场并重新核对授权；有待处理的旧计划时，重新运行 plan 并用 --plan 带上旧计划，把保留的阶段与新发现的副本一并确认。最终清除后只能用净化代次恢复。
-- 冷恢复到已有角色时会沿用可信的角色删除标记；找不到删除证据的空目标无法判定未净化旧备份过去删过什么。外部导出、手工复制、不可访问介质、云端历史和底层快照始终列为未覆盖。范围内原件清除不等于物理取证级擦除。
-
 ## 恢复被打断了怎么办
 
 症状：启动 Peter 时提示「检测到未完成的备份恢复」。这是保护：数据目录可能是半恢复状态，程序不会使用它。

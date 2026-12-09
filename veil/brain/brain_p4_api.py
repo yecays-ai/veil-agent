@@ -655,7 +655,6 @@ def overview(hub):
                 'effective': cs.get('effective') or {},
                 'budget': cs.get('budget') or {},
                 'totals': cs.get('totals') or {},
-                'p7_interface': cs.get('p7_interface') or {},
             }
     except Exception:
         cons_summary = None

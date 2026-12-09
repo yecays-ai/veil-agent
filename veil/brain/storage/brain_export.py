@@ -50,14 +50,13 @@ def export_vault(db_path, out_dir, *, include_events=True):
         emb = sqlite3.connect(embeddings)
         try:
             emb.execute('CREATE TABLE embeddings (bucket_id TEXT PRIMARY KEY, embedding TEXT NOT NULL, '
-                        'updated_at TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT \'\', '
-                        'meaning_embedding TEXT)')
-            for memory_id, dim, vector, vector_sha, updated_at, content_hash, meaning in connection.execute(
-                    'SELECT memory_id, dim, vector, vector_sha256, updated_at, content_hash, meaning_vector '
+                        'updated_at TEXT NOT NULL, content_hash TEXT NOT NULL DEFAULT \'\')')
+            for memory_id, dim, vector, vector_sha, updated_at, content_hash in connection.execute(
+                    'SELECT memory_id, dim, vector, vector_sha256, updated_at, content_hash '
                     'FROM vectors'):
-                emb.execute('INSERT OR REPLACE INTO embeddings(bucket_id, embedding, updated_at, content_hash, '
-                            'meaning_embedding) VALUES(?,?,?,?,?)',
-                            (memory_id, vector, updated_at or '', content_hash or '', meaning))
+                emb.execute('INSERT OR REPLACE INTO embeddings(bucket_id, embedding, updated_at, content_hash) '
+                            'VALUES(?,?,?,?)',
+                            (memory_id, vector, updated_at or '', content_hash or ''))
             emb.commit()
         finally:
             emb.close()

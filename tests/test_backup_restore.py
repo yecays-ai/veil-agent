@@ -1,8 +1,5 @@
-from contextlib import redirect_stderr, redirect_stdout
 import hashlib
-import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -66,204 +63,6 @@ class BackupFixture:
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
-    def test_feedback_purge_cli_resumes_and_restores_both_verified_formats(self):
-        from types import SimpleNamespace
-
-        from test_p7_s4_console import _init_db
-        from veil.brain.experience_feedback import ExperienceFeedbackLedger, prune_feedback_state
-        from veil.brain.storage import brain_backup
-
-        role = self.source / 'data' / 'fixture'
-        _init_db(role / 'brain.db')
-        ledger = ExperienceFeedbackLedger(SimpleNamespace(root=role.parent), role.name)
-        private = 'UNIQUE SYNTHETIC REMOVED BODY'
-        baseline = [
-            {'event_id': 'remove-this', 'role': role.name, 'event_type': 'reflection', 'note': private},
-            {'event_id': 'stay', 'role': role.name, 'event_type': 'reflection', 'note': 'KEEP THIS BODY'},
-            {'event_id': 'undo', 'role': role.name, 'event_type': 'feedback_restored',
-             'removed_event_id': 'remove-this', 'note': private},
-        ]
-        ledger.path.write_text(''.join(json.dumps(row) + '\n' for row in baseline), encoding='utf-8')
-        state_path = role / 'cognitive-consolidation-state.json'
-        state = {'processed_feedback_ids': {'remove-this': True, 'stay': True},
-                 'pending_commit': {'sent_batch': {'feedback_items': baseline[:2]}}}
-        state_path.write_text(json.dumps(state), encoding='utf-8')
-        safety_file = ledger.path.with_name(ledger.path.name + '.pre-restore.fixture')
-        safety_file.write_bytes(ledger.path.read_bytes())
-        cold = self._create()
-        bundle = self.backups / 'brain-bundle'
-        brain_backup.backup_bundle(role, bundle)
-        external = self.base / 'external-export.jsonl'
-        external.write_bytes(ledger.path.read_bytes())
-        self.assertEqual(len(ledger.purge_events(['remove-this'])), 1)
-        self.assertTrue(prune_feedback_state(state, {'remove-this'}))
-        state_path.write_text(json.dumps(state), encoding='utf-8')
-        cli_args = ['--root', str(self.source), '--scope', str(self.backups)]
-        plan_file = self.base / 'approved-plan.json'
-
-        def cli(phase, extra, answer='', success=True):
-            stdout, stderr = io.StringIO(), io.StringIO()
-            with redirect_stdout(stdout), redirect_stderr(stderr), mock.patch('builtins.input', return_value=answer):
-                status = backup_restore.main(['purge-feedback', phase, *cli_args, *extra])
-            self.assertEqual(status, 0 if success else 1, stderr.getvalue())
-            self.assertNotIn(private, stdout.getvalue() + stderr.getvalue())
-            self.assertNotIn(str(self.base), stdout.getvalue() + stderr.getvalue())
-            return json.loads(stdout.getvalue()) if success else stderr.getvalue()
-
-        old_manifest = (cold / 'manifest.json').read_bytes()
-        plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
-        self.assertTrue(any(row['format'] == 'bundle' and row['affected'] for row in plan['copies']))
-        self.assertTrue(any(row['format'] == 'restore-file' and row['affected'] for row in plan['copies']))
-        self.assertEqual(old_manifest, (cold / 'manifest.json').read_bytes())
-        self.assertTrue(plan['out_of_scope'])
-        plan_file.write_text(json.dumps(plan), encoding='utf-8')
-        args = ['--plan', str(plan_file)]
-        rewrite, erase = 'REWRITE ' + plan['approval'], 'ERASE ' + plan['approval']
-        denied = subprocess.run(
-            [sys.executable, '-m', 'veil.system.backup_restore', 'purge-feedback', 'apply', *cli_args, *args],
-            input='DECLINE\n', text=True, encoding='utf-8', capture_output=True, cwd=REPO, check=False,
-            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
-        )
-        self.assertEqual(denied.returncode, 1, denied.stderr)
-        self.assertIn('未授权', denied.stderr)
-        self.assertNotIn('Traceback', denied.stderr)
-        with mock.patch.object(backup_restore, '_check_free_space', side_effect=OSError('fictional disk full')):
-            cli('apply', args, rewrite, success=False)
-        self.assertEqual(old_manifest, (cold / 'manifest.json').read_bytes())
-        cli('finalize', args, erase, success=False)
-
-        original_feedback = cold / 'payload/data/fixture/experience-feedback.jsonl'
-        correct = original_feedback.read_bytes()
-        original_feedback.write_bytes(correct + b'corrupted')
-        rejected_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
-        self.assertTrue(any(row.get('blocked') for row in rejected_plan['copies']))
-        cli('apply', args, rewrite, success=False)
-        original_feedback.write_bytes(correct)
-
-        interrupted_build = cold.with_name(f'.{cold.name}.veil-feedback-{plan["approval"][:32]}.building')
-        interrupted_build.mkdir()
-        (interrupted_build / 'incomplete-fixture').write_text('unfinished generated copy', encoding='utf-8')
-        new_backup = self.backups / 'VEIL-Agent-Backup-later-discovery'
-        backup_restore.shutil.copytree(cold, new_backup)
-        cli('apply', args, rewrite, success=False)
-        new_backup.rename(self.base / 'unapproved-copy')
-
-        # Interrupt precisely after old bundle rename and before installation.
-        original_replace = os.replace
-        def interrupt_install(source, target):
-            if str(source).endswith('.stage') and Path(target) == bundle:
-                raise OSError('fixture interrupted installation')
-            return original_replace(source, target)
-        with mock.patch('os.replace', side_effect=interrupt_install):
-            cli('apply', args, rewrite, success=False)
-        self.assertFalse(bundle.exists())
-        self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
-        self.assertFalse(interrupted_build.exists())
-        interrupted_plan = cli('plan', ['--role', role.name, '--event-id', 'remove-this'])
-        self.assertTrue(any(row.get('pending_plans') for row in interrupted_plan['copies']))
-        (self.base / 'unapproved-copy').rename(new_backup)
-        cli('finalize', args, erase, success=False)
-        expanded = cli('plan', ['--role', role.name, '--event-id', 'remove-this', *args])
-        self.assertEqual(len(expanded['copies']), len(plan['copies']) + 1)
-        self.assertEqual(sum(row['affected'] for row in expanded['copies']),
-                         sum(row['affected'] for row in plan['copies']) + 1)
-        self.assertTrue(any(row.get('work_id') for row in expanded['copies']))
-        plan_file.write_text(json.dumps(expanded), encoding='utf-8')
-        cli('apply', args, rewrite, success=False)
-        rewrite, erase = 'REWRITE ' + expanded['approval'], 'ERASE ' + expanded['approval']
-        self.assertGreater(cli('apply', args, rewrite)['originals_remaining'], 0)
-        held = next(self.backups.glob('.*.original'))
-        with self.assertRaises((ValueError, backup_restore.BackupError)):
-            if (held / 'bundle-manifest.json').exists():
-                brain_backup.restore_bundle(held, self.base / 'held-target')
-            else:
-                backup_restore.restore_backup(held, self.base / 'held-target', desktop_dir=None)
-        self.assertNotIn(private.encode(), (bundle / ledger.path.name).read_bytes())
-        self.assertNotIn(private.encode(), safety_file.read_bytes())
-        self.assertIn(private, external.read_text(encoding='utf-8'))
-        cli('finalize', args, rewrite, success=False)
-
-        # Interrupt irreversible removal after the old generation moves to its erasing slot.
-        remove_tree = backup_restore.shutil.rmtree
-        def interrupt_erase(path, *args, **kwargs):
-            if str(path).endswith('.erasing'):
-                raise OSError('fixture interrupted erasure')
-            return remove_tree(path, *args, **kwargs)
-        with mock.patch.object(backup_restore.shutil, 'rmtree', side_effect=interrupt_erase):
-            cli('finalize', args, erase, success=False)
-        interrupted = next(self.backups.glob('.*.erasing'))
-        unrelated = interrupted / 'not-in-approved-original.txt'
-        unrelated.write_text('new unrelated file', encoding='utf-8')
-        cli('finalize', args, erase, success=False)
-        self.assertEqual(unrelated.read_text(encoding='utf-8'), 'new unrelated file')
-        unrelated.unlink()
-        if (interrupted / 'README.txt').exists():
-            (interrupted / 'README.txt').unlink()  # an already-erased entry remains absent
-        receipt = cli('finalize', args, erase)
-        self.assertEqual(receipt['originals_remaining'], 0)
-        self.assertTrue(receipt['out_of_scope'])
-        self.assertEqual(cli('finalize', args, erase)['originals_remaining'], 0)
-        self.assertFalse(list(self.backups.glob('*.erasing')))
-        for path in self.backups.rglob('*'):
-            if path.is_file():
-                self.assertNotIn(private.encode(), path.read_bytes())
-
-        backup_restore.restore_backup(cold, self.target, desktop_dir=None)
-        restored = self.target / 'data' / role.name
-        self.assertEqual((self.target / 'data/costs.jsonl').read_bytes(),
-                         (self.source / 'data/costs.jsonl').read_bytes())
-        self.assertEqual((restored / 'append-grant.json').read_bytes(), (role / 'append-grant.json').read_bytes())
-        self.assertIn(b'KEEP THIS BODY', (restored / ledger.path.name).read_bytes())
-        self.assertNotIn(private.encode(), (restored / ledger.path.name).read_bytes())
-        brain_target = self.base / 'brain-restored-role'
-        brain_backup.restore_bundle(bundle, brain_target)
-        self.assertNotIn(private.encode(), (brain_target / ledger.path.name).read_bytes())
-
-    def test_cold_restore_preserves_existing_feedback_tombstone_and_prunes_state(self):
-        role = self.source / 'data' / 'fixture'
-        journal = role / 'experience-feedback.jsonl'
-        journal.write_text(json.dumps({'event_id': 'removed', 'role': role.name, 'note': 'synthetic old body'}) + '\n',
-                           encoding='utf-8')
-        (role / 'cognitive-consolidation-state.json').write_text(
-            json.dumps({'processed_feedback_ids': {'removed': True, 'keep': True}}), encoding='utf-8')
-        backup = self._create()
-        target_role = self.target / 'data' / role.name
-        target_role.mkdir(parents=True)
-        future_role = self.target / 'data' / 'later-role'
-        future_role.mkdir()
-        future_marker = json.dumps({'event_id': 'later-marker', 'role': future_role.name,
-                                    'event_type': 'feedback_purged', 'removed_event_id': 'later-removed'})
-        (future_role / journal.name).write_text(future_marker + '\n', encoding='utf-8')
-        (target_role / journal.name).write_text(
-            json.dumps({'event_id': 'marker', 'role': role.name, 'event_type': 'feedback_purged',
-                        'removed_event_id': 'removed'}) + '\n', encoding='utf-8')
-        backup_restore.restore_backup(backup, self.target, replace=True, confirm=lambda _: 'RESTORE', desktop_dir=None)
-        self.assertNotIn('synthetic old body', (target_role / journal.name).read_text(encoding='utf-8'))
-        self.assertEqual(json.loads((target_role / 'cognitive-consolidation-state.json').read_text(encoding='utf-8'))
-                         ['processed_feedback_ids'], {'keep': True})
-        self.assertIn('synthetic old body', (backup / 'payload/data/fixture' / journal.name).read_text(encoding='utf-8'))
-        self.assertEqual(json.loads((future_role / journal.name).read_text(encoding='utf-8'))['event_id'], 'later-marker')
-
-    def test_non_replacing_restore_uses_existing_feedback_deletion_evidence(self):
-        source_role = self.source / 'data/fixture'
-        state = {'pending_commit': {'sent_batch': {'feedback_items': [
-            {'event_id': 'purged', 'note': 'synthetic deleted body'},
-            {'event_id': 'keep', 'note': 'unrelated synthetic body'},
-        ]}}}
-        (source_role / 'cognitive-consolidation-state.json').write_text(json.dumps(state), encoding='utf-8')
-        backup = self._create()
-        target = self.target / 'data/fixture'
-        target.mkdir(parents=True)
-        journal = target / 'experience-feedback.jsonl'
-        marker = {'role': 'fixture', 'event_type': 'feedback_purged', 'removed_event_id': 'purged'}
-        journal.write_text(json.dumps(marker) + '\n', encoding='utf-8')
-        before = journal.read_bytes()
-        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
-        self.assertEqual(journal.read_bytes(), before)
-        restored = (target / 'cognitive-consolidation-state.json').read_text(encoding='utf-8')
-        self.assertNotIn('synthetic deleted body', restored)
-        self.assertIn('unrelated synthetic body', restored)
-
     def test_create_manifest_covers_local_state_and_omits_only_runtime_files(self):
         backup, count = backup_restore.create_backup(self.source, self.backups)
         manifest = backup_restore.verify_backup(backup)
@@ -662,6 +461,76 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertIn("遗留的 .tmp 文件：1 个", text)
         self.assertIn("备份：1 份", text)
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
+
+    def test_restore_backup_enforces_legacy_feedback_purge_tombstones(self):
+        fb_old = (
+            json.dumps({"event_id": "fb-1", "role": "fixture", "event_type": "user_feedback", "note": "secret"}) + "\n"
+            + json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
+        )
+        (self.source / "data" / "fixture" / "experience-feedback.jsonl").write_text(fb_old, encoding="utf-8")
+        backup = self._create()
+
+        # Simulate target having already permanently purged fb-1 after the backup was taken.
+        (self.target / "data" / "fixture").mkdir(parents=True, exist_ok=True)
+        tombstone_line = json.dumps({
+            "event_id": "purge-1",
+            "role": "fixture",
+            "event_type": "feedback_purged",
+            "removed_event_id": "fb-1",
+        }) + "\n"
+        (self.target / "data" / "fixture" / "experience-feedback.jsonl").write_text(
+            json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
+            + tombstone_line,
+            encoding="utf-8",
+        )
+        notices = []
+        backup_restore.restore_backup(
+            backup, self.target, replace=True,
+            confirm=lambda _: "RESTORE", desktop_dir=None, notice=notices.append,
+        )
+        restored = (self.target / "data" / "fixture" / "experience-feedback.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("secret", restored)
+        self.assertIn("fb-2", restored)
+        self.assertIn("feedback_purged", restored)
+        self.assertTrue(any("旧反馈" in msg for msg in notices))
+
+    def test_restore_bundle_dedups_and_enforces_legacy_feedback_tombstones(self):
+        import sqlite3
+        from veil.brain.storage import brain_backup, veil_brain
+
+        def _init_db(db_path):
+            conn = sqlite3.connect(db_path)
+            conn.executescript(veil_brain.SCHEMA)
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('schema', '1')")
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('digest', ?)", (veil_brain.canonical_digest(conn),))
+            conn.commit()
+            conn.close()
+
+        role_a = self.target.parent / "bundle_src_role"
+        role_a.mkdir(parents=True)
+        _init_db(role_a / "brain.db")
+        (role_a / "experience-feedback.jsonl").write_text(
+            json.dumps({"event_id": "fb-1", "idem_key": "k1", "event_type": "user_feedback", "note": "secret"}) + "\n"
+            + json.dumps({"event_id": "fb-2", "idem_key": "k2", "event_type": "user_feedback", "note": "keep"}) + "\n",
+            encoding="utf-8",
+        )
+        bundle = brain_backup.backup_bundle(role_a, self.backups / "bundles")["out_dir"]
+
+        role_b = self.target.parent / "bundle_dst_role"
+        role_b.mkdir(parents=True)
+        _init_db(role_b / "brain.db")
+        # Same k2 event formatted with different key order/whitespace + purge tombstone for fb-1.
+        (role_b / "experience-feedback.jsonl").write_text(
+            json.dumps({"note": "keep", "event_type": "user_feedback", "idem_key": "k2", "event_id": "fb-2"}, separators=(",", ":")) + "\n"
+            + json.dumps({"event_id": "purge-1", "event_type": "feedback_purged", "removed_event_id": "fb-1"}) + "\n",
+            encoding="utf-8",
+        )
+        brain_backup.restore_bundle(bundle, role_b)
+        lines = [json.loads(line) for line in (role_b / "experience-feedback.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        k2_rows = [row for row in lines if row.get("idem_key") == "k2"]
+        self.assertEqual(len(k2_rows), 1)
+        self.assertFalse(any(row.get("event_id") == "fb-1" for row in lines))
+        self.assertTrue(any(row.get("event_type") == "feedback_purged" and row.get("removed_event_id") == "fb-1" for row in lines))
 
 
 if __name__ == "__main__":

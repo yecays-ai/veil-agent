@@ -64,7 +64,6 @@ const sampleConsolidation = {
   },
   budget: { day: '2026-11-28', daily_cap_cny: '0.05', spent_cny: '0.012', pending_cny: '0', remaining_cny: '0.038' },
   totals: { cognition_written: 2, cognition_revised: 1, cognition_blocked: 1, importance_proposed: 1 },
-  p7_interface: { schema_version: 'p7.experience.v1', counts: { total: 1, confirmed: 0, uncertain: 1 } },
   experience_candidates: [{
     id: 'exp-abc123', kind: 'communication_pattern', status: 'uncertain',
     trigger_condition: '深夜疲惫表达低落时', guidance: '先安静陪伴，不急着长篇说教',
@@ -85,7 +84,6 @@ const sampleConsolidation = {
         memory_id: 'm1', memory_title: '周二加班晚归', current_importance: 5,
         proposed_importance: 6, outcome: 'pending_review', reason: '关系意义增强',
       }],
-      experience_candidates: [{ id: 'exp-abc123' }],
     },
   }],
 };
@@ -126,7 +124,7 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   assert.equal(runButton.disabled, false);
 });
 
-test('Brain Cognition renders all returned P7 candidates beyond 12 with uncertain first', async () => {
+test('Brain Cognition renders all returned historical experience candidates beyond 12 with uncertain first', async () => {
   const document = {
     createElement: tag => new Element(tag),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
@@ -159,7 +157,7 @@ test('Brain Cognition renders all returned P7 candidates beyond 12 with uncertai
   assert.ok(out.indexOf('经验条目编号_14') < out.indexOf('经验条目编号_0'));
 });
 
-test('Brain Cognition displays consolidation results, evidence sources, cognitive changes and P7 candidates', async () => {
+test('Brain Cognition displays consolidation results, evidence sources, cognitive changes and historical experience candidates', async () => {
   const document = {
     createElement: tag => new Element(tag),
     getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],

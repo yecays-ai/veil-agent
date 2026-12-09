@@ -20,7 +20,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from veil.brain.experience_feedback import feedback_copy_held, prune_feedback_state, purge_reference, purge_targets
 from veil.brain.learned_context import LearnedContext
 from veil.brain.storage.brain_lock import write_lock
 
@@ -68,7 +67,7 @@ def _parse_jsonl_lines(text):
 
 
 def _jsonl_identity(item):
-    """Stable identity of one experience-memory row, or None when the row has none."""
+    """Stable identity of one companion JSONL row, or None when the row has none."""
     if not isinstance(item, dict):
         return None
     if isinstance(item.get('idem_key'), str) and item.get('idem_key'):
@@ -84,6 +83,47 @@ def _jsonl_identity(item):
         return None
     return (kind, source_key, item.get('entry_index'), item.get('memory_id'),
             item.get('deferred_key'))
+
+
+LEGACY_FEEDBACK_FILE = 'experience-feedback.jsonl'
+
+
+def legacy_feedback_purge_tombstones(text, *, role=None):
+    """Extract {removed_event_id: raw_line} from legacy `feedback_purged` tombstone rows."""
+    tombstones = {}
+    for line, item in _parse_jsonl_lines(text):
+        if (isinstance(item, dict) and item.get('event_type') == 'feedback_purged'
+                and isinstance(item.get('removed_event_id'), str) and item['removed_event_id']
+                and (role is None or not item.get('role') or item.get('role') == role)):
+            tombstones.setdefault(item['removed_event_id'], line)
+    return tombstones
+
+
+def filter_purged_feedback_text(text, tombstones):
+    """Drop legacy feedback rows whose event_id was permanently purged, keeping tombstones."""
+    if not tombstones:
+        return text
+    ids = set(tombstones)
+    kept, seen, seen_tombstone_ids = [], set(), set()
+    for line, item in _parse_jsonl_lines(text):
+        if isinstance(item, dict):
+            if item.get('event_type') == 'feedback_purged':
+                removed_id = item.get('removed_event_id')
+                if isinstance(removed_id, str) and removed_id:
+                    if removed_id in seen_tombstone_ids:
+                        continue
+                    seen_tombstone_ids.add(removed_id)
+            elif item.get('event_id') in ids or item.get('removed_event_id') in ids:
+                continue
+        if line not in seen:
+            kept.append(line)
+            seen.add(line)
+    for removed_id, line in tombstones.items():
+        if removed_id not in seen_tombstone_ids and line and line not in seen:
+            kept.append(line)
+            seen.add(line)
+            seen_tombstone_ids.add(removed_id)
+    return '\n'.join(kept) + ('\n' if kept else '')
 
 
 def _merge_companion_lines(existing_text, bundle_text):
@@ -123,16 +163,6 @@ def _merge_companion_lines(existing_text, bundle_text):
         merged.append(line)
         seen_lines.add(line)
     return '\n'.join(merged) + ('\n' if merged else '')
-
-
-def _filter_purged_feedback_lines(text):
-    """Drop rows whose event_id was permanently purged, even when an older bundle still has them."""
-    rows = _parse_jsonl_lines(text)
-    purged = purge_targets(item for _line, item in rows if item is not None)
-    if not purged:
-        return text
-    kept = [line for line, item in rows if item is None or not purge_reference(item, purged)]
-    return '\n'.join(kept) + ('\n' if kept else '')
 
 
 def _actual_digest(connection):
@@ -474,7 +504,7 @@ COMPANION_FILES = (
     'cognitive-consolidation-state.json',
     'cognitive-consolidation.json',
     'experience-injection.json',
-    'experience-feedback.jsonl',
+    'experience-feedback.jsonl',   # legacy P7 history, restored as an ordinary file; no runtime reader
     'experience-head-vectors.json',
 )
 
@@ -795,8 +825,6 @@ def verify_bundle(bundle_dir):
 def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, Any]:
     """Restore a coordinated backup bundle, preserving newer data and reconciling refs."""
     role = Path(role_dir)
-    if feedback_copy_held(bundle_dir):
-        raise ValueError('该旧 bundle 在等待授权清除，请使用经验证的净化代次恢复。')
     manifest, bundle_db, companion_paths, bundle_at = verify_bundle(bundle_dir)
     companions_meta = manifest.get('companions') or {}
     role.mkdir(parents=True, exist_ok=True)
@@ -807,13 +835,11 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
         preserved_newer: list[str] = []
         companion_safety: dict[str, Path | None] = {}
         stamp = f'{int(time.time())}-{uuid.uuid4().hex[:8]}'
-        journal = role / 'experience-feedback.jsonl'
+        feedback_tombstones = {}
+        for fb_path in (role / LEGACY_FEEDBACK_FILE, companion_paths.get(LEGACY_FEEDBACK_FILE)):
+            if fb_path is not None and fb_path.exists():
+                feedback_tombstones.update(legacy_feedback_purge_tombstones(fb_path.read_text(encoding='utf-8')))
         try:
-            feedback_sources = [file for file in (journal, companion_paths.get(journal.name))
-                                if file is not None and file.exists()]
-            purged = purge_targets(item for file in feedback_sources
-                                   for _, item in _parse_jsonl_lines(file.read_text(encoding='utf-8'))
-                                   if item is not None)
             for name in companions_meta:
                 src = companion_paths[name]
                 dst = role / name
@@ -830,24 +856,11 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     # copy must not roll it back; only a missing file is restored from the backup.
                     preserved_newer.append(name)
                     continue
-                if name.endswith('.jsonl') and (dst.exists() or (name == journal.name and purged)):
+                if name.endswith('.jsonl') and (dst.exists() or (name == LEGACY_FEEDBACK_FILE and feedback_tombstones)):
                     merged_text = _merge_companion_lines(
                         dst.read_text(encoding='utf-8') if dst.exists() else '', src.read_text(encoding='utf-8'))
-                    if name == journal.name:
-                        merged_text = _filter_purged_feedback_lines(merged_text)
-                    temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
-                    temporary.write_text(merged_text, encoding='utf-8')
-                    os.replace(temporary, dst)
-                    restored_companions.append(name)
-                    continue
-                if name == 'cognitive-consolidation-state.json' and purged:
-                    merged_text = src.read_text(encoding='utf-8')
-                    try:
-                        state = json.loads(merged_text)
-                        if isinstance(state, dict) and prune_feedback_state(state, purged.keys()):
-                            merged_text = json.dumps(state, ensure_ascii=False, indent=2) + '\n'
-                    except (TypeError, ValueError):
-                        pass
+                    if name == LEGACY_FEEDBACK_FILE and feedback_tombstones:
+                        merged_text = filter_purged_feedback_text(merged_text, feedback_tombstones)
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)
@@ -868,13 +881,6 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     safety = role / f'{name}.pre-restore.{stamp}'
                     shutil.copy2(dst, safety)
                     companion_safety[name] = safety
-            state_path = role / 'cognitive-consolidation-state.json'
-            if purged and state_path.name not in companions_meta and state_path.exists():
-                state = json.loads(state_path.read_text(encoding='utf-8'))
-                if prune_feedback_state(state, purged.keys()):
-                    temporary = role / f'.{state_path.name}.restore-{uuid.uuid4().hex}'
-                    temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-                    os.replace(temporary, state_path)
             reconcile = reconcile_companion_state(role)
         except Exception:
             pre_restore = Path(db_result['pre_restore']) if db_result.get('pre_restore') else None

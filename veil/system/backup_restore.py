@@ -666,15 +666,58 @@ def _verify_restored_files(root, files, failure):
             raise BackupError(failure)
 
 
+def _filter_staged_feedback_tombstones(stage, sources, manifest):
+    """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
+    from veil.brain.storage.brain_backup import (
+        LEGACY_FEEDBACK_FILE, filter_purged_feedback_text, legacy_feedback_purge_tombstones,
+    )
+
+    data = stage / "data"
+    if not data.is_dir():
+        return False
+    entries = {entry["path"]: entry for entry in manifest["files"]}
+    changed = False
+    for role in sorted((p for p in data.iterdir() if p.is_dir()), key=lambda p: p.name):
+        staged_fb = role / LEGACY_FEEDBACK_FILE
+        if staged_fb.is_symlink():
+            raise BackupError("恢复的反馈删除依据含链接。")
+        if not staged_fb.is_file():
+            continue
+        tombstones = {}
+        for origin in [*sources, stage]:
+            old_data = Path(origin) / "data"
+            old_role = old_data / role.name
+            candidate = old_role / LEGACY_FEEDBACK_FILE
+            if any(path.is_symlink() for path in (Path(origin), old_data, old_role, candidate)):
+                raise BackupError("恢复的反馈删除依据含链接。")
+            if candidate.is_file():
+                try:
+                    raw = candidate.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise BackupError("反馈删除依据无法核验，恢复未安装。") from exc
+                tombstones.update(legacy_feedback_purge_tombstones(raw, role=role.name))
+        if not tombstones:
+            continue
+        try:
+            original_text = staged_fb.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise BackupError("恢复的旧反馈文件无法核验，恢复未安装。") from exc
+        filtered_text = filter_purged_feedback_text(original_text, tombstones)
+        if filtered_text != original_text:
+            staged_fb.write_text(filtered_text, encoding="utf-8")
+            entry = entries.get(f"payload/data/{role.name}/{LEGACY_FEEDBACK_FILE}")
+            if entry is not None:
+                entry["sha256"] = _sha256(staged_fb)
+                entry["size"] = staged_fb.stat().st_size
+            changed = True
+    return changed
+
+
 def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=_AUTO,
                    desktop_running=_desktop_app_running, notice=None):
     if desktop_dir is _AUTO:
         desktop_dir = default_desktop_dir()
     notice = notice or (lambda message: None)
-    from veil.brain.experience_feedback import apply_restore_feedback_tombstones, feedback_copy_held
-
-    if feedback_copy_held(backup):
-        raise BackupError("该旧副本在等待授权清除，请使用经验证的净化代次恢复。")
     full_manifest = verify_backup(backup)
     desktop_prefix = f"payload/{DESKTOP_COMPONENT}"
     desktop_names = [PurePosixPath(entry["path"]).name for entry in full_manifest["files"]
@@ -733,15 +776,11 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 shutil.copy2(source, staged)
             _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
 
-            sources = [target]
+            tombstone_sources = [target]
             if original_safety is not None:
-                sources.append(original_safety)
-            try:
-                feedback_changed = apply_restore_feedback_tombstones(stage, sources, manifest, replace=replace)
-            except (ValueError, OSError) as exc:
-                raise BackupError("反馈删除依据或派生状态无法核验，恢复未安装。") from exc
-            if feedback_changed:
-                notice("已按角色永久删除标记过滤反馈及派生引用。来源备份和外部副本的净化状态需另行核实。")
+                tombstone_sources.append(original_safety)
+            if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest):
+                notice("已按既有永久删除标记过滤旧反馈记录。")
 
             if replace:
                 existing_components = []
@@ -974,46 +1013,14 @@ def _parser():
     sub.add_parser("pre-update", help="更新前备份到 .env 里 VEIL_BACKUP_DIR 指定的位置（由 update.bat 调用）")
     usage = sub.add_parser("usage", help="只统计备份、安全副本、记忆副本和临时文件占用，不删除任何东西")
     usage.add_argument("--destination", help="备份根目录；默认读 .env 的 VEIL_BACKUP_DIR")
-    purge = sub.add_parser("purge-feedback", help="核对反馈删除范围、替换净化副本、另行确认清除原件")
-    purge.add_argument("phase", choices=("plan", "apply", "finalize"))
-    purge.add_argument("--root", required=True, help="明确指定已有在线删除标记的 VEIL 项目")
-    purge.add_argument("--scope", action="append", required=True, help="明确授权读取的本机备份或集合，可重复")
-    purge.add_argument("--role")
-    purge.add_argument("--event-id", action="append")
-    purge.add_argument("--plan", help="已审核的计划，或重新清点时需接续的旧计划")
     return parser
-
-
-def _run_feedback_purge(args):
-    from veil.brain.experience_feedback import execute_feedback_backup_plan, feedback_backup_plan
-
-    root = Path(args.root).expanduser().absolute()
-    if any(path.is_symlink() for path in (root, *root.parents)):
-        raise BackupError("角色项目位置不能是链接。")
-    root = root.resolve()
-    try:
-        plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig")) if args.plan else None
-        if args.phase == "plan":
-            if not args.role or not args.event_id:
-                raise BackupError("只读清点需要 --role 和 --event-id。")
-            result = feedback_backup_plan(root, args.role, args.event_id, args.scope, previous=plan)
-        else:
-            if not args.plan or args.role or args.event_id:
-                raise BackupError("写入阶段只接受已审核 --plan 的对象范围。")
-            result = execute_feedback_backup_plan(root, plan, args.scope, args.phase,
-                                                  lambda message: input(message))
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, EOFError) as exc:
-        raise BackupError(f"操作无法继续（{type(exc).__name__}）。请保留现有副本和计划。") from None
-    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def main(argv=None):
     args = _parser().parse_args(argv)
     from veil.paths import PROJECT_ROOT as root
     try:
-        if args.command == "purge-feedback":
-            _run_feedback_purge(args)
-        elif args.command == "create":
+        if args.command == "create":
             path, count = create_backup(root, args.destination)
             print(f"备份成功：{path}（{count} 个文件）")
             print("安全提示：备份未加密，包含人设、记忆和 .env；只存放在加密的本地磁盘/受保护离线介质。")
@@ -1037,7 +1044,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    # The feedback workflow and the compatibility wrapper use the same BackupError type.
+    # Keep the module entrypoint identical to the compatibility wrapper's BackupError types.
     from veil.system.backup_restore import main as backup_main
 
     raise SystemExit(backup_main())

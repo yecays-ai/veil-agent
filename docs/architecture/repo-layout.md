@@ -76,7 +76,7 @@ veil-agent/
 | `backup_restore.py` | `veil.system.backup_restore` | 旧 `update.bat` 预更新备份及已保存的备份/恢复命令 |
 | `veil_agent.py` | `veil.core.veil_agent` | 旧 `start.bat` 及 `--cost` 命令行 |
 | `data_repair.py` | `veil.system.data_repair` | 已保存的账本修复/诊断命令与 `docs/data-repair-and-ledger.md` |
-| `veil_brain.py` | `veil.brain.storage.veil_brain` | 已保存的 Brain 导入/检查/诊断命令 |
+| `veil_brain.py` | `veil.brain.storage.veil_brain` | 已保存的 Brain 检查/诊断命令 |
 
 ## 104 个原根目录 Python 模块归属对照
 
@@ -86,7 +86,7 @@ veil-agent/
 | `veil/server/`（3） | `web_agent`, `web_launcher`, `hub_screen_pop` |
 | `veil/prompts/`（1 + 原 `prompts/`） | `instructions` + 原 `prompts/` 全部文件与 `defaults/` |
 | `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
-| `veil/brain/storage/`（13） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `event_migration`, `tag_governance` |
+| `veil/brain/storage/`（12） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `event_migration` |
 | `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation` |
 | `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
 

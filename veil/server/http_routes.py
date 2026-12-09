@@ -418,38 +418,6 @@ class ApiRoutes:
                 self.hub, runs_limit=runs_limit,
                 experience_page=experience_page, experience_limit=experience_limit,
             ))
-        elif path == '/api/brain/experience-detail':
-            if not self._header_guard():
-                return
-            from veil.brain import p7_console
-            exp_id = str((query.get('id') or [''])[0] or '')
-            if not exp_id:
-                self._send(400, {'ok': False, 'error': '缺少经验 ID。'})
-                return
-            res = p7_console.experience_detail(self.hub, exp_id)
-            self._send(200 if res.get('ok') else 404, res)
-        elif path == '/api/brain/experience-feedback':
-            if not self._header_guard():
-                return
-            from veil.brain import p7_console
-            try:
-                limit_num = max(1, min(1000, int((query.get('limit') or ['300'])[0] or 300)))
-            except ValueError:
-                self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
-                return
-            self._send(200, p7_console.feedback_view(
-                self.hub, exp_id=str((query.get('exp_id') or [''])[0] or ''), limit=limit_num,
-            ))
-        elif path == '/api/brain/p7-recall':
-            if not self._header_guard():
-                return
-            from veil.brain import p7_console
-            try:
-                limit_num = max(1, min(200, int((query.get('limit') or ['30'])[0] or 30)))
-            except ValueError:
-                self._send(400, {'ok': False, 'error': 'limit 必须为整数。'})
-                return
-            self._send(200, p7_console.recall_diagnostics(self.hub, limit=limit_num))
         elif path == '/api/brain/health':
             self._get_brain_health(query)
         elif path == '/api/brain/health/export':
@@ -993,18 +961,6 @@ class ApiRoutes:
             from veil.brain.brain_p4_api import run_consolidation
             res = run_consolidation(self.hub, force=raw_force)
             code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-            self._send(code, res)
-        elif path == '/api/brain/experience-feedback':
-            from veil.brain import p7_console
-            event_ids = body.get('event_ids')
-            if not isinstance(event_ids, list) or not all(isinstance(item, str) for item in event_ids):
-                self._send(400, {'ok': False, 'error': 'event_ids 必须是字符串数组。'})
-                return
-            action = str(body.get('action') or 'remove')
-            res = p7_console.remove_feedback(
-                self.hub, event_ids, action=action, note=str(body.get('note') or ''),
-            )
-            code = 200 if res.get('ok') else int(res.get('status_code') or 400)
             self._send(code, res)
         else:
             self._send(404, {'error': 'not found'})

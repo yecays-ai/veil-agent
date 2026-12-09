@@ -440,7 +440,7 @@ window.createVeilMemoryEditors = function ({
 
     grid.append(relCard, factsCard, ongoingCard, sectionCard('growth', '成长记录'));
 
-    // P6-S6-3: Consolidation results, evidence provenance, cognitive evolution & P7 experience candidates.
+    // P6-S6-3: Consolidation results, evidence provenance, cognitive evolution & historical experience candidates.
     const consNodes = [];
     const consData = consRes.ok && consRes.data?.available ? consRes.data : null;
     if (consData) {
@@ -473,7 +473,6 @@ window.createVeilMemoryEditors = function ({
           const box = el('div', 'veil-subpanel');
           const res = run.results || {};
           const cogList = Array.isArray(res.cognition_updates) ? res.cognition_updates : [];
-          const expList = Array.isArray(res.experience_candidates) ? res.experience_candidates : [];
           box.append(
             el('strong', '', `${formatTime(run.finished_at || run.started_at)} · ${run.status || ''}${run.reason ? '（' + run.reason + '）' : ''} · ¥${run.cost_cny ?? 0}`),
             el('small', 'muted', `输入：新记忆 ${(run.inputs?.new_memory_ids || []).length} 条 / 历史锚点 ${(run.inputs?.anchor_memory_ids || []).length} 条 / 自主经历 ${(run.inputs?.autonomy_ids || []).length} 条`),
@@ -487,9 +486,6 @@ window.createVeilMemoryEditors = function ({
               el('small', 'muted', `形成原因：${u.reason || '无'} · 证据来源：${(u.evidence_refs || []).join('、') || '无'}`),
             );
             box.append(row);
-          }
-          if (expList.length) {
-            box.append(el('small', 'muted', `提炼 P7 情境经验候选 ${expList.length} 条（不占 HEAD 前缀）`));
           }
           consCard.append(box);
         }
@@ -531,93 +527,6 @@ window.createVeilMemoryEditors = function ({
               + (item.supersedes ? ` · 替代 ${item.supersedes}` : '')
               + (item.superseded_by ? ` · 已被 ${item.superseded_by} 替代` : '')),
           );
-          const detailBox = el('div', 'veil-subpanel');
-          detailBox.hidden = true;
-          const detailBtn = btn('来源、演化与反馈', 'sm');
-          detailBtn.addEventListener('click', async () => {
-            detailBox.hidden = !detailBox.hidden;
-            if (detailBox.dataset.loaded === '1') return;
-            detailBtn.disabled = true;
-            const [detailRes, feedbackRes] = await Promise.all([
-              reqJson(req, `/api/brain/experience-detail?id=${encodeURIComponent(item.id)}`),
-              reqJson(req, `/api/brain/experience-feedback?exp_id=${encodeURIComponent(item.id)}&limit=200`),
-            ]);
-            detailBtn.disabled = false;
-            detailBox.replaceChildren();
-            if (detailRes.ok && detailRes.data?.ok) {
-              const det = detailRes.data;
-              detailBox.append(el('strong', '', '来源与演化'));
-              const history = Array.isArray(det.history) ? det.history : [];
-              for (const verRow of history) {
-                const vBox = el('div', 'flat-entry');
-                vBox.append(el('strong', '', `${verRow.id} · ${verRow.status} · ${verRow.experience_type || ''}`));
-                if (verRow.diff_from_previous?.length) {
-                  vBox.append(el('pre', 'reader-prose', verRow.diff_from_previous.join('\n')));
-                }
-                if (verRow.trigger_diff_from_previous?.length) {
-                  vBox.append(el('pre', 'reader-prose', verRow.trigger_diff_from_previous.join('\n')));
-                }
-                vBox.append(el('small', 'muted',
-                  `适用条件：${verRow.trigger_condition || ''} · 例外：${(verRow.exceptions || []).join('；') || '无'}`
-                  + ` · 更新：${formatTime(verRow.updated_at || verRow.created_at)}`));
-                detailBox.append(vBox);
-              }
-            }
-            if (feedbackRes.ok && feedbackRes.data?.available) {
-              detailBox.append(el('strong', '', `反馈账本（${feedbackRes.data.counts?.active || 0} 条有效 / ${feedbackRes.data.counts?.removed || 0} 条已删除）`));
-              for (const fb of (feedbackRes.data.items || []).slice(0, 40)) {
-                const fbRow = el('div', 'flat-entry');
-                fbRow.append(el('small', '',
-                  `${formatTime(fb.at)} · ${fb.event_type}${fb.outcome ? ' · ' + fb.outcome : ''}${fb.stance ? ' · ' + fb.stance : ''}`
-                  + `${fb.tier ? ' · ' + fb.tier : ''}${fb.tool ? ' · ' + fb.tool : ''}${fb.state ? ' · ' + fb.state : ''}`
-                  + `${fb.detail ? ' · ' + fb.detail : ''}${fb.removed ? ' · 已删除' : ''}`));
-                if (fb.event_type === 'feedback_purged') {
-                  fbRow.append(el('small', 'muted', '已删除反馈的 ID：' + (fb.purged_event_id || '未知')
-                    + '。历史备份需要单独清点和授权；本记录不证明旧副本已清除。'));
-                  detailBox.append(fbRow);
-                  continue;
-                }
-                const fbAct = el('div', 'workspace-links');
-                const action = fb.removed ? 'restore' : 'remove';
-                const actionBtn = btn(fb.removed ? '恢复参与统计' : '删除并停止参与统计', 'sm');
-                actionBtn.addEventListener('click', async () => {
-                  actionBtn.disabled = true;
-                  const out = await reqJson(req, '/api/brain/experience-feedback', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ event_ids: [fb.event_id], action }),
-                  });
-                  actionBtn.disabled = false;
-                  if (!out.ok || !out.data?.ok) {
-                    alert(out.data?.error || '操作失败。');
-                    return;
-                  }
-                  renderCognitionWorkspace(host, req);
-                });
-                const purgeBtn = btn('永久删除', 'sm');
-                purgeBtn.addEventListener('click', async () => {
-                  if (!window.confirm('这会永久移除本机反馈原文，不能撤销。历史备份需要单独授权。确定继续？')) return;
-                  purgeBtn.disabled = true;
-                  const out = await reqJson(req, '/api/brain/experience-feedback', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ event_ids: [fb.event_id], action: 'purge' }),
-                  });
-                  purgeBtn.disabled = false;
-                  if (!out.ok || !out.data?.ok) {
-                    alert(out.data?.error || '永久删除失败。');
-                    return;
-                  }
-                  renderCognitionWorkspace(host, req);
-                });
-                fbAct.append(actionBtn, purgeBtn);
-                fbRow.append(fbAct);
-                detailBox.append(fbRow);
-              }
-            }
-            detailBox.dataset.loaded = '1';
-          });
-          const act = el('div', 'workspace-links');
-          act.append(detailBtn);
-          row.append(act, detailBox);
           return row;
         };
         for (const item of sortedP7) p7Card.append(p7Row(item));

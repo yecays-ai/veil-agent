@@ -2,7 +2,7 @@
 
 import tempfile
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,8 +10,8 @@ from veil.brain.cognitive_consolidation import CognitiveConsolidator, DEFAULTS a
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
-from veil.core.agent_types import EmptyReplyError, RequestFailed
-from veil.core.veil_agent import Budget, BudgetExceeded, Chat, RequestNotSent, Store
+from veil.core.agent_types import RequestFailed
+from veil.core.veil_agent import Budget, BudgetExceeded, RequestNotSent, Store
 from veil.life.calendar_agreements import CalendarAgreements
 
 
@@ -165,7 +165,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
         self.assertEqual(cons2.settings()['daily_budget_cny'], 0.25)
 
     def test_consolidation_budget_exhausted_backs_off_and_recovers_when_raised(self):
-        model = lambda *_a, **_kw: ('{"cognition_updates": [], "experience_candidates": []}', 50, 20, 0, 'stop')
+        model = lambda *_a, **_kw: ('{"cognition_updates": []}', 50, 20, 0, 'stop')
         cons = CognitiveConsolidator(self.cfg, self.store, self.budget, model, now_fn=lambda: self.now)
         cons.update_settings({'enabled': True, 'daily_budget_cny': 0.001, 'min_new_items': 1})
 
