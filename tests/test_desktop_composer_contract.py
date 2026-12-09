@@ -89,6 +89,7 @@ class DesktopComposerContract(unittest.TestCase):
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
           crypto: {randomUUID: () => 'fx' + (++uuid)},
+          newMessageId: () => 'fx' + (++uuid),
           api: async (path, body) => {
             posts.push({path, body});
             const next = responses.shift() || {ok: true};
@@ -194,6 +195,7 @@ class DesktopComposerContract(unittest.TestCase):
         const posts = [];
         const fakeImage = { name: 'fixture.png' };
         const ctx = vm.createContext({
+          composerPanel: null,
           $: node, box: node('box'), imageFile: node('image-file'),
           log: node('log'), imageButton: node('image-button'), speechButton: node('speech-toggle'),
           stickerButton: node('sticker-button'), stickerManage: false,

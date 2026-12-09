@@ -20,10 +20,10 @@ const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
 const canLoadChatMedia=!detachedView||detachedView==='chat';
 const canSyncComposing=canLoadChatMedia;
-const composingClientId=(typeof crypto!=='undefined'&&crypto.randomUUID)?crypto.randomUUID():('win-'+Math.random().toString(36).slice(2)+'-'+Date.now().toString(36));
+const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),composingClientId=newMessageId();
 let selectedImages=[];const awaitingImages=new Map();
 const MAX_IMAGES=6;
-let imageUploading=false,choosingImage=false,pickerOpen=false;
+let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
 let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
 const COMPOSING_HEARTBEAT_MS=25000;
 function syncComposing(){
@@ -435,7 +435,7 @@ function createAttachmentCard(attachment){
   heading.append(name,size);card.appendChild(heading);
   if(attachment.view==='html'&&attachment.mime==='text/html'){
     const open=document.createElement('button');open.type='button';open.className='msg-file-open';open.textContent='在浏览器中打开';
-    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
+    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id, attachment.filename)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
     card.appendChild(open);
   }else if(attachment.view==='text'&&attachment.mime==='text/plain'){
     const details=document.createElement('details');details.className='msg-file-text';
@@ -571,7 +571,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     d.dataset.messageText=text;
     d.dataset.time=time||'';
     d.dataset.favorite=String(favorite===true);
-    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d))}
+    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d));window.veilMobile?.bindMessageActions(d,event=>{if(messageActionLayer?.dataset.messageId!==messageId)showMessageActions(event,d)})}
     if(requestId)d.dataset.requestId=requestId;
     if(media?.filename)d.dataset.mediaFilename=media.filename;
     if(media&&media.kind==='voice'){
@@ -715,10 +715,11 @@ function memoryDisplay(raw){
   const parsed=Date.parse(date);if(Number.isFinite(parsed))date=new Date(parsed).toLocaleString();
   return {date,tags:tags.slice(0,3),body:match[2].trim()};
 }
-async function readRawMemory(memoryId){
+async function readRawMemory(memoryId,messageId){
   let offset=0,version='',text='';
   do{
     const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
+    if(messageId&&document.documentElement.classList.contains('mobile'))params.set('message_id',messageId);
     const response=await api('/api/memory/read?'+params.toString());const page=await response.json();
     if(!response.ok)throw new Error(page.error||'这条记忆读不了');
     if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
@@ -749,7 +750,7 @@ async function showMessageMemory(node){
       const heading=document.createElement('h3');heading.textContent='Memory';
       const body=document.createElement('pre');body.textContent='正在读取…';section.append(heading,body);content.appendChild(section);
       try{
-        const text=await readRawMemory(memoryId);
+        const text=await readRawMemory(memoryId,node.dataset.messageId);
         const memory=memoryDisplay(text);const kind=data.kinds&&typeof data.kinds[memoryId]==='string'?data.kinds[memoryId]:'';heading.textContent=[kind,memory.date,...memory.tags].filter(Boolean).join(' · ')||'Memory';
         body.textContent=memory.body||'（空记忆）';
       }catch(error){body.textContent=error.message||'这条记忆读不了'}
@@ -874,7 +875,7 @@ async function runMessageAction(action,messageId,extra={}){
   try{
     const response=await api('/api/message/action',{action,message_id:messageId,...extra});
     const result=await response.json();
-    if(!response.ok||!result.ok)throw new Error(result.message||'Message action failed.');
+    if(!response.ok||!result.ok)throw new Error(result.message||result.error||'Message action failed.');
     notify(result.message||'Done');
     if(action==='delete'&&extra.message_ids){multiSelect=false;selectedMessageIds.clear();updateSelectionBar();refreshMessageSelection()}
     if(action==='regenerate')setBusy(true);
@@ -1648,7 +1649,7 @@ async function chooseImages(files){
       let prepared;
       try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
       if(choice!==imageChoice)return;
-      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:crypto.randomUUID()});
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:newMessageId()});
       renderImagePreviews();
     }
     imageFile.value='';
@@ -1717,7 +1718,7 @@ async function finishVoice(){
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
     try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
   }catch(e){
-    const id='local-'+crypto.randomUUID(),localUrl=URL.createObjectURL(blob);
+    const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
     savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
     unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
@@ -1764,7 +1765,7 @@ async function sendOneImage(image,caption){
   // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
   // sends the same full payload for the same id; if the server explicitly rejected the request before
   // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
-  if(!image.requestPayload)image.requestPayload={requestId:'image-'+crypto.randomUUID(),caption};
+  if(!image.requestPayload)image.requestPayload={requestId:'image-'+newMessageId(),caption};
   const {requestId,caption:lockedCaption}=image.requestPayload;
   try{
     const media=await uploadImage(image);
@@ -1797,7 +1798,7 @@ async function send(text){
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
   const payloadKey=text+'\0'+attached.map(item=>item.key).join(',');
-  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||crypto.randomUUID()):crypto.randomUUID();
+  const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
   if(!attached.length&&fromBox&&!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);
   sending=true;setBusy(busy);
   try{
@@ -2153,7 +2154,6 @@ function refreshRailDate(){const now=new Date();$('rail-date-label').textContent
 refreshRailDate();
 const composerMore=$('composer-more'),composerNode=$('composer');
 const composerTray=$('composer-tray'),stickerPanel=$('sticker-panel');
-let composerPanel=null,composerFollowingBottom=true;
 function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stickerManage=false;composerNode.classList.toggle('tools-open',panel==='plus');composerNode.classList.toggle('stickers-open',panel==='stickers');composerMore.setAttribute('aria-expanded',String(panel!==null));composerTray.hidden=panel!=='plus';stickerPanel.hidden=panel!=='stickers';$('sticker-button').setAttribute('aria-expanded',String(panel==='stickers'));syncComposing()}
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});

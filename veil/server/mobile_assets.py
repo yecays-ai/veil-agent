@@ -1,0 +1,96 @@
+"""The phone uses the desktop page, plus phone-only wallpaper storage."""
+import base64
+import json
+import os
+import threading
+
+from veil.paths import PROJECT_ROOT as ROOT
+
+
+mobile_background_lock = threading.Lock()
+MAX_MOBILE_BACKGROUND_BYTES = 5 * 1024 * 1024
+
+
+class MobileAssets:
+    def _get_mobile(self, url, query):
+        if url.path in ('/mobile', '/mobile/'):
+            if not self._guard((query.get('t') or [''])[0]):
+                return
+            page = (ROOT / 'desktop' / 'chat.html').read_text(encoding='utf-8')
+            page = page.replace("connect-src 'none'", "connect-src 'self'")
+            self._send(200, page.encode('utf-8'), 'text/html; charset=utf-8')
+            return
+        if url.path == '/mobile/ui-styles.json':
+            if not self._header_guard():
+                return
+            versions = {}
+            for path in (ROOT / 'desktop').glob('*.css'):
+                try:
+                    versions[path.name] = str(path.stat().st_mtime_ns)
+                except FileNotFoundError:
+                    pass  # editor replacing a file: retry on the next check
+            self._send(200, versions)
+            return
+        name = url.path.removeprefix('/mobile/')
+        allowed = (name == 'assets/pep.png' or
+                   ('/' not in name and name.endswith(('.js', '.css'))))
+        path = ROOT / 'desktop' / name
+        if not allowed or not path.is_file():
+            self._send(404, {'error': 'not found'})
+            return
+        mime = 'text/javascript' if name.endswith('.js') else 'text/css'
+        if name.endswith('.png'):
+            mime = 'image/png'
+        self._send(200, path.read_bytes(), mime)
+
+    def _mobile_background_path(self):
+        return self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
+
+    def _get_mobile_background(self):
+        path = self._mobile_background_path()
+        try:
+            with mobile_background_lock:
+                raw = path.read_bytes() if path.exists() else None
+            if raw is not None and len(raw) > MAX_MOBILE_BACKGROUND_BYTES:
+                raise ValueError('background too large')
+        except (OSError, ValueError):
+            self._send(500, {'error': 'background unavailable'})
+            return
+        self._send(200, {'dataUrl': 'data:image/jpeg;base64,' + base64.b64encode(raw).decode() if raw else None})
+
+    def _post_mobile_background(self):
+        path = self._mobile_background_path()
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= 7 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+            if body == {'clear': True}:
+                with mobile_background_lock:
+                    path.unlink(missing_ok=True)
+            else:
+                encoded = body.get('data')
+                if set(body) != {'data'} or not isinstance(encoded, str):
+                    raise ValueError
+                raw = base64.b64decode(encoded, validate=True)
+                if not 0 < len(raw) <= MAX_MOBILE_BACKGROUND_BYTES or not raw.startswith(b'\xff\xd8\xff'):
+                    raise ValueError
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix('.tmp')
+                with mobile_background_lock:
+                    try:
+                        with temporary.open('wb') as handle:
+                            handle.write(raw)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        temporary.replace(path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+        except (ValueError, base64.binascii.Error):
+            self._send(400, {'error': 'invalid background'})
+        except OSError:
+            self._send(500, {'error': 'background storage failed'})
+        else:
+            self._send(200, {'ok': True})

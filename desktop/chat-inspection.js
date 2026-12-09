@@ -193,8 +193,8 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       if(openLatest)await openSnapshot(items[0].request_id);
     }catch(error){if(load===snapshotListLoad)box.textContent='读取失败：'+error.message+'。点击刷新最近请求重试。'}
   }
-  async function openSnapshot(requestId,messageId){
-    const load=++snapshotLoad,detail=$('snapshot-detail');
+  async function openSnapshot(requestId,messageId,detail=$('snapshot-detail'),readOnly=false){
+    const load=++snapshotLoad;
     detail.hidden=false;detail.textContent='正在读取这一轮请求…';
     const url=messageId?('/api/request-snapshot?message_id='+encodeURIComponent(messageId)):('/api/request-snapshot?id='+encodeURIComponent(requestId||''));
     try{
@@ -202,7 +202,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       if(load!==snapshotLoad)return false;
       if(!response.ok)throw new Error((data&&data.error)||'没有这一轮的快照');
       snapshotBundle=data;snapshotStepIndex=(data.steps||[]).length-1;
-      renderSnapshot();return true;
+      renderSnapshot(detail,readOnly);return true;
     }catch(error){if(load===snapshotLoad){snapshotBundle=null;detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
   }
   async function openInstructionEdit(id){
@@ -223,8 +223,8 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     await openInstructionEdit(id);
   }
   window.veilDesktop?.onOpenInstruction?.(id=>{if(typeof id==='string')openInstructionEdit(id)});
-  function renderSnapshot(){
-    const box=$('snapshot-detail'),bundle=snapshotBundle;if(!box||!bundle)return;
+  function renderSnapshot(box=$('snapshot-detail'),readOnly=false){
+    const bundle=snapshotBundle;if(!box||!bundle)return;
     box.hidden=false;box.replaceChildren();
     const steps=Array.isArray(bundle.steps)?bundle.steps:[];
     if(!steps.length){const p=document.createElement('p');p.className='muted';p.textContent='这一轮没有记录。';box.appendChild(p);return}
@@ -264,7 +264,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
         button.className=stepIndex===index?'active':'';
         const calls=(step.blocks||[]).filter(block=>block.role==='tool').length;
         button.textContent='第 '+(stepIndex+1)+' 次'+(stepIndex>0&&calls?' · '+calls+' 个工具返回':'');
-        button.onclick=()=>{snapshotStepIndex=stepIndex;renderSnapshot()};
+        button.onclick=()=>{snapshotStepIndex=stepIndex;renderSnapshot(box,readOnly)};
         tabs.appendChild(button);
       });
       box.appendChild(tabs);
@@ -280,7 +280,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
         const pre=document.createElement('pre');pre.className='instr-text';
         pre.textContent='来源：'+(tool.source||'旧快照未记录来源')+'\n说明：'+(tool.description||'（空）')+'\n参数：'+JSON.stringify(tool.parameters||{},null,1);
         item.appendChild(pre);toolsBox.appendChild(item);
-        if(tool.instruction_id){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑工具说明（下一轮生效）';edit.onclick=()=>editSnapshotInstruction(tool.instruction_id);item.appendChild(edit)}
+        if(!readOnly&&tool.instruction_id){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑工具说明（下一轮生效）';edit.onclick=()=>editSnapshotInstruction(tool.instruction_id);item.appendChild(edit)}
       }
       box.appendChild(toolsBox);
     }
@@ -299,10 +299,10 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
         +' · '+(record.sent===false?'未发送':'已发起请求')+' · '+(comparison.changes?.[blockIndex]||'旧快照未对比')
         +' · 来源：'+(block.source||'旧快照未记录来源')
         +(block.label?' · '+block.label:'')+(block.truncated?' · 显示原文已截断':'')
-        +' · '+(block.instruction_id?'可编辑指令':'只读');
+        +' · '+(!readOnly&&block.instruction_id?'可编辑指令':'只读');
       summary.append(label,meta2);details.appendChild(summary);
       const pre=document.createElement('pre');pre.className='instr-text';pre.textContent=block.text||'（空）';details.appendChild(pre);
-      if(block.instruction_id){
+      if(!readOnly&&block.instruction_id){
         const edit=document.createElement('button');edit.type='button';edit.textContent='编辑指令（下一轮生效，保留本轮快照）';
         edit.onclick=()=>editSnapshotInstruction(block.instruction_id);details.appendChild(edit);
       }
@@ -318,6 +318,16 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
   }
   window.veilOpenSnapshot = openSnapshotTarget;
   function openSnapshotForMessage(messageId){
+    if(document.documentElement.classList.contains('mobile')){
+      const layer=document.createElement('dialog');layer.className='chat-confirm-dialog message-memory-dialog';
+      layer.setAttribute('aria-label','本次请求');
+      const title=document.createElement('h2');title.textContent='本次请求';
+      const detail=document.createElement('section');detail.className='message-memory-content';
+      const close=document.createElement('button');close.type='button';close.textContent='关闭';
+      close.onclick=()=>layer.close();layer.addEventListener('close',()=>layer.remove(),{once:true});
+      layer.append(title,detail,close);document.body.appendChild(layer);layer.showModal();
+      return openSnapshot(null,messageId,detail,true);
+    }
     return window.veilWorkspace.go('instructions', 'message:' + messageId);
   }
   $('instr-tab-list').onclick=()=>setInstructionsTab('list');

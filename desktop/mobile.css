@@ -1,0 +1,139 @@
+#mobile-apps, #mobile-settings, .mobile-header-avatar { display: none; }
+html.mobile .phone-attachment-preview {
+  box-sizing: border-box; margin: auto; padding: 10px;
+  width: min(94vw, 680px); max-width: none; height: min(83dvh, 850px);
+  border: 1px solid var(--veil-rule); border-radius: 14px;
+  background: var(--veil-paper); color: var(--veil-ink);
+}
+html.mobile .phone-attachment-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+html.mobile .phone-attachment-preview button { justify-self: end; min-height: 44px; }
+html.mobile .phone-attachment-preview iframe { border: 0; width: 100%; height: 100%; background: white; }
+@media (max-width: 700px) {
+  html.mobile {
+    --phone-safe-top: env(safe-area-inset-top, 0px);
+    --phone-header-height: calc(56px + var(--phone-safe-top));
+    --phone-header-fill: color-mix(in srgb, var(--veil-paper) 88%, transparent);
+    --phone-composer-bottom: max(9px, env(safe-area-inset-bottom));
+    background: var(--veil-paper);
+  }
+  html.mobile { width: 100%; height: 100%; min-height: 0; }
+  html.mobile.phone-keyboard-open { --phone-composer-bottom: 6px; }
+  html.mobile body:not(.detached-window) {
+    width: 100%; height: var(--phone-viewport-height, 100dvh); min-height: 0; border: 0; border-radius: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--phone-header-height) minmax(0, 1fr) auto;
+  }
+  html.mobile.phone-keyboard-open body:not(.detached-window) {
+    position: fixed; top: var(--phone-viewport-top, 0px); left: 0;
+  }
+  html.mobile body:not(.detached-window) .topbar {
+    grid-column: 1; grid-row: 1; min-height: 0; padding: var(--phone-safe-top) 8px 0;
+    grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-areas: none;
+    align-items: center; gap: 0;
+    background: var(--phone-header-fill);
+    border-bottom-color: var(--veil-rule);
+    -webkit-backdrop-filter: blur(16px) saturate(.9);
+    backdrop-filter: blur(16px) saturate(.9);
+  }
+  /* The same header paints behind the iOS status icons and below them. */
+  @media (display-mode: standalone) {
+    html.mobile {
+      --phone-header-fill: linear-gradient(to bottom,
+        color-mix(in srgb, var(--veil-accent) 58%, #241d2b) 0,
+        color-mix(in srgb, var(--veil-accent) 40%, #302838) max(34px, calc(var(--phone-safe-top) - 12px)),
+        var(--veil-paper) calc(var(--phone-safe-top) + 12px));
+    }
+  }
+  html.mobile body:not(.detached-window) .topbar .identity { grid-column: 2; display: flex; flex-direction: row; min-width: 0; justify-self: center; align-items: center; gap: 8px; }
+  html.mobile .topbar .identity .mobile-header-avatar { display: block; width: 34px; height: 34px; border-radius: 12px; object-fit: cover; }
+  html.mobile .topbar .identity h1 { margin: 0; font-size: 17px; }
+  html.mobile .topbar .identity h1 span { font-size: inherit; font-weight: 600; color: var(--veil-ink); }
+  html.mobile .topbar .identity :is(small, .topbar-crumb) { display: none; }
+  html.mobile #mobile-apps, html.mobile #mobile-settings {
+    display: grid; place-items: center; width: 44px; height: 44px;
+    border: 0; border-radius: 12px; background: transparent; color: var(--veil-ink);
+  }
+  html.mobile #mobile-apps { grid-column: 1; grid-row: 1; }
+  html.mobile #mobile-settings { grid-column: 3; grid-row: 1; }
+  html.mobile #mobile-apps svg, html.mobile #mobile-settings svg { width: 22px; height: 22px; }
+  html.mobile.mobile-apps-open #mobile-apps { background: var(--veil-accent-soft); color: var(--veil-accent); }
+  html.mobile .topbar .header-status, html.mobile .topbar .top-actions,
+  html.mobile .topbar #subnav-shell,
+  html.mobile :is(.sidebar-person, .workspace-brand, .sidebar-foot),
+  html.mobile:not(.mobile-apps-open) .navigation .workspace-nav-title { display: none !important; }
+  html.mobile body:not(.detached-window) .page { grid-column: 1; grid-row: 2; min-width: 0; }
+  html.mobile body:not(.detached-window) #composer-footer {
+    grid-column: 1; grid-row: 3;
+    padding: 7px max(10px, env(safe-area-inset-right)) var(--phone-composer-bottom) max(10px, env(safe-area-inset-left));
+    border-top: 0; background: transparent;
+  }
+  html.mobile #composer {
+    --custom-composer-radius: 22px;
+    --custom-composer-bg: color-mix(in srgb, var(--veil-paper) 94%, transparent);
+    gap: 4px;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  html.mobile body:not(.detached-window) #composer > :is(#composer-more, #request-reply, #send) {
+    inline-size: 44px; block-size: 44px; min-inline-size: 44px; flex-shrink: 0;
+  }
+  html.mobile #composer #box {
+    min-height: 44px; padding-block: 11px; font-size: 16px; line-height: 1.4;
+  }
+  html.mobile :is(#composer, .topbar) button:focus-visible {
+    outline: 2px solid var(--veil-accent);
+    outline-offset: 2px;
+  }
+  html.mobile body:not(.detached-window) .navigation {
+    display: none; position: fixed; inset: var(--phone-header-height) 0 0; z-index: 20;
+    width: 100%; height: auto; min-height: 0; padding: 20px 14px max(28px, env(safe-area-inset-bottom));
+    overflow-x: hidden; overflow-y: auto; border: 0; background: var(--veil-canvas);
+  }
+  html.mobile.mobile-apps-open body:not(.detached-window) .navigation {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-content: start; gap: 22px 6px;
+  }
+  html.mobile .navigation .workspace-nav-group { display: contents; }
+  html.mobile.mobile-apps-open .navigation .workspace-nav-title {
+    display: block !important; grid-column: 1 / -1; margin: 4px 4px -8px;
+    color: var(--veil-soft); font-size: 12px; font-weight: 600;
+  }
+  html.mobile body:not(.detached-window) .navigation .nav-item,
+  html.mobile body:not(.detached-window) .navigation .workspace-nav-group > .nav-item {
+    width: 100%; min-width: 0; height: 92px; min-height: 92px;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start !important;
+    gap: 8px; padding: 0 !important; border: 0; border-radius: 0;
+    position: relative; background: transparent; color: var(--veil-ink); font-size: 12px !important;
+    white-space: normal; cursor: pointer;
+  }
+  html.mobile .navigation .nav-item.active { background: transparent !important; box-shadow: none !important; }
+  html.mobile .navigation .nav-item > [data-lucide] {
+    width: 62px; height: 62px; flex: none; display: grid; place-items: center;
+    border-radius: 18px; background: var(--veil-paper); color: var(--veil-accent);
+    box-shadow: 0 1px 8px #0000000d;
+  }
+  html.mobile .navigation .nav-item.active > [data-lucide] { outline: 2px solid var(--veil-accent); outline-offset: -2px; }
+  html.mobile .navigation .nav-item .nav-label { display: block !important; max-width: 100%; font-size: 12px; line-height: 1.2; text-align: center; }
+  html.mobile .navigation .nav-item svg { width: 28px; height: 28px; }
+  html.mobile .navigation #diagnostics-attention:not([hidden]) {
+    position: absolute; top: 2px; right: 9px; width: 8px; height: 8px;
+    border-radius: 50%; background: var(--veil-accent); font-size: 0;
+  }
+  html.mobile body:not(.detached-window) #log { padding: 12px max(8px, env(safe-area-inset-right)) 16px max(8px, env(safe-area-inset-left)); }
+  html.mobile #log .col { padding: 13px 3px 24px; gap: 11px; }
+  html.mobile #log .msg:is(.assistant, .user):not(.sticker-msg, .virtual-card-message) {
+    max-width: min(34rem, calc(100% - 52px));
+    overflow-wrap: anywhere;
+  }
+  html.mobile #log .msg.user:not(.sticker-msg, .virtual-card-message) {
+    margin-inline-end: 0;
+  }
+  html.mobile .msg[data-message-id] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html.mobile .workspace-chat-jump { bottom: 82px; }
+  html.mobile #voice-hold, html.mobile #speech-toggle { display: none !important; }
+  html.mobile :is(#exit-service, #workbench-card, #windows-apps-card) { display: none !important; }
+  html.mobile .page:not([data-page-view="chat"]) { padding: 15px 12px; }
+  html.mobile .workspace-content, html.mobile .setting-row { min-width: 0; }
+  html.mobile .setting-row { display: flex; flex-wrap: wrap; }
+  html.mobile .setting-row > * { min-width: min(100%, 180px); }
+}
