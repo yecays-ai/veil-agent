@@ -1132,9 +1132,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         )
         reply, prompt, completion, cached = response
         usage_status = usage_status_for(prompt, sent_bytes)
-        can_claim = callable(claim) and not chat.user_stop.is_set()
-        steered = claim() if can_claim else None
-        stopped = can_claim and chat.user_stop.is_set()
+        steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
+        stopped = not autonomy and chat.user_stop.is_set()
         if steered is None and not stopped:
             if not isinstance(reply, str) or not reply.strip():
                 try:

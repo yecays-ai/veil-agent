@@ -1216,7 +1216,7 @@ output_cny_per_million = "8"
         self.assertTrue(all(datetime.fromisoformat(item['at']).utcoffset().total_seconds() == 0
                             for item in updates))
 
-    def test_exit_is_accepted_before_shutdown_and_completes_after_saved_chat(self):
+    def test_exit_saves_the_user_message_without_publishing_the_late_reply(self):
         gate = threading.Event()
         model_started = threading.Event()
 
@@ -1254,7 +1254,8 @@ output_cny_per_million = "8"
         self.assertTrue(self.hub.snapshot(0)['stopped'])
         self.assertEqual(self.call('/api/exit', {}), (200, {'ok': True, 'state': 'stopped'}))
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')],
-                         ['keep this message', 'A fictional reply'])
+                         ['keep this message'])
+        self.assertFalse(any(e['kind'] == 'assistant' for e in self.hub.events))
 
     def test_terminal_pause_commands_are_persisted_without_model_calls(self):
         results = {}

@@ -1547,8 +1547,8 @@ class Chat(MessageDelivery):
     def _model_call(self, *args, _candidate_provider=None, _candidate_max_tokens=None, **kwargs):
         """Call the model, but give up waiting as soon as Lan presses stop (ticket: stop during a slow relay).
 
-        The request runs on a helper thread and is abandoned (its answer is dropped) on stop; its
-        reservation stays charged because the provider may have received it. The turn already holds
+        The helper call is abandoned on stop if still pending, keeping its dispatched reservation.
+        A completed response reaches the caller to settle usage before discarding the draft. The turn holds
         the model-settings locks, so the helper calls the lock-free request function directly."""
         raw = getattr(self.model, '__dict__', {}).get('raw')
         fn = raw or self.model
@@ -1574,9 +1574,9 @@ class Chat(MessageDelivery):
                 done.set()
 
         threading.Thread(target=run, name='veil-model-call', daemon=True).start()
-        while not done.wait(0.25) and not self.user_stop.is_set():
-            pass
-        if self.user_stop.is_set(): raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
+        while not done.wait(0.25):
+            if self.user_stop.is_set():
+                raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
         if 'error' in box:
             raise box['error']
         self._confirm_turn_receipts(args, kwargs)
