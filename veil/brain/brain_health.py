@@ -379,7 +379,7 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
 
 def _recovery_counts(recovery):
     return tuple(int(recovery.get(key) or 0) for key in
-                 ('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical'))
+                 ('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived'))
 
 
 def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
@@ -530,7 +530,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
         operational_exp_failures = sum(exp_groups[name] for name in operational)
         active_operational_failures = sum(active_exp_groups[name] for name in operational)
         recovery = (experience_status or {}).get('recovery') or {}
-        pending, needs_review, needs_source, recovered, covered, historical = _recovery_counts(recovery)
+        pending, needs_review, needs_source, recovered, covered, historical, archived = _recovery_counts(recovery)
         runtime_warns = (recall_warning_count(active_recall_window)
                          + len(active_page_window) + active_operational_failures)
         retained_warns = recall_warn_rows + len(page_err_rows) + operational_exp_failures
@@ -546,7 +546,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
             f"截断 {exp_groups.get('cut_off', 0)} / 格式 {exp_groups.get('format', 0)} / "
             f"质量 {exp_groups.get('quality', 0)} / 事实 {exp_groups.get('fact', 0)}）；"
             f"待处理 {pending + needs_review + needs_source} 条（见 H-9），已恢复 {recovered}，已覆盖 {covered}，"
-            f"历史关闭 {historical}；认知页写入错误 {len(page_err_rows)} 次。"
+            f"历史关闭 {historical}；已归档 {archived}；认知页写入错误 {len(page_err_rows)} 次。"
             f"统计窗口 {window_from or '未知'}..{window_to or '未知'}（检索日志保留 {recall_retained['rows']}/"
             f"上限 {recall_retained['limit']} 行，失败日志保留 {exp_retained['rows']}/上限 {exp_retained['limit']} 行；"
             f"窗口外不可见，不代表零）。"
@@ -587,7 +587,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
                           'experience': dict(exp_groups), 'recovery': {
                               'pending': pending, 'needs_review': needs_review,
                               'needs_source': needs_source, 'recovered': recovered,
-                              'covered': covered, 'historical': historical}},
+                              'covered': covered, 'historical': historical, 'archived': archived}},
         })
 
     return timed_out
@@ -600,7 +600,7 @@ def _check_background_maintenance(rdir, experience_status, judge_status):
     drafts_kept = int((experience_status or {}).get('drafts_kept') or 0)
     last = (experience_status or {}).get('last') or {}
     recovery = (experience_status or {}).get('recovery') or {}
-    pending, needs_review, needs_source, recovered, covered, historical = _recovery_counts(recovery)
+    pending, needs_review, needs_source, recovered, covered, historical, archived = _recovery_counts(recovery)
     last_terminal = _parse_dt(recovery.get('last_terminal_time'))
     last_run = _parse_dt(last.get('time'))
     last_error = (last.get('kind') == 'error'
@@ -625,12 +625,12 @@ def _check_background_maintenance(rdir, experience_status, judge_status):
         f"（可用={exp_avail}）；判官熔断：{'已熔断' if judge_breaker else '未熔断'}。"
         f"最近一次整理：{last_text}。"
         f"当前待处理 {backlog} 条（待自动 {pending} / 待人工 {needs_review} / 待补来源 {needs_source}），"
-        f"已恢复 {recovered}，已覆盖 {covered}，历史关闭 {historical}；"
+        f"已恢复 {recovered}，已覆盖 {covered}，历史关闭 {historical}；已归档 {archived}；"
         f"失败日志保留 {exp_kept} 行（上限 20，其中草稿 {drafts_kept} 条），不是完整生命周期。"
         f"运行代码 {identity['code_version']}，进程启动 {identity['process_started_at']}。")
     evidences = []
     for item in (recovery.get('items') or [])[:6]:
-        if item.get('status') in ('recovered', 'covered', 'historical'):
+        if item.get('status') in ('recovered', 'covered', 'historical', 'archived'):
             continue
         evidences.append({'label': f"{item.get('kind')} · {item.get('status')}",
                           'note': f"{item.get('title') or item.get('memory_id') or item.get('ref')}"
@@ -651,7 +651,7 @@ def _check_background_maintenance(rdir, experience_status, judge_status):
         'runtime': identity,
         'recovery': {'pending': pending, 'needs_review': needs_review,
                      'needs_source': needs_source, 'recovered': recovered,
-                     'covered': covered, 'historical': historical},
+                     'covered': covered, 'historical': historical, 'archived': archived},
     }
 
 

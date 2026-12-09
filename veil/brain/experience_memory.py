@@ -521,15 +521,12 @@ class ExperienceMemory:
         try:
             failures = self.store.read(self.failures_path)
         except Exception:
-            return
-        known = set()
-        for row in rows:
-            if row.get('kind') == 'manual-review':
-                for item in row.get('items') or []:
-                    if isinstance(item, dict) and item.get('ref'):
-                        known.add(str(item['ref']))
-            elif row.get('kind') == 'update-pending-review' and row.get('draft'):
-                known.add(str(row.get('ref') or ''))
+            return {}
+        known = {str(item['ref']) for row in rows if row.get('kind') == 'manual-review'
+                 for item in row.get('items') or [] if isinstance(item, dict) and item.get('ref')}
+        known.update(str(row.get('ref') or '') for row in rows
+                     if row.get('kind') == 'update-pending-review' and row.get('draft'))
+        legacy_sources = {}
         added = 0
         for failure in failures:
             draft = failure.get('draft')
@@ -541,6 +538,9 @@ class ExperienceMemory:
                 f"{failure.get('ref')}\0{failure.get('id')}\0{failure.get('title')}\0{digest}")[:16]
             ref = 'legacy:' + identity
             if ref in known:
+                if failure.get('source_key'):
+                    legacy_sources[ref] = dict(source_key=failure['source_key'],
+                                              message_ids=failure.get('message_ids') or [])
                 continue
             review = {
                 'ref': ref,
@@ -572,6 +572,7 @@ class ExperienceMemory:
         if added:
             self.store.append(self.path, {'kind': 'legacy-import', 'version': 2, 'added': added,
                                           'time': self.budget.clock()})
+        return legacy_sources
 
     def _message_coverage(self, message_ids, memory_id=None):
         """Fraction of this batch's messages already present in an existing event stage."""
@@ -599,13 +600,13 @@ class ExperienceMemory:
         covers = item.get('covers') or []
         message_ids = item.get('message_ids') or []
         draft = str(item.get('draft') or '').strip()
+        if not draft or self._problem(draft, ENTRY_CHARS if kind == 'entry' else UPDATE_CHARS, None):
+            return 'needs-review', {'reason': 'draft fails safety or length review'}
         if kind == 'entry':
             if not source_key or not message_ids or not draft or not item.get('title'):
                 return 'needs-source', {'reason': 'missing source window or title'}
             if item.get('problem'):
                 return 'needs-review', {'reason': 'draft still fails quality review'}
-            if SECRET.search(draft) or (ENTRY_CHARS > 0 and len(draft) > ENTRY_CHARS):
-                return 'needs-review', {'reason': 'draft fails safety or length review'}
             source = item.get('source') or {'kind': 'chat', 'from': covers[0] if covers else '',
                                             'to': covers[-1] if covers else '',
                                             'message_ids': message_ids, 'count': len(message_ids)}
@@ -636,6 +637,8 @@ class ExperienceMemory:
                 if self._normalized(draft) and self._normalized(draft) in self._normalized(current):
                     return 'covered', {'reason': 'draft already present in target'}
                 return 'needs-review', {'reason': 'target changed since the draft'}
+            if item.get('problem'):
+                return 'needs-review', {'reason': 'draft still fails quality review'}
             saved = self._save_update({'id': memory_id, 'text': draft}, seen,
                                       source_key=f'{source_key}:{memory_id}')
             if saved is True:
@@ -647,66 +650,63 @@ class ExperienceMemory:
             return 'needs-review', {'reason': 'target changed or update not saved'}
         return 'needs-review', {'reason': 'unknown recovery kind'}
 
-    def _recover_pending(self, force=False):
+    @staticmethod
+    def _verified_recovery_item(item, visible):
+        source_key = item.get('source_key') or ''
+        ids = ([part.split('#', 1)[0] for part in source_key[5:].split('|')]
+               if source_key.startswith('chat:') else item.get('message_ids') or [])
+        if not source_key or not ids or any(mid not in visible for mid in ids):
+            return None
+        ids = list(dict.fromkeys(ids))
+        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
+        source = item.get('source')
+        return {**item, 'message_ids': ids,
+                'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
+                'source': {**(source if isinstance(source, dict) else {}), 'kind': 'chat',
+                           'from': start.isoformat(), 'to': end.isoformat(),
+                           'message_ids': ids, 'count': len(ids)}}
+
+    def _recover_pending(self, force=False, legacy_sources=None):
         """Consume the durable pending queue with a bounded, per-item try/except. Never blocks tidying."""
         attempted = written = 0
+        visible = None
         for item in self.recovery_items():
-            if attempted >= RECOVERY_BATCH:
-                break
-            if item['status'] in ('needs-source', 'needs-review'):
-                attempted += 1
-                try:
-                    if item['status'] == 'needs-source' and item.get('source_key', '').startswith('chat:'):
-                        ids = [bit.split('#', 1)[0] for bit in item['source_key'][5:].split('|')]
-                        visible = {row['id']: row for row in self._visible(self.store.read(self.chat_path))
-                                   if row.get('id')}
-                        if ids and all(mid in visible for mid in ids):
-                            item['message_ids'] = list(dict.fromkeys(ids))
-                            item['covers'] = [visible[ids[0]]['time'].isoformat(timespec='minutes'),
-                                              visible[ids[-1]]['time'].isoformat(timespec='minutes')]
-                    if (item.get('source_key') and item.get('message_ids')
-                            and item.get('problem') in ('', None, 'fact_mismatch')):
-                        status, detail = self._recover_item(item)
-                        if status == 'pending':
-                            continue
-                    else:
-                        status, detail = 'archived', {}
-                    if status not in ('recovered', 'covered', 'historical'):
-                        status, detail = 'archived', {'reason': 'source or draft cannot be verified for automatic recovery'}
-                    written += status == 'recovered'
-                    self._set_recovery_state(item, status, attempts=item['attempts'],
-                                             memory_id=str(detail.get('memory_id') or ''),
-                                             last_error=str(detail.get('reason') or ''))
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('experience review recovery failed (%s)', type(exc).__name__)
-                continue
-            if item['status'] != 'pending' or not item.get('draft'):
-                continue
-            if int(item.get('attempts') or 0) >= RECOVERY_ATTEMPTS:
-                self._set_recovery_state(item, 'needs-review', attempts=item['attempts'],
-                                         last_error='automatic retry limit reached')
+            if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
             next_retry = _when(item.get('next_retry_at'))
-            if not force and next_retry is not None and self._now() < next_retry:
+            locked = item.get('last_error', '').startswith('target locked')
+            if next_retry is not None and self._now() < next_retry and (not force or locked):
                 continue
+            if attempted == RECOVERY_BATCH:
+                break
             attempted += 1
             try:
-                status, detail = self._recover_item(item)
-                if status == 'recovered':
-                    written += 1
-                attempts = int(item.get('attempts') or 0) + (0 if status in ('recovered', 'covered', 'historical') else 1)
-                next_at = ''
-                if status == 'pending' and attempts < RECOVERY_ATTEMPTS:
-                    next_at = (self._now() + RECOVERY_RETRY).isoformat(timespec='seconds')
-                self._set_recovery_state(item, status, attempts=attempts,
-                                         last_error=str(detail.get('reason') or '') if status != 'recovered' else '',
+                if not item.get('draft') or item.get('problem') not in ('', None, 'fact_mismatch'):
+                    status, detail = 'archived', {'reason': 'draft cannot be verified for automatic recovery'}
+                else:
+                    if visible is None:
+                        visible = {row['id']: row for row in self._visible(self.store.read(self.chat_path))
+                                   if row.get('id')}
+                    # Recover older imports' source fields without changing their ledger identity.
+                    source = item if item.get('source_key') else {**item, **(legacy_sources or {}).get(item['ref'], {})}
+                    verified = self._verified_recovery_item(source, visible)
+                    if verified is None:
+                        status, detail = 'archived', {'reason': 'no visible source messages'}
+                    else:
+                        status, detail = self._recover_item(verified)
+                        if status in ('needs-source', 'needs-review'):
+                            status = 'archived'
+                written += status == 'recovered'
+                next_at = ((self._now() + RECOVERY_RETRY).isoformat(timespec='seconds') if status == 'pending' else '')
+                self._set_recovery_state(item, status, attempts=item['attempts'],
+                                         last_error=str(detail.get('reason') or ''),
                                          memory_id=str(detail.get('memory_id') or ''),
                                          next_retry_at=next_at)
             except Exception as exc:
                 attempts = int(item.get('attempts') or 0) + 1
                 next_at = ((self._now() + RECOVERY_RETRY).isoformat(timespec='seconds')
                            if attempts < RECOVERY_ATTEMPTS else '')
-                self._set_recovery_state(item, 'pending' if attempts < RECOVERY_ATTEMPTS else 'needs-review',
+                self._set_recovery_state(item, 'pending' if attempts < RECOVERY_ATTEMPTS else 'archived',
                                          attempts=attempts, last_error=type(exc).__name__,
                                          next_retry_at=next_at)
                 try:
@@ -736,9 +736,9 @@ class ExperienceMemory:
         with self._lock:
             if not self.enabled():
                 return 'off'
-            self._ensure_recovery_ledger()
+            legacy_sources = self._ensure_recovery_ledger()
             self._failure_context = None
-            recovery = self._recover_pending(force=force)
+            recovery = self._recover_pending(force=force, legacy_sources=legacy_sources)
             pending = self.pending()
             reason = 'forced' if force and pending else self.due(pending)
             if not reason:

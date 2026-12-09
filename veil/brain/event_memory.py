@@ -1329,11 +1329,8 @@ class EventMemory(EventStory):
         return new_id
 
     @_serialized
-    def close_event(self, event_id, why=''):
-        """Let a matter that really ended rest. Nothing is deleted or archived: see CLOSED_FINISHED.
-
-        Returns 'closed', 'already', 'unknown', 'retired' or 'locked' (Lan locked the memory: it keeps
-        its place exactly as she left it)."""
+    def close_event(self, event_id, why='', *, if_current=None):
+        """Rest a finished matter without deleting it; optionally require the Dream snapshot to be current."""
         event = self.events().get(event_id)
         if event is None or not self._visible(event):
             return 'unknown'
@@ -1341,6 +1338,8 @@ class EventMemory(EventStory):
             return 'already'
         if is_retired(event):
             return 'retired'
+        if if_current is not None and (event.get('status') != 'open' or not if_current()):
+            return 'stale'
         memory_id = event.get('memory_id')
         if memory_id and callable(self.locked) and self.locked(memory_id):
             return 'locked'

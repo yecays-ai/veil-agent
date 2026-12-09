@@ -1,6 +1,6 @@
 # 当前状态
 
-> Dream 锚点、旧事件结案与经历积压：请求裁剪优先保留少量旧记忆锚点，并在既有锚点预算内轮流带入长期未活跃的 open 事件；沉默时长只影响入选，结案必须引用该事件中可核实的记忆或用户聊天证据。growth/relationship 临近上限时沿用现有整段改写、原地修订及锁定保护。经历恢复可从聊天来源编号补回消息范围；无法核实来源或质量仍不合格的草稿在原账本标记 archived，保留记录但不写记忆。15 条积压只用隔离假样本验证，正式 `data/peter` 未修改。待合并、未部署、待真机体验验收。
+> Dream 锚点、旧事件结案与经历积压（[#572](https://github.com/yecays-ai/veil-agent/pull/572)）：请求裁剪前优先保留少量旧锚点，在既有预算内轮转长期未活跃的 open 事件；久没提只影响入选。结案要求可核实的用户结束原话，提交前事件若有更新就不关闭；没有证据的历史任务仍可续接其它操作。growth/relationship 临近上限时优先整合，关系条目保留原文供原地修订，不绕开手改锁或增加分区容量。经历恢复先核对仍可见的来源，能补则补，无法核实的草稿在原账本归档留档；锁定草稿延后复试，不再堵住其他草稿。只用隔离样本验证，未合并、未部署。
 
 > 关系底座完整呈现与记忆分区满格指引（[#568](https://github.com/yecays-ai/veil-agent/pull/568)）：`relationship_base` 默认呈现上限从 480 字符提高到 1700 字符，与 relationship 分区 1500 UTF-8 bytes 的存储上限对齐（渲染字符数不超过其 UTF-8 字节数，余量覆盖 uncertain 前缀与分隔符），已确认的 5 条关系共识从每轮只选中 2 条、其余 3 条因 `space` 整条丢弃，变为 5 条完整进入稳定前缀；仍是小块 cached prefix，不提高分区存储上限、不新增配置项。`profile_append` / `profile_replace` / `ongoing_update` 成功回执在分区剩余不超过 300 bytes 时提示原地合并或改写（facts/growth/relationship 用 `profile_replace`，ongoing 用 `ongoing_update` 完成或缩短）；拒写回执给出当前与写入后字节数并统一写明 UTF-8 bytes，工具说明与角色配置注释同步。保留用户手改锁、跨区否决、证据优先级和 facts/growth/relationship/ongoing 四区独立预算（合计 7200B 不变；growth 上限本轮前已由 2000B 调到 3000B，继续上调只会把撞墙位置后移并增加每轮 cached-prefix token，本单不调整；确实要更长关系共识时可显式改 `[profile]` 的 `section_budgets`，按 token 成本另议）。本机只读核对：最近 200 轮召回诊断中 195 轮 relationship_base 为 selected=2 / active=5，全部 reason=space 且无 item_cap/duplicate；修复后同一份记忆副本渲染 5/5、dropped_total=0。最近 14 天写工具 46 次中 15 次被拒，其中 12 次因分区写满（growth 5 / relationship 4 / facts 3），其余为 old_text 不匹配或缺 id。待合并、未部署。
 
