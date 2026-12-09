@@ -84,7 +84,7 @@ class DesktopComposerContract(unittest.TestCase):
         assert.notEqual(start, -1, 'sendOneImage');
         const end = script.indexOf("$('new-chat').onclick=", start);
         assert.ok(end > start, 'send()');
-        const posts = [], errors = [], responses = [];
+        const posts = [], errors = [], responses = [], origins = [];
         let uuid = 0;
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
@@ -97,6 +97,7 @@ class DesktopComposerContract(unittest.TestCase):
             if (next.error) return {ok: false, status: next.status || 409, json: async () => next};
             return {ok: true, status: 200, json: async () => next};
           },
+          rememberBubbleOrigin: (id, source) => origins.push({id, source}),
           uploadImage: async image => {
             if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
             if (!image.media) image.media = {id: 'media-' + image.key};
@@ -132,6 +133,7 @@ class DesktopComposerContract(unittest.TestCase):
           assert.deepEqual(posts[1].body, posts[0].body, 'network retry must resend the first full payload');
           assert.equal(posts[0].body.text, 'look at this');
           assert.ok(posts[0].body.request_id.startsWith('image-'));
+          assert.deepEqual(origins, posts.map(post => ({id: post.body.request_id, source: ctx.box})));
           assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
           assert.ok(errors.some(message => message.includes('网络未确认')));
 

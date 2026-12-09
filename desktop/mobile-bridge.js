@@ -7,20 +7,23 @@ if (!window.veilDesktop) {
   window.veilMobile = {
     bindMessageActions(node, open) {
       let press = null;
-      node.addEventListener('contextmenu', () => { press = null; });
+      const cancel = () => { press = null; };
+      node.addEventListener('contextmenu', cancel); // Let the OS handle text selection.
       node.addEventListener('pointerdown', event => {
-        if (event.pointerType === 'touch' && event.isPrimary)
-          press = { x: event.clientX, y: event.clientY, at: Date.now() };
+        press = event.isPrimary && event.button === 0
+          ? { x: event.clientX, y: event.clientY, at: Date.now() } : null;
       });
       node.addEventListener('pointermove', event => {
-        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) press = null;
+        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 12) cancel();
       });
-      node.addEventListener('pointerup', event => {
-        const longPress = press && Date.now() - press.at >= 450;
-        press = null;
-        if (longPress) open(event);
+      node.addEventListener('pointercancel', cancel);
+      node.addEventListener('click', event => {
+        const tap = press && Date.now() - press.at < 450;
+        cancel();
+        if ((!tap && event.detail !== 0) || event.defaultPrevented || window.getSelection()?.isCollapsed === false ||
+            event.target.closest?.('button,a,img.msg-image,input,textarea,select,summary,audio,video,[role="button"],[contenteditable="true"]')) return;
+        open(event);
       });
-      node.addEventListener('pointercancel', () => { press = null; });
     }
   };
   const token = new URLSearchParams(location.search).get('t') || '';
@@ -174,23 +177,40 @@ if (!window.veilDesktop) {
   const viewport = window.visualViewport;
   if (viewport) {
     const root = document.documentElement;
+    const log = document.getElementById('log');
+    const iosStandalone = navigator.standalone === true;
     let frame = 0;
     const syncViewport = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const keyboard = document.activeElement === draft && Math.abs(viewport.scale - 1) < .01
-          && (window.innerHeight - viewport.height > 100 || viewport.offsetTop > 1);
+          && window.innerHeight - viewport.height > 100;
         const wasOpen = root.classList.contains('phone-keyboard-open');
+        const followingBottom = log && log.clientHeight > 0 &&
+          log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         if (keyboard) {
           root.style.setProperty('--phone-viewport-height', Math.round(viewport.height) + 'px');
           root.style.setProperty('--phone-viewport-top', Math.round(Math.max(0, viewport.offsetTop)) + 'px');
         } else {
           root.style.removeProperty('--phone-viewport-height');
           root.style.removeProperty('--phone-viewport-top');
+          if (iosStandalone && Math.abs(viewport.scale - 1) < .01) {
+            // WebKit #313800: some Home Screen apps already have an OS-drawn bottom strip.
+            const style = getComputedStyle(root);
+            const safeTop = parseFloat(style.getPropertyValue('--phone-safe-top'));
+            const safeBottom = parseFloat(style.getPropertyValue('--phone-safe-bottom'));
+            const reserved = screen.height - window.innerHeight;
+            const alreadyInset = Math.abs(screen.width - window.innerWidth) <= 2 &&
+              Math.abs(viewport.height - window.innerHeight) <= 2 && viewport.offsetTop <= 1 &&
+              safeBottom > 0 && safeTop > safeBottom && Math.abs(reserved - safeTop) <= 2;
+            root.style.setProperty('--phone-system-bottom', alreadyInset ? safeBottom + 'px' : '0px');
+          }
         }
         root.classList.toggle('phone-keyboard-open', keyboard);
         if (wasOpen && !keyboard && window.scrollY) window.scrollTo(0, 0);
+        // Keep the last bubble by the composer when resizing, but never pull someone out of older messages.
+        if (followingBottom && (wasOpen || keyboard)) log.scrollTop = log.scrollHeight;
       });
     };
     viewport.addEventListener('resize', syncViewport);

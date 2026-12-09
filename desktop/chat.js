@@ -216,7 +216,7 @@ function scrollIfFollowing(action){
   const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
   action();if(stick)log.scrollTop=log.scrollHeight;
 }
-function showEvent(e){
+function showEvent(e,motion=false){
   if(e.kind!=='error'&&e.id)displayedEventIds.add(e.id);
   if(e.kind==='message_removed'){
     removeMessageBubble(e.message_id);
@@ -277,7 +277,7 @@ function showEvent(e){
       else{line.setAttribute('role','button');line.tabIndex=0;line.title='打开这条记录';line.onclick=()=>openLifeRecord(e.life_id);line.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openLifeRecord(e.life_id)}}}});
     return;
   }
-  scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event));
+  scrollIfFollowing(()=>renderBubbleWithMotion(e,()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event),motion));
   if(e.kind==='approval'&&e.id!==pendingApproval){
     const card=col.querySelector('.approval[data-id="'+e.id+'"]');
     card.classList.add('done');card.querySelector('.status').textContent='审批已结束';
@@ -285,8 +285,8 @@ function showEvent(e){
 }
 function applyRevealedEvent(e){
   if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
-  if(e.kind==='assistant')roundHasReply=true;
-  try{showEvent(e)}catch(err){
+  const firstReply=e.kind==='assistant'&&!roundHasReply;if(e.kind==='assistant')roundHasReply=true;
+  try{showEvent(e,firstReply?'first-reply':true)}catch(err){
     console.error('event render failed',e&&e.id,err);
     try{add('error','有一条消息显示不了（编号 '+(e&&e.id)+'），其余消息照常')}catch(_){}
   }
@@ -319,7 +319,7 @@ function receiveEvent(e,initial){
   }else if(e.kind==='user'){
     flushRevealQueue();
     roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false;
-    showEvent(e);
+    showEvent(e,true);
     setBusy(busy);
   }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
@@ -571,7 +571,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     d.dataset.messageText=text;
     d.dataset.time=time||'';
     d.dataset.favorite=String(favorite===true);
-    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;d.addEventListener('contextmenu',event=>showMessageActions(event,d));window.veilMobile?.bindMessageActions(d,event=>{if(messageActionLayer?.dataset.messageId!==messageId)showMessageActions(event,d)})}
+    if(messageId){d.dataset.messageId=messageId;d.tabIndex=-1;if(window.veilMobile)window.veilMobile.bindMessageActions(d,event=>{if(!multiSelect)showMessageActions(event,d)});else d.addEventListener('contextmenu',event=>showMessageActions(event,d))}
     if(requestId)d.dataset.requestId=requestId;
     if(media?.filename)d.dataset.mediaFilename=media.filename;
     if(media&&media.kind==='voice'){
@@ -1769,7 +1769,7 @@ async function sendOneImage(image,caption){
   const {requestId,caption:lockedCaption}=image.requestPayload;
   try{
     const media=await uploadImage(image);
-    awaitingImages.set(requestId,image);
+    awaitingImages.set(requestId,image);rememberBubbleOrigin(requestId,image.cancel?.previousElementSibling||box);
     const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){
@@ -1799,7 +1799,7 @@ async function send(text){
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
   const payloadKey=text+'\0'+attached.map(item=>item.key).join(',');
   const requestId=!attached.length&&fromBox?(draftRequests.get(payloadKey)||newMessageId()):newMessageId();
-  if(!attached.length&&fromBox&&!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);
+  if(!attached.length&&fromBox){if(!draftRequests.has(payloadKey))draftRequests.set(payloadKey,requestId);if(!text.startsWith('/'))rememberBubbleOrigin(requestId)}
   sending=true;setBusy(busy);
   try{
     if(attached.length){
@@ -2158,7 +2158,7 @@ function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stick
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
 window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
-composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
+composerMore.onclick=event=>{event.stopPropagation();if(window.veilMobile&&!composerPanel)box.blur();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
 document.addEventListener('click',event=>{if(!composerNode.contains(event.target))setComposerPanel(null)});

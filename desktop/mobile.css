@@ -16,7 +16,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     --phone-safe-top: env(safe-area-inset-top, 0px);
     --phone-header-height: calc(56px + var(--phone-safe-top));
     --phone-header-fill: color-mix(in srgb, var(--veil-paper) 88%, transparent);
-    --phone-composer-bottom: max(9px, env(safe-area-inset-bottom));
+    --phone-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --phone-composer-bottom: max(9px, calc(var(--phone-safe-bottom) - var(--phone-system-bottom, 0px)));
     --phone-avatar-column: calc(max(36px, var(--custom-avatar-size, 36px)) + 8px);
     background: var(--veil-paper);
   }
@@ -32,8 +33,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile body:not(.detached-window) .topbar {
     grid-column: 1; grid-row: 1; min-height: 0; padding: var(--phone-safe-top) 8px 0;
-    grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-areas: none;
-    align-items: center; gap: 0;
+    display: grid; grid-template: minmax(0, 1fr) / 44px minmax(0, 1fr) 44px;
+    align-items: center; justify-content: stretch; gap: 0;
     background: var(--phone-header-fill);
     border-bottom-color: var(--veil-rule);
     -webkit-backdrop-filter: blur(16px) saturate(.9);
@@ -41,6 +42,8 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   /* The same header paints behind the iOS status icons and below them. */
   @media (display-mode: standalone) {
+    /* Use the app's containing viewport, leaving the home indicator clear only in the footer. */
+    html.mobile body:not(.detached-window) { height: var(--phone-viewport-height, 100%); }
     html.mobile {
       --phone-header-fill: linear-gradient(to bottom,
         color-mix(in srgb, var(--veil-accent) 58%, #241d2b) 0,
@@ -48,7 +51,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
         var(--veil-paper) calc(var(--phone-safe-top) + 12px));
     }
   }
-  html.mobile body:not(.detached-window) .topbar .identity { grid-column: 2; display: flex; flex-direction: row; min-width: 0; justify-self: center; align-items: center; gap: 8px; }
+  html.mobile body:not(.detached-window) .topbar .identity { grid-area: 1 / 2; display: flex; flex-direction: row; min-width: 0; justify-self: center; align-items: center; gap: 8px; }
   html.mobile .topbar .identity .mobile-header-avatar { display: block; width: 34px; height: 34px; border-radius: 12px; object-fit: cover; }
   html.mobile .topbar .identity h1 { margin: 0; font-size: 17px; }
   html.mobile .topbar .identity h1 span { font-size: inherit; font-weight: 600; color: var(--veil-ink); }
@@ -78,6 +81,45 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
   }
+  /* veil's inline frosted sheet: the input stays in its row, with the tools below it. */
+  html.mobile #composer-footer:has(#composer:is(.tools-open, .stickers-open)) {
+    position: relative; z-index: 2;
+    background: color-mix(in srgb, var(--veil-paper) 90%, transparent);
+    border-top: 1px solid var(--veil-rule);
+    -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    backdrop-filter: blur(26px) saturate(1.5);
+  }
+  html.mobile #composer:is(.tools-open, .stickers-open) {
+    --custom-composer-bg: transparent;
+    --custom-composer-border: 0;
+    --custom-composer-radius: 0;
+    box-shadow: none !important;
+    padding: 0 !important;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  html.mobile #composer:is(.tools-open, .stickers-open) .chat-input-shell {
+    border-radius: 21px !important;
+    background: color-mix(in srgb, var(--veil-ink) 6%, var(--veil-paper)) !important;
+  }
+  html.mobile #composer #composer-tray {
+    max-height: min(35dvh, 240px);
+    overflow-y: auto;
+    padding: 6px 0 2px;
+  }
+  html.mobile #composer #composer-tray > button > [data-lucide] {
+    display: grid; width: 44px; height: 44px; border-radius: 14px;
+    background: color-mix(in srgb, var(--veil-ink) 8%, transparent);
+  }
+  html.mobile #composer #composer-tray > button > [data-lucide] svg { width: 22px; height: 22px; }
+  html.mobile #composer #composer-tray #speech-toggle {
+    grid-column: 1 / -1; flex-direction: row; justify-self: start; gap: 6px;
+    min-height: 44px; padding: 0 8px;
+  }
+  html.mobile #composer #composer-tray #speech-toggle > [data-lucide] {
+    width: 24px; height: 24px; background: transparent;
+  }
+  html.mobile #composer #composer-tray #speech-toggle > [data-lucide] svg { width: 18px; height: 18px; }
   html.mobile body:not(.detached-window) #composer > :is(#composer-more, #request-reply, #send) {
     inline-size: 44px; block-size: 44px; min-inline-size: 44px; flex-shrink: 0;
   }
@@ -134,10 +176,9 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     max-width: min(34rem, calc(100% - 52px));
     overflow-wrap: anywhere;
   }
-  html.mobile #log .msg.user:not(.sticker-msg, .virtual-card-message) {
-    margin-inline-end: 0;
+  html.mobile #log .msg.assistant:not(.sticker-msg, .virtual-card-message) {
+    max-width: min(34rem, calc(100% - 2 * var(--phone-avatar-column)));
   }
-  html.mobile .msg[data-message-id] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   html.mobile .workspace-chat-jump { bottom: 82px; }
 
   html.mobile :is(#exit-service, #workbench-card, #windows-apps-card) { display: none !important; }
