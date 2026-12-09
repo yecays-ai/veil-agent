@@ -197,17 +197,17 @@ async function requestReply(event){
 // Reference: https://motion.dev/examples/js-shared-view-animation
 const pendingBubbleMotion=new Map();
 const bubbleMotionAllowed=()=>!document.hidden&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-function rememberBubbleOrigin(id){
+function rememberBubbleOrigin(id,source=box){
   if(!bubbleMotionAllowed())return;
   if(pendingBubbleMotion.size>=8)pendingBubbleMotion.delete(pendingBubbleMotion.keys().next().value);
-  pendingBubbleMotion.set(id,{rect:box.getBoundingClientRect(),at:performance.now()});
+  pendingBubbleMotion.set(id,{rect:source.getBoundingClientRect(),at:performance.now()});
 }
 function renderBubbleWithMotion(event,render,live=false){
   const reply=event.kind==='assistant'&&live==='first-reply'&&typing?.querySelector('.typing-indicator[data-kind="reply"]');
   const origin=event.kind==='user'?pendingBubbleMotion.get(event.request_id):null;
   if(event.kind==='user')pendingBubbleMotion.delete(event.request_id);
   const freshOrigin=origin&&performance.now()-origin.at<8000&&origin.rect.width>0?origin.rect:null;
-  const follow=live&&bubbleMotionAllowed()&&log.scrollHeight-log.scrollTop-log.clientHeight<80;
+  const follow=(live||freshOrigin)&&bubbleMotionAllowed()&&log.scrollHeight-log.scrollTop-log.clientHeight<80;
   const source=follow&&(freshOrigin||reply?.getBoundingClientRect?.());
   const node=render();
   if(!source||!node||typeof node.animate!=='function')return node;

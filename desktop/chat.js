@@ -1769,7 +1769,7 @@ async function sendOneImage(image,caption){
   const {requestId,caption:lockedCaption}=image.requestPayload;
   try{
     const media=await uploadImage(image);
-    awaitingImages.set(requestId,image);
+    awaitingImages.set(requestId,image);rememberBubbleOrigin(requestId,image.cancel?.previousElementSibling||box);
     const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){

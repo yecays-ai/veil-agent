@@ -21,7 +21,7 @@ if (!window.veilDesktop) {
         const tap = press && Date.now() - press.at < 450;
         cancel();
         if ((!tap && event.detail !== 0) || event.defaultPrevented || window.getSelection()?.isCollapsed === false ||
-            event.target.closest?.('button,a,input,textarea,select,summary,audio,video,[role="button"],[contenteditable="true"]')) return;
+            event.target.closest?.('button,a,img.msg-image,input,textarea,select,summary,audio,video,[role="button"],[contenteditable="true"]')) return;
         open(event);
       });
     }
