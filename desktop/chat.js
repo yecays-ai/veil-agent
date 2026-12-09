@@ -2158,7 +2158,7 @@ function setComposerPanel(panel){composerPanel=panel;if(panel!=='stickers')stick
 box.addEventListener('focus',()=>{if(composerPanel)setComposerPanel(null)});
 imageFile.addEventListener('cancel',()=>{pickerOpen=false;setComposerPanel(null);syncComposing()});
 window.addEventListener('focus',()=>{if(pickerOpen){pickerOpen=false;syncComposing()}});
-composerMore.onclick=event=>{event.stopPropagation();setComposerPanel(composerPanel?null:'plus')};
+composerMore.onclick=event=>{event.stopPropagation();if(window.veilMobile&&!composerPanel)box.blur();setComposerPanel(composerPanel?null:'plus')};
 log.addEventListener('scroll',()=>{composerFollowingBottom=log.scrollHeight-log.scrollTop-log.clientHeight<80});
 new ResizeObserver(()=>{if(composerFollowingBottom)requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight})}).observe($('composer-footer'));
 document.addEventListener('click',event=>{if(!composerNode.contains(event.target))setComposerPanel(null)});
