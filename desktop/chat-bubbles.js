@@ -52,7 +52,7 @@ function queueBubbleTranslation(node,text){
   const eligible=node.classList.contains('assistant')&&!node.classList.contains('sticker-msg')&&
     !node.dataset.mediaId&&typeof text==='string'&&text.length<=3000&&
     !/https?:\/\/|\x60/.test(text)&&(/[\u3400-\u9fff]/.test(text)
-      ?(text.match(/[A-Za-z]{2,}/g)||[]).length>=2:/[A-Za-z]/.test(text));
+      ?/[A-Za-z]{2,}/.test(text):/[A-Za-z]/.test(text));
   node.toggleAttribute('data-translation-candidate',eligible);
   if(!eligible||!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
   bubbleTranslationObserver??=new IntersectionObserver(bubbleVisibilityChanged,{root:log});
@@ -108,12 +108,13 @@ function setBusy(b){
   busy=b;
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
   const waiting=b||revealQueue.length>0;
-  const canStop=waiting&&!box.value.trim()&&!selectedImages.length&&!transcribingVoice&&!stopping&&!stopped;
+  const hasDraft=!!box.value.trim()||selectedImages.length>0;
+  const canStop=waiting&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
   const mode=canStop?'stop':'send';
   if(sendBtn.dataset.mode!==mode)sendBtn.dataset.mode=mode;
   const label=stopReplyInFlight?'正在停止回复':canStop?(stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息'):'发送';
   sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
-  sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending));
+  sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending));
   voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
   if(waiting&&!typing&&!stopped){
     scrollIfFollowing(()=>{
@@ -121,11 +122,15 @@ function setBusy(b){
       const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
       avatar.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
       const indicator=document.createElement('span');indicator.className='msg assistant typing-indicator';
-      typing.append(avatar,indicator);col.appendChild(typing);
+      const stop=document.createElement('button');stop.type='button';stop.className='typing-stop-draft';
+      stop.textContent='■';stop.setAttribute('aria-label','停止当前回复');stop.title='停止当前回复';stop.onclick=stopTurn;
+      typing.append(avatar,indicator,stop);col.appendChild(typing);
     });
   }
   if(waiting&&typing){
-    const indicator=typing.lastElementChild;
+    const indicator=typing.children[1],stop=typing.lastElementChild;
+    stop.hidden=!hasDraft||!busy||stopping||stopped||transcribingVoice;
+    stop.disabled=stopReplyInFlight||stopReplyPending;
     if(indicator.dataset.kind!==(transcribingVoice?'voice':'reply')){
       indicator.dataset.kind=transcribingVoice?'voice':'reply';
       indicator.textContent=transcribingVoice?'转写中…':'';

@@ -667,7 +667,7 @@ function removeMessageBubble(messageId){
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
   discardBubbleTranslation(node);moveAssistantHeadToNext(node);
   node.remove();
-  const last=[...col.querySelectorAll('.msg')].at(-1);
+  const last=[...col.querySelectorAll('.msg[data-time]')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
 }
 function closeMessageActions(){
@@ -1637,10 +1637,9 @@ async function prepareImage(file,mime){
 async function chooseImages(files){
   const list=[...files].filter(Boolean);
   if(!list.length)return;
-  const choice=++imageChoice;
   const room=MAX_IMAGES-selectedImages.length;
   if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
-  choosingImage=true;syncComposing();
+  const choice=++imageChoice;choosingImage=true;syncComposing();setBusy(busy);
   let problem='';
   try{
     for(const file of list.slice(0,room)){
@@ -1655,8 +1654,7 @@ async function chooseImages(files){
     imageFile.value='';
     if(problem)add('error',problem);
   }finally{
-    choosingImage=false;
-    syncComposing();
+    if(choice===imageChoice){choosingImage=false;syncComposing();setBusy(busy)}
   }
 }
 imageButton.onclick=()=>{pickerOpen=true;syncComposing();imageFile.click()};
@@ -1794,7 +1792,7 @@ async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
   const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||voiceSending||speechIsActive())return;
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||choosingImage||voiceSending||speechIsActive())return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;

@@ -17,7 +17,7 @@ def test_translation_requires_explicit_configuration(tmp_path):
     with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
          patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         assert translate("Good night, love.")[0] == 503
-        assert translate("晚安，Peter") == (200, {"translation": ""})
+        assert translate("晚安。") == (200, {"translation": ""})
         assert translate("Open https://example.net") == (200, {"translation": ""})
         connect.assert_not_called()
 
@@ -41,6 +41,7 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
         data = json.loads(payload)
         assert data["model"] == "tencent/Hunyuan-MT-7B"
         assert len(data["messages"]) == 1
+        assert "Keep existing Simplified Chinese words and names" in data["messages"][0]["content"]
         assert data["messages"][0]["content"].endswith("\n\nThe sketch needs a 草稿 before lunch.")
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.close.assert_called_once()
@@ -126,7 +127,8 @@ class MixedBubbleEligibilityTests(TestCase):
     def test_mixed_sentence_does_not_skip_and_non_translation_cases_stay_out(self):
         self.assertTrue(eligible("Ready for 午饭 yet?"))
         self.assertTrue(eligible("只要 it works 就行"))
+        self.assertTrue(eligible("等我一下，okay"))
         self.assertTrue(eligible("Ready for lunch?"))
-        for text in ("已经好了", "Peter，已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看"):
+        for text in ("已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看"):
             with self.subTest(text=text):
                 self.assertFalse(eligible(text))

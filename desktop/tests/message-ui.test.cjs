@@ -95,7 +95,7 @@ test('mixed-language assistant bubbles are translated without queueing Chinese-o
   assert.equal(candidate('Ready for 午饭 yet?'), true);
   assert.equal(candidate('只要 it works 就行'), true);
   assert.equal(candidate('Ready for lunch?'), true);
-  assert.equal(candidate('Peter，已经好了'), false);
+  assert.equal(candidate('等我一下，okay'), true);
   assert.equal(candidate('已经好了'), false);
   assert.equal(candidate('看 https://example.invalid when ready'), false);
   assert.equal(candidate('Ready for 午饭 yet?', 'user'), false);

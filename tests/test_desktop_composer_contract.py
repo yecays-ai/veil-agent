@@ -106,7 +106,7 @@ class DesktopComposerContract(unittest.TestCase):
           resizeBox() {}, reportTyping() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
           imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
           log: {scrollTop: 0, scrollHeight: 0},
-          busy: false, stopping: false, stopped: false, sending: false, voiceSending: false, stopReplyInFlight: false,
+          busy: false, stopping: false, stopped: false, sending: false, choosingImage: false, voiceSending: false, stopReplyInFlight: false,
           speechIsActive: () => false, setBusy() {},
           sessionStorage: {removeItem() {}}, speechDraftKey: 'draft', speechDraftActive: false,
           draftRequests: new Map(), pendingQuote: null, box: {value: ''},
@@ -117,6 +117,10 @@ class DesktopComposerContract(unittest.TestCase):
           const first = photo('a');
           ctx.selectedImages = [first];
           ctx.box.value = 'look at this';
+          ctx.choosingImage = true;
+          await vm.runInContext('send()', ctx);
+          assert.equal(posts.length, 0, 'do not send a partially prepared photo batch');
+          ctx.choosingImage = false;
           responses.push(new Error('network timeout'));
           await vm.runInContext('send()', ctx);
           assert.equal(posts.length, 1, 'the network-lost attempt was posted');
@@ -413,14 +417,14 @@ class DesktopComposerContract(unittest.TestCase):
           window: { veilIcon: name => name },
           scrollIfFollowing: action => action(),
           voiceHold: { disabled: false, dataset: {}, setAttribute() {}, title: '', innerHTML: '' },
-          box: { value: '' }, selectedImages: [],
+          box: { value: '' }, selectedImages: [], choosingImage: false,
           col,
           $: () => null,
           document: {
             createElement() {
               return {
                 id: '', innerHTML: '', dataset: {}, setAttribute() {},
-                append(...children) { this.lastElementChild = children.at(-1); },
+                append(...children) { this.children=children; this.lastElementChild = children.at(-1); },
                 appendChild() {},
                 remove() { typingRemoved = true; },
               };
@@ -460,14 +464,21 @@ class DesktopComposerContract(unittest.TestCase):
           ctx.setBusy(true);
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
-          assert.equal(ctx.typing.lastElementChild.className, 'msg assistant typing-indicator');
+          assert.equal(ctx.typing.children[1].className, 'msg assistant typing-indicator');
+          assert.equal(ctx.typing.lastElementChild.hidden, true);
           ctx.box.value = 'second line while Peter replies';
           ctx.setBusy(true);
           assert.equal(ctx.sendBtn.dataset.mode, 'send');
           assert.equal(ctx.sendBtn.disabled, false);
+          assert.equal(ctx.typing.lastElementChild.hidden, false);
           ctx.box.value = '';
           ctx.selectedImages.push({});
+          ctx.choosingImage = true;
           ctx.setBusy(true);
+          assert.equal(ctx.sendBtn.disabled, true);
+          ctx.choosingImage = false;
+          ctx.setBusy(true);
+          assert.equal(ctx.sendBtn.disabled, false);
           assert.equal(ctx.sendBtn.dataset.mode, 'send');
           ctx.selectedImages.pop();
           ctx.setBusy(true);

@@ -61,7 +61,7 @@ def eligible(text):
     if not isinstance(text, str) or len(text) > 3000 or re.search(r"https?://|\x60", text):
         return False
     if re.search(r"[\u3400-\u9fff]", text):
-        return len(re.findall(r"[A-Za-z]{2,}", text)) >= 2
+        return bool(re.search(r"[A-Za-z]{2,}", text))
     return bool(re.search(r"[A-Za-z]", text))
 
 

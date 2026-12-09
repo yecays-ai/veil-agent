@@ -1,6 +1,6 @@
 # 当前状态
 
-> 聊天气泡：英文原文下方可显示简中译文；输入框发送键在生成期间切换为停止，聊天区改用头像与三点提示。翻译开关在设置的「外观」中，默认关闭且按设备记住；须开启开关并在本机 .env 显式配置 VEIL_TRANSLATION_SILICONFLOW_KEY 才会调用硅基流动 Hunyuan-MT-7B，仅发送当前气泡文字（支持拉丁字母为主的非中文文本），不发送记忆、上下文或附件，不改原历史，进程内每小时最多 120 次未缓存请求；仅当官方价格表确认输入和输出均免费，且通过 VEIL 全局日/月预算校验时才发请求，不换模型、不走付费兜底。已配置手机入口时，网关仅需放行同一个已认证的 POST /api/chat/translate。未部署。
+> 聊天气泡：英文原文下方可显示简中译文；回复中输入区为空时发送键切换为停止；有草稿则可继续发，头像旁的三点回复气泡边保留停止入口。翻译开关在设置的「外观」中，默认关闭且按设备记住；须开启开关并在本机 .env 显式配置 VEIL_TRANSLATION_SILICONFLOW_KEY 才会调用硅基流动 Hunyuan-MT-7B，仅发送当前气泡文字（支持拉丁字母文本和中英混写），不发送记忆、上下文或附件，不改原历史，进程内每小时最多 120 次未缓存请求；仅当官方价格表确认输入和输出均免费，且通过 VEIL 全局日/月预算校验时才发请求，不换模型、不走付费兜底。已配置手机入口时，网关仅需放行同一个已认证的 POST /api/chat/translate。未部署。
 
 > 运行记录定向修复与花园分组/醒来存在感知：归一化 MCP 工具可空 `anyOf`/`oneOf` Schema（修复 Vertex/Gemini 缺失 `type` 拒单）；消除 `model_routing` 全失败时 `provider-errors.jsonl` 双重写入；`_run_workbench` 改用实例 `cfg.root/.env` 与工具 `workspace`；收敛自主活动防重放（已知只读 MCP 查询纳入 `tool_access` `'r'`，正常结束但个别工具报错的上一轮不再误当中断锁死下一轮）；`windows_foreground` 在仅 VEIL 可见时给出准确说明且工具日志不再重复拼接同一报错；`diagnostics.service_info` 支持浮点 `started_at` 与 git worktree 元数据；`investigation_checkpoint` 不再把超 48 小时过期调查证据带入新 `work`；拆出 `garden_games` 使 `garden_more` 回到工具预算内；自主醒来复用共享 `IdleClock`、锁屏状态与最近消息来源注入一行客观电脑动静事实。待合并、未部署。
 
