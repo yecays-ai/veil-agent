@@ -31,7 +31,6 @@ from veil.chat.chat_search import autonomy_tool_refs
 from veil.brain.learned_evidence import (
     SOURCE_REF, _EvidenceBudget,
     _lexical_tokens,
-    _matches_governed_claim,
     _norm_text,
 )
 from veil.brain.consolidation_state import (

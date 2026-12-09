@@ -2,7 +2,7 @@
 
 import tempfile
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,8 +10,8 @@ from veil.brain.cognitive_consolidation import CognitiveConsolidator, DEFAULTS a
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.recall.recall_judge import RecallJudge
-from veil.core.agent_types import EmptyReplyError, RequestFailed
-from veil.core.veil_agent import Budget, BudgetExceeded, Chat, RequestNotSent, Store
+from veil.core.agent_types import RequestFailed
+from veil.core.veil_agent import Budget, BudgetExceeded, RequestNotSent, Store
 from veil.life.calendar_agreements import CalendarAgreements
 
 

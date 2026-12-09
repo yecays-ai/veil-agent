@@ -8,7 +8,6 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_event_memory import StubModel
 from test_phase4_m2_memory import _ScriptedModel
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.event_memory import CLOSED_FINISHED, EventMemory, is_finished, is_retired
+from veil.brain.event_memory import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools

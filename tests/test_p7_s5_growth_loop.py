@@ -5,7 +5,6 @@ P7 独立经验注入与反馈账本已退役，本文件不再覆盖那套链�
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 import tempfile
@@ -15,7 +14,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from veil.brain.cognitive_consolidation import CognitiveConsolidator
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Chat, Store, load_character
