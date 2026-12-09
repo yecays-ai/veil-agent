@@ -299,6 +299,36 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertIsNone(getattr(result, 'image_data_uri', None))
         self.assertIn('blank or black', str(result))
 
+    def test_sparse_controls_do_not_hide_screenshot_failure_in_activity(self):
+        backend = FakeBackend(controls=[
+            {'type': 'TextControl', 'name': 'App frame', 'offscreen': False},
+        ], image=ObservationError('capture failed'))
+        result, state, _ = self.make_tools(backend).invoke(
+            'windows_observe', {'window_id': 'w-' + '1' * 24, 'visual_fallback': 'force'})
+        self.assertEqual(state, '成功')  # The UIA read succeeded; only the image failed.
+        self.assertIn('截图失败', result.activity_detail)
+        self.assertIn('capture failed', result)
+        self.assertIsNone(observation_image_message(result))
+
+    def test_background_capture_retries_the_same_window_without_using_desktop_pixels(self):
+        from contextlib import nullcontext
+        from veil.windows.windows_observer import WindowsDesktopBackend
+
+        backend = WindowsDesktopBackend()
+        window = {'handle': 42, 'title': 'Test app', 'width': 800, 'height': 600}
+        auto = Mock(UIAutomationInitializerInThread=nullcontext)
+        auto.GetForegroundWindow.return_value = 99
+        with patch.multiple(backend, _uia=Mock(return_value=auto),
+                            _revalidate=Mock(return_value=window),
+                            _check_default_desktop=Mock(), read_controls=Mock(return_value=[]),
+                            _set_search_timeout=Mock(), _restore_search_timeout=Mock(),
+                            _print_window_bitmap=Mock(side_effect=[None, object()]),
+                            _usable_png=Mock(side_effect=[(None, 'capture failed'), (PNG_DATA_URI, None)])):
+            self.assertEqual(backend.capture_window(window, lambda: False), PNG_DATA_URI)
+            self.assertEqual([entry.args[1:] for entry in backend._print_window_bitmap.call_args_list],
+                             [(window, 2), (window, 0)])
+            auto.ControlFromHandle.assert_not_called()
+
     def test_foreground_skips_veil_and_reports_the_window_behind_it(self):
         backend = FakeBackend(windows=[
             {'id': 'w-' + '1' * 24, 'app': 'Veil', 'process': 'veil.exe',
