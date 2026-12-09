@@ -58,7 +58,8 @@ def for_wake(output, cfg):
     def deliver(message):
         nonlocal sent
         output(message)
-        if sent or not getattr(message, 'message_id', None) or getattr(message, 'is_error', False):
+        if (sent or not getattr(message, 'message_id', None) or getattr(message, 'is_error', False)
+                or getattr(message, 'virtual_card_event', None)):
             return
         sent = True
         try:

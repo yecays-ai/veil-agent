@@ -19,10 +19,11 @@ class PhonePushTests(unittest.TestCase):
             publish = phone_push.for_wake(messages.append, cfg)
             publish(ChatOutput('not saved'))
             publish(ChatOutput('error', message_id='x', is_error=True))
+            publish(ChatOutput('card status', message_id='status', virtual_card_event={'action': 'accept'}))
             worker.assert_not_called()
             publish(ChatOutput('secret chat body', message_id='one'))
             publish(ChatOutput('another bubble', message_id='two'))
-            self.assertEqual(len(messages), 4)
+            self.assertEqual(len(messages), 5)
             worker.assert_called_once()
             payload, = worker.call_args.kwargs['args']
             self.assertEqual(payload, {'device_key': 'dummy-example', 'title': 'Companion',
