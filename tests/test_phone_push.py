@@ -31,6 +31,17 @@ class PhonePushTests(unittest.TestCase):
                                        'url': 'https://phone.example/'})
             worker.return_value.start.assert_called_once()
 
+    def test_approval_push_does_not_include_request_details(self):
+        with TemporaryDirectory() as folder, patch.object(phone_push, 'Thread') as worker:
+            cfg = SimpleNamespace(root=folder, name='Companion')
+            Path(folder, '.env').write_text(
+                'VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test', encoding='utf-8')
+            phone_push.notify(cfg, 'approval')
+            worker.assert_called_once()
+            payload, = worker.call_args.kwargs['args']
+            self.assertEqual(payload, {'device_key': 'dummy-example', 'title': 'Companion',
+                                       'body': '有个申请待你确认', 'group': 'VEIL'})
+
     def test_no_key_or_private_url_parameters(self):
         with TemporaryDirectory() as folder:
             cfg = SimpleNamespace(root=folder, name='Companion')

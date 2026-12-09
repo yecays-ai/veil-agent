@@ -1,6 +1,9 @@
 // Browser transport for the existing desktop page. Electron keeps its preload bridge.
 if (!window.veilDesktop) {
   document.documentElement.classList.add('mobile');
+  if (window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined') {
+    document.documentElement.classList.add('mobile-voice');
+  }
   window.veilMobile = {
     bindMessageActions(node, open) {
       let press = null;
@@ -130,8 +133,7 @@ if (!window.veilDesktop) {
     chooseFolder: no, chooseBackground,
     clearBackground: async () => (await request('/api/mobile/background', { clear: true })).ok,
     getBackground: async () => (await request('/api/mobile/background')).data.dataUrl || null,
-    getCustomCss: () => Promise.resolve(''),
-    saveCustomCss: no, resetCustomCss: no, openCustomCss: no,
+    // Mobile custom CSS uses the shared browser storage, not a desktop file.
     petSize: () => Promise.resolve(null), setPetSize: no,
     getVisualTheme: () => Promise.resolve(null), saveTheme: no,
     getAvatar: () => Promise.resolve(''), saveAvatar: no, clearAvatar: no,

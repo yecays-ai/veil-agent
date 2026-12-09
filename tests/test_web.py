@@ -623,6 +623,20 @@ output_cny_per_million = "8"
         self.assertIsNone(hub.pending_media_info(first['id']))
         self.assertFalse((media_root / '.uploads' / first['filename']).exists())
 
+    def test_pending_upload_retry_reuses_slot_at_capacity(self):
+        hub = Hub('Test', ActivityState(self.store.root / 'test' / 'retry-state.json'),
+                  media_root=self.store.root / 'test' / 'retry-media')
+        png = b'\x89PNG\r\n\x1a\nfictional'
+        nonce = '1' * 32
+        with patch('veil.server.web_agent.MAX_PENDING_MEDIA', 1):
+            first = hub.save_media('image/png', png, 'first.png', upload_id=nonce)
+            self.assertIsNotNone(first)
+            self.assertEqual(hub.save_media('image/png', png, 'first.png', upload_id=nonce), first)
+            self.assertIsNone(hub.save_media('image/png', png + b'x', 'first.png', upload_id=nonce))
+            self.assertIsNone(hub.save_media('image/png', png, 'other.png', upload_id=nonce))
+            self.assertIsNone(hub.save_media('image/png', png, 'first.png', upload_id='2' * 32))
+        self.assertEqual(list(hub.pending_media), [first['id']])
+
     def test_image_request_rejects_bad_metadata_and_commands(self):
         self.hub.busy = False
         png = base64.b64encode(b'\x89PNG\r\n\x1a\nfictional').decode()

@@ -96,9 +96,16 @@ class MobileLanTest(TestCase):
             '/api/send': {'text': 'Fixture', 'request_id': 'one'},
             '/api/message/action': {'action': 'create_transfer', 'card': {
                 'amount': '5', 'note': 'fixture', 'client_id': 'client-demo'}},
-            '/api/models/use': {'role': 'fixture', 'model': 'mock'},
+            '/api/models/use': {'role': 'autonomy', 'model': 'mock'},
             '/api/request-reply': {},
             '/api/life': {'action': 'fixture'},
+            '/api/pending-approvals': {'id': 'fixture', 'decision': 'deny'},
+            '/api/approve': {'id': 1, 'answer': 'n'},
+            '/api/voice': {'mime': 'audio/ogg', 'data': 'test'},
+            '/api/voice/retry': {'media_id': 'fixture'},
+            '/api/transcribe': {'mime': 'audio/ogg', 'data': 'test'},
+            '/api/stickers': {'action': 'fixture'},
+            '/api/stickers/upload': {'pack': 'fixture', 'data': 'test'},
         }
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
             for path, data in examples.items():
@@ -106,6 +113,17 @@ class MobileLanTest(TestCase):
                     self.assertEqual(self.request(port, path, data)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, data))
             self.assertEqual(self.request(port, '/api/life')[0], 200)
+
+    def test_lan_requires_tls_and_snapshot_queries_are_scoped(self):
+        with TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, 'HTTPS'):
+                create_server('192.168.50.10', 0, '192.168.50.0/24', folder, KEY, 'fixture')
+            with self.phone(folder) as (port, calls):
+                for path in ('/api/request-snapshots?limit=12', '/api/request-snapshot?id=one',
+                             '/api/request-snapshot?message_id=two', '/api/pending-approvals'):
+                    self.assertEqual(self.request(port, path)[0], 200)
+                    self.assertEqual(calls[-1], ('GET', path, None))
+                self.assertEqual(self.request(port, '/api/request-snapshots?limit=100')[0], 400)
 
     def test_memory_is_limited_to_the_selected_message(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):

@@ -24,6 +24,6 @@
 
 从仓库根目录启动手机入口，将示例参数换成本机值：
 
-    python -m veil.server.mobile_gateway --host <LAN_IP> --port <PORT> --network <LOCAL_SUBNET> --data-dir <LOCAL_DATA> --key-file <PHONE_KEY_FILE> --character <CHARACTER_ID>
+    python -m veil.server.mobile_gateway --host <LAN_IP> --port <PORT> --network <LOCAL_SUBNET> --data-dir <LOCAL_DATA> --key-file <PHONE_KEY_FILE> --character <CHARACTER_ID> --certificate <TLS_CERT> --certificate-key <TLS_KEY>
 
-手机访问 http://<LAN_IP>:<PORT>/mobile/?t=<PHONE_KEY>。新安装请随机生成至少 20 个 URL 安全字符保存到本机密钥文件，不要转发链接或做公网端口映射。手机壁纸与电脑分开保存；升级前保留原地址、端口、密钥和本地数据目录，手机书签就不用重装。
+证书须匹配入口地址并已被手机信任，密钥和证书都留在本机。手机访问 https://<LAN_IP>:<PORT>/mobile/?t=<PHONE_KEY>。新安装请随机生成至少 20 个 URL 安全字符保存到本机密钥文件，不要转发链接或做公网端口映射。手机壁纸与电脑分开保存；升级前保留原地址、端口、密钥和本地数据目录，手机书签就不用重装。

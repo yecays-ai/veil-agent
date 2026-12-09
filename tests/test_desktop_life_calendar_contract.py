@@ -121,7 +121,7 @@ const api = async (url, body) => {
 };
 const sandbox = {
   characterName: () => 'Peter', userName: () => 'Lan', semanticRole: value => ({Lan:'user',Peter:'character'})[value]||value,
-  Date: DateStub, api, window: {veilDesktop: {}},
+  Date: DateStub, api, window: {veilDesktop: {}}, newMessageId: () => 'a'.repeat(32),
   $: id => life[id] || all(shell).find(item => item.id === id),
   notify: (...args) => assert.fail(`unexpected error notice: ${args}`),
   document: {
@@ -188,6 +188,7 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   await drain();
   assert.equal(payloads.at(-1).date, '2026-01-14');
   assert.equal(payloads.at(-1).kind, 'note');
+  assert.equal(payloads.at(-1).create_id, 'a'.repeat(32));
   assert.ok(titles().includes('New fictional todo'));
 
   await selectDay('2026-01-16').click();

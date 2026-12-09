@@ -3,6 +3,8 @@ import base64
 import json
 import os
 import threading
+from tempfile import NamedTemporaryFile
+from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
 
@@ -78,16 +80,18 @@ class MobileAssets:
                 if not 0 < len(raw) <= MAX_MOBILE_BACKGROUND_BYTES or not raw.startswith(b'\xff\xd8\xff'):
                     raise ValueError
                 path.parent.mkdir(parents=True, exist_ok=True)
-                temporary = path.with_suffix('.tmp')
                 with mobile_background_lock:
-                    try:
-                        with temporary.open('wb') as handle:
+                    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                        temporary = Path(handle.name)
+                        try:
                             handle.write(raw)
                             handle.flush()
                             os.fsync(handle.fileno())
-                        temporary.replace(path)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+                            handle.close()
+                            temporary.replace(path)
+                        finally:
+                            handle.close()
+                            temporary.unlink(missing_ok=True)
         except (ValueError, base64.binascii.Error):
             self._send(400, {'error': 'invalid background'})
         except OSError:

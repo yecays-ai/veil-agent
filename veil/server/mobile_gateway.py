@@ -7,16 +7,27 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import ssl
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from veil.core.model_settings import ROLES
 from veil.server.local_http import LocalRequestHandler
 from veil.server.mobile_assets import MobileAssets
 
-GET = {'/api/health', '/api/events', '/api/stickers', '/api/config/overview', '/api/attachment-text', '/api/request-snapshot', '/api/memory/read', '/api/life'}
-POST = {'/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media', '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply', '/api/life'}
+GET = {'/api/health', '/api/events', '/api/stickers', '/api/config/overview', '/api/attachment-text', '/api/request-snapshot', '/api/request-snapshots', '/api/memory/read', '/api/life',
+       '/api/pending-approvals'}
+POST = {'/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media', '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply', '/api/life',
+        '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/stickers/upload',
+        '/api/voice', '/api/voice/retry', '/api/voice-style', '/api/transcribe'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
 MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
+BODY_LIMITS = {'/api/life': 20_000, '/api/request-reply': 32,
+               '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
+               '/api/models/use': 2048}
+UPSTREAM_TIMEOUT = {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
+                    '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
+                    '/api/transcribe': 65, '/api/stickers/upload': 55}
 
 
 def valid_message_action(body):
@@ -62,7 +73,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         address, port = self.server.server_address
         host = f'{address}:{port}'
         return (self.headers.get('Host') == host
-                and self.headers.get('Origin') in (None, f'http://{host}'))
+                and self.headers.get('Origin') in (None, f'{self.server.scheme}://{host}'))
 
     def _guard(self, supplied):
         if not hmac.compare_digest((supplied or '').encode(), self.server.phone_token.encode()):
@@ -111,25 +122,72 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
             else:
                 self._get_mobile_background()
             return
-        if path == '/api/life' and url.query:
-            self._send(400, {'error':'invalid life request'})
+        try:
+            memory_message = self._check_query(path, url, query)
+            body = self._post_body(path, query) if post else None
+        except ValueError as exc:
+            self._send(400, {'error': str(exc)})
             return
-        memory_message = None
-        if path in ('/api/request-snapshot', '/api/memory/read'):
-            required = {'message_id'} if path == '/api/request-snapshot' else {'message_id', 'id', 'offset'}
-            query = parse_qs(url.query, keep_blank_values=True)
-            valid = (required <= query.keys() <= (required | ({'version'} if path == '/api/memory/read' else set()))
-                     and all(len(values) == 1 for values in query.values())
-                     and MESSAGE_ID.fullmatch(query['message_id'][0]))
-            if valid and path == '/api/memory/read':
-                valid = (MESSAGE_ID.fullmatch(query['id'][0])
-                         and re.fullmatch(r'[0-9]{1,8}', query['offset'][0])
-                         and ('version' not in query or re.fullmatch(r'[a-fA-F0-9]{64}', query['version'][0])))
-            if not valid:
-                self._send(400, {'error':'invalid message details request'})
-                return
-            if path == '/api/memory/read':
-                memory_message = query.pop('message_id')[0]
+        self._forward(path, query, body, file_request, preview, memory_message)
+
+    @staticmethod
+    def _check_query(path, url, query):
+        if path == '/api/life' and url.query:
+            raise ValueError('invalid life request')
+        if path not in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}:
+            return None
+        strict = parse_qs(url.query, keep_blank_values=True)
+        if any(len(values) != 1 for values in strict.values()):
+            raise ValueError('invalid message details request')
+        fields = set(strict)
+        if path == '/api/request-snapshots':
+            if fields - {'limit'} or ('limit' in strict and not re.fullmatch(r'[1-9]|[1-3][0-9]|40', strict['limit'][0])):
+                raise ValueError('invalid snapshot list request')
+            return None
+        if path == '/api/request-snapshot':
+            if fields not in ({'id'}, {'message_id'}) or not MESSAGE_ID.fullmatch(next(iter(strict.values()))[0]):
+                raise ValueError('invalid snapshot request')
+            return None
+        required = {'id', 'offset', 'message_id'}
+        if (not required <= fields <= required | {'version'}
+                or not all(MESSAGE_ID.fullmatch(strict[key][0]) for key in ('id', 'message_id'))
+                or not re.fullmatch(r'[0-9]{1,8}', strict['offset'][0])
+                or ('version' in strict and not re.fullmatch(r'[a-fA-F0-9]{64}', strict['version'][0]))):
+            raise ValueError('invalid message details request')
+        return query.pop('message_id')[0]
+
+    def _post_body(self, path, query):
+        size = int(self.headers.get('Content-Length') or 0)
+        bulk = path in {'/api/voice', '/api/transcribe', '/api/stickers/upload'}
+        limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
+        if not 0 <= size <= limit or self.headers.get('Transfer-Encoding'):
+            raise ValueError('invalid body')
+        body = self.rfile.read(size)
+        if path not in BODY_LIMITS:
+            return body
+        if query or len(body) != size:
+            raise ValueError('invalid request')
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise ValueError('invalid JSON request') from None
+        if not isinstance(payload, dict):
+            raise ValueError('invalid request')
+        if path == '/api/models/use':
+            if (set(payload) != {'role', 'model'} or payload.get('role') not in ROLES
+                    or not isinstance(payload.get('model'), str) or not payload['model'].strip()):
+                raise ValueError('invalid model selection')
+        elif path == '/api/request-reply' and payload:
+            raise ValueError('invalid reply request')
+        elif path == '/api/chat/translate':
+            if (set(payload) != {'text'} or not isinstance(payload.get('text'), str)
+                    or len(payload['text']) > 3000):
+                raise ValueError('invalid translation request')
+        elif path == '/api/message/action' and not valid_message_action(payload):
+            raise ValueError('invalid message action')
+        return body
+
+    def _forward(self, path, query, body, file_request, preview, memory_message):
         # Only the fixed loopback endpoint is trusted; never accept a target from a phone request.
         conn = None
         try:
@@ -139,68 +197,9 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
             if file_request:
                 query['t'] = [endpoint['token']]
             target = path + ('?' + urlencode(query, doseq=True) if query else '')
-            body = None
-            if post:
-                size = int(self.headers.get('Content-Length') or 0)
-                if not 0 <= size <= 8 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
-                    self._send(400, {'error':'invalid body'})
-                    return
-                if path == '/api/life' and not 0 < size <= 20000:
-                    self._send(400, {'error':'invalid life request'})
-                    return
-                if path == '/api/request-reply' and (query or size > 32):
-                    self._send(400, {'error':'invalid reply request'})
-                    return
-                if path == '/api/chat/translate' and (query or size > 40 * 1024):
-                    self._send(400, {'error':'invalid translation request'})
-                    return
-                if path == '/api/message/action' and size > 128 * 1024:
-                    self._send(400, {'error':'invalid message action'})
-                    return
-                if path == '/api/models/use' and size > 2048:
-                    self._send(400, {'error':'invalid model selection'})
-                    return
-                body = self.rfile.read(size)
-                if path == '/api/models/use':
-                    try:
-                        choice = json.loads(body)
-                    except ValueError:
-                        choice = None
-                    if (not isinstance(choice, dict) or set(choice) != {'role', 'model'}
-                            or choice.get('role') != self.server.character or not isinstance(choice.get('model'), str)
-                            or not choice['model'].strip() or query):
-                        self._send(400, {'error':'invalid model selection'})
-                        return
-                if path == '/api/life':
-                    try:
-                        life = json.loads(body)
-                    except ValueError:
-                        life = None
-                    if not isinstance(life, dict):
-                        self._send(400, {'error':'invalid life request'})
-                        return
-                if path == '/api/request-reply' and body.strip() != b'{}':
-                    self._send(400, {'error':'invalid reply request'})
-                    return
-                if path == '/api/chat/translate':
-                    try:
-                        translation = json.loads(body)
-                    except ValueError:
-                        translation = None
-                    if (not isinstance(translation, dict) or set(translation) != {'text'}
-                            or not isinstance(translation['text'], str) or len(translation['text']) > 3000):
-                        self._send(400, {'error':'invalid translation request'})
-                        return
-                if path == '/api/message/action':
-                    try:
-                        action = json.loads(body)
-                    except ValueError:
-                        action = None
-                    if query or not valid_message_action(action):
-                        self._send(400, {'error':'invalid message action'})
-                        return
+            if body is not None:
                 headers['Content-Type'] = self.headers.get('Content-Type', 'application/json')
-            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=12)
+            conn = HTTPConnection('127.0.0.1', int(endpoint['port']), timeout=UPSTREAM_TIMEOUT.get(path, 12))
             if memory_message is not None:
                 conn.request('POST', '/api/message/action',
                              json.dumps({'action':'memory', 'message_id':memory_message}),
@@ -214,7 +213,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 if not isinstance(items, list) or query['id'][0] not in items:
                     self._send(404, {'error':'No linked memory for this message'})
                     return
-            conn.request('POST' if post else 'GET', target, body, headers)
+            conn.request('POST' if body is not None else 'GET', target, body, headers)
             upstream = conn.getresponse()
             if 300 <= upstream.status < 400:
                 self._send(502, {'error':'unexpected redirect from desktop'})
@@ -240,7 +239,20 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 conn.close()
 
 
-def create_server(host, port, network, data_dir, phone_token, character):
+class GatewayServer(ThreadingHTTPServer):
+    def finish_request(self, request, client_address):
+        if self.tls is None:
+            return super().finish_request(request, client_address)
+        request.settimeout(15)
+        try:
+            secured = self.tls.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        with secured:
+            super().finish_request(secured, client_address)
+
+
+def create_server(host, port, network, data_dir, phone_token, character, *, tls=None):
     address = ipaddress.IPv4Address(host)
     network = ipaddress.IPv4Network(network)
     if (address not in network or not address.is_private or address.is_unspecified
@@ -250,7 +262,11 @@ def create_server(host, port, network, data_dir, phone_token, character):
         raise ValueError('Invalid phone key; use a random key file')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', character):
         raise ValueError('Invalid character')
-    server = ThreadingHTTPServer((host, port), MobileGateway)
+    if not address.is_loopback and tls is None:
+        raise ValueError('The LAN phone gateway requires HTTPS')
+    server = GatewayServer((host, port), MobileGateway)
+    server.tls = tls
+    server.scheme = 'https' if tls else 'http'
     server.network, server.data_dir = network, Path(data_dir)
     server.phone_token, server.character = phone_token, character
     return server
@@ -261,10 +277,18 @@ def main():
     for option in ('host', 'network', 'data-dir', 'key-file', 'character'):
         parser.add_argument(f'--{option}', required=True)
     parser.add_argument('--port', required=True, type=int)
+    parser.add_argument('--certificate')
+    parser.add_argument('--certificate-key')
     args = parser.parse_args()
     try:
         key = Path(args.key_file).read_text(encoding='utf-8').strip()
-        server = create_server(args.host, args.port, args.network, args.data_dir, key, args.character)
+        if bool(args.certificate) != bool(args.certificate_key):
+            raise ValueError('A certificate and its key are both required')
+        tls = None
+        if args.certificate:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(args.certificate, args.certificate_key)
+        server = create_server(args.host, args.port, args.network, args.data_dir, key, args.character, tls=tls)
     except (ValueError, OSError) as exc:
         parser.error('Could not start mobile gateway: ' + type(exc).__name__)
     with server:

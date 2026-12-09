@@ -151,7 +151,8 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       $('instructions-list').textContent='读取失败：'+error.message+'。重新打开此页可重试。';
     }
   }
-  let instructionsTab='list',snapshotBundle=null,snapshotStepIndex=-1,snapshotLoad=0,snapshotListLoad=0;
+  let instructionsTab='list',snapshotListLoad=0;
+  const snapshotLoads=new WeakMap();
   function setInstructionsTab(tab){
     instructionsTab=tab==='snapshots'?'snapshots':'list';
     const list=$('instructions-pane-list'),snaps=$('instructions-pane-snapshots');
@@ -193,17 +194,16 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       if(openLatest)await openSnapshot(items[0].request_id);
     }catch(error){if(load===snapshotListLoad)box.textContent='读取失败：'+error.message+'。点击刷新最近请求重试。'}
   }
-  async function openSnapshot(requestId,messageId,detail=$('snapshot-detail'),readOnly=false){
-    const load=++snapshotLoad;
+  async function openSnapshot(requestId,messageId,detail=$('snapshot-detail'),readOnly=document.documentElement.classList.contains('mobile')){
+    const load={};snapshotLoads.set(detail,load);
     detail.hidden=false;detail.textContent='正在读取这一轮请求…';
     const url=messageId?('/api/request-snapshot?message_id='+encodeURIComponent(messageId)):('/api/request-snapshot?id='+encodeURIComponent(requestId||''));
     try{
       const response=await api(url);const data=await response.json();
-      if(load!==snapshotLoad)return false;
+      if(snapshotLoads.get(detail)!==load)return false;
       if(!response.ok)throw new Error((data&&data.error)||'没有这一轮的快照');
-      snapshotBundle=data;snapshotStepIndex=(data.steps||[]).length-1;
-      renderSnapshot(detail,readOnly);return true;
-    }catch(error){if(load===snapshotLoad){snapshotBundle=null;detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
+      renderSnapshot(detail,data,(data.steps||[]).length-1,readOnly);return true;
+    }catch(error){if(snapshotLoads.get(detail)===load){detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
   }
   async function openInstructionEdit(id){
     if(!instructionsData||document.body.dataset.currentPage!=='instructions')await setPage('instructions');
@@ -223,12 +223,11 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     await openInstructionEdit(id);
   }
   window.veilDesktop?.onOpenInstruction?.(id=>{if(typeof id==='string')openInstructionEdit(id)});
-  function renderSnapshot(box=$('snapshot-detail'),readOnly=false){
-    const bundle=snapshotBundle;if(!box||!bundle)return;
+  function renderSnapshot(box,bundle,step,readOnly){
     box.hidden=false;box.replaceChildren();
     const steps=Array.isArray(bundle.steps)?bundle.steps:[];
     if(!steps.length){const p=document.createElement('p');p.className='muted';p.textContent='这一轮没有记录。';box.appendChild(p);return}
-    const index=Math.max(0,Math.min(snapshotStepIndex,steps.length-1));
+    const index=Math.max(0,Math.min(step,steps.length-1));
     const record=steps[index];
     const comparison=record.comparison||{};
     const head=document.createElement('article');head.className='surface snapshot-head';
@@ -264,7 +263,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
         button.className=stepIndex===index?'active':'';
         const calls=(step.blocks||[]).filter(block=>block.role==='tool').length;
         button.textContent='第 '+(stepIndex+1)+' 次'+(stepIndex>0&&calls?' · '+calls+' 个工具返回':'');
-        button.onclick=()=>{snapshotStepIndex=stepIndex;renderSnapshot(box,readOnly)};
+        button.onclick=()=>renderSnapshot(box,bundle,stepIndex,readOnly);
         tabs.appendChild(button);
       });
       box.appendChild(tabs);
