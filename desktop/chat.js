@@ -621,7 +621,7 @@ function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
   for(let node=col.lastElementChild;node;node=node.previousElementSibling){
     if(node.classList.contains('think-block'))return (node.dataset.requestId||'')===(requestId||'')?node:null;
-    if(node.classList.contains('msg'))return null;
+    if(node!==typing&&node.classList.contains('msg'))return null;
   }
   return null;
 }
@@ -1894,11 +1894,7 @@ box.addEventListener('input',()=>{
   if(box.value.length>0)reportTyping(true);
   else typingTimer=setTimeout(()=>reportTyping(box.value.length>0),180);
 });
-$('request-reply').onclick=async()=>{
-  if(stopReplyInFlight||stopping||stopped)return;
-  const r=await api('/api/request-reply',{});
-  if(!r.ok)add('error','没提交成功，稍后重试');
-};
+$('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>send(b.dataset.cmd));
 $('activity-toggle').onclick=async()=>{
   $('activity-toggle').disabled=true;
