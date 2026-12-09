@@ -67,9 +67,14 @@ def _parse_jsonl_lines(text):
 
 
 def _jsonl_identity(item):
-    """Stable identity of one experience-memory row, or None when the row has none."""
+    """Stable identity of one companion JSONL row, or None when the row has none."""
     if not isinstance(item, dict):
         return None
+    if isinstance(item.get('idem_key'), str) and item.get('idem_key'):
+        return ('p7-feedback-key', item['idem_key'])
+    if all(isinstance(item.get(key), str) and item.get(key)
+           for key in ('request_id', 'exp_id', 'event_type', 'result_id')):
+        return ('p7-feedback', item['request_id'], item['exp_id'], item['event_type'], item['result_id'])
     kind = item.get('kind')
     source_key = item.get('source_key')
     if not isinstance(kind, str) or not kind:
@@ -78,6 +83,47 @@ def _jsonl_identity(item):
         return None
     return (kind, source_key, item.get('entry_index'), item.get('memory_id'),
             item.get('deferred_key'))
+
+
+LEGACY_FEEDBACK_FILE = 'experience-feedback.jsonl'
+
+
+def legacy_feedback_purge_tombstones(text, *, role=None):
+    """Extract {removed_event_id: raw_line} from legacy `feedback_purged` tombstone rows."""
+    tombstones = {}
+    for line, item in _parse_jsonl_lines(text):
+        if (isinstance(item, dict) and item.get('event_type') == 'feedback_purged'
+                and isinstance(item.get('removed_event_id'), str) and item['removed_event_id']
+                and (role is None or not item.get('role') or item.get('role') == role)):
+            tombstones.setdefault(item['removed_event_id'], line)
+    return tombstones
+
+
+def filter_purged_feedback_text(text, tombstones):
+    """Drop legacy feedback rows whose event_id was permanently purged, keeping tombstones."""
+    if not tombstones:
+        return text
+    ids = set(tombstones)
+    kept, seen, seen_tombstone_ids = [], set(), set()
+    for line, item in _parse_jsonl_lines(text):
+        if isinstance(item, dict):
+            if item.get('event_type') == 'feedback_purged':
+                removed_id = item.get('removed_event_id')
+                if isinstance(removed_id, str) and removed_id:
+                    if removed_id in seen_tombstone_ids:
+                        continue
+                    seen_tombstone_ids.add(removed_id)
+            elif item.get('event_id') in ids or item.get('removed_event_id') in ids:
+                continue
+        if line not in seen:
+            kept.append(line)
+            seen.add(line)
+    for removed_id, line in tombstones.items():
+        if removed_id not in seen_tombstone_ids and line and line not in seen:
+            kept.append(line)
+            seen.add(line)
+            seen_tombstone_ids.add(removed_id)
+    return '\n'.join(kept) + ('\n' if kept else '')
 
 
 def _merge_companion_lines(existing_text, bundle_text):
@@ -789,6 +835,10 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
         preserved_newer: list[str] = []
         companion_safety: dict[str, Path | None] = {}
         stamp = f'{int(time.time())}-{uuid.uuid4().hex[:8]}'
+        feedback_tombstones = {}
+        for fb_path in (role / LEGACY_FEEDBACK_FILE, companion_paths.get(LEGACY_FEEDBACK_FILE)):
+            if fb_path is not None and fb_path.exists():
+                feedback_tombstones.update(legacy_feedback_purge_tombstones(fb_path.read_text(encoding='utf-8')))
         try:
             for name in companions_meta:
                 src = companion_paths[name]
@@ -806,9 +856,11 @@ def restore_bundle(bundle_dir: str | Path, role_dir: str | Path) -> dict[str, An
                     # copy must not roll it back; only a missing file is restored from the backup.
                     preserved_newer.append(name)
                     continue
-                if name.endswith('.jsonl') and dst.exists():
+                if name.endswith('.jsonl') and (dst.exists() or (name == LEGACY_FEEDBACK_FILE and feedback_tombstones)):
                     merged_text = _merge_companion_lines(
-                        dst.read_text(encoding='utf-8'), src.read_text(encoding='utf-8'))
+                        dst.read_text(encoding='utf-8') if dst.exists() else '', src.read_text(encoding='utf-8'))
+                    if name == LEGACY_FEEDBACK_FILE and feedback_tombstones:
+                        merged_text = filter_purged_feedback_text(merged_text, feedback_tombstones)
                     temporary = role / f'.{name}.restore-{uuid.uuid4().hex}'
                     temporary.write_text(merged_text, encoding='utf-8')
                     os.replace(temporary, dst)

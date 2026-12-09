@@ -188,7 +188,7 @@ def parse_consolidation_output(raw_text):
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
     allowed = {'cognition_updates'}
-    if set(parsed.keys()) - {'importance_proposals', 'event_moves', 'event_closures'} != allowed:
+    if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
     updates = []
@@ -617,10 +617,35 @@ class CognitiveConsolidator:
                         pending_deletes.add(str(dr[0]))
 
             locked_mems = set()
+            sidecar_links_by_mem = {}
             if 'sidecar_state' in tables:
-                for lr in conn.execute('SELECT memory_id FROM sidecar_state WHERE locked=1'):
-                    if lr[0]:
-                        locked_mems.add(str(lr[0]))
+                sc_cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
+                select_cols = ['memory_id']
+                for opt in ('locked', 'links_json', 'merged_into'):
+                    if opt in sc_cols:
+                        select_cols.append(opt)
+                sc_rows = conn.execute(f"SELECT {', '.join(select_cols)} FROM sidecar_state").fetchall()
+                merged_mems = {
+                    str(sr['memory_id']) for sr in sc_rows
+                    if 'merged_into' in sc_cols and sr['memory_id'] and str(sr['merged_into'] or '').strip()
+                }
+                for sr in sc_rows:
+                    mid_s = str(sr['memory_id'] or '')
+                    if not mid_s:
+                        continue
+                    if 'locked' in sc_cols and sr['locked']:
+                        locked_mems.add(mid_s)
+                    if 'links_json' in sc_cols and mid_s not in merged_mems and sr['links_json']:
+                        try:
+                            raw_links = json.loads(sr['links_json'])
+                        except (TypeError, ValueError):
+                            raw_links = None
+                        if isinstance(raw_links, list):
+                            for target in raw_links:
+                                target_s = str(target or '').strip()
+                                if target_s and target_s != mid_s and target_s not in merged_mems:
+                                    sidecar_links_by_mem.setdefault(mid_s, set()).add(target_s)
+                                    sidecar_links_by_mem.setdefault(target_s, set()).add(mid_s)
 
             rows = conn.execute(
                 'SELECT id, title, body, body_sha256, created, last_active, '
@@ -721,6 +746,7 @@ class CognitiveConsolidator:
                     'importance': int(row['importance'] or 5),
                     'pinned': bool(row['pinned']),
                     'locked': mid in locked_mems,
+                    'links': sorted(sidecar_links_by_mem.get(mid) or ()),
                     'meaning': str(row['meaning'] or ''),
                     'why_remembered': str(row['why_remembered'] or ''),
                     'event_id': ev_id,
@@ -906,13 +932,17 @@ class CognitiveConsolidator:
 
         # Build relevance set to select historical anchors that connect to the new batch.
         new_tokens = set()
+        linked_ids = set()
         for mem in chosen_new:
             new_tokens.update(_lexical_tokens(mem['title'] + ' ' + mem['body'][:240] + ' ' + mem['why_remembered']))
+            linked_ids.update(mem.get('links') or ())
         for auto in chosen_auto:
             new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
 
         def anchor_score(mem):
             score = 0.0
+            if mem['id'] in linked_ids:
+                score += 10.0
             toks = _lexical_tokens(mem['title'] + ' ' + mem['body'][:200] + ' ' + mem['why_remembered'])
             overlap = len(toks & new_tokens)
             score += min(8.0, float(overlap) * 1.2)

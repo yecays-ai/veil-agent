@@ -666,6 +666,53 @@ def _verify_restored_files(root, files, failure):
             raise BackupError(failure)
 
 
+def _filter_staged_feedback_tombstones(stage, sources, manifest):
+    """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
+    from veil.brain.storage.brain_backup import (
+        LEGACY_FEEDBACK_FILE, filter_purged_feedback_text, legacy_feedback_purge_tombstones,
+    )
+
+    data = stage / "data"
+    if not data.is_dir():
+        return False
+    entries = {entry["path"]: entry for entry in manifest["files"]}
+    changed = False
+    for role in sorted((p for p in data.iterdir() if p.is_dir()), key=lambda p: p.name):
+        staged_fb = role / LEGACY_FEEDBACK_FILE
+        if staged_fb.is_symlink():
+            raise BackupError("恢复的反馈删除依据含链接。")
+        if not staged_fb.is_file():
+            continue
+        tombstones = {}
+        for origin in [*sources, stage]:
+            old_data = Path(origin) / "data"
+            old_role = old_data / role.name
+            candidate = old_role / LEGACY_FEEDBACK_FILE
+            if any(path.is_symlink() for path in (Path(origin), old_data, old_role, candidate)):
+                raise BackupError("恢复的反馈删除依据含链接。")
+            if candidate.is_file():
+                try:
+                    raw = candidate.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise BackupError("反馈删除依据无法核验，恢复未安装。") from exc
+                tombstones.update(legacy_feedback_purge_tombstones(raw, role=role.name))
+        if not tombstones:
+            continue
+        try:
+            original_text = staged_fb.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise BackupError("恢复的旧反馈文件无法核验，恢复未安装。") from exc
+        filtered_text = filter_purged_feedback_text(original_text, tombstones)
+        if filtered_text != original_text:
+            staged_fb.write_text(filtered_text, encoding="utf-8")
+            entry = entries.get(f"payload/data/{role.name}/{LEGACY_FEEDBACK_FILE}")
+            if entry is not None:
+                entry["sha256"] = _sha256(staged_fb)
+                entry["size"] = staged_fb.stat().st_size
+            changed = True
+    return changed
+
+
 def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=_AUTO,
                    desktop_running=_desktop_app_running, notice=None):
     if desktop_dir is _AUTO:
@@ -728,6 +775,12 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                 staged.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, staged)
             _verify_restored_files(stage, manifest["files"], "备份在校验后发生变化，恢复已取消。")
+
+            tombstone_sources = [target]
+            if original_safety is not None:
+                tombstone_sources.append(original_safety)
+            if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest):
+                notice("已按既有永久删除标记过滤旧反馈记录。")
 
             if replace:
                 existing_components = []

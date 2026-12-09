@@ -462,6 +462,76 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertIn("备份：1 份", text)
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
 
+    def test_restore_backup_enforces_legacy_feedback_purge_tombstones(self):
+        fb_old = (
+            json.dumps({"event_id": "fb-1", "role": "fixture", "event_type": "user_feedback", "note": "secret"}) + "\n"
+            + json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
+        )
+        (self.source / "data" / "fixture" / "experience-feedback.jsonl").write_text(fb_old, encoding="utf-8")
+        backup = self._create()
+
+        # Simulate target having already permanently purged fb-1 after the backup was taken.
+        (self.target / "data" / "fixture").mkdir(parents=True, exist_ok=True)
+        tombstone_line = json.dumps({
+            "event_id": "purge-1",
+            "role": "fixture",
+            "event_type": "feedback_purged",
+            "removed_event_id": "fb-1",
+        }) + "\n"
+        (self.target / "data" / "fixture" / "experience-feedback.jsonl").write_text(
+            json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
+            + tombstone_line,
+            encoding="utf-8",
+        )
+        notices = []
+        backup_restore.restore_backup(
+            backup, self.target, replace=True,
+            confirm=lambda _: "RESTORE", desktop_dir=None, notice=notices.append,
+        )
+        restored = (self.target / "data" / "fixture" / "experience-feedback.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("secret", restored)
+        self.assertIn("fb-2", restored)
+        self.assertIn("feedback_purged", restored)
+        self.assertTrue(any("旧反馈" in msg for msg in notices))
+
+    def test_restore_bundle_dedups_and_enforces_legacy_feedback_tombstones(self):
+        import sqlite3
+        from veil.brain.storage import brain_backup, veil_brain
+
+        def _init_db(db_path):
+            conn = sqlite3.connect(db_path)
+            conn.executescript(veil_brain.SCHEMA)
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('schema', '1')")
+            conn.execute("INSERT OR REPLACE INTO meta VALUES('digest', ?)", (veil_brain.canonical_digest(conn),))
+            conn.commit()
+            conn.close()
+
+        role_a = self.target.parent / "bundle_src_role"
+        role_a.mkdir(parents=True)
+        _init_db(role_a / "brain.db")
+        (role_a / "experience-feedback.jsonl").write_text(
+            json.dumps({"event_id": "fb-1", "idem_key": "k1", "event_type": "user_feedback", "note": "secret"}) + "\n"
+            + json.dumps({"event_id": "fb-2", "idem_key": "k2", "event_type": "user_feedback", "note": "keep"}) + "\n",
+            encoding="utf-8",
+        )
+        bundle = brain_backup.backup_bundle(role_a, self.backups / "bundles")["out_dir"]
+
+        role_b = self.target.parent / "bundle_dst_role"
+        role_b.mkdir(parents=True)
+        _init_db(role_b / "brain.db")
+        # Same k2 event formatted with different key order/whitespace + purge tombstone for fb-1.
+        (role_b / "experience-feedback.jsonl").write_text(
+            json.dumps({"note": "keep", "event_type": "user_feedback", "idem_key": "k2", "event_id": "fb-2"}, separators=(",", ":")) + "\n"
+            + json.dumps({"event_id": "purge-1", "event_type": "feedback_purged", "removed_event_id": "fb-1"}) + "\n",
+            encoding="utf-8",
+        )
+        brain_backup.restore_bundle(bundle, role_b)
+        lines = [json.loads(line) for line in (role_b / "experience-feedback.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        k2_rows = [row for row in lines if row.get("idem_key") == "k2"]
+        self.assertEqual(len(k2_rows), 1)
+        self.assertFalse(any(row.get("event_id") == "fb-1" for row in lines))
+        self.assertTrue(any(row.get("event_type") == "feedback_purged" and row.get("removed_event_id") == "fb-1" for row in lines))
+
 
 if __name__ == "__main__":
     unittest.main()
