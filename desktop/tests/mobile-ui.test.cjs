@@ -45,3 +45,49 @@ test('mobile message snapshots can load out of order and change steps independen
   assert.match(model(two), /^two2/);
   assert.equal(one.children[2].children.length, 2, 'no instruction editing in mobile');
 });
+
+test('shared bubble motion pairs a confirmed local send and the first reply with their source geometry', () => {
+  const effects = [], callbacks = [];
+  let reduced = false;
+  const bounds = (left, top, width, height) => ({left, top, width, height, right:left+width, bottom:top+height});
+  const source = bounds(18, 640, 300, 40), dots = bounds(36, 495, 38, 24);
+  const box = {getBoundingClientRect: () => source};
+  const log = {clientHeight:600, scrollHeight:800, scrollTop:200, getBoundingClientRect: () => bounds(0, 40, 390, 600)};
+  const typing = {querySelector: () => ({getBoundingClientRect: () => dots})};
+  const context = {
+    document: {getElementById: () => null, hidden:false},
+    window: {addEventListener() {}, matchMedia: () => ({matches: reduced})},
+    box, log, typing, performance:{now:() => 1000}, requestAnimationFrame:fn => callbacks.push(fn),
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../chat-bubbles.js'), 'utf8'), context);
+  const user = {kind:'user', request_id:'local-send'};
+  const assistant = {kind:'assistant'};
+  const render = () => ({
+    isConnected:true, getBoundingClientRect: () => bounds(80, 530, 160, 44),
+    animate: (keyframes, options) => effects.push({keyframes, options})
+  });
+  const paint = () => callbacks.splice(0).forEach(fn => fn());
+  context.rememberBubbleOrigin('local-send');
+  context.renderBubbleWithMotion({...user, request_id:'another-device'}, render, true);
+  paint();
+  assert.equal(effects.length, 0);
+  context.renderBubbleWithMotion(user, render, true);
+  context.renderBubbleWithMotion(user, render, true);
+  paint();
+  assert.equal(effects.length, 1);
+  assert.equal(effects[0].keyframes[0].transformOrigin, 'right center');
+  assert.match(effects[0].keyframes[0].transform,/translate\(78px,96px\)/);
+  context.renderBubbleWithMotion(assistant, render);
+  context.renderBubbleWithMotion(assistant, render, true);
+  context.renderBubbleWithMotion(assistant, render, 'first-reply');
+  paint();
+  assert.equal(effects.length, 2);
+  assert.equal(effects[1].keyframes[0].transformOrigin, 'left center');
+  log.scrollTop = 0;
+  context.renderBubbleWithMotion(assistant, render, 'first-reply');
+  log.scrollTop = 200;
+  reduced = true;
+  context.renderBubbleWithMotion(assistant, render, 'first-reply');
+  paint();
+  assert.equal(effects.length, 2);
+});
