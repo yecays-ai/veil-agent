@@ -513,7 +513,11 @@ class DesktopComposerContract(unittest.TestCase):
           let stopReply;
           ctx.api=()=>new Promise(resolve=>{stopReply=resolve});
           ctx.setBusy(true);
+          ctx.receiveEvent({ id: 4, kind: 'assistant', text: 'saved bubble' }, false);
+          rendered.length = 0;
           const waiting=ctx.stopTurn();
+          assert.equal(rendered.length,0,'an active stop is not Fast Forward');
+          assert.equal(ctx.revealQueue.length,1);
           ctx.setBusy(false);
           assert.equal(ctx.sendBtn.disabled,true);
           stopReply({ok:true});

@@ -17,6 +17,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     --phone-header-height: calc(56px + var(--phone-safe-top));
     --phone-header-fill: color-mix(in srgb, var(--veil-paper) 88%, transparent);
     --phone-composer-bottom: max(9px, env(safe-area-inset-bottom));
+    --phone-avatar-column: calc(max(36px, var(--custom-avatar-size, 36px)) + 8px);
     background: var(--veil-paper);
   }
   html.mobile { width: 100%; height: 100%; min-height: 0; }
@@ -124,6 +125,11 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile body:not(.detached-window) #log { padding: 12px max(8px, env(safe-area-inset-right)) 16px max(8px, env(safe-area-inset-left)); }
   html.mobile #log .col { padding: 13px 3px 24px; gap: 11px; }
+  /* Keep the avatar column even on grouped bubbles that omit the image. */
+  html.mobile #log .msg.assistant { margin-inline: var(--phone-avatar-column) 0; }
+  html.mobile #log :is(.msg-assistant-head .msg-avatar-trigger, #typing .typing-avatar) {
+    left: calc(-1 * var(--phone-avatar-column));
+  }
   html.mobile #log .msg:is(.assistant, .user):not(.sticker-msg, .virtual-card-message) {
     max-width: min(34rem, calc(100% - 52px));
     overflow-wrap: anywhere;

@@ -1574,9 +1574,9 @@ class Chat(MessageDelivery):
                 done.set()
 
         threading.Thread(target=run, name='veil-model-call', daemon=True).start()
-        while not done.wait(0.25):
-            if self.user_stop.is_set():
-                raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
+        while not done.wait(0.25) and not self.user_stop.is_set():
+            pass
+        if self.user_stop.is_set(): raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', self.cfg))
         if 'error' in box:
             raise box['error']
         self._confirm_turn_receipts(args, kwargs)

@@ -343,7 +343,7 @@ class ToolTurn:
                 chat.investigation.interrupt('user_stop', self.request_id, self.checkpoint_resuming)
                 self.checkpoint_interrupted = True
             self.final = (self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-                          if self.continuation_prefix else self.end_turn_here())
+                          if self.continuation_prefix and not chat.user_stop.is_set() else self.end_turn_here())
             return None
         except (KeyboardInterrupt, EOFError):
             if self.continuation_prefix:
@@ -379,12 +379,7 @@ class ToolTurn:
         chat = self.chat
         if not self.autonomy and chat.user_stop.is_set():
             # Lan pressed stop while this step was running: none of its tools run.
-            if self.continuation_prefix:
-                self.final = join_reply_continuation(self.continuation_prefix, message.content or '')
-                chat.tool_stop_reason = '回复续接已中断，已保留已生成的内容。'
-                chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
-            else:
-                self.final = self.end_turn_here()
+            self.final = self.end_turn_here()
             return False
         if not self.autonomy and not self.mixed_sent_messages and callable(chat.steer_pending) and chat.steer_pending():
             # Even the last step must not publish a draft written before a supplement.

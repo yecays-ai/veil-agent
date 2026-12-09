@@ -141,7 +141,7 @@ let stopReplyPending=false, stopReplyInFlight=false;
 function setBusy(b){
   busy=b;
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
-  const waiting=b||revealQueue.length>0;
+  const waiting=(b||revealQueue.length>0)&&!stopReplyPending;
   const hasDraft=!!box.value.trim()||selectedImages.length>0;
   const canStop=waiting&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
   const mode=canStop?'stop':'send';
@@ -178,8 +178,7 @@ function setBusy(b){
 }
 async function stopTurn(){
   if(stopReplyPending||transcribingVoice||stopping||stopped)return;
-  flushRevealQueue();
-  if(!busy){setBusy(false);return}
+  if(!busy){flushRevealQueue();setBusy(false);return}
   stopReplyInFlight=stopReplyPending=true;setBusy(busy);
   try{
     if(!(await api('/api/stop',{})).ok)throw Error('stop failed');
@@ -189,7 +188,7 @@ async function stopTurn(){
 
 async function requestReply(event){
   if(event.currentTarget.dataset.mode==='stop')return stopTurn();
-  if(stopReplyInFlight||stopping||stopped)return;
+  if(stopReplyInFlight||stopReplyPending||stopping||stopped)return;
   const r=await api('/api/request-reply',{});
   if(!r.ok)add('error','没提交成功，稍后重试');
 }
