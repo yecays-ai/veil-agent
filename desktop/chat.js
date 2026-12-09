@@ -6,7 +6,6 @@ const speechButton=$('speech-toggle'), speechStatus=$('speech-status');
 const speechDraftKey='veil-speech-draft';
 let speechRecorder=null,speechStream=null,speechChunks=[],speechSession=null,speechState='idle',speechPermissionPending=false,speechCancelled=false,speechDraftActive=false,speechTimer=null,speechErrorTimer=null;
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
-let stopReplyPending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
 let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, activityEnabled=false, exiting=false;
 let pollFailures=0;
@@ -618,46 +617,6 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   if(kind==='error')recentErrors.set(text,{at:Date.now(),count:1,node:d});
   return d;
 }
-const bubbleTranslationQueue=new Map();
-let bubbleTranslationRunning=false,bubbleTranslationUnavailable=false;
-const bubbleTranslationObserver=new IntersectionObserver(entries=>{
-  for(const {target,isIntersecting} of entries){
-    if(!isIntersecting)continue;
-    bubbleTranslationObserver.unobserve(target);
-    const text=target.dataset.messageText;
-    if(text)bubbleTranslationQueue.set(target,text);
-  }
-  void drainBubbleTranslations();
-},{root:log});
-function queueBubbleTranslation(node,text){
-  if(bubbleTranslationUnavailable||!node.classList.contains('assistant')||
-     node.classList.contains('sticker-msg')||node.dataset.mediaId||
-     typeof text!=='string'||text.length>3000||
-     !/[a-z]/i.test(text)||/[\u3400-\u9fff]|https?:\/\/|\x60/.test(text))return;
-  bubbleTranslationObserver.observe(node);
-}
-async function drainBubbleTranslations(){
-  if(bubbleTranslationRunning||bubbleTranslationUnavailable)return;
-  bubbleTranslationRunning=true;
-  try{
-    for(const [node,text] of bubbleTranslationQueue){
-      bubbleTranslationQueue.delete(node);
-      if(!node.isConnected||node.dataset.messageText!==text)continue;
-      try{
-        const result=await api('/api/chat/translate',{text},10000);
-        if(result.status===404||result.status===503){
-          bubbleTranslationUnavailable=true;bubbleTranslationObserver.disconnect();bubbleTranslationQueue.clear();break;
-        }
-        if(!result.ok)continue;
-        const {translation}=await result.json();
-        if(typeof translation!=='string'||!translation||!node.isConnected||node.dataset.messageText!==text)continue;
-        const line=document.createElement('div');
-        line.className='msg-translation';line.lang='zh-Hans';line.textContent=translation;
-        scrollIfFollowing(()=>{node.querySelector('.msg-translation')?.remove();node.append(line)});
-      }catch(_){/* The original message remains available. */}
-    }
-  }finally{bubbleTranslationRunning=false}
-}
 function traceBlock(requestId){
   // Approval cards and notices may sit between two steps of one reply; stop at a real chat bubble.
   for(let node=col.lastElementChild;node;node=node.previousElementSibling){
@@ -928,47 +887,6 @@ function updateSelectionBar(){
   const bar=$('selection-bar');if(!bar)return;
   bar.hidden=!multiSelect;$('selection-count').textContent=`已选 ${selectedMessageIds.size} 条`;
   $('selection-delete').disabled=selectedMessageIds.size===0;
-}
-function setBusy(b){
-  busy=b;
-  if(!b)stopReplyPending=false;
-  const waiting=b||revealQueue.length>0,canStop=waiting&&!transcribingVoice&&!stopping&&!stopped;
-  const mode=canStop?'stop':'send';
-  if(sendBtn.dataset.mode!==mode){
-    sendBtn.dataset.mode=mode;
-    sendBtn.innerHTML=window.veilIcon(mode,18);
-  }
-  const label=canStop?(stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息'):'发送';
-  sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
-  sendBtn.disabled=canStop?stopReplyPending:(sending||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending);
-  voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
-  if(waiting&&!typing&&!stopped){
-    scrollIfFollowing(()=>{
-      typing=document.createElement('div');typing.id='typing';typing.setAttribute('role','status');
-      const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
-      avatar.src=$('avatar-change')?.querySelector('img.peter-avatar')?.getAttribute('src')||'assets/pep.png';
-      const indicator=document.createElement('span');indicator.className='typing-indicator';
-      typing.append(avatar,indicator);col.appendChild(typing);
-    });
-  }
-  if(waiting&&typing){
-    const indicator=typing.lastElementChild;
-    if(indicator.dataset.kind!==(transcribingVoice?'voice':'reply')){
-      indicator.dataset.kind=transcribingVoice?'voice':'reply';
-      indicator.innerHTML=transcribingVoice?'转写中…':'<i></i><i></i><i></i>';
-      typing.setAttribute('aria-label',transcribingVoice?'正在转写语音':'正在回复');
-    }
-  }
-  if((!waiting||stopped)&&typing){typing.remove();typing=null}
-}
-async function stopTurn(){
-  if(stopReplyPending||transcribingVoice||stopping||stopped)return;
-  flushRevealQueue();
-  if(!busy){setBusy(false);return}
-  stopReplyPending=true;setBusy(busy);
-  try{
-    if(!(await api('/api/stop',{})).ok)throw Error('stop failed');
-  }catch(_){stopReplyPending=false;setBusy(busy);notify('没能停止回复，请再试一次','error')}
 }
 async function api(path,body,timeoutMs=30000){
   const result=await window.veilDesktop.request(path,body,timeoutMs);

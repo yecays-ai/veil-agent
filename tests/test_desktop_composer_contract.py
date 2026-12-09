@@ -444,7 +444,7 @@ class DesktopComposerContract(unittest.TestCase):
         });
         vm.runInContext([
           section('function applyRevealedEvent(', 'function esc('),
-          section('function setBusy(', 'async function api('),
+          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function setBusy(')),
           section('async function startSpeech(', 'speechButton.onclick='),
           section('async function startVoice(', 'function stopVoice('),
         ].join('\n'), ctx);
