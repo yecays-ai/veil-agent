@@ -1,4 +1,5 @@
 """Persistent Dream state and redacted run log serialization."""
+import re
 from datetime import datetime, timezone
 
 
@@ -9,6 +10,59 @@ MAX_PROCESSED_FEEDBACK = 4000
 MAX_ANALYZED_FEEDBACK = 4000
 
 MAX_REFLECTION_OPERATIONS = 2000
+
+
+# Only unambiguous, affirmative terminal statements can be cited for automatic closure.
+_ENDING = re.compile(
+    r"(?:The [\w -]{1,75} (?:is|was|has been) (?:(?:now|fully|completely) )?"
+    r"(?:done|finished|resolved|fixed|closed|cancelled|canceled|settled)[.!]?"
+    r"|[^。！？，、；：\n]{1,40}(?:已经|终于)(?:彻底|正式|全部)?"
+    r"(?:解决|完成|结束|修好|取消|结案|收尾)了[。！]?)", re.IGNORECASE)
+
+
+def ending_quote(text):
+    return (isinstance(text, str) and len(text) <= 120
+            and not any(cue in text for cue in ('如果', '假如', '以为', '听说', '据说', '好像', '没有', '并未'))
+            and bool(_ENDING.fullmatch(text)))
+
+
+def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
+                     batch_key='', inputs=None, results=None, cost_cny=0.0,
+                     original_cost_cny=None, resumed_from_pending_commit=None,
+                     prompt_tokens=None, completion_tokens=None,
+                     cached_tokens=None, cache_status=None, duration_ms=None):
+    rec = {
+        'run_id': run_id, 'started_at': started_at, 'finished_at': finished_at,
+        'trigger': trigger, 'status': status, 'reason': reason,
+        'batch_key': batch_key, 'policy_version': POLICY_VERSION,
+        'inputs': inputs if inputs is not None else {},
+        'results': results if results is not None else {}, 'cost_cny': cost_cny,
+    }
+    if original_cost_cny is not None:
+        rec['original_cost_cny'] = original_cost_cny
+    if resumed_from_pending_commit is not None:
+        rec['resumed_from_pending_commit'] = resumed_from_pending_commit
+    for key, val in (('prompt_tokens', prompt_tokens), ('completion_tokens', completion_tokens),
+                     ('cached_tokens', cached_tokens), ('cache_status', cache_status),
+                     ('duration_ms', duration_ms)):
+        if val is not None:
+            rec[key] = val
+    return rec
+
+
+def inputs_summary_for(batch):
+    audit_stats = batch.get('autonomy_audit_stats') or {}
+    return {
+        'new_memory_ids': [m['id'] for m in batch['new_memories']],
+        'anchor_memory_ids': [m['id'] for m in batch['anchor_memories']],
+        'autonomy_ids': [a['id'] for a in batch['autonomy_items']],
+        'trimmed_new_count': int(batch.get('trimmed_new_count') or 0),
+        'trimmed_auto_count': int(batch.get('trimmed_auto_count') or 0),
+        'excluded_autonomy_unclean': int(audit_stats.get('excluded_unclean') or 0),
+        'excluded_autonomy_unaudited': int(audit_stats.get('excluded_unaudited') or 0),
+        'existing_relationship_count': len(batch['existing_cognition']['relationship_items']),
+        'existing_experience_count': len(batch.get('existing_experiences') or ()),
+    }
 
 
 def _parse_dt(value):
