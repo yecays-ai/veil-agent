@@ -1,0 +1,71 @@
+"""Opt-in lock-screen ping for a delivered autonomous message."""
+from functools import wraps
+from http.client import HTTPSConnection, HTTPException
+import json
+import logging
+import re
+from threading import Thread
+from urllib.parse import urlsplit
+
+from dotenv import dotenv_values
+
+from veil.core.runtime_env import env_file
+
+
+def _send(payload):
+    connection = HTTPSConnection('api.day.app', timeout=5)
+    try:
+        connection.request('POST', '/push', json.dumps(payload).encode('utf-8'),
+                           {'Content-Type': 'application/json'})
+        with connection.getresponse() as response:
+            if response.status != 200:
+                logging.warning('Bark phone notification rejected (HTTP %s)', response.status)
+    except (OSError, HTTPException):
+        logging.warning('Bark phone notification unavailable')
+    finally:
+        connection.close()
+
+
+def _payload(cfg):
+    values = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig')
+    try:
+        target = urlsplit((values.get('VEIL_BARK_TEST_LINK') or '').strip())
+        if target.scheme != 'https' or target.netloc.lower() != 'api.day.app':
+            return None
+    except ValueError:
+        return None
+    key = target.path.split('/', 2)[1] if target.path.startswith('/') else ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', key):
+        return None
+    payload = {'device_key': key, 'title': cfg.name, 'body': '给你发了一条新消息', 'group': 'VEIL'}
+    link = (values.get('VEIL_BARK_OPEN_URL') or '').strip()
+    try:
+        parts = urlsplit(link)
+        if (parts.scheme in {'http', 'https'} and parts.hostname and not parts.username
+                and not parts.password and not parts.query and not parts.fragment
+                and parts.path in {'', '/'}):
+            payload['url'] = link
+    except ValueError:
+        pass
+    return payload
+
+
+def for_wake(output, cfg):
+    """Keep chat delivery unchanged; only the first saved bubble in this wake rings."""
+    sent = False
+
+    @wraps(output)
+    def deliver(message):
+        nonlocal sent
+        output(message)
+        if sent or not getattr(message, 'message_id', None) or getattr(message, 'is_error', False):
+            return
+        sent = True
+        try:
+            payload = _payload(cfg)
+            if payload:
+                Thread(target=_send, args=(payload,), daemon=True, name='veil-bark-push').start()
+        except (OSError, RuntimeError, ValueError):
+            logging.warning('Bark phone notification could not start')
+
+    return deliver

@@ -1,0 +1,40 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from veil.autonomy import phone_push
+from veil.core.agent_types import ChatOutput
+
+
+class PhonePushTests(unittest.TestCase):
+    def test_one_private_ping_for_visible_autonomous_messages(self):
+        with TemporaryDirectory() as folder, patch.object(phone_push, 'Thread') as worker:
+            cfg = SimpleNamespace(root=folder, name='Companion')
+            path = Path(folder) / '.env'
+            path.write_text('VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test\n'
+                            'VEIL_BARK_OPEN_URL=https://phone.example/\n', encoding='utf-8')
+            messages = []
+            publish = phone_push.for_wake(messages.append, cfg)
+            publish(ChatOutput('not saved'))
+            publish(ChatOutput('error', message_id='x', is_error=True))
+            worker.assert_not_called()
+            publish(ChatOutput('secret chat body', message_id='one'))
+            publish(ChatOutput('another bubble', message_id='two'))
+            self.assertEqual(len(messages), 4)
+            worker.assert_called_once()
+            payload, = worker.call_args.kwargs['args']
+            self.assertEqual(payload, {'device_key': 'dummy-example', 'title': 'Companion',
+                                       'body': '给你发了一条新消息', 'group': 'VEIL',
+                                       'url': 'https://phone.example/'})
+            worker.return_value.start.assert_called_once()
+
+    def test_no_key_or_private_url_parameters(self):
+        with TemporaryDirectory() as folder:
+            cfg = SimpleNamespace(root=folder, name='Companion')
+            self.assertIsNone(phone_push._payload(cfg))
+            Path(folder, '.env').write_text(
+                'VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test\n'
+                'VEIL_BARK_OPEN_URL=https://phone.example/?session=sensitive\n', encoding='utf-8')
+            self.assertNotIn('url', phone_push._payload(cfg))
