@@ -20,11 +20,12 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import replace
 from decimal import Decimal
 
 from veil import prompts
+from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS
 
 COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
@@ -38,6 +39,14 @@ CARD_CHARS = 300
 # retry or degradation path, only headroom for the same single judge call.
 DEFAULTS = {'enabled': True, 'timeout_seconds': 6.0, 'ombre_candidates': 8, 'vector_candidates': 8,
             'breaker_failures': 3, 'breaker_seconds': 300}
+
+# The same cold-socket cost the embedding client pays applies to the judge's own call (measured on
+# this machine: 1.0 s cold against 0.45 s warm for api.deepseek.com). While a conversation is
+# active, a free GET /models every KEEPALIVE_PING_SECONDS keeps both the embedding and the judge
+# sockets open; the keeper stops after KEEPALIVE_WINDOW_SECONDS without a recall turn, so an idle
+# Peter does not keep talking to the providers.
+KEEPALIVE_PING_SECONDS = 40.0
+KEEPALIVE_WINDOW_SECONDS = 600.0
 
 
 def format_recent_context(recent, *, max_turns=2, user_clip=140, assistant_clip=100, cfg=None):
@@ -192,6 +201,13 @@ class RecallJudge:
         self._brain_rows = None
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
+        self._last_turn = 0.0
+        self._keeper = None
+        self._keeper_stop = threading.Event()
+        self._keeper_lock = threading.Lock()
+        self._warm_lock = threading.Lock()
+        self._warming = None
+        self._closed = False
 
     # --- the switch (Lan's): a file read every turn, so turning it off acts at once, nothing else changes ---
     def enabled(self):
@@ -217,6 +233,13 @@ class RecallJudge:
         return bool(self.enabled() and self.model is not None and not self.breaker_open())
 
     def close(self):
+        with self._keeper_lock:
+            self._closed = True
+            self._keeper_stop.set()
+            keeper, warming = self._keeper, self._warming
+        for thread in (keeper, warming):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=1.0)
         self._pool.shutdown(wait=False)
 
     # --- one turn ---------------------------------------------------------------------------------------
@@ -258,29 +281,127 @@ class RecallJudge:
             budget.settle_estimate(reservation, accounting=accounting, settled_amount=settled, usage_tokens=usage)
 
     def warm(self):
-        """Build the embedder and open its connection in the background right after start, so the first message does not pay."""
+        """Build the embedder and open both recall connections in the background right after start,
+        so the first message of a session does not pay a handshake."""
         def build():
             try:
                 self._embed('hello')
             except Exception:
                 pass
         self._pool.submit(build)
+        self._warm_model_async()
 
     def prefetch(self, query):
         """Start embedding her sentence now, so it overlaps with Ombre's own search instead of adding to it."""
-        return self._pool.submit(self._embed, query)
+        self._touch_connections()
+        try:
+            future = self._pool.submit(self._embed, query)
+        except RuntimeError:
+            # The judge was closed between the touch and the submit: hand the caller its normal
+            # technical-failure path instead of raising out of the chat turn.
+            future = Future()
+            future.set_exception(JudgeFailed('closed'))
+            return future
+        # On the first turn after an idle pause both sockets are cold; this warm-up runs beside the
+        # embedding so the judge call starts on a kept-alive connection instead of paying its own
+        # handshake after the embedding wait. It gets its own daemon thread: the free listing can
+        # block far longer than one embedding and must never hold a recall worker.
+        self._warm_model_async()
+        # A memory write between turns makes the book index reload from brain.db; that read needs no
+        # query vector, so it runs now, while the embedding is in flight, instead of after the wait
+        # (it measured 0.31 s of the old synchronous turn).
+        try:
+            index = self._index()
+            if index is not None:
+                index.refresh()
+        except Exception:
+            pass  # the search below records the real failure; a cold index is not fatal
+        return future
 
-    def _vector_candidates(self, query_vector, taken):
+    # --- keeping the two recall sockets warm between turns ----------------------------------------
+    def _touch_connections(self):
+        """A recall turn just started: keep both HTTPS pools alive while the conversation is active.
+
+        The keeper only sends the free GET /models listing, never an embedding or chat request, so it
+        books nothing and costs nothing. Both providers keep an idle socket open long past one chat
+        turn (>=120 s measured here) while httpx drops it after five seconds; this is what turns the
+        next turn's two handshakes into reused sockets."""
+        with self._keeper_lock:
+            if self._closed:
+                return
+            self._last_turn = self.clock()
+            if self._keeper is not None and self._keeper.is_alive():
+                return
+            self._keeper_stop.clear()
+            self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive',
+                                            daemon=True)
+            self._keeper.start()
+
+    def _keep_connections(self):
+        try:
+            while not self._keeper_stop.is_set():
+                if not self.active():
+                    return  # switched off or paused: stop sending provider traffic at once
+                remaining = KEEPALIVE_WINDOW_SECONDS - (self.clock() - self._last_turn)
+                if remaining <= 0:
+                    with self._keeper_lock:
+                        if self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS:
+                            continue  # a new turn arrived while this keeper was about to expire
+                        self._keeper = None
+                        return
+                if self._keeper_stop.wait(min(KEEPALIVE_PING_SECONDS, remaining)):
+                    return
+                if (self.clock() - self._last_turn <= KEEPALIVE_WINDOW_SECONDS
+                        and self.active()):
+                    self._ping_connections()
+        finally:
+            with self._keeper_lock:
+                if self._keeper is threading.current_thread():
+                    self._keeper = None
+
+    def _ping_connections(self):
+        ping = getattr(self._embedder, 'ping', None)
+        if callable(ping):
+            try:
+                ping()
+            except Exception:
+                pass
+        self._warm_model()
+
+    def _warm_model_async(self):
+        """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
+        with self._warm_lock:
+            if self._closed or (self._warming is not None and self._warming.is_alive()):
+                return
+            self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
+            self._warming.start()
+
+    def _warm_model(self):
+        factory = getattr(self.model, 'provider_client', None)
+        if not callable(factory):
+            return
+        try:
+            factory(dict(self.cfg.provider)).models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
+        except Exception:
+            pass
+
+    def _index(self):
+        """The book index this judge reads, or None when the memory layer keeps no Brain database."""
         from veil.brain.recall import brain_retrieval
-        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
         authority = getattr(self.memory, 'brain_authority', None)
         if authority is None:
-            return []
+            return None
         settings = brain_retrieval.load_settings(
             (getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
+        return brain_retrieval.get_index(authority.db_path, settings)
+
+    def _vector_candidates(self, query_vector, taken):
+        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
+        index = self._index()
+        if index is None:
+            return []
         current_model = str((getattr(self.memory, 'cfg', None) and
                              getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
-        index = brain_retrieval.get_index(authority.db_path, settings)
         return index.vector_candidates(
             query_vector, model=current_model, limit=self.settings['vector_candidates'],
             excluded=taken, diagnostics=self._vector_note,

@@ -28,6 +28,25 @@ FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
 RETIRED_CC_BUILTINS = frozenset({'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'})
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
                'glance': '瞄一眼', 'delegate': '委派任务'}
+
+# The recall path and the background memory work call the same provider every turn. Both providers
+# keep an idle HTTPS connection open far longer than one chat turn (measured on this machine: the
+# same socket still answered after 120 s idle for api.siliconflow.cn and api.deepseek.com), while
+# httpx drops idle sockets after 5 s by default. A turn that started more than five seconds after the
+# previous one therefore paid a fresh DNS/TCP/TLS handshake every time - measured 1.3-1.8 s cold
+# against 0.40 s warm for the embedding host and 1.0 s cold against 0.45 s warm for the judge host.
+CONNECTION_KEEPALIVE_SECONDS = 90.0
+CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
+
+
+def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
+    """An HTTPS pool whose idle socket outlives one chat turn."""
+    import httpx
+    return httpx.Client(timeout=timeout,
+                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8,
+                                            keepalive_expiry=keepalive_seconds))
+
+
 GLANCE_DEFAULT_MODEL = 'grok-4.6'  # Ticket 211: preferred glance model when Lan has configured it
 DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')

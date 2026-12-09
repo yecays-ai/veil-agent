@@ -1215,6 +1215,15 @@ class Memory(RecallDelivery):
         # whole-library scan by us. P6-S1: the random drift section was a dead branch (it only fired
         # when a vector-backed search returned fewer than three hits, which never happens) and was
         # removed together with its diagnostics; the importance-ordered pool is unchanged.
+        # P6-S1 G-A05: the same query is embedded (and booked) once per turn, and starting it here
+        # lets the event ledger below be read while that provider request is already in flight.
+        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
+                 and query.strip() else None)
+        prefetched = None
+        prefetched_timeout = None
+        if judge is not None and judge.active():
+            prefetched = judge.prefetch(query)
+            prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
         ledger = self._event_ledger()
         cold = ledger['cold']
         try:
@@ -1222,15 +1231,6 @@ class Memory(RecallDelivery):
         except Exception as exc:
             self.retrieval_failure('association_pool', exc)
             breath_blocks = []
-        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
-                 and query.strip() else None)
-        prefetched = None
-        prefetched_timeout = None
-        if judge is not None and judge.active():
-            # P6-S1 G-A05: this one embedding is shared with search_candidates below, so the same
-            # query is embedded (and booked) once per turn instead of once per caller.
-            prefetched = judge.prefetch(query)
-            prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
         try:
             # Ticket 381: Ombre also returns archived memories, and its top three are cut before we look at
             # visibility, so an archived hit used up a slot and was then dropped. Ask for a few spare hits,

@@ -92,6 +92,7 @@ def _fake_openai(seen, *, on_request=None):
         })
 
     def client(**kwargs):
+        kwargs.pop('http_client', None)
         return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
     return client

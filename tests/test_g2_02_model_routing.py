@@ -132,6 +132,7 @@ class FakeProviderHarness:
         return handler(entry)
 
     def openai_factory(self, **kwargs):
+        kwargs.pop('http_client', None)
         return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(self.transport)))
 
 

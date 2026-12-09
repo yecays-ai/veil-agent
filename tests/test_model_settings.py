@@ -606,6 +606,7 @@ model = "sonnet"
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}})
 
         def client(**kwargs):
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
         with patch('openai.OpenAI', side_effect=client):
@@ -835,6 +836,7 @@ model = "sonnet"
                 'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}})
 
         def factory(**kwargs):
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
         store = Store(self.root / 'data')
@@ -965,6 +967,7 @@ model = "sonnet"
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
 
         def factory(**kwargs):
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
         with patch('openai.OpenAI', side_effect=factory):
@@ -1010,6 +1013,7 @@ model = "sonnet"
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
 
         def factory(**kwargs):
+            kwargs.pop('http_client', None)
             return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
         with patch('openai.OpenAI', side_effect=factory):
