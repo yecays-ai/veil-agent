@@ -302,6 +302,8 @@
       <p class="wb-note">先在电脑上打开它，再添加</p>
     </article>
     <article class="surface appearance-card"><div class="section-heading"><div><h3>外观</h3></div><button id="reset-appearance" class="quiet-button">恢复默认</button></div>
+      <label class="setting-row" for="chat-auto-translate"><span>自动翻译 <small class="wb-note">把英文气泡发给硅基流动，简中译文显示在原文下方。</small></span><input id="chat-auto-translate" type="checkbox" role="switch"></label>
+      <p id="chat-translation-status" class="wb-note" role="status" hidden>翻译服务还没接通。</p>
       <label class="setting-row range-row" for="window-opacity"><span>整体透明度</span><input id="window-opacity" type="range" min="20" max="100" step="1"><output id="window-opacity-value"></output></label>
       <div class="opacity-settings" aria-label="各页面透明度"><p>单独调整页面</p>
         <label class="setting-row range-row" for="chat-opacity"><span>聊天</span><input id="chat-opacity" type="range" min="20" max="100" step="1"><output id="chat-opacity-value"></output></label>
@@ -382,8 +384,8 @@
   <script src="nowhere-activity.js"></script>
   <script src="chat-inspection.js"></script>
   <script src="chat-model-settings.js"></script>
-  <script src="emoji-data.js"></script>
   <script src="chat-bubbles.js"></script>
+  <script src="emoji-data.js"></script>
   <script src="chat.js"></script>
   <script src="approvals-notify.js"></script>
   <script src="peter-page.js"></script>

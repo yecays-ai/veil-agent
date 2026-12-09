@@ -381,7 +381,7 @@ body{isolation:isolate}
 #diag-memory-review::backdrop{background:#0006}
 #diag-memory-review:not([open]){display:none}
 
-.msg.assistant .msg-translation{margin-top:5px;color:var(--muted);font-size:.88em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.assistant .msg-translation{margin-top:5px;color:inherit;opacity:.74;font-size:.88em;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .typing-avatar{width:36px;height:36px;object-fit:cover;border-radius:50%}
 .typing-indicator{display:flex;align-items:center;gap:4px;min-height:25px;padding:0 9px;background:var(--panel);border:1px solid var(--line);border-radius:999px}

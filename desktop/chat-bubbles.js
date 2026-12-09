@@ -1,8 +1,35 @@
 // Shared desktop/mobile bubble presentation. chat.js owns message and turn state.
-const bubbleTranslationQueue=new Map();
+const bubbleTranslationQueue=new Map(),bubbleTranslationKey='veil-chat-auto-translate';
+const bubbleTranslationToggle=document.getElementById('chat-auto-translate');
+const bubbleTranslationStatus=document.getElementById('chat-translation-status');
+let bubbleTranslationEnabled=false,bubbleTranslationRevision=0;
+try{bubbleTranslationEnabled=localStorage.getItem(bubbleTranslationKey)==='on'}catch(_){}
+if(bubbleTranslationToggle)bubbleTranslationToggle.checked=bubbleTranslationEnabled;
+function setBubbleTranslationEnabled(enabled){
+  if(bubbleTranslationToggle)bubbleTranslationToggle.checked=enabled;
+  if(bubbleTranslationEnabled===enabled)return;
+  bubbleTranslationEnabled=enabled;bubbleTranslationRevision++;
+  bubbleTranslationUnavailable=false;
+  if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
+  bubbleTranslationObserver?.disconnect();bubbleTranslationQueue.clear();
+  if(enabled){
+    col.querySelectorAll('[data-translation-candidate]').forEach(node=>queueBubbleTranslation(node,node.dataset.messageText));
+  }else{
+    scrollIfFollowing(()=>col.querySelectorAll('.msg-translation').forEach(node=>node.remove()));
+  }
+}
+bubbleTranslationToggle?.addEventListener('change',()=>{
+  const enabled=bubbleTranslationToggle.checked;
+  try{localStorage.setItem(bubbleTranslationKey,enabled?'on':'off')}catch(_){}
+  setBubbleTranslationEnabled(enabled);
+});
+window.addEventListener('storage',event=>{
+  if(event.key===bubbleTranslationKey)setBubbleTranslationEnabled(event.newValue==='on');
+});
 let bubbleTranslationRunning=false,bubbleTranslationUnavailable=false;
 let bubbleTranslationObserver;
 function bubbleVisibilityChanged(entries){
+  if(!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
   for(const {target,isIntersecting} of entries){
     if(!isIntersecting)continue;
     bubbleTranslationObserver.unobserve(target);
@@ -12,28 +39,33 @@ function bubbleVisibilityChanged(entries){
   void drainBubbleTranslations();
 }
 function queueBubbleTranslation(node,text){
-  if(bubbleTranslationUnavailable||!node.classList.contains('assistant')||
-     node.classList.contains('sticker-msg')||node.dataset.mediaId||
-     typeof text!=='string'||text.length>3000||
-     !/[a-z]/i.test(text)||/[\u3400-\u9fff]|https?:\/\/|\x60/.test(text))return;
+  const eligible=node.classList.contains('assistant')&&!node.classList.contains('sticker-msg')&&
+    !node.dataset.mediaId&&typeof text==='string'&&text.length<=3000&&
+    /[a-z]/i.test(text)&&!/[\u3400-\u9fff]|https?:\/\/|\x60/.test(text);
+  node.toggleAttribute('data-translation-candidate',eligible);
+  if(!eligible||!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
   bubbleTranslationObserver??=new IntersectionObserver(bubbleVisibilityChanged,{root:log});
   bubbleTranslationObserver.observe(node);
 }
 async function drainBubbleTranslations(){
-  if(bubbleTranslationRunning||bubbleTranslationUnavailable)return;
+  if(!bubbleTranslationEnabled||bubbleTranslationRunning||bubbleTranslationUnavailable)return;
   bubbleTranslationRunning=true;
   try{
     for(const [node,text] of bubbleTranslationQueue){
       bubbleTranslationQueue.delete(node);
       if(!node.isConnected||node.dataset.messageText!==text)continue;
+      const revision=bubbleTranslationRevision;
       try{
         const result=await api('/api/chat/translate',{text},10000);
+        if(revision!==bubbleTranslationRevision)continue;
         if(result.status===404||result.status===503){
-          bubbleTranslationUnavailable=true;bubbleTranslationObserver.disconnect();bubbleTranslationQueue.clear();break;
+          bubbleTranslationUnavailable=true;bubbleTranslationObserver.disconnect();bubbleTranslationQueue.clear();
+          if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=false;
+          break;
         }
         if(!result.ok)continue;
         const {translation}=await result.json();
-        if(typeof translation!=='string'||!translation||!node.isConnected||node.dataset.messageText!==text)continue;
+        if(revision!==bubbleTranslationRevision||typeof translation!=='string'||!translation||!node.isConnected||node.dataset.messageText!==text)continue;
         const line=document.createElement('div');
         line.className='msg-translation';line.lang='zh-Hans';line.textContent=translation;
         scrollIfFollowing(()=>{node.querySelector('.msg-translation')?.remove();node.append(line)});
