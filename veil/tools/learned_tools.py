@@ -14,7 +14,8 @@ RELATIONSHIP_SOURCES = {'type': 'array', 'items': {'type': 'string'},
                                         'Without verifiable user evidence it stays uncertain.')}
 PROFILE_APPEND = {'type': 'function', 'function': {
     'name': 'profile_append',
-    'description': ('Add a passage to the user\'s profile (separate section budgets). '
+    'description': ('Add a passage to the user\'s profile (each section has its own UTF-8 byte budget; '
+                    'the result reports bytes used and warns when a section is nearly full). '
                     'facts = about the user; growth = your own lessons; relationship = shared agreements '
                     'and boundaries. Use profile_replace to revise a passage. When the user sets a lasting '
                     'ritual or boundary, consider a relationship entry without being asked. Cite the '
@@ -28,8 +29,9 @@ PROFILE_APPEND = {'type': 'function', 'function': {
 PROFILE_REPLACE = {'type': 'function', 'function': {
     'name': 'profile_replace',
     'description': ('Revise or retire a passage in their profile (empty new_text retires it). '
-                    'old_text must match once in its section. In relationship, old notes stay as outdated '
-                    'history; user-locked items cannot change. Direct use.'),
+                    'old_text must match once in its section. Use it also to merge or shorten a section '
+                    'that reports nearly full: the replacement must free bytes. In relationship, old notes '
+                    'stay as outdated history; user-locked items cannot change. Direct use.'),
     'parameters': {'type': 'object', 'properties': {
         'old_text': {'type': 'string', 'minLength': 1}, 'new_text': {'type': 'string'},
         'section': SECTION_PARAM, 'status': RELATIONSHIP_STATUS, 'sources': RELATIONSHIP_SOURCES},
@@ -45,7 +47,8 @@ ONGOING_TOOL = {'type': 'function', 'function': {
                     'When you complete something, say in sources what showed it was over (the user\'s tone '
                     'counts as evidence). Finished items are no longer sent to you: you only see how many '
                     'there are, and action list returns them with the completion time. Archive was removed; '
-                    'use complete.'),
+                    'use complete. This section has a small byte budget; when it reports nearly full, '
+                    'complete or shorten old items instead of adding more.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['add', 'update', 'complete', 'reopen', 'list']},
         'id': {'type': 'string', 'description': 'Required for update/complete/reopen.'},

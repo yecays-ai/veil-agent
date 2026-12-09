@@ -7,7 +7,15 @@ import re
 from veil import prompts
 from veil.core.character_config import semantic_role
 
-DEFAULTS = {'enabled': True, 'max_chars': 480, 'max_items': 8}
+# The relationship section stores at most 1500 UTF-8 bytes (see learned_context.SECTION_BUDGETS),
+# and a rendered line never has more characters than its UTF-8 bytes. 1500 chars therefore already
+# reach every stored item; the extra 200 cover the "(not confirmed yet) " marker (20 chars per
+# uncertain item, default item cap 8) and separators. Keep this a small cached-prefix budget, not
+# "unlimited": a presentation ceiling below the storage budget would silently hide consensus that
+# Lan or Peter already saved successfully.
+DEFAULT_MAX_CHARS = 1700
+
+DEFAULTS = {'enabled': True, 'max_chars': DEFAULT_MAX_CHARS, 'max_items': 8}
 DROP_LIST_LIMIT = 40
 
 _SOURCE_RANK = {'user': 3, 'evidence': 2, 'character': 1}
@@ -63,7 +71,7 @@ def _order(items):
     return ordered
 
 
-def select(items, *, notes='', conflict_texts=(), max_chars=480, max_items=8):
+def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, max_items=8):
     """Select whole, current items in priority order and report omissions by reason."""
     from veil.brain.learned_evidence import _matches_governed_claim
 

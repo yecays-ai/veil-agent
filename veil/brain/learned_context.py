@@ -44,6 +44,18 @@ SECTION_BUDGETS = {
     'relationship': 1500,
     'ongoing': 900,
 }
+TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
+
+
+def _capacity_note(section, used, limit, merge='merge or rewrite existing text with profile_replace'):
+    left = max(0, limit - used)
+    return (f' Only {left} UTF-8 bytes remain in {section}; {merge} before writing more.'
+            if left <= TIGHT_REMAINING_BYTES else '')
+
+
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_replace'):
+    return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
+            f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
 # Ticket 422: the stable relationship base. Each item is one thing Peter currently understands about
 # the two of them. `confirmed` and `uncertain` reach the model (the uncertain ones labelled as his
@@ -1285,15 +1297,10 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, section)
             limit = self.section_budgets[section]
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'{section} would be {after_bytes} bytes; the {section} limit is {limit} '
-                    f'({over} over). Nothing was changed. Merge or shorten {section} first; '
-                    f'other sections are unaffected.'
-                ), '被拒绝', name
+                return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
             result = (
-                f'Saved. {section} is now {after_bytes} of {limit} bytes; '
-                f'it takes effect from the next request.'
+                f'Saved. {section} is now {after_bytes} of {limit} UTF-8 bytes; '
+                f'it takes effect from the next request.' + _capacity_note(section, after_bytes, limit)
             ), '成功', name
             if name == 'profile_append':
                 guard = {'kind': 'section_append', 'section': section,
@@ -1479,13 +1486,9 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, 'relationship')
             limit = self.section_budgets['relationship']
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'relationship would be {after_bytes} bytes; the relationship limit is {limit} '
-                    f'({over} over). Nothing was changed. Merge or retire outdated/low-priority items first.'
-                ), '被拒绝', name
-            result = (' '.join([message, *notes,
-                                f'relationship: {after_bytes} of {limit} bytes used.']), '成功', name)
+                return _full_section('relationship', before_bytes, after_bytes, limit), '被拒绝', name
+            result = (' '.join([message, *notes, f'relationship: {after_bytes} of {limit} UTF-8 bytes used.'
+                                + _capacity_note('relationship', after_bytes, limit)]), '成功', name)
             if name == 'profile_append':
                 guard = {'kind': 'relationship_item', 'id': items[-1]['id'],
                          'status': items[-1].get('status'),
@@ -1579,13 +1582,10 @@ class LearnedContext(LearnedEvidence):
             after_bytes = self._section_bytes(data, 'ongoing')
             limit = self.section_budgets['ongoing']
             if after_bytes > limit and after_bytes > before_bytes:
-                over = after_bytes - limit
-                return (
-                    f'ongoing would be {after_bytes} bytes; the ongoing limit is {limit} '
-                    f'({over} over). Nothing was changed.'
-                ), '被拒绝', 'ongoing_update'
+                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
             data['ongoing']['updated_at'] = now
-            result = (f'{message} ongoing: {after_bytes} of {limit} bytes used.',
+            result = (f'{message} ongoing: {after_bytes} of {limit} UTF-8 bytes used.'
+                      + _capacity_note('ongoing', after_bytes, limit, 'complete or shorten an existing item with ongoing_update'),
                       '成功', 'ongoing_update')
             guard_id = item['id'] if action in ('update', 'complete', 'reopen') else items[-1]['id']
             guarded = item if action in ('update', 'complete', 'reopen') else items[-1]

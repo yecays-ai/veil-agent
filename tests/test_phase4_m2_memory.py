@@ -71,7 +71,8 @@ class Phase4M2MemoryTests(unittest.TestCase):
             # Appending new understanding fails without raising limit or auto-evicting.
             msg, st, _ = lc.invoke('profile_append', {'section': 'facts', 'text': 'New fact: Lan likes oolong tea.'})
             self.assertEqual(st, '被拒绝')
-            self.assertIn('limit is 1800', msg)
+            self.assertIn('1800 UTF-8 bytes', msg)
+            self.assertIn('profile_replace', msg)
 
             # Replacing Lan-authored text is still blocked.
             msg_lan, st_lan, _ = lc.invoke('profile_replace', {

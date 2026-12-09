@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext, SECTION_BUDGETS
-from veil.brain.relationship_base import build as build_relationship_base, select as select_relationship_base
+from veil.brain.relationship_base import (build as build_relationship_base,
+                                           select as select_relationship_base,
+                                           settings as relationship_settings)
 from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
 from veil.brain.storage.brain_events import ensure_schema as ensure_event_schema
 from veil.core.agent_types import UserError
@@ -145,6 +147,96 @@ class BudgetAndMigrationTests(unittest.TestCase):
         )
         with self.assertRaises(UserError):
             load_character(self.root, 'peter')
+
+
+class CapacityAndPresentationBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'peter').mkdir(parents=True, exist_ok=True)
+        self.lc = LearnedContext(self.root, 'peter', {
+            'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
+        })
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_presentation_budget_carries_every_saved_consensus(self):
+        # Same shape as the live file that exposed the truncation: five confirmed notes, ~1.3k chars.
+        texts = [
+            'We agree to talk things through before sleeping: ' + 'a' * 240,
+            'She prefers direct words over hints: ' + 'b' * 210,
+            'No passive-aggressive silence after a disagreement: ' + 'c' * 270,
+            'Ask first before buying something expensive: ' + 'd' * 130,
+            'Weekends stay flexible unless we planned ahead: ' + 'e' * 215,
+        ]
+        self.lc.save_relationship([
+            {'id': 'r%d' % index, 'text': text, 'status': 'confirmed'}
+            for index, text in enumerate(texts)
+        ])
+        # Default ceiling also covers the 20-char uncertain marker at the 8-item cap and separators.
+        margin = SECTION_BUDGETS['relationship'] + 20 * 8 + 8
+        self.assertGreaterEqual(relationship_settings(None)['max_chars'], margin)
+        base = build_relationship_base(self.lc)
+        self.assertEqual(base['selected_count'], len(texts))
+        self.assertEqual(base['dropped_total'], 0)
+        self.assertEqual(base['reason'], '')
+        self.assertGreater(base['chars'], 480)  # the old ceiling would have dropped most of it
+        for text in texts:
+            self.assertIn(text, base['text'])
+
+    def test_budget_is_utf8_bytes_and_near_full_success_says_how_to_merge(self):
+        limit = self.lc.section_budgets['facts']
+        path = self.root / 'peter' / 'learned-context.json'
+        self.lc.read()  # materialize the file before writing Peter's own (unlocked) passage
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        raw['facts']['text'] = 'a' * 1678 + 'ZZMARKERZZ' + 'a' * 102  # 1790 bytes
+        raw['facts'].pop('lan_text', None)
+        path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        # One CJK character costs three UTF-8 bytes; the second reaches the limit exactly.
+        for _ in range(2):
+            message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+            self.assertEqual(state, '成功')
+        self.assertIn(f'{limit} of {limit} UTF-8 bytes', message)
+        self.assertIn('Only 0 UTF-8 bytes remain', message)
+        # A character-count limit would let this through; the byte limit refuses it and explains how.
+        message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
+        self.assertIn('profile_replace', message)
+        # Dream keys its rejected_budget retry accounting on this token; keep it in refusals.
+        self.assertIn('limit is', message)
+        # Merging in place frees room instead of fighting the same ceiling.
+        message, state, _ = self.lc.invoke('profile_replace', {
+            'section': 'facts', 'old_text': 'ZZMARKERZZ', 'new_text': 'M',
+        })
+        self.assertEqual(state, '成功')
+        self.assertIn('9 UTF-8 bytes remain', message)
+        message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+        self.assertEqual(state, '成功')
+
+    def test_full_relationship_keeps_locked_item_and_guides_merge(self):
+        limit = self.lc.section_budgets['relationship']
+        self.lc.save_relationship([
+            {'id': 'locked1', 'text': 'L' * 300, 'status': 'confirmed', 'locked': True},
+        ])
+        own_note = 'o' * (limit - 300 - 5)
+        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': own_note})
+        self.assertEqual(state, '成功')
+        self.assertIn(f'{limit - 5} of {limit} UTF-8 bytes used', message)
+        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': '新约定'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('relationship is full', message)
+        self.assertIn('profile_replace', message)
+        locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')
+        self.assertTrue(locked['locked'])
+        self.assertEqual(locked['text'], 'L' * 300)
+        message, state, _ = self.lc.invoke('profile_replace', {
+            'section': 'relationship', 'old_text': own_note, 'new_text': 'short',
+        })
+        self.assertEqual(state, '成功')
+        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': '新约定'})
+        self.assertEqual(state, '成功')
 
 
 class StrictEvidenceChainTests(unittest.TestCase):
