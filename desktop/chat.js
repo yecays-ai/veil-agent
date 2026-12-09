@@ -224,7 +224,7 @@ function showEvent(e){
   }
   if(e.kind==='message_recalled'){
     const node=findMessageBubble(e.message_id);
-    if(node){closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
+    if(node){discardBubbleTranslation(node);closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id')}
     return;
   }
   if(e.kind==='message_updated'){
@@ -251,7 +251,7 @@ function showEvent(e){
   if(e.kind==='reset'){
     closeMessageActions();
     multiSelect=false;selectedMessageIds.clear();updateSelectionBar();
-    col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+    clearBubbleTranslations();col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
     scrollIfFollowing(()=>add('notice',e.text,e.id,e.time));
     return;
   }
@@ -665,7 +665,7 @@ function removeMessageBubble(messageId){
   if(!node)return;
   selectedMessageIds.delete(messageId);updateSelectionBar();
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
-  moveAssistantHeadToNext(node);
+  discardBubbleTranslation(node);moveAssistantHeadToNext(node);
   node.remove();
   const last=[...col.querySelectorAll('.msg')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
@@ -1794,7 +1794,7 @@ async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
   const attached=selectedImages.slice();
-  if((!text&&!attached.length)||stopping||stopped||sending||voiceSending||speechIsActive())return;
+  if((!text&&!attached.length)||stopReplyInFlight||stopping||stopped||sending||voiceSending||speechIsActive())return;
   if(attached.length&&text.startsWith('/')){add('error','图片和命令不能一起发');return}
   const draftText=text,quote=fromBox?pendingQuote:null;
   if(quote)text=`> ${quote.who}：\n`+quote.text.split('\n').map(line=>'> '+line).join('\n')+'\n\n'+text;
@@ -1897,7 +1897,7 @@ box.addEventListener('input',()=>{
   else typingTimer=setTimeout(()=>reportTyping(box.value.length>0),180);
 });
 $('request-reply').onclick=async()=>{
-  if(stopping||stopped)return;
+  if(stopReplyInFlight||stopping||stopped)return;
   const r=await api('/api/request-reply',{});
   if(!r.ok)add('error','没提交成功，稍后重试');
 };

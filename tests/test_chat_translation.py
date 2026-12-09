@@ -42,3 +42,16 @@ def test_provider_limit_does_not_return_or_cache_partial_translation(tmp_path):
         for _ in range(2):
             assert translate_bubble("Please try next week.", tmp_path)[0] == 502
         assert conn.request.call_count == 2
+
+
+def test_hourly_limit_blocks_uncached_upstream_calls(tmp_path):
+    from collections import deque
+
+    (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-hourly-key\n")
+    with patch("veil.server.chat_translation._CALLS", deque([10])), \
+         patch("veil.server.chat_translation._HOURLY_LIMIT", 1), \
+         patch("veil.server.chat_translation.monotonic", return_value=11), \
+         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+        status, data = translate_bubble("Do not start another upstream call.", tmp_path)
+        assert (status, data["code"]) == (429, "translation_limit")
+        connect.assert_not_called()

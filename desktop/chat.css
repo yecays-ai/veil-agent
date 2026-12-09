@@ -389,3 +389,4 @@ body{isolation:isolate}
 .typing-indicator i:nth-child(2){animation-delay:.14s}.typing-indicator i:nth-child(3){animation-delay:.28s}
 @keyframes typing-pulse{0%,60%,100%{opacity:.38}30%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.typing-indicator i{animation:none}}
+#send:not([data-mode=stop]) .compose-stop-icon,#send[data-mode=stop] .compose-send-icon{display:none}
