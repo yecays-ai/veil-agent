@@ -4,6 +4,77 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+APP_ID = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+ALLOWED_ACTIONS = frozenset({
+    'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle',
+    'expand', 'collapse', 'set_text',
+})
+
+def _expand_windows_path(value, env=None, *, allow_wildcards=False):
+    if not isinstance(value, str) or not value.strip() or '\x00' in value:
+        raise ValueError('Windows application paths must be non-empty strings.')
+    values = os.environ if env is None else env
+
+    def replace(match):
+        key = match.group(1)
+        if key.casefold() not in {'systemroot', 'programfiles', 'programfiles(x86)', 'localappdata'}:
+            raise ValueError('Only standard Windows installation path variables are allowed.')
+        resolved = next((v for k, v in values.items() if k.casefold() == key.casefold()), None)
+        if not resolved:
+            raise ValueError(f'Windows path variable %{key}% is unavailable.')
+        return resolved
+
+    expanded = re.sub(r'%([^%]+)%', replace, value.strip())
+    if '%' in expanded or not ntpath.isabs(expanded):
+        raise ValueError('Allowlisted application paths must resolve to absolute Windows paths.')
+    parts = ntpath.splitdrive(expanded)[1].replace('/', '\\').split('\\')
+    if '..' in parts:
+        raise ValueError('Parent-directory segments are not allowed in application paths.')
+    normalized = ntpath.normpath(expanded)
+    if not allow_wildcards and any(char in normalized for char in '*?[]'):
+        raise ValueError('Launch paths must identify one executable, not a wildcard.')
+    return ntpath.normcase(normalized)
+
+
+def validate_applications(applications):
+    if not isinstance(applications, dict) or not applications:
+        raise ValueError('At least one explicitly allowlisted Windows application is required.')
+    result = {}
+    for app_id, item in applications.items():
+        if not isinstance(app_id, str) or not APP_ID.fullmatch(app_id) or not isinstance(item, dict):
+            raise ValueError('Windows application entries need a safe lowercase app id and a table.')
+        label, launch_path = item.get('label'), item.get('launch_path')
+        if not isinstance(label, str) or not label.strip() or len(label) > 100:
+            raise ValueError(f'{app_id} needs a short display label.')
+        # No launch_path: an app Peter works with but cannot start himself (a ClickOnce app, or one Lan approved
+        # from a card); it must already be running.
+        launch = None
+        if launch_path is not None:
+            launch = _expand_windows_path(launch_path)
+            if ntpath.splitext(launch)[1].casefold() != '.exe':
+                raise ValueError(f'{app_id} launch_path must point to one .exe file.')
+        process_paths = item.get('process_paths')
+        if (not isinstance(process_paths, list) or not process_paths
+                or any(not isinstance(path, str) for path in process_paths)):
+            raise ValueError(f'{app_id} needs one or more process_paths identity patterns.')
+        identities = [_expand_windows_path(path, allow_wildcards=True) for path in process_paths]
+        actions = item.get('actions')
+        if (not isinstance(actions, list)
+                or any(not isinstance(action, str) or action not in ALLOWED_ACTIONS for action in actions)):
+            raise ValueError(f'{app_id} needs an explicit list of supported interaction actions.')
+        result[app_id] = {
+            'app_id': app_id,
+            'label': label.strip(),
+            'launch_path': launch,
+            'process_paths': tuple(identities),
+            'actions': frozenset(actions),
+            'public_web': item.get('public_web', False),
+        }
+        if type(result[app_id]['public_web']) is not bool:
+            raise ValueError(f'{app_id} public_web must be boolean.')
+    return result
+
+
 # Shells, command interpreters, and script hosts that MUST NOT be launched
 DISALLOWED_EXECUTABLES = frozenset({
     'cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe',

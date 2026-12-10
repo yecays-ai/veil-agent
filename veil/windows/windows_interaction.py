@@ -27,7 +27,10 @@ from veil.windows.desktop_icons import (
     DesktopIconsPaused,
 )
 from veil.windows.windows_discovery import (
+    APP_ID as _APP_ID,
+    ALLOWED_ACTIONS as _ALLOWED_ACTIONS,
     WindowsAppDiscovery,
+    validate_applications,
     is_ambiguous_confirmation,
     UNTRUSTED_PATH_PATTERN,
     is_blocked_window_exe,
@@ -232,13 +235,8 @@ WINDOWS_INTERACTION_TOOL_SCHEMAS = [
     ),
 ]
 
-_APP_ID = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 _WINDOW_ID = re.compile(r'^w-[0-9a-f]{24}$')
 _CONTROL_ID = re.compile(r'^c-[0-9a-f]{24}$')
-_ALLOWED_ACTIONS = frozenset({
-    'activate', 'minimize', 'restore', 'invoke', 'select', 'toggle',
-    'expand', 'collapse', 'set_text',
-})
 _BLOCKED_CONTROL = re.compile(
     r'(?<![a-z0-9])(?:delete|remove|uninstall|install|purchase|buy|checkout|'
     r'administrator|run as admin|elevate|uac|删除|卸载|安装|购买|付款|管理员|权限提升)(?![a-z0-9])',
@@ -326,69 +324,7 @@ class InteractionUncertain(InteractionError):
     pass
 
 
-def _expand_windows_path(value, env=None, *, allow_wildcards=False):
-    if not isinstance(value, str) or not value.strip() or '\x00' in value:
-        raise ValueError('Windows application paths must be non-empty strings.')
-    values = os.environ if env is None else env
-
-    def replace(match):
-        key = match.group(1)
-        if key.casefold() not in {'systemroot', 'programfiles', 'programfiles(x86)', 'localappdata'}:
-            raise ValueError('Only standard Windows installation path variables are allowed.')
-        resolved = next((v for k, v in values.items() if k.casefold() == key.casefold()), None)
-        if not resolved:
-            raise ValueError(f'Windows path variable %{key}% is unavailable.')
-        return resolved
-
-    expanded = re.sub(r'%([^%]+)%', replace, value.strip())
-    if '%' in expanded or not ntpath.isabs(expanded):
-        raise ValueError('Allowlisted application paths must resolve to absolute Windows paths.')
-    parts = ntpath.splitdrive(expanded)[1].replace('/', '\\').split('\\')
-    if '..' in parts:
-        raise ValueError('Parent-directory segments are not allowed in application paths.')
-    normalized = ntpath.normpath(expanded)
-    if not allow_wildcards and any(char in normalized for char in '*?[]'):
-        raise ValueError('Launch paths must identify one executable, not a wildcard.')
-    return ntpath.normcase(normalized)
-
-
-def validate_applications(applications):
-    if not isinstance(applications, dict) or not applications:
-        raise ValueError('At least one explicitly allowlisted Windows application is required.')
-    result = {}
-    for app_id, item in applications.items():
-        if not isinstance(app_id, str) or not _APP_ID.fullmatch(app_id) or not isinstance(item, dict):
-            raise ValueError('Windows application entries need a safe lowercase app id and a table.')
-        label, launch_path = item.get('label'), item.get('launch_path')
-        if not isinstance(label, str) or not label.strip() or len(label) > 100:
-            raise ValueError(f'{app_id} needs a short display label.')
-        # No launch_path: an app Peter works with but cannot start himself (a ClickOnce app, or one Lan approved
-        # from a card); it must already be running.
-        launch = None
-        if launch_path is not None:
-            launch = _expand_windows_path(launch_path)
-            if ntpath.splitext(launch)[1].casefold() != '.exe':
-                raise ValueError(f'{app_id} launch_path must point to one .exe file.')
-        process_paths = item.get('process_paths')
-        if (not isinstance(process_paths, list) or not process_paths
-                or any(not isinstance(path, str) for path in process_paths)):
-            raise ValueError(f'{app_id} needs one or more process_paths identity patterns.')
-        identities = [_expand_windows_path(path, allow_wildcards=True) for path in process_paths]
-        actions = item.get('actions')
-        if (not isinstance(actions, list)
-                or any(not isinstance(action, str) or action not in _ALLOWED_ACTIONS for action in actions)):
-            raise ValueError(f'{app_id} needs an explicit list of supported interaction actions.')
-        result[app_id] = {
-            'app_id': app_id,
-            'label': label.strip(),
-            'launch_path': launch,
-            'process_paths': tuple(identities),
-            'actions': frozenset(actions),
-            'public_web': item.get('public_web', False),
-        }
-        if type(result[app_id]['public_web']) is not bool:
-            raise ValueError(f'{app_id} public_web must be boolean.')
-    return result
+_APPROVED_APPS_LOCK = threading.RLock()
 
 
 def _read_approved_apps(path):
@@ -397,8 +333,22 @@ def _read_approved_apps(path):
     except FileNotFoundError: return {}
     except (OSError, ValueError) as exc:
         raise UserError(f'已批准软件记录读不出来：{exc}') from exc
-    if not isinstance(rows, dict): raise UserError('已批准软件记录结构不对。')
+    try:
+        _validated_approved_apps(rows)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise UserError('已批准软件记录结构不对。') from exc
     return rows
+
+
+def _validated_approved_apps(rows):
+    if rows == {}:
+        return {}
+    actions = WindowsInteractionTools.APPROVED_ACTIONS
+    return validate_applications({
+        app_id: {'label': row['label'], 'process_paths': row['process_paths'],
+                 'actions': actions if row.get('text_input') is True else actions[:-1]}
+        for app_id, row in rows.items()
+    })
 
 
 def list_approved_apps(path):
@@ -408,14 +358,20 @@ def list_approved_apps(path):
 
 
 def remove_approved_app(path, app_id):
-    path = Path(path); rows = _read_approved_apps(path)
-    if app_id not in rows:
-        return False
-    del rows[app_id]
+    path = Path(path)
+    with _APPROVED_APPS_LOCK:
+        rows = _read_approved_apps(path)
+        if app_id not in rows:
+            return False
+        del rows[app_id]
+        _write_approved_apps(path, rows)
+        return True
+
+
+def _write_approved_apps(path, rows):
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding='utf-8')
     os.replace(tmp, path)
-    return True
 
 
 def load_application_allowlist(root, character_id, settings):
@@ -1072,11 +1028,8 @@ class WindowsInteractionTools:
         if path is None or not path.is_file():
             return
         try:
-            rows = json.loads(path.read_text(encoding='utf-8'))
-            loaded = validate_applications({
-                app_id: {'label': row['label'], 'process_paths': row['process_paths'], 'actions': self.APPROVED_ACTIONS if row.get('text_input') is True else self.APPROVED_ACTIONS[:-1]}
-                for app_id, row in rows.items()})
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            loaded = _validated_approved_apps(_read_approved_apps(path))
+        except UserError:
             return
         for app_id, app in loaded.items():
             self.applications.setdefault(app_id, app)
@@ -1088,9 +1041,22 @@ class WindowsInteractionTools:
         rows = _read_approved_apps(path)
         rows[app_id] = {'label': label, 'process_paths': [pattern], 'text_input': True}
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding='utf-8')
-        os.replace(tmp, path)
+        _write_approved_apps(path, rows)
+
+    def _approve_candidate(self, candidate):
+        app_id, label, pattern = (candidate[key] for key in ('app_id', 'label', 'pattern'))
+        validated = _validated_approved_apps({app_id: {
+            'label': label, 'process_paths': [pattern], 'text_input': True}})
+        with _APPROVED_APPS_LOCK:
+            self._save_approved_app(app_id, label, pattern)
+            self.applications.update(validated)
+
+    def revoke_approved_app(self, app_id):
+        with _APPROVED_APPS_LOCK:
+            if self.approved_apps_path is None or not remove_approved_app(self.approved_apps_path, app_id):
+                return False
+            self.applications.pop(app_id, None)
+            return True
 
     def candidate_for_window(self, window):
         """An open window whose app is not allowlisted yet but could be, after Lan approves it: id, label, path pattern."""
@@ -1131,9 +1097,7 @@ class WindowsInteractionTools:
         candidate = next((c for c in self.list_candidates() if c['app_id'] == app_id), None)
         if candidate is None:
             return False
-        self.applications.update(validate_applications({app_id: {
-            'label': candidate['label'], 'process_paths': [candidate['pattern']], 'actions': self.APPROVED_ACTIONS}}))
-        self._save_approved_app(app_id, candidate['label'], candidate['pattern'])
+        self._approve_candidate(candidate)
         return True
 
     def _ensure_approved(self, app_id, window_id, approval, stopped, summary):
@@ -1158,8 +1122,11 @@ class WindowsInteractionTools:
             if exc.reason == 'not_asked':
                 return WindowsToolResult(NOT_ASKED_TEXT + ' The window was not changed.', activity_detail=identity_text(f'{summary} 自主活动时不询问 {{user_name}}；未操作。', self.cfg)), '被拒绝'
             return WindowsToolResult(identity_text('{user_name} did not approve this app; nothing was done.', self.cfg), activity_detail=identity_text(f'{summary} {{user_name}} 未批准该软件；未操作。', self.cfg)), '被拒绝'
-        self.applications.update(validate_applications({app_id: {'label': candidate['label'], 'process_paths': [candidate['pattern']], 'actions': self.APPROVED_ACTIONS}}))
-        self._save_approved_app(app_id, candidate['label'], candidate['pattern'])
+        try:
+            self._approve_candidate(candidate)
+        except (OSError, ValueError, UserError):
+            detail = f'{summary} 软件授权未能保存；未操作。'
+            return WindowsToolResult('Could not save this approval; the window was not changed.', activity_detail=detail), '被拒绝'
         return None
 
     def get_app(self, app_id):

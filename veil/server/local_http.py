@@ -632,15 +632,13 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         path, interaction = self._windows_apps_path()
         body = body if isinstance(body, dict) else {}
-        from veil.windows.windows_interaction import remove_approved_app
         try:
             if path is not None and isinstance(body.get('add'), str):
                 if interaction is None or not interaction.approve_open_app(body['add']):
                     self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
                     return
-            elif path is not None and isinstance(body.get('remove'), str) and remove_approved_app(path, body['remove']):
-                interaction.applications.pop(body['remove'], None)
-            else:
+            elif not (path is not None and isinstance(body.get('remove'), str)
+                      and interaction.revoke_approved_app(body['remove'])):
                 self._send(400, {'error': 'remove'})
                 return
             self._send(200, self._windows_apps_view(path, interaction))

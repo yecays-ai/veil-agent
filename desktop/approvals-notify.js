@@ -76,6 +76,46 @@
     }
 
   }
-  window.veilApprovalsNotify={render,openChat,renderTimeline};
+  function createLoader({api,notify,onChange}){
+    let pendingApprovalItems=[],pendingApprovalAt=0,pendingApprovalError=false;
+  let pendingApprovalSeq=0;
+  async function loadPendingApprovals(force=false){
+    if(!force&&Date.now()-pendingApprovalAt<10000)return;
+    pendingApprovalAt=Date.now();
+    const seq=++pendingApprovalSeq;
+    try{
+      const r=await api('/api/pending-approvals');
+      if(!r.ok)throw new Error(r.status);
+      const d=await r.json();
+      if(seq!==pendingApprovalSeq)return;
+      pendingApprovalItems=Array.isArray(d.items)?d.items:[];
+      pendingApprovalError=false;
+    }catch(e){
+      if(seq!==pendingApprovalSeq)return;
+      // 读不到申请 ≠ 没有申请：保留旧列表并明确标注，很快重试。
+      pendingApprovalError=true;pendingApprovalAt=Date.now()-5000;
+    }
+    publish();
+  }
+  function publish(){render(pendingApprovalItems,pendingApprovalError);onChange()}
+  async function decidePending(id,decision,yes,no){
+    yes.disabled=no.disabled=true;
+    try{
+      const r=await api('/api/pending-approvals',{id,decision});
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||'处理失败');
+      pendingApprovalItems=pendingApprovalItems.filter(item=>item.id!==id);
+      publish();
+      notify(decision==='approved'?'已同意。':'已拒绝。','success');
+      await loadPendingApprovals(true);
+    }catch(e){
+      notify(e.message||'处理失败','error');
+      yes.disabled=no.disabled=false;
+    }
+  }
+    window.decidePending=decidePending;
+    return {get items(){return pendingApprovalItems},load:loadPendingApprovals};
+  }
+  window.veilApprovalsNotify={render,openChat,renderTimeline,createLoader};
   window.veilDesktop.onOpenApprovals(openChat);
 })();

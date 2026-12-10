@@ -387,6 +387,15 @@ class P4P5BrainRoutesTest(TestCase):
         # Strictly read-only DB invariant still holds
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
+    def test_corrupt_recall_log_does_not_return_success_or_empty_history(self):
+        context = self.data_root / self.hub.chat.cfg.id / 'context-log.jsonl'
+        context.write_text('{"request_id":"old"}\nnot-json\n', encoding='utf-8')
+        self.req.path = '/api/brain/recall-turns'
+        self.req.do_GET()
+        status, payload = self.req._send.call_args.args
+        self.assertEqual(503, status)
+        self.assertIn('context-log.jsonl', payload['error'])
+
     def test_pr459_review_threads_validation_events_and_removed_short_notes_layer(self):
         from veil.brain import brain_p4_api
         # 1. Invalid pagination params return 400 instead of raising ValueError
