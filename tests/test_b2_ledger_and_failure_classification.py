@@ -3,7 +3,7 @@
 G1 S1: a frozen/local preflight rejection is a proven no-op and must not pause autonomy.
 G1 S2: a local save that never calls the vector service books no vector cost, and a tight money
         limit must not block the local body save.
-G1 S3: an image-input fallback dispatches twice, so each dispatch needs its own reservation.
+G1 S3: the real image rejection closes only the dispatched reservation.
 """
 import base64
 import json
@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
 from veil.brain.storage import brain_authority, brain_writer, veil_brain
-from veil.core.agent_types import RequestNotSent
+from veil.core.agent_types import RequestFailed, RequestNotSent
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store,
                                   load_character)
 from veil.life.lab_preview import LabPreviewResult
@@ -294,7 +294,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertEqual(self.budget.totals()[2], 0)
 
 
-class ImageFallbackBudgetIdentityTests(unittest.TestCase):
+class ImageRejectionBudgetIdentityTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -335,7 +335,7 @@ output_cny_per_million = "8"
         return next(row for row in self.costs()
                     if row['type'] == 'reserve' and row['id'] == request_id)
 
-    def test_tool_loop_image_fallback_uses_a_new_reservation_per_dispatch(self):
+    def test_tool_image_rejection_books_the_failed_dispatch_without_text_retry(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'folder': 'data/test/workspace',
                                        'max_steps': 3, 'max_result_bytes': 8192})
         call = SimpleNamespace(id='preview-call', function=SimpleNamespace(
@@ -384,27 +384,18 @@ output_cny_per_million = "8"
 
         chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
                     tools=Tools(), output=lambda _: None)
-        reply = chat.send('Preview my Lab page.')
-        self.assertEqual(reply, 'I can see the rendered Lab page.')
-        self.assertEqual(len(requests), 3)
+        with self.assertRaises(RequestFailed):
+            chat.send('Preview my Lab page.')
+        self.assertEqual(len(requests), 2)
         self.assertIn('image_url', json.dumps(requests[1]))
-        self.assertNotIn('image_url', json.dumps(requests[2]))
         dispatched = self.dispatched_ids()
-        self.assertEqual(len(dispatched), 3)
-        self.assertEqual(len(set(dispatched)), 3)
-        rejected, retried = dispatched[1], dispatched[2]
-        self.assertNotEqual(rejected, retried)
-        rejected_settle = self.settlement(rejected)
-        self.assertEqual(Decimal(rejected_settle['amount']),
+        self.assertEqual(len(set(dispatched)), 2)
+        rejected = dispatched[1]
+        self.assertEqual(Decimal(self.settlement(rejected)['amount']),
                          Decimal(self.reservation(rejected)['amount']))
-        self.assertNotEqual(rejected_settle['accounting'], 'request-not-sent')
-        retried_settle = self.settlement(retried)
-        self.assertGreater(Decimal(retried_settle['amount']), Decimal(0))
-        self.assertLessEqual(Decimal(retried_settle['amount']),
-                             Decimal(self.reservation(retried)['amount']))
         self.assertEqual(chat.budget.totals()[2], 0)
 
-    def test_text_image_fallback_uses_a_new_reservation_per_dispatch(self):
+    def test_text_only_tool_mode_does_not_strip_a_rejected_image(self):
         cfg = replace(self.cfg, tools={})
         requests = []
 
@@ -420,52 +411,14 @@ output_cny_per_million = "8"
 
         chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
                     output=lambda _: None)
-        reply = chat.send('What is in this screenshot?', transient_images=[self.image_uri])
-        self.assertEqual(reply, 'Fictional reply after seeing no image')
-        self.assertTrue(chat.last_transient_image_rejected)
-        self.assertEqual(len(requests), 2)
-        self.assertIn('image_url', json.dumps(requests[0]))
-        self.assertFalse(any(part.get('type') == 'image_url'
-                             for message in requests[1]
-                             if isinstance(message.get('content'), list)
-                             for part in message['content']))
-        dispatched = self.dispatched_ids()
-        self.assertEqual(len(dispatched), 2)
-        self.assertNotEqual(dispatched[0], dispatched[1])
-        first_settle = self.settlement(dispatched[0])
-        self.assertEqual(Decimal(first_settle['amount']),
-                         Decimal(self.reservation(dispatched[0])['amount']))
-        retry_charge = Decimal(self.settlement(dispatched[1])['amount'])
-        self.assertGreater(retry_charge, 0)
-        self.assertLessEqual(retry_charge, Decimal(self.reservation(dispatched[1])['amount']))
-        self.assertEqual(chat.budget.totals()[2], 0)
-
-    def test_retry_request_not_sent_releases_only_its_own_reservation(self):
-        cfg = replace(self.cfg, tools={})
-        requests = []
-
-        class VisionRejected(Exception):
-            status_code = 400
-            message = 'This model does not support image input.'
-
-        def model(messages, **kwargs):
-            requests.append([dict(message) for message in messages])
-            if len(requests) == 1:
-                raise VisionRejected()
-            raise RequestNotSent('local preflight refused the retry')
-
-        chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
-                    output=lambda _: None)
-        with self.assertRaises(RequestNotSent):
+        with self.assertRaises(RequestFailed):
             chat.send('What is in this screenshot?', transient_images=[self.image_uri])
+        self.assertEqual(len(requests), 1)
+        self.assertIn('image_url', json.dumps(requests[0]))
         dispatched = self.dispatched_ids()
-        self.assertEqual(len(dispatched), 2)
-        first_settle = self.settlement(dispatched[0])
-        self.assertEqual(Decimal(first_settle['amount']),
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(Decimal(self.settlement(dispatched[0])['amount']),
                          Decimal(self.reservation(dispatched[0])['amount']))
-        retry_settle = self.settlement(dispatched[1])
-        self.assertEqual(Decimal(retry_settle['amount']), Decimal(0))
-        self.assertEqual(retry_settle['accounting'], 'request-not-sent')
         self.assertEqual(chat.budget.totals()[2], 0)
 
 

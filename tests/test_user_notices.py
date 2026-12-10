@@ -247,7 +247,7 @@ class UserNoticeTests(NoticeFixture):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         with patch.object(settings_notices.phone_push, 'notify') as notify:
             approval = self.chat.pending_approvals.add('Open the fictional tool.')
-            notify.assert_called_once_with(self.cfg, 'approval')
+            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store)
             self.hub.decide_pending({'id': approval['id'], 'decision': 'denied'})
             notify.assert_called_once()
 

@@ -853,11 +853,12 @@ daily_budget_cny = "2"
         def step(messages, **kwargs):
             n = model.call_count
             if n == 1:
+                self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier'), 'accepted')
                 self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
                 return tool('append_file', {'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
-                self.assertIn('Live ' + choice, [m['content'] for m in messages if m['role'] == 'user'])
+                self.assertIn([{'type': 'text', 'text': 'Earlier message'}, {'type': 'text', 'text': 'Live ' + choice}], [m['content'] for m in messages if m['role'] == 'user'])
                 self.assertTrue({'send_message', 'reply_later', 'stay_silent'} <= {
                     item['function']['name'] for item in kwargs['tools']})
                 return tool(choice, args, 'choice')
@@ -873,6 +874,7 @@ daily_budget_cny = "2"
             invoke=Mock(return_value=('saved', '成功', 'lab/note.md')))
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
         controller = AutonomyController(chat, self.hub)
+        chat.message_receipt_output = self.hub.output
         self.hub.chat, self.hub.autonomy = chat, controller
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
         self.hub.autonomy_busy = True
@@ -884,11 +886,89 @@ daily_budget_cny = "2"
         rows = self.store.read(chat.path)
         self.assertEqual(sum(r.get('message_id') == choice for r in rows), 1)
         self.assertEqual(sum(r.get('content') == 'Answer now.' for r in rows), int(choice == 'send_message'))
+        expected_read = [] if choice == 'reply_later' else [choice]
+        self.assertEqual([row['read_message_id'] for row in self.store.read('test/message-processing.jsonl')
+                          if row.get('read_message_id')], expected_read)
+        self.assertEqual([event['message_id'] for event in self.hub.snapshot(0)['events']
+                          if event['kind'] == 'message_read'], expected_read)
         if choice == 'reply_later':
             reminders = json.loads((self.store.root / 'test/reply-later.json').read_text('utf-8'))
             self.assertEqual(reminders['pending'][0]['batch_id'], choice)
         self.assertTrue(any(row['state'] == '成功' and row['tool'] == choice
                             for row in controller.rows[-1]['tools']))
+
+    def test_incoming_chat_at_natural_end_stays_queued_without_extra_wake_request(self):
+        self._check_queued_after_glance('end', ordinary_wake=True)
+
+    def test_incoming_chat_at_step_limit_stays_queued(self):
+        self._check_queued_after_glance('limit')
+
+    def test_glance_passes_incoming_chat_to_next_existing_tool_request(self):
+        self._check_queued_after_glance('accept')
+
+    def test_glance_returns_unread_messages_to_normal_chat_on_request_failure(self):
+        self._check_queued_after_glance('fail')
+
+    def _check_queued_after_glance(self, outcome, *, ordinary_wake=False):
+        from test_tools import ToolLoopTests
+        from veil.autonomy.autonomy import GlanceController
+        from veil.core.agent_types import RequestNotSent
+
+        helper = ToolLoopTests()
+        final = SimpleNamespace(tool_calls=[], content='Finished looking.')
+        read = helper.message([helper.tool_call('read_file', '{"path":"lab/a.txt"}', 'read')])
+
+        def reply(messages, **kwargs):
+            contents = [json.dumps(message['content']) for message in messages if message['role'] == 'user']
+            if model.call_count == 1:
+                self.assertEqual(self.hub.submit('first note', 'first'), 'accepted')
+                self.assertEqual(self.hub.submit('second note', 'second'), 'accepted')
+                return (final if outcome == 'end' else read), 100, 20, 0
+            if outcome == 'limit':
+                self.assertIsNone(kwargs.get('tools'))
+                self.assertFalse(any('first note' in content for content in contents))
+                return final, 100, 20, 0
+            self.assertTrue({'send_message', 'reply_later', 'stay_silent'} <= {
+                item['function']['name'] for item in kwargs['tools']})
+            self.assertTrue(any('first note' in content and 'second note' in content for content in contents))
+            if outcome == 'fail':
+                raise RequestNotSent('synthetic local refusal before dispatch')
+            return final, 100, 20, 0
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
+        model = Mock(side_effect=reply)
+        tools = SimpleNamespace(
+            tools=[SimpleNamespace(name='read_file', description='Read.', inputSchema={})],
+            capability_event=None, capability_event_model=None, description='Available',
+            preview_summary=lambda name, args: args.get('path', ''),
+            invoke=Mock(return_value=('contents', '\u6210\u529f', 'lab/a.txt')))
+        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
+        chat.message_receipt_output = self.hub.output
+        glance = GlanceController(chat, self.hub)
+        self.hub.chat = chat
+        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
+        if outcome == 'limit':
+            glance.max_steps = 1
+        if ordinary_wake:
+            self.activity.set(True)
+            self.hub.autonomy_busy = True
+            AutonomyController(chat, self.hub).run()
+        else:
+            with (patch.object(glance, '_observe', return_value=({'application': 'desktop'}, 'No active window.', None)),
+                  patch.object(glance, '_desktop_is_open', return_value=True)):
+                glance.run()
+
+        self.assertEqual(model.call_count, 1 if outcome == 'end' else 2)
+        self.assertFalse(any(event['kind'] == 'message_read' for event in self.hub.snapshot(0)['events']))
+        self.assertFalse(any(row.get('read_message_id') for row in self.store.read('test/message-processing.jsonl')))
+        stored = {row['message_id'] for row in self.store.read(chat.path) if row.get('message_id')}
+        if outcome == 'accept':
+            self.assertTrue(self.hub.inbox.empty())
+            self.assertTrue({'first', 'second'} <= stored)
+        else:
+            self.assertFalse({'first', 'second'} & stored)
+            upcoming = self.hub.claim_steer(wait=False)
+            self.assertEqual([row['message_id'] for row in upcoming.user_events], ['first', 'second'])
 
     def test_chat_queued_during_due_check_wins_over_autonomy_wake(self):
         self.activity.set(True)

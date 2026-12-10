@@ -60,6 +60,7 @@ class ToolTurn:
             retry_of_request_id=self.retry_of_request_id, task_id=self.replay_task_id,
             current_rows=self.replay_rows, model_switched=lambda: self.model_switched)
         chat._trace_request_id, chat._trace_started = self.request_id, time.monotonic()
+        self.pending_autonomy_steer = None
         self.snapshot_step_no = 1
         self.final = ''
         self.checkpoint_interrupted = False
@@ -84,7 +85,6 @@ class ToolTurn:
             trim_note=chat.trim_note if chat.trim_noted else '')
         self.loop_messages = self.context.loop_messages
         self.pending_image_messages = self.context.pending_image_messages
-        self.ephemeral_image_bindings = self.context.ephemeral_image_bindings
         self.result_summaries = self.context.result_summaries
         self.result_call_ids = self.context.result_call_ids
         self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
@@ -169,12 +169,8 @@ class ToolTurn:
         # Ticket 150: Lan sent more while this step was generating. Peter reads it in this
         # same turn instead of ending on older messages and answering her in a separate turn.
         pending = chat.steer_pending
-        next_limit = self.max_steps - (1 if self.autonomy else 0)
-        can_steer = (not chat.user_stop.is_set() if not self.autonomy else
-                     not (chat.glance_mode or chat.autonomy_cost_limited or chat.autonomy_step_limited
-                          or (chat.autonomy_should_yield and chat.autonomy_should_yield())))
-        return bool(can_steer and callable(pending) and callable(chat.claim_steer)
-                    and step + 1 < next_limit and pending())
+        return bool(not self.autonomy and not chat.user_stop.is_set() and callable(pending)
+                    and callable(chat.claim_steer) and step + 1 < self.max_steps and pending())
 
     def take_steer(self, steered):
         chat = self.chat
@@ -191,7 +187,8 @@ class ToolTurn:
                         prompts.text('autonomy.incoming_chat'), chat.cfg)})
                 chat.reply_later_batch = steered.message_id
                 chat.reply_later_called = False
-            incoming = chat.accept_steer(steered, self.request_id)
+                self.pending_autonomy_steer = steered
+            incoming = chat.accept_steer(steered, self.request_id, commit=not self.autonomy)
             self.has_user_uploaded_photo |= chat._message_has_image(incoming)
             if self.loop_messages[-1].get('role') == 'user':
                 prior, extra = self.loop_messages[-1]['content'], incoming['content']
@@ -238,15 +235,17 @@ class ToolTurn:
 
     def run(self):
         """Send model steps and execute complete tool batches until the turn ends."""
-        for step in range(self.max_steps + 1):
-            if not self._begin_step(step):
-                break
-            response = self._request_step(step)
-            if response is None:
-                break
-            if not self._handle_response(step, *response):
-                break
-        return self._finish_turn()
+        try:
+            for step in range(self.max_steps + 1):
+                if not self._begin_step(step):
+                    break
+                response = self._request_step(step)
+                if response is None or not self._handle_response(step, *response):
+                    break
+            return self._finish_turn()
+        finally:
+            if restore := getattr(self.pending_autonomy_steer, 'restore', None):
+                restore()
 
     def _begin_step(self, step):
         chat = self.chat
@@ -292,7 +291,7 @@ class ToolTurn:
             return False
         self.text_only_recovery = self.force_text_only_reply
         self.force_text_only_reply = False
-        if (self.autonomy and not chat.glance_mode and not autonomy_limit_reached
+        if (self.autonomy and not autonomy_limit_reached
                 and step < self.max_steps - 1 and not self.continuation_prefix and not self.text_only_recovery
                 and callable(chat.claim_steer) and (steered := chat.claim_steer(wait=False)) is not None):
             self.take_steer(steered)
@@ -313,15 +312,6 @@ class ToolTurn:
         has_images = self.has_user_uploaded_photo or self.has_transient_glance or messages_have_images(self.loop_messages)
         chat.model_router.turn.tool_request = {'messages': self.loop_messages, 'tools': self.offered, 'has_images': has_images}
 
-        def image_fallback():
-            recovered_images, rejected_glance = self.context.recover_rejected_images(
-                self.offered, can_replace_history=not self.has_user_uploaded_photo, glance=self.has_transient_glance,
-                has_image=chat._message_has_image, degrade_image=chat._degrade_message_images,
-                resolve_name=chat._resolve_tool_name, is_rejected=lambda: True)
-            if rejected_glance:
-                chat.last_transient_image_rejected = True
-            return recovered_images
-
         try:
             response, step_cfg, cand_id, reservation, sent_bytes, call_latency = chat.model_router.dispatch_step(
                 chat, role=role, messages=self.loop_messages, tools=self.offered,
@@ -329,8 +319,7 @@ class ToolTurn:
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
-                image_fallback=image_fallback, precomputed_tokens=estimated_input_tokens,
-                fresh_image=self.has_user_uploaded_photo or (chat.glance_mode and self.has_transient_glance),
+                precomputed_tokens=estimated_input_tokens,
             )
         except TooLong:
             # The router alone checks what fits each candidate and releases its unsent reservation.
@@ -376,7 +365,6 @@ class ToolTurn:
         chat.model_router.turn.candidate_id = cand_id
         self.active_cfg = step_cfg
         self.context.provider = step_cfg.provider
-        self.ephemeral_image_bindings.clear()
         message, prompt, completion, cached, *finish = response
         usage_status = self.context.observe_usage(prompt, sent_bytes, self.offered)
         cached_value = getattr(cached, 'tokens', None) if not isinstance(cached, int) else cached
@@ -422,6 +410,9 @@ class ToolTurn:
         disposition = self._check_after_request(step, message)
         if disposition is not None:
             return disposition
+        if self.pending_autonomy_steer is not None:
+            chat.commit_steer(self.pending_autonomy_steer, self.request_id)
+            self.pending_autonomy_steer = None
         reasoning = message_field(message, reasoning_field_for(self.active_cfg.provider))
         thought = (reasoning.strip()[:MAX_THOUGHT_CHARS]
                    if isinstance(reasoning, str) and reasoning.strip() else '')
@@ -603,9 +594,7 @@ class ToolTurn:
                 self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step)
             except BudgetExceeded:
                 self.next_reservation = None
-            steered = chat.claim_steer(wait=False) if self.autonomy and self.next_reservation else None
-            if not self.autonomy and self.next_reservation:
-                steered = chat.claim_steer()
+            steered = chat.claim_steer() if self.next_reservation else None
             if steered is not None:
                 # Unsent text is an obsolete draft, not a message she has already received.
                 self.final = ''
@@ -1078,7 +1067,7 @@ class ToolTurn:
 
 def request_text_reply(chat, context, snapshots, request_id, *, autonomy, processing_batch):
     """Run a text-only turn and return the reply with unsettled provider usage."""
-    messages, history, user = context.messages, context.history, context.user
+    messages, user = context.messages, context.user
     tool_schema = context.tool_schema
     calibration, image_tokens = context.calibration, context.image_tokens
     valid_transient = context.valid_transient
@@ -1115,35 +1104,13 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             snapshots.tool_step(step, messages, tool_schema)
             return messages, sent_bytes
 
-        def image_fallback():
-            has_non_user_images = (
-                bool(valid_transient)
-                or (not has_user_uploaded_photo and any(chat._message_has_image(m) for m in history))
-            )
-            if not has_non_user_images:
-                return None
-            for msg in history:
-                chat._degrade_message_images(msg)
-            if valid_transient and not has_user_uploaded_photo:
-                chat._degrade_message_images(
-                    user, placeholder='[Screen screenshot unavailable: current model rejected image input]')
-                chat.last_transient_image_rejected = True
-            messages.insert(len(messages) - 1, {
-                'role': 'system',
-                'content': ('Runtime fact: the selected model does not support image input. '
-                            'Earlier photos or transient screenshots are shown as placeholders; '
-                            'you have not visually seen them in this request.'),
-            })
-            return True
-
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         has_images = has_user_uploaded_photo or bool(valid_transient) or messages_have_images(messages)
         est_tokens = estimate_request_tokens(messages, calibration=calibration, image_tokens=image_tokens)
         response, active_cfg, _, reservation, sent_bytes, _ = chat.model_router.dispatch_step(
             chat, role=role, messages=messages, tools=None, initial_reservation=reservation,
             has_images=has_images, autonomy=autonomy, request_id=request_id,
-            detail=False, message_output=False, prepare_messages=prepare, image_fallback=image_fallback,
-            precomputed_tokens=est_tokens, fresh_image=has_user_uploaded_photo or (chat.glance_mode and bool(valid_transient)),
+            detail=False, message_output=False, prepare_messages=prepare, precomputed_tokens=est_tokens,
         )
         reply, prompt, completion, cached = response
         usage_status = usage_status_for(prompt, sent_bytes)

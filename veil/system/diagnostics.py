@@ -1,5 +1,4 @@
 """Ticket 432: read-only developer diagnostics for VEIL.
-
 Everything in this module is read-only: it never writes to Peter's chat, memory,
 tool ledger, autonomy records or configuration. Every reader degrades to
 "unknown" instead of raising, because a broken diagnostic page must never break
@@ -21,6 +20,7 @@ import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
 
 # Only obvious secrets. Real protection is that this module never reads chat or
 # memory bodies; this is the belt-and-braces pass for text that was already logged.
@@ -912,7 +912,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
         hours = 72
     cutoff = now - timedelta(hours=hours)
     approvals = _approvals(root, role)
-    issues = []
+    issues = list(failure_issues(_rows(_role_dir(root, role) / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
 
     for row in _rows(provider_path(root, role), 400):
         when = _parse_time(row.get('time'))

@@ -36,6 +36,49 @@ def memory_ref_fields(chat):
 
 class MessageDelivery:
 
+    def _steer_events(self, item):
+        return getattr(item, 'user_events', None) or [
+            {'content': str(item), 'message_id': getattr(item, 'message_id', None),
+             'media': getattr(item, 'media', None)}]
+
+    def accept_steer(self, item, request_id, *, commit=True):
+        events = self._steer_events(item)
+        if commit:
+            self.commit_steer(item, request_id)
+        context = self._user_content(str(item), getattr(item, 'media', None), events)
+        if getattr(item, 'runtime_context', None):
+            if isinstance(context, list):
+                context.append({'type': 'text', 'text': item.runtime_context})
+            else:
+                context += '\n\n' + item.runtime_context
+        return {'role': 'user', 'content': context}
+
+    def commit_steer(self, item, request_id):
+        events = self._steer_events(item)
+        with saving():
+            in_history = {row.get('message_id') for row in self.store.read(self.path)}
+            received = {row.get('message_id'): row.get('time')
+                        for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
+                        if row.get('state') == 'received'}
+            for row in events:
+                event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
+                         'message_id': row.get('message_id') or uuid.uuid4().hex}
+                if received.get(event['message_id']):
+                    event['time'] = received[event['message_id']]
+                row_media = row.get('media')
+                if isinstance(row_media, dict):
+                    event['media'] = self._compact_media(row_media)
+                if event['message_id'] not in in_history:
+                    self.store.append(self.path, event)
+                    in_history.add(event['message_id'])
+            self.mark_incoming_processing([row.get('message_id') for row in events])
+            self.commit_incoming([row.get('message_id') for row in events if row.get('message_id')])
+        complete = getattr(item, 'complete', None)
+        if callable(complete):
+            complete(True)
+        # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
+        self.send_message_count = 0
+
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
             self.opening_pending = False
@@ -55,6 +98,16 @@ class MessageDelivery:
                     self.publish_message_receipt('message_read', latest_id)
         self.autonomy_mode = False
         return reply
+
+    def _mark_autonomous_message_read(self, state):
+        message_id = self.reply_later_batch
+        if not message_id or message_id == getattr(self, '_autonomy_read_message_id', None):
+            return
+        self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
+            'batch_id': message_id, 'state': state, 'at': now(), 'read_message_id': message_id,
+        })
+        self._autonomy_read_message_id = message_id
+        self.publish_message_receipt('message_read', message_id)
 
     def publish_message_receipt(self, kind, message_id):
         sink = getattr(self, 'message_receipt_output', None)
@@ -158,6 +211,8 @@ class MessageDelivery:
                 (output or self.output)(ChatOutput(
                     f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
                     memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
+                if autonomy and not self.reply_later_called:
+                    self._mark_autonomous_message_read('replied')
         result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
                   'It is an in-chat gesture, not real money or property.', self.cfg))
         if done and not autonomy:
@@ -503,6 +558,8 @@ class MessageDelivery:
                     (output or self.output)(ChatOutput(f'{self.cfg.name}: {displayed_text}', media,
                                                        message_id, request_id, getattr(self, 'turn_memory_refs', []),
                                                        [attachment] if attachment else []))
+                    if autonomy and not print_receipt and not self.reply_later_called:
+                        self._mark_autonomous_message_read('replied')
             except BaseException:
                 if media and not committed:
                     self.voice.discard(media)
@@ -596,6 +653,7 @@ class MessageDelivery:
         # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
         if self.autonomy_mode:
             if self.reply_later_batch:
+                self._mark_autonomous_message_read('silent')
                 return 'No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent'
             return 'stay_silent needs an incoming chat message.', '被拒绝', 'stay_silent'
         if self.force_reply:

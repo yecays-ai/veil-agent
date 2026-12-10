@@ -99,13 +99,35 @@ test('mixed-language assistant bubbles are translated without queueing Chinese-o
   assert.equal(candidate('Try '+tick+'go-ios'+tick+' again later.'), true);
   assert.equal(candidate('用 '+tick+'go-ios'+tick+' 看看'), false);
   assert.equal(candidate(tick+'go-ios'+tick), false);
-  assert.equal(candidate('Run this:\n'+tick.repeat(3)+'\nprintln()\n'+tick.repeat(3)), false);
-  assert.equal(candidate('Open '+tick+'go-ios first'), false);
+  assert.equal(candidate('Run this:\n'+tick.repeat(3)+'\nprintln()\n'+tick.repeat(3)), true);
+  assert.equal(candidate('See https://example.invalid when ready'), true);
+  assert.equal(candidate('\U0001d470 \U0001d48e\U0001d48a\U0001d494\U0001d494 \U0001d49a\U0001d490\U0001d496'), true);
   assert.equal(candidate('等我一下，okay'), true);
   assert.equal(candidate('已经好了'), false);
-  assert.equal(candidate('看 https://example.invalid when ready'), false);
+  assert.equal(candidate('https://example.invalid.'), false);
   assert.equal(candidate('Ready for 午饭 yet?', 'user'), false);
   assert.equal(candidate('Ready for 午饭 yet?', 'assistant', 'fake-media'), false);
+});
+
+test('translation failures and long text are reported under their original bubbles', async () => {
+  let calls=0;
+  const browser = {
+    document:{getElementById:()=>null,createElement:()=>({})},
+    localStorage:{getItem:()=>'on'}, window:{addEventListener(){}},
+    scrollIfFollowing:fn=>fn(),
+    api:async()=>{calls++;return {ok:false,status:429,json:async()=>({code:'translation_price_unverified'})}},
+  };
+  const bubbles=fs.readFileSync(path.join(__dirname,'..','chat-bubbles.js'),'utf8');
+  vm.runInNewContext(bubbles+'\nthis.translate=translateVisibleBubble;',browser);
+  const makeNode = text => ({isConnected:true,dataset:{messageText:text},querySelector:()=>null,
+                           append(line){this.note=line.textContent}});
+  const price=makeNode('Please translate this.');
+  await browser.translate(price,price.dataset.messageText);
+  assert.match(price.note,/\u65e0\u6cd5\u786e\u8ba4\u7ffb\u8bd1\u514d\u8d39/);
+  const tooLong=makeNode('x'.repeat(3001));
+  await browser.translate(tooLong,tooLong.dataset.messageText);
+  assert.match(tooLong.note,/3000/);
+  assert.equal(calls,1);
 });
 
 test('live replies start translation before reveal, share it with rendering and do not queue behind a slow bubble', async () => {

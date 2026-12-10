@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from dotenv import dotenv_values
 
-from veil.core.model_settings import ROLES
+from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
 from veil.core.runtime_env import env_file
 from veil.server.local_http import LocalRequestHandler
 from veil.server.mobile_assets import MobileAssets
@@ -255,8 +255,10 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
             backups_only = (set(payload) == {'fallback'} and isinstance(fallback, dict)
                             and set(fallback) == {'id', 'enabled'}
                             and isinstance(fallback['id'], str) and type(fallback['enabled']) is bool)
-            if not (budget_only or backups_only):
-                raise ValueError('请在电脑上管理模型接口；手机可切换已有模型、选备用和调整预算')
+            if 'request_parameters' in payload:
+                basic_request_update(payload)
+            elif not (budget_only or backups_only):
+                raise ValueError('请在电脑上管理模型接口；手机可切换已有模型、选备用和调整参数或预算')
         elif path == '/api/models/use':
             if (set(payload) != {'role', 'model'} or payload.get('role') not in ROLES
                     or not isinstance(payload.get('model'), str) or not payload['model'].strip()):
@@ -347,6 +349,16 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                                   'error': 'Check the computer for MCP error details' if row.get('error') else None}
                                  for row in view['services']],
                 }).encode()
+            if path in {'/api/events', '/api/models', '/api/models/use'} and upstream.status == 200:
+                view = json.loads(result)
+                models = view.get('models')
+                if isinstance(models, dict):
+                    for role, options in models.get('request_options', {}).items():
+                        models['request_options'][role] = {
+                            key: value for key, value in options.items() if key in BASIC_REQUEST_FIELDS
+                        }
+                    models.pop('presets', None)
+                    result = json.dumps(view, ensure_ascii=False).encode()
             self._send(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
         except TimeoutError:
             self._send(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'

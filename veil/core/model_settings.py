@@ -53,7 +53,8 @@ DEFAULT_MONTHLY = Decimal('300')
 MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
 MAX_OUTPUT_TOKENS = 65536
-REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort', 'extra_body', 'extra_headers'})
+BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
+REQUEST_FIELDS = BASIC_REQUEST_FIELDS | {'extra_body', 'extra_headers'}
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
                             'max_completion_tokens', 'response_format', 'api_key', 'authorization', 'n'})
 MAX_ENDPOINTS = 20
@@ -64,6 +65,15 @@ _ENV_LOCK = threading.RLock()
 
 class SettingsError(ValueError):
     """A change Lan made on the settings page that cannot be saved; the text is shown to her."""
+
+
+def basic_request_update(payload):
+    item = payload.get('request_parameters')
+    if (set(payload) != {'request_parameters'} or not isinstance(item, dict)
+            or set(item) != {'role', 'values'} or item['role'] not in ROLES
+            or not isinstance(item['values'], dict) or set(item['values']) - BASIC_REQUEST_FIELDS):
+        raise SettingsError('高级参数格式无效。')
+    return item['role'], item['values']
 
 
 def _decimal(value, label, *, allow_zero=False, maximum=None):
@@ -915,7 +925,13 @@ class ModelSettings:
                     raise SettingsError('两个模型不能使用相同 ID。')
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
                       else dict(self.data['limits']))
-            request_options = self._request_options(payload.get('request_options', self.data['request_options']))
+            request_options = payload.get('request_options', self.data['request_options'])
+            if 'request_parameters' in payload:
+                role, values = basic_request_update(payload)
+                current = {key: value for key, value in request_options.get(role, {}).items()
+                           if key not in BASIC_REQUEST_FIELDS}
+                request_options = {**request_options, role: {**current, **values}}
+            request_options = self._request_options(request_options)
             presets = self._presets(payload.get('presets', self.data['presets']))
             builtin_overrides = self._builtin_overrides(payload.get('builtin_overrides', self.data['builtin_overrides']))
             output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))

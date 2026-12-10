@@ -19,7 +19,8 @@ def test_translation_requires_explicit_configuration(tmp_path):
          patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         assert translate("Good night, love.")[0] == 503
         assert translate("晚安。") == (200, {"translation": ""})
-        assert translate("Open https://example.net") == (200, {"translation": ""})
+        assert translate("https://example.net") == (200, {"translation": ""})
+        assert translate("Open https://example.net")[0] == 503
         connect.assert_not_called()
 
 
@@ -28,13 +29,13 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
     (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-translation-key\n")
     response = Mock(status=200)
     response.read.return_value = json.dumps({
-        "choices": [{"message": {"content": "这张画午饭前需要一份草稿。"}, "finish_reason": "stop"}],
+        "choices": [{"message": {"content": "这张画午饭前需要一份草稿。打开 `go-ios`。"}, "finish_reason": "stop"}],
     }).encode()
     with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
          patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         conn = connect.return_value
         conn.getresponse.return_value = response
-        result = (200, {"translation": "这张画午饭前需要一份草稿。"})
+        result = (200, {"translation": "这张画午饭前需要一份草稿。打开 `go-ios`。"})
         original = "The sketch needs a 草稿. Open `go-ios` before lunch."
         assert translate(original) == result
         assert translate(original) == result
@@ -44,7 +45,7 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
         assert data["model"] == "tencent/Hunyuan-MT-7B"
         assert len(data["messages"]) == 1
         assert "Keep existing Simplified Chinese words and names" in data["messages"][0]["content"]
-        assert "Keep inline code and tool names unchanged" in data["messages"][0]["content"]
+        assert "Copy links and code exactly" in data["messages"][0]["content"]
         assert data["messages"][0]["content"].endswith("\n\n" + original)
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.close.assert_called_once()
@@ -52,6 +53,32 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
         assert [row["type"] for row in ledger] == ["reserve", "dispatch", "settle"]
         assert ledger[0]["amount"] == ledger[2]["amount"] == "0"
         assert ledger[0]["accounting"] == "bubble-translation"
+
+
+def test_stylized_prose_and_literal_url_or_code(tmp_path):
+    _, translate = _translator(tmp_path)
+    (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-styled-key\n")
+    source = "\U0001d470 \U0001d48e\U0001d48a\U0001d494\U0001d494 you. See https://example.net. Code: \x60go-ios\x60"
+    response = Mock(status=200)
+    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
+         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+        conn = connect.return_value
+        conn.getresponse.return_value = response
+
+        def output(text):
+            response.read.return_value = json.dumps({
+                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+            }).encode()
+
+        output("\u6211\u60f3\u4f60\u3002\u8bf7\u770b\u94fe\u63a5\uff0c\u7136\u540e\u8fd0\u884c\u547d\u4ee4\u3002")
+        assert translate(source) == (502, {"code": "translation_unavailable"})
+        exact = "\u6211\u60f3\u4f60\u3002\u53c2\u89c1 https://example.net\u3002\u547d\u4ee4\uff1a\x60go-ios\x60"
+        output(exact)
+        assert translate(source) == (200, {"translation": exact})
+        request = json.loads(conn.request.call_args.args[2])
+        assert request["messages"][0]["content"].endswith(
+            "I miss you. See https://example.net. Code: \x60go-ios\x60")
+        assert conn.request.call_count == 2
 
 
 def test_provider_limit_does_not_return_or_cache_partial_translation(tmp_path):
@@ -62,22 +89,14 @@ def test_provider_limit_does_not_return_or_cache_partial_translation(tmp_path):
         conn = connect.return_value
         conn.getresponse.return_value = Mock(status=429)
         for _ in range(2):
-            assert translate("Please try next week.")[0] == 502
+            assert translate("Please try next week.") == (429, {"code": "translation_busy"})
         assert conn.request.call_count == 2
 
 
-def test_hourly_limit_blocks_uncached_upstream_calls(tmp_path):
-    from collections import deque
-
+def test_long_bubble_gets_explicit_limit_without_an_api_call(tmp_path):
     _, translate = _translator(tmp_path)
-
-    (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-hourly-key\n")
-    with patch("veil.server.chat_translation._CALLS", deque([10])), \
-         patch("veil.server.chat_translation._HOURLY_LIMIT", 1), \
-         patch("veil.server.chat_translation.monotonic", return_value=11), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
-        status, data = translate("Do not start another upstream call.")
-        assert (status, data["code"]) == (429, "translation_limit")
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+        assert translate("a" * 3001) == (413, {"code": "translation_too_long"})
         connect.assert_not_called()
 
 
@@ -109,7 +128,7 @@ def test_unverified_price_blocks_before_sending(tmp_path):
     with patch("veil.server.chat_translation._price_allows_translation", return_value=False), \
          patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         status, data = translate("If the price is unverified, do not translate.")
-        assert (status, data["code"]) == (429, "translation_budget_blocked")
+        assert (status, data["code"]) == (429, "translation_price_unverified")
         connect.assert_not_called()
         assert budget.store.read_incremental("costs.jsonl") == []
 
@@ -127,14 +146,14 @@ def test_shared_spend_limit_blocks_before_sending(tmp_path):
         connect.assert_not_called()
 
 class MixedBubbleEligibilityTests(TestCase):
-    def test_mixed_sentence_does_not_skip_and_non_translation_cases_stay_out(self):
-        self.assertTrue(eligible("Ready for 午饭 yet?"))
-        self.assertTrue(eligible("只要 it works 就行"))
-        self.assertTrue(eligible("等我一下，okay"))
-        self.assertTrue(eligible("Ready for lunch?"))
-        self.assertTrue(eligible("Try `go-ios` again later."))
-        for text in ("已经好了", "打开 https://example.invalid when ready", "用 `echo hello` 看看",
-                     "`go-ios`", "Run this:\n```\nprintln()\n```", "Open `go-ios first"):
+    def test_mixed_prose_can_surround_verbatim_links_and_code(self):
+        for text in ("Ready for 午饭 yet?", "只要 it works 就行", "等我一下\uff0cokay",
+                     "Try `go-ios` again later.", "Run this:\n```\nprintln()\n```",
+                     "Open https://example.invalid when ready", "\U0001d470 \U0001d48e\U0001d48a\U0001d494\U0001d494 \U0001d49a\U0001d490\U0001d496"):
+            with self.subTest(text=text):
+                self.assertTrue(eligible(text))
+        for text in ("已经好了", "用 `echo hello` 看看", "`go-ios`",
+                     "https://example.invalid.", "```\nprintln()\n```"):
             with self.subTest(text=text):
                 self.assertFalse(eligible(text))
 

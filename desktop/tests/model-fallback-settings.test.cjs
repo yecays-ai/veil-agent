@@ -5,7 +5,7 @@ const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const vm = require('node:vm');
 
-test('model settings save just the ordered backup list and reflect server state', async () => {
+function setup(mobile=false) {
   const ids = new Map();
   const node = () => ({
     children: [], value: '',
@@ -15,10 +15,17 @@ test('model settings save just the ordered backup list and reflect server state'
     addEventListener() {},
   });
   const $ = id => { if (!ids.has(id)) ids.set(id, node()); return ids.get(id); };
-  const document = { createElement: node, createTextNode: text => text, querySelectorAll: () => [] };
-  const window = {};
+  const desktopPanel = node();
+  const document = { createElement: node, createTextNode: text => text,
+    querySelectorAll: selector => selector === '[data-desktop-model-settings]' ? [desktopPanel] : [] };
+  const window = mobile ? { veilMobile: {} } : {};
   vm.runInNewContext(readFileSync(resolve(__dirname, '../chat-model-settings.js'), 'utf8'),
     { document, window, characterName: () => "Fixture" });
+  return { $, window, desktopPanel };
+}
+
+test('model settings save just the ordered backup list and reflect server state', async () => {
+  const { $, window } = setup();
   let view = { use: {}, endpoints: [], output_limits: { chat: 1024, tools: 128 },
     models: ['a', 'b', 'no-key'].map(id => ({
       id, model: id, builtin: true, supports_tools: id === 'a' ? null : true, key_set: id !== 'no-key',
@@ -38,4 +45,29 @@ test('model settings save just the ordered backup list and reflect server state'
   await rows()[0].children[0].onchange();
   assert.equal(rows()[0].children[1], '2. a');
   assert.equal(rows()[1].children[1], '1. b');
+});
+
+test('phone advanced form saves and resets only basic parameters', async () => {
+  const { $, window, desktopPanel } = setup(true);
+  const sent = [];
+  const view = { use: {}, endpoints: [], models: [], output_limits: { chat: 1024, tools: 128 },
+    request_options: { autonomy: { temperature: 0.8, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } };
+  const api = async (path, body) => {
+    assert.equal(path, '/api/models');
+    sent.push(JSON.parse(JSON.stringify(body)));
+    return { ok: true, json: async () => ({ models: view }) };
+  };
+  $('model-advanced-purpose').value = 'autonomy';
+  window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
+  assert.equal(desktopPanel.hidden, true);
+  assert.equal($('model-mobile-hint').hidden, false);
+  $('model-advanced-temperature').value = '0';
+  $('model-advanced-top-p').value = '0.7';
+  $('model-advanced-max-tokens').value = '42';
+  await $('model-advanced-save').onclick();
+  await $('model-advanced-reset').onclick();
+  assert.deepEqual(sent, [
+    { request_parameters: { role: 'autonomy', values: { temperature: 0, top_p: 0.7, max_tokens: 42, reasoning_effort: 'high' } } },
+    { request_parameters: { role: 'autonomy', values: {} } },
+  ]);
 });

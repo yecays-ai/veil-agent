@@ -22,6 +22,7 @@ from veil.life.lab_preview import (
     _safe_lab_file,
 )
 from veil.tools.tools_agent import LAB_ONLY, permitted_tools, tool_policy
+from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.windows.windows_observer import observation_image_message
 
@@ -299,21 +300,12 @@ output_cny_per_million = "8"
                 return (first if len(requests) == 1 else final), 100, 20, 0, "stop"
 
             chat.model = rejecting_model
-            reply = chat.send("Preview this Lab page again.")
-            self.assertEqual(reply, "I can see the rendered Lab page.")
-            self.assertEqual(len(requests), 3)
+            with self.assertRaises(RequestFailed):
+                chat.send("Preview this Lab page again.")
+            self.assertEqual(len(requests), 2)
             self.assertTrue(any(item.get("type") == "image_url"
                                 for message in requests[1] if isinstance(message.get("content"), list)
                                 for item in message["content"]))
-            self.assertFalse(any(item.get("type") == "image_url"
-                                 for message in requests[2] if isinstance(message.get("content"), list)
-                                 for item in message["content"]))
-            self.assertTrue(any(message.get("role") == "system"
-                                and "Test has not seen or visually verified" in message.get("content", "")
-                                for message in requests[2]))
-            self.assertTrue(any(message.get("role") == "tool"
-                                and "Test has not seen the page" in message.get("content", "")
-                                for message in requests[2]))
 
     def test_image_rejection_is_reported_as_not_visually_verified(self):
         class ProviderError(Exception):

@@ -1,1 +1,1 @@
-Translate the following text into Simplified Chinese. Keep existing Simplified Chinese words and names, and preserve emoji. Keep inline code and tool names unchanged; omit their surrounding backticks in the translation. Return only the translation.
+Translate the following text into Simplified Chinese. Keep existing Simplified Chinese words and names, and preserve emoji. Copy links and code exactly, including backticks and fenced code blocks. Keep tool names unchanged. Return only the translation.

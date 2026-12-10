@@ -589,7 +589,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(200, json=_completion_json('fake-primary', 'I can see the photo.'))
 
         harness = FakeProviderHarness({'fake-primary': primary})
-        _, _, budget, chat, _ = self._make_chat(harness)
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
         chat.glance_mode = role == 'glance'
         if chat.glance_mode:
             chat.autonomy_run_id = 'glance:test-image'
@@ -607,6 +607,41 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
         self.assertIsNone(chat.model_router.paused_task())
+
+    def test_fallback_tries_the_same_photo_without_image_capability_metadata(self):
+        photo = 'data:image/png;base64,AAAA'
+
+        def with_photo(response):
+            def handler(req):
+                self.assertTrue(any(part.get('type') == 'image_url' and part['image_url']['url'] == photo
+                                    for msg in req['messages'] if isinstance(msg['content'], list)
+                                    for part in msg['content']))
+                return response
+            return handler
+
+        harness = FakeProviderHarness({
+            'fake-primary': with_photo(httpx.Response(400, json={'error': {'message': 'image input unsupported'}})),
+            'fake-unknown-caps': with_photo(httpx.Response(200, json=_completion_json('fake-unknown-caps', 'Photo received.'))),
+        })
+        _, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:unknown_caps'])
+        content = [{'type': 'text', 'text': 'photo'}, {'type': 'image_url', 'image_url': {'url': photo}}]
+        with (patch.object(chat, '_photo_content', return_value=content),
+              patch('openai.OpenAI', side_effect=harness.openai_factory)):
+            self.assertEqual(chat.send('Look', media={'filename': 'fake.png', 'mime': 'image/png'}), 'Photo received.')
+        self.assertEqual([item['model'] for item in harness.calls], ['fake-primary', 'fake-unknown-caps'])
+
+    def test_early_retries_leave_an_attempt_for_each_selected_backup(self):
+        unavailable = lambda _req: httpx.Response(503, json={'error': {'message': 'down'}})
+        harness = FakeProviderHarness({
+            'fake-primary': unavailable, 'fake-backup': unavailable, 'fake-unknown-caps': unavailable,
+            'fake-unauth': lambda _req: httpx.Response(200, json=_completion_json('fake-unauth', 'Last backup worked.')),
+        })
+        _, _, _, chat, _ = self._make_chat(
+            harness, authorized=['builtin:backup', 'builtin:unknown_caps', 'builtin:keyed_unauth'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Please reply'), 'Last backup worked.')
+        self.assertEqual([item['model'] for item in harness.calls],
+                         ['fake-primary', 'fake-backup', 'fake-unknown-caps', 'fake-unauth'])
 
     def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
         character = self.root / 'characters' / 'test' / 'character.toml'

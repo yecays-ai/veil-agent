@@ -426,11 +426,6 @@ class ModelRouter:
                         observed_tool_request, model_id, cand_cfg.provider.get('base_url'),
                         cand_cfg.provider.get('model')))):
                 return False, 'tools_capability_unknown', None
-        if has_images:
-            if caps['image'] is False:
-                return False, 'image_unsupported', None
-            if require_explicit_capabilities and caps['image'] is not True:
-                return False, 'image_capability_unknown', None
         # 6. Necessary context fit.
         if messages is not None:
             if precomputed_tokens is not None and candidate.get('is_default'):
@@ -714,9 +709,7 @@ class ModelRouter:
 
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, image_fallback=None,
-                      precomputed_tokens=None, remaining_attempts=MAX_TOTAL_ATTEMPTS,
-                      remaining_wait_seconds=MAX_TOTAL_WAIT_SECONDS, fresh_image=False):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -730,8 +723,11 @@ class ModelRouter:
         last_exc = None
         last_cand_cfg = None
         last_reservation = None
+        last_provider_kind = None
         failed_reasons = []
-        image_rejected = False
+        # Give each authorized candidate a first attempt before same-model retries can
+        # consume the slots intended for later candidates. Every attempt still needs budget.
+        attempt_limit = max(MAX_TOTAL_ATTEMPTS, len(ordered))
 
         def release_unused():
             nonlocal unused_reservation
@@ -742,16 +738,15 @@ class ModelRouter:
                     pass
                 unused_reservation = None
 
-        for candidate, require_explicit in ordered:
-            if total_attempts >= remaining_attempts:
+        for index, (candidate, require_explicit) in enumerate(ordered):
+            if total_attempts >= attempt_limit:
                 break
             cand_id = candidate['id']
             chosen_route = (candidate is ordered[0][0] and candidate['is_default']
                             and not getattr(self.turn, 'paused_task_id', None))
-            direct_image = chosen_route and fresh_image and has_images and role in ('peter', 'glance')
             ok, reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=has_images and not direct_image, require_explicit_capabilities=require_explicit,
+                has_images=has_images, require_explicit_capabilities=require_explicit,
                 check_key=has_real_models, precomputed_tokens=precomputed_tokens, chosen_route=chosen_route, automatic=True,
                 # A successful tool call only proves support for the active route of this turn.
                 observed_tool_request=(request_id if cand_id == active_candidate_id and candidate is ordered[0][0]
@@ -765,7 +760,7 @@ class ModelRouter:
                 prepare_messages(cand_cfg) if callable(prepare_messages) else (messages, 0)
             )
             candidate_attempts = 0
-            while total_attempts < remaining_attempts and candidate_attempts <= MAX_CANDIDATE_RETRIES:
+            while total_attempts < attempt_limit and candidate_attempts <= MAX_CANDIDATE_RETRIES:
                 paused_id = getattr(self.turn, 'paused_task_id', None)
                 if ((not autonomy or paused_id) and chat.user_stop.is_set()
                         or (paused_id and self.is_paused_task_cancelled(paused_id))):
@@ -814,24 +809,19 @@ class ModelRouter:
                 except Exception as exc:
                     if has_images and chat._is_image_input_rejection(exc):
                         kind, retryable, allow_failover, retry_after = 'image_unsupported', False, True, None
-                        image_rejected = True
                     else:
                         kind, retryable, allow_failover, retry_after = classify_provider_error(exc)
                     self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
-                    if direct_image and kind == 'image_unsupported':
-                        release_unused()
-                        if role == 'glance':
-                            chat.last_transient_image_rejected = True
-                        raise RequestFailed('当前模型接口不接收这张图。')
                     last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
+                    last_provider_kind = kind
                     can_retry_same = (
                         retryable
                         and candidate_attempts <= MAX_CANDIDATE_RETRIES
-                        and total_attempts < remaining_attempts
+                        and total_attempts + (len(ordered) - index - 1) < attempt_limit
                     )
                     if can_retry_same:
                         delay = retry_after if retry_after is not None else DEFAULT_RETRY_BASE_SECONDS * candidate_attempts
-                        remaining_wait = remaining_wait_seconds - total_waited
+                        remaining_wait = MAX_TOTAL_WAIT_SECONDS - total_waited
                         if delay <= remaining_wait and remaining_wait > 0:
                             # Charge the failed dispatched attempt conservatively before reserving a retry.
                             chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
@@ -851,7 +841,7 @@ class ModelRouter:
                         break
                     # Before trying another candidate, settle this dispatched failed attempt at upper bound
                     # so its unknown cost stays charged and the next candidate gets an independent reservation.
-                    has_more = total_attempts < remaining_attempts and candidate is not ordered[-1][0]
+                    has_more = total_attempts < attempt_limit and candidate is not ordered[-1][0]
                     if has_more:
                         chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
                         last_reservation = None
@@ -870,25 +860,18 @@ class ModelRouter:
                     return response, cand_cfg, cand_id, attempt_res, sent_bytes, latency
 
         release_unused()
-        # A provider rejecting images does not give us permission to drop the user's photo.
-        # The caller may replace only optional old/transient images, after image-capable alternatives.
-        if (total_attempts < remaining_attempts and has_images and callable(image_fallback)
-                and (image_rejected or any(item['reason'] == 'image_unsupported' for item in failed_reasons))
-                and image_fallback()):
-            if last_reservation:
-                chat.budget.settle_upper_bound(last_reservation, accounting='image-input-rejected')
-            return self.dispatch_step(
-                chat, role=role, messages=messages, tools=tools, initial_reservation=None,
-                has_images=messages_have_images(messages), autonomy=autonomy, request_id=request_id,
-                active_candidate_id=active_candidate_id, detail=detail, message_output=message_output,
-                prepare_messages=prepare_messages, remaining_attempts=remaining_attempts-total_attempts,
-                remaining_wait_seconds=remaining_wait_seconds-total_waited,
-            )
         # All candidates failed or were unavailable.
         if last_exc is not None and isinstance(last_exc, BudgetExceeded) and all(
                 item['reason'] == 'budget_insufficient' for item in failed_reasons):
             raise last_exc
-        if last_exc is not None and last_cand_cfg is not None:
+        if last_provider_kind == 'image_unsupported':
+            if last_reservation:
+                chat.budget.settle_upper_bound(last_reservation, accounting='image-input-rejected')
+            if role == 'glance':
+                chat.last_transient_image_rejected = True
+            err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
+            err.chat_message = str(err)
+        elif last_exc is not None and last_cand_cfg is not None:
             # Already logged with candidate_id and channel by _log_provider_error above.
             err = request_failed(chat, last_exc, request_id, autonomy=autonomy,
                                  provider=last_cand_cfg.provider, log_error=False)
@@ -907,7 +890,7 @@ class ModelRouter:
                 err.chat_message = '当前模型暂时不可用，可以稍后再点「请求回复」。'
         err.failed_candidates = failed_reasons
         err.all_candidates_unavailable = not (
-            failed_reasons and all(r.get('reason') == 'provider_error' for r in failed_reasons)
+            failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
         )
         raise err
 

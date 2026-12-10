@@ -157,7 +157,7 @@ def connect_approval_timeline(hub, chat, publish_removed=None):
 def publish_approval_request(hub, row=None):
     if row is not None:
         _push_receipt(hub, row)
-    phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval')
+    phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval', store=getattr(hub.chat, 'store', None))
 
 
 def _push_receipt(hub, row):

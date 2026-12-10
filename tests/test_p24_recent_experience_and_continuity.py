@@ -156,7 +156,7 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
         self.assertIn(f'[{tight.user_name} sent a photo]', joined)
         self.assertIn('older cat photo', joined)
 
-    def test_non_vision_model_degrades_historical_photo_on_text_turn_but_errors_on_new_upload(self):
+    def test_non_vision_model_reports_image_rejection_in_history_and_new_upload(self):
         self._add_photo('old.png', 'old pic', 'old1')
         self.store.append(self.chat.path, {'role': 'assistant', 'content': 'noted', 'message_id': 'r1'})
 
@@ -176,9 +176,9 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             return 'Text reply without images', 100, 20, 0
 
         chat = Chat(wide, Store(self.store.root), self.budget, non_vision)
-        reply = chat.send('just chatting in text')
-        self.assertEqual(reply, 'Text reply without images')
-        self.assertEqual(len(calls), 2)
+        with self.assertRaises(RequestFailed):
+            chat.send('just chatting in text')
+        self.assertEqual(len(calls), 1)
 
         # Uploading a new photo on a non-vision model must still raise explicitly
         with self.assertRaises(RequestFailed):

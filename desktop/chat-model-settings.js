@@ -3,6 +3,9 @@
 window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopping}) {
   let modelsView=null,modelsSignature='',editingEndpoint=null,editingModel=null,editingBuiltin=null,modelBilling='call',modelsSaving=false;
   const fetchedModelsByEndpoint={};
+  const mobile=Boolean(window.veilMobile);
+  if(mobile)for(const panel of document.querySelectorAll('[data-desktop-model-settings]'))panel.hidden=true;
+  if(mobile)$('model-mobile-hint').hidden=false;
   function modelName(m){return (m.label||m.model)+(m.builtin?'':' · '+m.endpoint_name)}
   function modelPrice(m){
     if(m.builtin)return `输入 ¥${m.input_cny_per_million} / 输出 ¥${m.output_cny_per_million}（每百万 tokens）`;
@@ -124,8 +127,10 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     $('model-advanced-top-p').value=options.top_p??'';
     $('model-advanced-max-tokens').value=options.max_tokens??'';
     $('model-advanced-reasoning').value=options.reasoning_effort||'';
-    $('model-advanced-body').value=JSON.stringify(options.extra_body||{},null,2);
-    $('model-advanced-headers').value=JSON.stringify(options.extra_headers||{},null,2);
+    if(!mobile){
+      $('model-advanced-body').value=JSON.stringify(options.extra_body||{},null,2);
+      $('model-advanced-headers').value=JSON.stringify(options.extra_headers||{},null,2);
+    }
     syncVeilSelect($('model-advanced-reasoning'));
   }
   function renderAdvanced(){
@@ -136,6 +141,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     $('model-advanced-selected').textContent=model?'当前模型：'+modelName(model):'当前未选择模型';
     $('model-advanced-max-tokens').max=String(modelsView.output_ceiling||1024);
     showAdvanced(modelsView.request_options?.[$('model-advanced-purpose').value]);
+    if(mobile)return;
     const current=$('model-advanced-presets').value;
     const option=(name,value)=>{const node=document.createElement('option');node.value=value;node.textContent=name;return node};
     $('model-advanced-presets').replaceChildren(option('选择预设',''),...Object.keys(modelsView.presets||{}).map(name=>option(name,name)));
@@ -149,6 +155,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       if(value)options[key]=Number(value);
     }
     if($('model-advanced-reasoning').value)options.reasoning_effort=$('model-advanced-reasoning').value;
+    if(mobile)return options;
     for(const [id,key] of [['body','extra_body'],['headers','extra_headers']]){
       const value=JSON.parse($('model-advanced-'+id).value.trim()||'{}');
       if(!value||typeof value!=='object'||Array.isArray(value))throw Error('请求体和请求头都要填 JSON 对象。');
@@ -158,8 +165,18 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   }
   function advancedError(error){showModelsError(error instanceof SyntaxError?'请求体或请求头不是有效 JSON。':error.message)}
   $('model-advanced-purpose').onchange=renderAdvanced;
-  $('model-advanced-save').onclick=async()=>{try{const role=$('model-advanced-purpose').value;const request_options={...modelsView.request_options,[role]:readAdvanced()};await saveModels({request_options},'高级参数已保存，下次请求生效。')}catch(error){advancedError(error)}};
-  $('model-advanced-reset').onclick=()=>{const role=$('model-advanced-purpose').value;const request_options={...modelsView.request_options};delete request_options[role];saveModels({request_options},'此用途已恢复默认。')};
+  function saveAdvanced(role,values,notice){
+    if(mobile)return saveModels({request_parameters:{role,values:values||{}}},notice,true);
+    const request_options={...modelsView.request_options};
+    if(values)request_options[role]=values;
+    else delete request_options[role];
+    return saveModels({request_options},notice);
+  }
+  $('model-advanced-save').onclick=async()=>{try{
+    await saveAdvanced($('model-advanced-purpose').value,readAdvanced(),'高级参数已保存，下次请求生效。');
+  }catch(error){advancedError(error)}};
+  $('model-advanced-reset').onclick=()=>saveAdvanced($('model-advanced-purpose').value,null,
+    mobile?'此用途的常规参数已恢复默认。':'此用途已恢复默认。');
   $('model-advanced-preset-save').onclick=async()=>{try{const name=$('model-advanced-preset-name').value.trim();if(!name)throw Error('先填写预设名称。');if(Object.hasOwn(modelsView.presets||{},name)&&!confirm('覆盖同名预设？'))return;await saveModels({presets:{...modelsView.presets,[name]:readAdvanced()}},'预设已保存。')}catch(error){advancedError(error)}};
   $('model-advanced-apply').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const role=$('model-advanced-purpose').value;saveModels({request_options:{...modelsView.request_options,[role]:modelsView.presets[name]}},'预设已应用，下次请求生效。')};
   $('model-advanced-delete').onclick=()=>{const name=$('model-advanced-presets').value;if(!name||!Object.hasOwn(modelsView.presets||{},name))return;const presets={...modelsView.presets};delete presets[name];saveModels({presets},'预设已删除。')};

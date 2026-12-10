@@ -3,14 +3,13 @@ const bubbleTranslationRequests=new Map(),bubbleTranslationKey='veil-chat-auto-t
 const bubbleTranslationToggle=document.getElementById('chat-auto-translate');
 const bubbleTranslationStatus=document.getElementById('chat-translation-status');
 let bubbleTranslationEnabled=false,bubbleTranslationRevision=0;
-let bubbleTranslationRunning=0,bubbleTranslationUnavailable=false,bubbleTranslationObserver;
+let bubbleTranslationRunning=0,bubbleTranslationObserver;
 try{bubbleTranslationEnabled=localStorage.getItem(bubbleTranslationKey)==='on'}catch(_){}
 if(bubbleTranslationToggle)bubbleTranslationToggle.checked=bubbleTranslationEnabled;
 function setBubbleTranslationEnabled(enabled){
   if(bubbleTranslationToggle)bubbleTranslationToggle.checked=enabled;
   if(bubbleTranslationEnabled===enabled)return;
   bubbleTranslationEnabled=enabled;
-  bubbleTranslationUnavailable=false;
   if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
   clearBubbleTranslations();
   if(enabled){
@@ -38,17 +37,16 @@ function clearBubbleTranslations(){
   bubbleTranslationRequests.clear();
 }
 function isBubbleTranslationText(text){
-  if(typeof text!=='string'||text.length>3000||/https?:\/\/|\x60{3}/.test(text))return false;
-  const prose=text.replace(/\x60[^\x60\n]+\x60/g,' ');
-  return !/\x60/.test(prose)&&(/[\u3400-\u9fff]/.test(prose)
-    ?/[A-Za-z]{2,}/.test(prose):/[A-Za-z]/.test(prose));
+  if(typeof text!=='string')return false;
+  const prose=text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]+\x60|https?:\/\/[^\s<>\x60\u3000-\u303f\uff00-\uffef]*[^\s<>\x60\u3000-\u303f\uff00-\uffef.,!?;:)]/g,' ').normalize('NFKC');
+  return /[\u3400-\u9fff]/.test(prose)?/[A-Za-z]{2,}/.test(prose):/[A-Za-z]/.test(prose);
 }
 function queueBubbleTranslation(node,text){
   discardBubbleTranslation(node);
   const eligible=node.classList.contains('assistant')&&!node.classList.contains('sticker-msg')&&
     !node.dataset.mediaId&&isBubbleTranslationText(text);
   node.toggleAttribute('data-translation-candidate',eligible);
-  if(!eligible||!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
+  if(!eligible||!bubbleTranslationEnabled)return;
   bubbleTranslationObserver??=new IntersectionObserver(entries=>{
     for(const {target,isIntersecting} of entries){
       if(!isIntersecting||!target.hasAttribute('data-translation-candidate'))continue;
@@ -65,19 +63,20 @@ function prefetchLiveBubble(e){
 }
 async function translateVisibleBubble(node,text){
   const revision=bubbleTranslationRevision;
-  const translated=await requestBubbleTranslation(text);
-  if(!translated||revision!==bubbleTranslationRevision||!node.isConnected||node.dataset.messageText!==text)return;
+  const result=await requestBubbleTranslation(text);
+  if(!result||revision!==bubbleTranslationRevision||!node.isConnected||node.dataset.messageText!==text)return;
   const line=document.createElement('div');
-  line.className='msg-translation';line.lang='zh-Hans';line.textContent=translated;
+  line.className='msg-translation';line.lang='zh-Hans';line.textContent=result.translation||result.error;
   scrollIfFollowing(()=>{node.querySelector('.msg-translation')?.remove();node.append(line)});
 }
 function requestBubbleTranslation(text){
-  if(!bubbleTranslationEnabled||bubbleTranslationUnavailable)return Promise.resolve(null);
+  if(!bubbleTranslationEnabled)return Promise.resolve(null);
+  if([...text].length>3000)return Promise.resolve({error:'这条太长，未翻译（最多 3000 字）。'});
   const existing=bubbleTranslationRequests.get(text);
   if(existing)return existing.promise;
   if(bubbleTranslationRequests.size>=128){
     const prior=[...bubbleTranslationRequests].find(([,job])=>job.state==='done');
-    if(!prior)return Promise.resolve(null);
+    if(!prior)return Promise.resolve({error:'翻译队列正忙，这条没翻译。'});
     bubbleTranslationRequests.delete(prior[0]);
   }
   let resolve;
@@ -87,7 +86,7 @@ function requestBubbleTranslation(text){
   return promise;
 }
 function drainBubbleTranslations(){
-  if(!bubbleTranslationEnabled||bubbleTranslationUnavailable)return;
+  if(!bubbleTranslationEnabled)return;
   for(const [text,job] of bubbleTranslationRequests){
     if(bubbleTranslationRunning>=3)break;
     if(job.state!=='queued')continue;
@@ -97,43 +96,35 @@ function drainBubbleTranslations(){
   }
 }
 async function fetchBubbleTranslation(text,job){
-  const current=()=>!bubbleTranslationUnavailable&&bubbleTranslationRequests.get(text)===job;
-  let translation=null;
+  const current=()=>bubbleTranslationRequests.get(text)===job;
+  let translated={error:'翻译失败，原文仍可读。'};
   try{
-    let result=await api('/api/chat/translate',{text},12500);
-    let data=await result.json();
+    const result=await api('/api/chat/translate',{text},12500);
+    const data=await result.json();
     if(!current())return;
-    if([0,429,502,503].includes(result.status)&&!['translation_not_configured','translation_limit','translation_budget_blocked'].includes(data.code)){
-      await new Promise(resolve=>setTimeout(resolve,1200));
-      if(!current())return;
-      result=await api('/api/chat/translate',{text},12500);
-      data=await result.json();
-    }
-    if(!current())return;
-    if(result.status===404||data.code==='translation_not_configured'){
-      bubbleTranslationUnavailable=true;clearBubbleTranslations();
-      if(bubbleTranslationStatus){bubbleTranslationStatus.textContent='翻译服务没有接通';bubbleTranslationStatus.hidden=false;}
-      return;
-    }
-    if(!result.ok){
-      const notice={
-        translation_limit:'这一小时自动翻译已达上限。',
-        translation_budget_blocked:'暂时无法确认免费或预算可用，已暂停翻译。'
+    if(result.ok){
+      translated=data.translation?{translation:data.translation}:null;
+      if(translated&&bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
+    }else{
+      const explanation={
+        translation_not_configured:'翻译服务还没接通。',
+        translation_price_unverified:'无法确认翻译免费，这条没翻译。',
+        translation_budget_blocked:'预算校验没通过，这条没翻译。',
+        translation_busy:'翻译服务正忙，这条没翻译。',
+        translation_too_long:'这条太长，未翻译（最多 3000 字）。',
       }[data.code];
-      if(notice&&bubbleTranslationStatus){bubbleTranslationStatus.textContent=notice;bubbleTranslationStatus.hidden=false;}
-      return;
+      if(explanation)translated={error:explanation};
+      if(data.code==='translation_not_configured'&&bubbleTranslationStatus){
+        bubbleTranslationStatus.textContent=explanation;bubbleTranslationStatus.hidden=false;
+      }
     }
-    if(typeof data.translation==='string'&&data.translation){
-      translation=data.translation;
-      if(bubbleTranslationStatus)bubbleTranslationStatus.hidden=true;
-    }
-  }catch(_){/* The original message remains available. */}
+  }catch(_){/* Show the failure under the affected bubble, not in chat history. */}
   finally{
     if(current()){
-      if(translation)job.state='done';
+      if(translated?.translation)job.state='done';
       else bubbleTranslationRequests.delete(text);
     }
-    job.resolve(translation);
+    job.resolve(translated);
   }
 }
 

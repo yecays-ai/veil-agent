@@ -239,9 +239,10 @@
       <h4>自动备用模型</h4>
       <p class="setting-hint">聊天、自主活动或瞄一眼遇到接口故障时，按勾选顺序尝试。不填则不自动切换。备用请求照常计费，也受预算限制。</p>
       <div id="model-fallback-list" class="model-list"></div>
-      <h4>接口</h4><div id="endpoint-list" class="model-list"><p class="muted">还没有接口</p></div>
-      <button id="add-endpoint" type="button">添加接口</button>
-      <form id="endpoint-form" class="model-form" hidden>
+      <p id="model-mobile-hint" class="setting-hint" hidden>请在电脑管理接口、密钥、自定义请求和参数预设。</p>
+      <h4 data-desktop-model-settings>接口</h4><div id="endpoint-list" data-desktop-model-settings class="model-list"><p class="muted">还没有接口</p></div>
+      <button id="add-endpoint" data-desktop-model-settings type="button">添加接口</button>
+      <form id="endpoint-form" data-desktop-model-settings class="model-form" hidden>
         <label>名字<input id="endpoint-name" maxlength="40" placeholder="例如 jiushi"></label>
         <label>接口地址<input id="endpoint-url" maxlength="300" placeholder="https://xxx.com/v1"></label>
         <label>API Key<input id="endpoint-key" type="password" maxlength="500" autocomplete="off" placeholder="sk-…"></label>
@@ -249,14 +250,14 @@
         <div class="tool-row"><button type="submit">保存接口</button><button type="button" id="endpoint-fetch">测试并拉取模型</button><button type="button" id="endpoint-cancel">取消</button></div>
         <p id="endpoint-fetch-status" class="setting-hint" role="status" hidden></p>
       </form>
-      <h4>模型</h4><div id="model-list" class="model-list"></div>
-      <form id="model-output-limits-form" class="model-form">
+      <h4 data-desktop-model-settings>模型</h4><div id="model-list" data-desktop-model-settings class="model-list"></div>
+      <form id="model-output-limits-form" data-desktop-model-settings class="model-form">
         <h4>回复长度上限</h4>
         <div class="setting-row"><label>普通回复上限（tokens）<input id="model-chat-output-limit" type="number" min="1" max="65536" step="1" required></label><label>工具轮次上限（tokens）<input id="model-tools-output-limit" type="number" min="1" max="65536" step="1" required></label></div>
         <p class="setting-hint">这里的上限决定请求与费用预留；下方各用途的输出上限可以再调低。</p>
         <div class="tool-row"><button type="submit">保存回复上限</button></div>
       </form>
-      <form id="builtin-model-form" class="model-form" hidden>
+      <form id="builtin-model-form" data-desktop-model-settings class="model-form" hidden>
         <h4 id="builtin-model-title">内置模型</h4>
         <p id="builtin-model-key-env" class="setting-hint"></p>
         <label>API Key（留空保持原值）<input id="builtin-model-key" type="password" maxlength="500" autocomplete="off"></label>
@@ -269,8 +270,8 @@
         <label class="check-row"><input id="builtin-model-tools" type="checkbox">已确认此接口和模型支持工具调用</label>
         <div class="tool-row"><button type="submit">保存内置模型</button><button id="builtin-model-reset" type="button">恢复参数默认（保留 Key）</button><button id="builtin-model-cancel" type="button">取消</button></div>
       </form>
-      <button id="add-model" type="button">添加模型</button>
-      <form id="model-form" class="model-form" hidden>
+      <button id="add-model" data-desktop-model-settings type="button">添加模型</button>
+      <form id="model-form" data-desktop-model-settings class="model-form" hidden>
         <div class="setting-row"><label>接口<select id="model-endpoint"></select></label><button type="button" id="model-fetch-btn">拉取模型列表</button></div>
         <p id="model-fetch-status" class="setting-hint" role="status" hidden></p>
         <div id="model-fetch-box" class="model-fetch-box" hidden>
@@ -293,11 +294,11 @@
       <p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p>
       <div class="setting-row"><label>用途<select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></label><span id="model-advanced-selected" class="setting-hint"></span></div>
       <div class="setting-row"><label>Temperature<input id="model-advanced-temperature" type="number" min="0" max="2" step="any" placeholder="使用接口默认值"></label><label>Top P<input id="model-advanced-top-p" type="number" min="0" max="1" step="any" placeholder="使用接口默认值"></label><label>输出上限<input id="model-advanced-max-tokens" type="number" min="1" step="1" placeholder="使用角色上限"></label><label>推理强度<select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label></div>
-      <div class="setting-row"><label>自定义请求体 JSON<textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></label><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
-      <p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p>
+      <div class="setting-row" data-desktop-model-settings><label>自定义请求体 JSON<textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></label><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
+      <p class="setting-hint" data-desktop-model-settings>请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p>
       <div class="tool-row"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>
-      <div class="setting-row"><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
-      <div class="setting-row"><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
+      <div class="setting-row" data-desktop-model-settings><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
+      <div class="setting-row" data-desktop-model-settings><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
     </article>
     <article class="surface models-card workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
       <div class="segmented" role="group" aria-label="工作台开关"><button type="button" id="workbench-on" aria-pressed="false">开</button><button type="button" id="workbench-off" aria-pressed="true">关</button></div></div>

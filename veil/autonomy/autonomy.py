@@ -1218,7 +1218,7 @@ class AutonomyController:
         self.chat.approval = self._capture_approval
         self.chat.autonomy_should_yield = self.should_yield
         self.chat.autonomy_run_id = started_at
-        self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg)
+        self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg, store=self.chat.store)
         self.chat.autonomy_message_lock = self.hub.cond
         self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
         self.chat.autonomy_deferred_thoughts = []
@@ -1586,7 +1586,7 @@ class GlanceController:
             self.chat.approval = not_asked
             self.chat.autonomy_should_yield = self.should_yield
             self.chat.autonomy_run_id = 'glance:' + started_at
-            self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg)
+            self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg, store=self.chat.store)
             self.chat.autonomy_message_lock = self.hub.cond
             self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
             self.chat.autonomy_deferred_thoughts = []

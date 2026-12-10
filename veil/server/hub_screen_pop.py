@@ -104,7 +104,6 @@ class ScreenPopMixin:
             return False
         if event not in ('shown', 'dismissed', 'finished'):
             return False
-        notify_danmaku = None
         with self.screen_pop_cond:
             entry = self.screen_pop_requests.get(pop_id)
             if not entry or entry['cancelled'] or entry['failure']:
@@ -165,13 +164,7 @@ class ScreenPopMixin:
                 entry['shown'] = True
                 entry['expected'] = event_total
                 if entry['style'] == 'danmaku':
-                    run_id = entry['autonomy_run_id']
-                    if not run_id:
-                        cfg = self.chat.cfg
-                        notify_danmaku = lambda: phone_push.notify(cfg, 'danmaku')
-                    elif run_id == getattr(self.chat, 'autonomy_run_id', None):
-                        output = getattr(self.chat, 'autonomy_message_output', None)
-                        notify_danmaku = getattr(output, 'notify_danmaku', None)
+                    cfg, store = self.chat.cfg, self.chat.store
             else:
                 entry['events'].add((event, item))
             if event != 'shown':
@@ -182,6 +175,6 @@ class ScreenPopMixin:
         if event == 'shown':
             receipt = visible_tool_timeline([row], '')[0]
             self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
-            if notify_danmaku:
-                notify_danmaku()
+            if row['screen_pop_style'] == 'danmaku':
+                phone_push.notify(cfg, 'danmaku', store=store)
         return True

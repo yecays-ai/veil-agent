@@ -45,6 +45,12 @@ class FakeDesktop(BaseHTTPRequestHandler):
                 if raw:
                     self.server.persona = json.loads(raw)['text']
                 value = {'persona': {'text': self.server.persona}}
+            elif self.path == '/api/events' or self.path in ('/api/models', '/api/models/use'):
+                value = {'models': {
+                    'request_options': {'peter': {'temperature': 0.7,
+                        'extra_body': {'seed': 7}, 'extra_headers': {'X-Private': 'local'}}},
+                    'presets': {'desktop': {'extra_body': {'seed': 9}}},
+                }}
             elif self.path == '/api/mcp':
                 value = {'enabled': True, 'revision': 7, 'services': [
                     {'id': 'fixture', 'enabled': True, 'permission': 'ask',
@@ -169,6 +175,21 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, body)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, body))
+            advanced = {'request_parameters': {'role': 'peter', 'values': {'temperature': 0.4}}}
+            status, _, body = self.request(port, '/api/models', advanced)
+            self.assertEqual(status, 200)
+            self.assertEqual(calls[-1], ('POST', '/api/models', advanced))
+            self.assertEqual(json.loads(body)['models'], {'request_options': {'peter': {'temperature': 0.7}}})
+            _, _, events = self.request(port, '/api/events')
+            self.assertEqual(json.loads(events)['models'], json.loads(body)['models'])
+            before = len(calls)
+            for denied in (
+                {**advanced, 'endpoints': []},
+                {'request_parameters': {'role': 'peter', 'values': {'extra_headers': {}}}},
+                {'request_parameters': {'role': 'peter', 'values': {'extra_body': {}}}},
+            ):
+                self.assertEqual(self.request(port, '/api/models', denied)[0], 400)
+            self.assertEqual(len(calls), before)
             backups = {'fallback': {'id': 'builtin:backup', 'enabled': True}}
             self.assertEqual(self.request(port, '/api/models', backups)[0], 200)
             self.assertEqual(calls[-1], ('POST', '/api/models', backups))
