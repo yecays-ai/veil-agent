@@ -10,7 +10,7 @@ const { readEndpoint, connect, validRoot, launchArgs } = require('../backend.cjs
 
 test('a slow screen-pop discovery cannot erase a newer chat connection', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('async function discoverRunningAgentForScreenPop()');
+  const start = source.indexOf('async function discoverRunningAgentForScreenPop(');
   const end = source.indexOf('\nasync function pollScreenPop()', start);
   assert.ok(start >= 0 && end > start);
   let finish;
@@ -23,14 +23,14 @@ test('a slow screen-pop discovery cannot erase a newer chat connection', async (
   await new Promise(resolve => setImmediate(resolve));
   const connected = { origin: 'new-service' };
   context.agentEndpoint = connected;
-  finish(null);
+  finish({ url: 'http://127.0.0.1:2222/?t=stale' });
   await pending;
   assert.equal(context.agentEndpoint, connected);
 });
 
 test('a stale agent endpoint is replaced after the service restarts with a new port or token', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
-  const start = source.indexOf('async function discoverRunningAgentForScreenPop()');
+  const start = source.indexOf('async function discoverRunningAgentForScreenPop(');
   const end = source.indexOf('\nasync function pollScreenPop()', start);
   assert.ok(start >= 0 && end > start);
   let published = 0;

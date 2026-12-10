@@ -435,16 +435,16 @@ ipcMain.on('screen-pop:finished', event => {
       found.record.finished.has(found.item.index)) return;
   recordScreenPopFinished(found.record, found.item);
 });
-async function discoverRunningAgentForScreenPop() {
-  const replace = arguments[0] === true;
-  if (quitting || (agentEndpoint && !replace)) return false;
+async function discoverRunningAgentForScreenPop(replace = false) {
+  const previous = agentEndpoint;
+  if (quitting || (previous && !replace)) return false;
   const adjacent = app.isPackaged
     ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
     : path.resolve(__dirname, '..', 'veil-agent');
   const root = agentRoot() || adjacent;
   if (!await validRoot(root)) return false;
   const endpoint = await readEndpoint(root, { requireReady: false });
-  if (!endpoint || quitting || (agentEndpoint && endpoint.url === agentEndpoint.url)) return false;
+  if (!endpoint || quitting || previous !== agentEndpoint || endpoint.url === previous?.url) return false;
   // 服务重启后端口/token 会更新；必须重读文件，不能继续用旧地址。
   agentEndpoint = endpoint;
   publishIdentity();
@@ -461,15 +461,11 @@ async function pollScreenPop() {
       if (command && typeof command.id === 'string') void showScreenPop(command.id);
     }
   } catch (error) {
-    // 旧地址失效（服务重启/换端口）时重读 endpoint，并刷新已打开窗口：页面重新从 after=0 取初始事件。
-    if (agentEndpoint && error?.status === undefined && Date.now() - lastEndpointRetry > 3000) {
+    if (agentEndpoint && [undefined, 401, 403].includes(error?.status) && Date.now() - lastEndpointRetry > 3000) {
       lastEndpointRetry = Date.now();
-      if (await discoverRunningAgentForScreenPop(true)) reloadAgentWindows();
+      await discoverRunningAgentForScreenPop(true);
     }
   } finally { screenPopPolling = false; }
-}
-function reloadAgentWindows() {
-  for (const win of [chat, ...detachedWindows.values()]) if (win && !win.isDestroyed()) win.webContents.reload();
 }
 function startScreenPopPolling() {
   if (screenPopPollTimer) clearInterval(screenPopPollTimer);

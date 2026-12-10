@@ -494,18 +494,63 @@ def _interrupted(chat, reply, output, text, event_id):
     return True
 
 
-def _finish_reply_later(chat, due, state, reason=''):
-    """Write the terminal processing record and the reply-later row together, so they never disagree."""
+def claim_due_reply_later(chat):
+    path = chat.store.root / chat.cfg.id / 'reply-later.json'
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return None
+    current = datetime.now().astimezone()
+    wakes = []
+    for stamp in saved.get('wake_log', []):
+        try:
+            if isinstance(stamp, str) and datetime.fromisoformat(stamp).astimezone().date() == current.date():
+                wakes.append(stamp)
+        except ValueError:
+            continue
+    daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
+    for row in saved.get('pending', []):
+        if not isinstance(row, dict) or row.get('state') != 'pending':
+            continue
+        try:
+            due = datetime.fromisoformat(row['due']).astimezone()
+        except (ValueError, TypeError, KeyError):
+            continue
+        controller = chat.autonomy_controller
+        bounds = controller._quiet_bounds(due) if controller and controller.quiet_enabled() else None
+        if bounds:
+            due = bounds[1]
+            row['due'] = due.isoformat()
+        if due > current:
+            continue
+        if len(wakes) >= daily:
+            return {'daily_cap': current.date().isoformat()}
+        row['state'] = 'claimed'
+        wakes.append(current.isoformat())
+        saved['wake_log'] = wakes[-100:]
+        chat.store.replace(f'{chat.cfg.id}/reply-later.json', saved)
+        _record_reply_later_processing(chat, row, 'pending')
+        return row
+    return None
+
+
+def _record_reply_later_processing(chat, due, state, reason=''):
     batch_id = f'reply_later:{due.get("id")}'
     record = {'batch_id': batch_id, 'request_id': batch_id, 'state': state, 'at': now()}
     if reason:
         record['reason'] = str(reason)[:500]
     chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', record)
+    return batch_id
+
+
+def _finish_reply_later(chat, due, state, reason=''):
+    # On restart, a claimed row is reconciled from this terminal processing record.
+    batch_id = _record_reply_later_processing(chat, due, state, reason)
     path = f'{chat.cfg.id}/reply-later.json'
     try:
         saved = json.loads((chat.store.root / path).read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError):
-        return
+        return batch_id
     for row in saved.get('pending', []):
         if isinstance(row, dict) and row.get('id') == due.get('id'):
             row['state'] = state
@@ -513,7 +558,8 @@ def _finish_reply_later(chat, due, state, reason=''):
             if reason:
                 row['reason'] = str(reason)[:500]
             chat.store.replace(path, saved)
-            return
+            break
+    return batch_id
 
 
 def reply_later_due(chat, due, output):
@@ -533,14 +579,17 @@ def reply_later_due(chat, due, output):
         _finish_reply_later(chat, due, 'failed', reason='用户叫停')
         return
     if failure:
-        _finish_reply_later(chat, due, 'failed', reason=str(failure))
-        output(str(failure))
+        request_id = _finish_reply_later(chat, due, 'failed', reason=str(failure))
+        output(ChatOutput(str(failure), request_id=request_id, is_error=True))
     else:
         delivered = bool(str(reply or '').strip() or chat.sent_messages)
         silent = not delivered and getattr(chat, 'silent_chosen', False)
-        _finish_reply_later(chat, due, 'replied' if delivered else 'silent' if silent else 'failed',
-                            reason='' if delivered or silent else '没有生成回复')
-        chat.emit_reply_bubbles(output, reply)
+        reason = '' if delivered or silent else '定时回复没有生成消息。'
+        request_id = _finish_reply_later(chat, due, 'replied' if delivered else 'silent' if silent else 'failed', reason)
+        if reason:
+            output(ChatOutput(reason, request_id=request_id, is_error=True))
+        else:
+            chat.emit_reply_bubbles(output, reply)
 
 
 def _current_calendar_reminder(chat, due):
@@ -620,11 +669,10 @@ def claim_due_scheduled_work(chat):
     due = chat.claim_due_reply_later()
     if isinstance(due, dict) and due.get('daily_cap'):
         day = due['daily_cap']
-        if getattr(chat, '_reply_later_cap_day', None) == day:
-            return None
-        chat._reply_later_cap_day = day
-        return 'scheduled_notice', ChatOutput('今天的定时回复唤醒次数已用完。')
-    if due is not None:
+        if getattr(chat, '_reply_later_cap_day', None) != day:
+            chat._reply_later_cap_day = day
+            return 'scheduled_notice', ChatOutput('今天的定时回复唤醒次数已用完，待回复仍保留。')
+    elif due is not None:
         return 'reply_later_due', due
     router = getattr(chat, 'model_router', None)
     try:

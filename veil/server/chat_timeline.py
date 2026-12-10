@@ -24,12 +24,21 @@ def _unresolved_tail(processing):
 
 def _restore_unresolved(hub, chat, processing):
     seen = set()
+    user_requests = {row.get('message_id'): row.get('request_id') for row in chat.history_events
+                     if row.get('role') == 'user'}
+    replies = {row.get('request_id') for row in chat.history_events if row.get('role') == 'assistant'}
     for row in _unresolved_tail(processing):
-        request_id = row.get('request_id') or row.get('batch_id')
+        batch = row.get('batch_id')
+        request_id = row.get('request_id') or user_requests.get(batch) or batch
         if not request_id or request_id in seen:
             continue
         seen.add(request_id)
-        text = (row.get('reason') or '上一轮未完成回复。') if row.get('state') == 'failed' else             '上一轮回复在生成中被中断，没有完成。'
+        if row.get('state') == 'failed':
+            text = row.get('reason') or '上一轮未完成回复。'
+        elif request_id in replies:
+            text = '上一轮生成时服务中断，已发出的消息保留。'
+        else:
+            text = '上一轮回复在生成中被中断，没有完成。'
         hub.output(ChatOutput(text, request_id=request_id, is_error=True))
 
 
@@ -39,6 +48,8 @@ def reconcile_reply_later(chat):
     try:
         saved = json.loads((chat.store.root / path).read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(saved, dict):
         return
     rows = [row for row in saved.get('pending', [])
             if isinstance(row, dict) and row.get('state') == 'claimed']

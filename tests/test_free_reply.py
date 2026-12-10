@@ -431,6 +431,13 @@ class FreeReplyTests(unittest.TestCase):
             'id': row_id, 'batch_id': 'batch-1', 'due': '2020-01-01T00:00:00+08:00',
             'note': 'think again', 'state': state}], 'wake_log': []})
 
+    def test_reply_later_cap_does_not_starve_a_paused_turn(self):
+        router = Mock()
+        router.claim_due_paused_task.return_value = {'id': 'paused'}
+        chat = SimpleNamespace(claim_due_reply_later=lambda: {'daily_cap': '2026-12-10'}, model_router=router)
+        self.assertEqual('scheduled_notice', settings_notices.claim_due_scheduled_work(chat)[0])
+        self.assertEqual(('paused_task_resume', {'id': 'paused'}), settings_notices.claim_due_scheduled_work(chat))
+
     def test_due_reply_later_claim_writes_pending_processing_record(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         self.seed_due_reply_later()

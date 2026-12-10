@@ -172,9 +172,7 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='reset'){
-    closeMessageActions();
-    multiSelect=false;selectedMessageIds.clear();updateSelectionBar();
-    clearBubbleTranslations();pendingTextBubbles.clear();col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+    resetChatTimeline();
     scrollIfFollowing(()=>add('notice',e.text,e.id,e.time));
     return;
   }
@@ -1434,14 +1432,23 @@ async function decidePending(id,decision,yes,no){
     yes.disabled=no.disabled=false;
   }
 }
+function resetChatTimeline(keepUnsent=false){
+  clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
+  closeMessageActions();multiSelect=false;selectedMessageIds.clear();updateSelectionBar();clearBubbleTranslations();
+  const unsent=keepUnsent?[...col.querySelectorAll('.msg')].filter(node=>unsentVoiceBlobs.has(node.dataset.mediaId)||node.querySelector('.voice-retry')):[];
+  if(keepUnsent)unsent.push(...pendingTextBubbles.values());else pendingTextBubbles.clear();
+  col.replaceChildren(...unsent);typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+}
 async function poll(){
   let pollPhase='fetch';
   try{
     const r=await api('/api/events?after='+after);
     if(!r.ok)throw new Error(r.status);
     const s=await r.json();
-    // 服务重启后事件 id 从头计数，旧 after 永远收不到新事件；整页重载重新取初始窗口。
-    if(serverStartedAt&&s.started_at&&s.started_at!==serverStartedAt){location.reload();return}
+    if(serverStartedAt&&s.started_at&&s.started_at!==serverStartedAt){
+      after=0;serverStartedAt=s.started_at;displayedEventIds.clear();displayedErrorRequests.clear();
+      resetChatTimeline(true);setTimeout(poll,0);return;
+    }
     serverStartedAt=s.started_at||serverStartedAt;
     pollPhase='render';
     pollFailures=0;
