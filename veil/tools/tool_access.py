@@ -69,3 +69,7 @@ TOOL_ACCESS = {
 
 def tools_with(flag):
     return frozenset(name for name, flags in TOOL_ACCESS.items() if flag in flags)
+
+
+SIDE_EFFECT_TOOLS = tools_with('w')
+READ_ONLY_TOOLS = tools_with('r')

@@ -5,7 +5,7 @@ import time
 from dataclasses import replace
 
 from veil import prompts
-from veil.autonomy.investigation_checkpoint import stable_hash, tool_arguments_hash
+from veil.core.facts import stable_hash, tool_arguments_hash
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS

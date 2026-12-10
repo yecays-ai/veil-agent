@@ -27,7 +27,7 @@ from pathlib import Path
 from openai import APITimeoutError
 
 from veil import prompts
-from veil.chat.chat_search import autonomy_tool_refs
+from veil.core.facts import autonomy_tool_refs
 from veil.brain.learned_evidence import (
     SOURCE_REF, _EvidenceBudget,
     _lexical_tokens,
@@ -1120,7 +1120,7 @@ class CognitiveConsolidator:
 
     def _fit_messages(self, system, batch, max_bytes):
         """Adaptively bound payload size (UTF-8 bytes) and return the exact sent subset."""
-        from veil.chat.request_context import request_byte_size
+        from veil.core.facts import request_byte_size
 
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])

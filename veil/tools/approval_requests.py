@@ -21,7 +21,7 @@ def wake_quota_fact(chat):
 
 
 def read_activity(chat, args):
-    from veil.autonomy.autonomy import AUTONOMY_HISTORY_LIMIT, activity_history
+    from veil.core.facts import AUTONOMY_HISTORY_LIMIT, activity_history
     name = 'autonomy_history'
     if not isinstance(args, dict) or args.get('view', 'recent') not in ('recent', 'wakes_today'):
         return 'Choose recent or wakes_today.', '被拒绝', name
