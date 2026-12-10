@@ -1120,7 +1120,7 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
     workdir.mkdir(parents=True, exist_ok=True)
     home.mkdir(parents=True, exist_ok=True)
     if stopped():
-        return no_cost_result('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+        return no_cost_result('[workbench=stopped; reason=user_stopped]', '已停止', reason='user_stopped')
     try:
         protected_dirs = secret_directories(workdir) if container else []
         protected_files = secret_files(workdir) if container else []
@@ -1263,20 +1263,20 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                 break
             except Exception:
                 if stopped():
-                    return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错',
+                    return ExecutorResult('[workbench=stopped; reason=user_stopped]', '已停止',
                                           reason='user_stopped')
                 if proc.poll() is not None or clock() - started > 60:
                     return ExecutorResult('The workbench could not start (OpenCode did not answer).', '出错')
                 sleep(1)
         if stopped():
-            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '已停止', reason='user_stopped')
         session = api.call('POST', '/session', {'title': 'workbench'})['id']
         list_failures, last_list_error = 0, ''
         # Listening starts before the prompt, so a request raised at once is not missed.
         events = (events_factory or (PermissionEvents if api_factory is None else (lambda *_: None)))(
             f'http://127.0.0.1:{port}', password)
         if stopped():
-            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '已停止', reason='user_stopped')
         text = ((prompts.text('workbench.container') + '\n\n' if container else '')
                 + prompts.text('workbench.scope') + '\n\n'
                 + (prompts.text('workbench.maintenance') + '\n\n' if maintenance else '') + task)
@@ -1429,8 +1429,9 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
         status = (approval_note + '\n' if approval_note else '') + '[workbench=stopped]\n'
         reason = ('user_stopped' if stop == identity_text('stopped by {user_name}', None) else
                   'repeated_call' if stop.startswith('the same call was repeated') else 'limit_or_failure')
+        state = '已停止' if reason == 'user_stopped' else '出错'
         return ExecutorResult(status + f'The workbench was stopped: {stop}. {diagnose(messages)}\nPartial report:\n{partial[:RESULT_CHARS]}\n{note}',
-                              '出错', cost, steps, reason)
+                              state, cost, steps, reason)
     if not calls:
         why = diagnose(messages)
         status = (approval_note + '\n' if approval_note else '') + '[workbench=failed]\n'
