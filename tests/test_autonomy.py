@@ -1419,9 +1419,9 @@ daily_budget_cny = "2"
                     self.assertIn('queued', result)
             return '决定：已经排队。'
 
-        self.chat.send = send_while_composing
         with patch('veil.autonomy.phone_push.notify') as notify:
-            self.controller.run()
+            with patch.object(self.chat, 'send', side_effect=send_while_composing):
+                self.controller.run()
             notify.assert_not_called()
             self.assertEqual(self.store.read(self.chat.path), [])
             self.hub._flush_autonomy_messages()
@@ -1444,7 +1444,7 @@ daily_budget_cny = "2"
         self.assertEqual(live[-1]['attachments'][0]['id'], rows[-1]['attachments'][0]['id'])
         self.model.assert_not_called()
 
-    def test_queued_bubble_flushes_before_a_completed_multi_message_batch_returns(self):
+    def test_queued_bubble_flushes_after_the_user_batch_commits(self):
         self.hub.chat = self.chat
         self.chat.output = self.hub.output
         self.hub.set_typing(True)
@@ -1458,9 +1458,14 @@ daily_budget_cny = "2"
         self.hub.inbox.put('second')
         self.hub.set_typing(False)
         with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0):
-            self.assertEqual(str(self.hub.input_fn()), 'first\nsecond')
-        self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['held'])
-        self.model.assert_not_called()
+            user_input = self.hub.input_fn()
+        self.assertEqual(str(user_input), 'first\nsecond')
+        self.assertEqual(self.store.read(self.chat.path), [])
+        self.chat.send(str(user_input), user_events=user_input.user_events, on_input_committed=user_input.complete)
+        rows = self.store.read(self.chat.path)
+        self.assertEqual([(r['role'], r['content']) for r in rows[:3]],
+                         [('user', 'first'), ('user', 'second'), ('assistant', 'held')])
+        self.model.assert_called_once()
 
     def test_stop_cancels_a_queued_autonomous_bubble(self):
         self.hub.chat = self.chat
@@ -1479,6 +1484,7 @@ daily_budget_cny = "2"
         self.activity.set(True)
         self.hub.is_user_composing = lambda: True
         self.chat.pending_recall_message_id = None
+        self.chat.output = self.hub.output
 
         def fail_after_defer(*args, **kwargs):
             self.chat.autonomy_mode = True

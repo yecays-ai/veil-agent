@@ -1410,8 +1410,12 @@ class Hub(ScreenPopMixin):
         with self.cond:
             self.busy = True
         item = self._chat_batch(text)
-        if composing:
-            self._flush_autonomy_messages()
+        if composing and item is not None:
+            def publish_after_input(committed, complete=item.complete):
+                complete(committed)
+                if committed:
+                    self._flush_autonomy_messages()
+            item.complete = publish_after_input
         return item
 
     def _input_fn(self):
@@ -1441,14 +1445,11 @@ class Hub(ScreenPopMixin):
                     due = self.chat.life_records.claim_due_reminder() if due_daily is None else None
                 except (OSError,ValueError,TypeError):
                     due_daily = due = None
-                if due_daily is not None:
+                if due_daily is not None or due is not None:
                     with self.cond:
                         self.busy = True
-                    return ChatAction('calendar_daily_due', due_daily)
-                if due is not None:
-                    with self.cond:
-                        self.busy = True
-                    return ChatAction('calendar_reminder_due', due)
+                    return (ChatAction('calendar_daily_due', due_daily) if due_daily is not None
+                            else ChatAction('calendar_reminder_due', due))
                 with self.cond:
                     scheduled = settings_notices.claim_due_scheduled_work(self.chat)
                     if scheduled is not None:
@@ -1486,8 +1487,7 @@ class Hub(ScreenPopMixin):
             try:
                 text = self.inbox.get(timeout=0.5)
             except queue.Empty:
-                if self.stopping or self.stopped:
-                    raise EOFError
+                pass
 
     def request_stop(self):
         """Reject new work and ask the chat loop to finish its current step."""
