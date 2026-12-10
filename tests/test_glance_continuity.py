@@ -4,7 +4,7 @@ import time
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import test_chat
 from veil.core.agent_types import now
@@ -81,7 +81,7 @@ class GlanceContinuityTests(unittest.TestCase):
                          ['Caught you browsing the fictional AI forum!'])
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', json.dumps(tool_rows))
 
-    def test_confirmed_danmaku_and_followup_chat_share_a_bark_notification(self):
+    def test_confirmed_danmaku_does_not_consume_followup_chat_notifications(self):
         from veil.autonomy import phone_push
         from veil.core.agent_types import ChatOutput
         from unittest.mock import patch
@@ -89,16 +89,26 @@ class GlanceContinuityTests(unittest.TestCase):
         stamp = now()
         hub, pop_id = self.shell(stamp)
         self.chat.autonomy_run_id = 'glance:' + stamp
-        self.chat.autonomy_message_output = phone_push.for_wake(hub.output, self.cfg)
+        self.chat.autonomy_message_output = phone_push.for_wake(hub.output, self.cfg, store=self.chat.store)
         shown = {'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}
+        second_pop_id = 'b' * 32
+        first = hub.screen_pop_requests[pop_id]
+        hub.screen_pop_requests[second_pop_id] = {
+            **first, 'id': second_pop_id, 'call_id': 'another-call', 'events': set(), 'completed': set(),
+        }
         with patch.object(phone_push, 'notify') as notify:
             notify.assert_not_called()
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertEqual([event['kind'] for event in hub.events], ['system'])
+            notify.assert_called_once_with(self.cfg, 'danmaku', store=self.chat.store)
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
+            notify.assert_called_once()
             self.chat.autonomy_message_output(ChatOutput('visible bubble', message_id='saved'))
-            notify.assert_called_once_with(self.cfg, 'danmaku')
+            self.chat.autonomy_message_output(ChatOutput('next bubble', message_id='saved-next'))
+            self.assertTrue(hub.record_screen_pop_event({**shown, 'id': second_pop_id}))
+            self.assertEqual(notify.call_args_list, [call(self.cfg, kind, store=self.chat.store)
+                             for kind in ('danmaku', 'chat', 'chat', 'danmaku')])
 
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):
         self.shown_glance()

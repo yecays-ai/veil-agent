@@ -215,24 +215,18 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
         self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
 
-    def test_1_transient_rate_limit_bounded_retry_with_independent_ledger_entries(self):
-        attempts = {'primary': 0}
-
-        def primary_handler(_req):
-            attempts['primary'] += 1
-            if attempts['primary'] == 1:
-                return httpx.Response(429, headers={'Retry-After': '0.1'},
-                                      json={'error': {'message': 'rate limited'}})
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Recovered after 429.'))
-
-        harness = FakeProviderHarness({'fake-primary': primary_handler})
+    def test_1_transient_rate_limit_switches_once_with_independent_ledger_entries(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(429, json={'error': {'message': 'rate limited'}}),
+            'fake-backup': lambda _: httpx.Response(200, json=_completion_json('fake-backup', 'Recovered after 429.')),
+        })
         _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
 
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             reply = chat.send('Hi after rate limit')
 
         self.assertEqual(reply, 'Recovered after 429.')
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary'])
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
         costs = store.read('costs.jsonl')
         dispatches = [r['id'] for r in costs if r.get('type') == 'dispatch']
         self.assertEqual(len(dispatches), 2)
@@ -261,8 +255,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             reply = chat.send('Need continuity')
 
         self.assertEqual(reply, 'Served by backup.')
-        # Primary tried twice (1 + 1 retry), then switched to backup.
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
         self.assertEqual(chat.last_actual_model['model'], 'fake-backup')
 
         # Simulate restart: cooldown persists on disk, no paid probe sent to primary.
@@ -346,7 +339,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             reply = chat.send('Run with tools')
         self.assertEqual(reply, 'Authorized backup ok.')
         self.assertEqual([c['model'] for c in harness.calls],
-                         ['fake-primary', 'fake-primary', 'fake-unknown-caps', 'fake-backup'])
+                         ['fake-primary', 'fake-unknown-caps', 'fake-backup'])
 
         # Revoke backup after selecting it -> pre-dispatch catches revocation immediately.
         _, state_sel, _ = chat.model_router.invoke_tool(
@@ -589,7 +582,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(200, json=_completion_json('fake-primary', 'I can see the photo.'))
 
         harness = FakeProviderHarness({'fake-primary': primary})
-        _, _, budget, chat, _ = self._make_chat(harness)
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
         chat.glance_mode = role == 'glance'
         if chat.glance_mode:
             chat.autonomy_run_id = 'glance:test-image'
@@ -606,6 +599,44 @@ class G202ModelRoutingTests(unittest.TestCase):
             else:
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
+        self.assertIsNone(chat.model_router.paused_task())
+
+    def test_fallback_tries_the_same_photo_without_image_capability_metadata(self):
+        photo = 'data:image/png;base64,AAAA'
+
+        def with_photo(response):
+            def handler(req):
+                self.assertTrue(any(part.get('type') == 'image_url' and part['image_url']['url'] == photo
+                                    for msg in req['messages'] if isinstance(msg['content'], list)
+                                    for part in msg['content']))
+                return response
+            return handler
+
+        harness = FakeProviderHarness({
+            'fake-primary': with_photo(httpx.Response(400, json={'error': {'message': 'image input unsupported'}})),
+            'fake-unknown-caps': with_photo(httpx.Response(200, json=_completion_json('fake-unknown-caps', 'Photo received.'))),
+        })
+        _, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:unknown_caps'])
+        content = [{'type': 'text', 'text': 'photo'}, {'type': 'image_url', 'image_url': {'url': photo}}]
+        with (patch.object(chat, '_photo_content', return_value=content),
+              patch('openai.OpenAI', side_effect=harness.openai_factory)):
+            self.assertEqual(chat.send('Look', media={'filename': 'fake.png', 'mime': 'image/png'}), 'Photo received.')
+        self.assertEqual([item['model'] for item in harness.calls], ['fake-primary', 'fake-unknown-caps'])
+
+    def test_failover_stops_after_three_distinct_routes_without_background_retry(self):
+        unavailable = lambda _req: httpx.Response(503, json={'error': {'message': 'down'}})
+        harness = FakeProviderHarness({
+            'fake-primary': unavailable, 'fake-backup': unavailable, 'fake-unknown-caps': unavailable,
+            'fake-unauth': lambda _req: httpx.Response(200, json=_completion_json('fake-unauth', 'Last backup worked.')),
+        })
+        _, _, _, chat, _ = self._make_chat(
+            harness, authorized=['builtin:backup', 'builtin:unknown_caps', 'builtin:keyed_unauth'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed) as failed:
+                chat.send('Please reply')
+        self.assertEqual([item['model'] for item in harness.calls],
+                         ['fake-primary', 'fake-backup', 'fake-unknown-caps'])
+        self.assertIn('\u5df2\u8bd5\u8fc7\u4e09\u6761', failed.exception.chat_message)
         self.assertIsNone(chat.model_router.paused_task())
 
     def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
@@ -813,8 +844,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             with self.assertRaises(RequestFailed):
                 chat.send('Ping while down')
         errors = store.read('test/provider-errors.jsonl')
-        # 1 initial attempt + 1 retry = 2 logged errors, no duplicate trailing entry without candidate_id.
-        self.assertEqual(len(errors), len(harness.calls))
+        self.assertEqual(len(harness.calls), 1)
+        self.assertEqual(len(errors), 1)
         self.assertTrue(all(row.get('candidate_id') == 'builtin:primary' for row in errors))
 
 

@@ -48,8 +48,6 @@ if (!window.veilDesktop) {
   };
   const servicePages = new Map([
     ['galatea_garden', ['打开花园', 'https://galatea.abysslumina.com/']],
-    ['github', ['打开 GitHub', 'https://github.com/']],
-    ['xiaohongshu', ['打开小红书', 'https://www.xiaohongshu.com/explore']],
   ]);
   window.veilMobile.appendMCPView = (service, actions) => {
     const page = servicePages.get(service.id);

@@ -823,41 +823,6 @@ class Chat(MessageDelivery):
                 message['content'] = snapshot
                 break
 
-    def accept_steer(self, item, request_id):
-        events = getattr(item, 'user_events', None) or [
-            {'content': str(item), 'message_id': getattr(item, 'message_id', None),
-             'media': getattr(item, 'media', None)}]
-        with saving():
-            in_history = {row.get('message_id') for row in self.store.read(self.path)}
-            received = {row.get('message_id'): row.get('time')
-                        for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
-                        if row.get('state') == 'received'}
-            for row in events:
-                event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                         'message_id': row.get('message_id') or uuid.uuid4().hex}
-                if received.get(event['message_id']):
-                    event['time'] = received[event['message_id']]
-                row_media = row.get('media')
-                if isinstance(row_media, dict):
-                    event['media'] = self._compact_media(row_media)
-                if event['message_id'] not in in_history:
-                    self.store.append(self.path, event)
-                    in_history.add(event['message_id'])
-            self.mark_incoming_processing([row.get('message_id') for row in events])
-            self.commit_incoming([row.get('message_id') for row in events if row.get('message_id')])
-        complete = getattr(item, 'complete', None)
-        if callable(complete):
-            complete(True)
-        # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
-        self.send_message_count = 0
-        context = self._user_content(str(item), getattr(item, 'media', None), events)
-        if getattr(item, 'runtime_context', None):
-            if isinstance(context, list):
-                context.append({'type': 'text', 'text': item.runtime_context})
-            else:
-                context += '\n\n' + item.runtime_context
-        return {'role': 'user', 'content': context}
-
     def claim_due_reply_later(self):
         path = self.store.root / self.cfg.id / 'reply-later.json'
         try:

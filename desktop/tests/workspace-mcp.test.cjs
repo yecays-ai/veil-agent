@@ -77,8 +77,6 @@ test('managed service requires assent to enable and revokes the grant on disable
 test('phone tool details open the known service page without handing over the phone session', () => {
   for (const [id, url] of [
     ['galatea_garden', 'https://galatea.abysslumina.com/'],
-    ['github', 'https://github.com/'],
-    ['xiaohongshu', 'https://www.xiaohongshu.com/explore'],
   ]) {
     const { list } = render({ mobile: true, service: { id } });
     const [link] = list.all('a');
@@ -86,8 +84,10 @@ test('phone tool details open the known service page without handing over the ph
     assert.equal(link.target, '_blank');
     assert.equal(link.rel, 'noopener noreferrer');
   }
-  const { list } = render({ mobile: true, service: { id: 'printer' } });
-  assert.equal(list.all('a').length, 0);
+  for (const id of ['printer', 'github', 'xiaohongshu']) {
+    const { list } = render({ mobile: true, service: { id } });
+    assert.equal(list.all('a').length, 0);
+  }
   const travel = render({ mobile: true, service: { id: 'nowhere', managed: 'nowhere' } });
   assert.equal(typeof travel.list.all('button')[0].onclick, 'function');
 });

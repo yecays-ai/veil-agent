@@ -60,6 +60,23 @@ class ModelSettingsTests(unittest.TestCase):
         view = cfg.models.save(payload)
         return cfg, next(m['id'] for m in view['models'] if not m['builtin'])
 
+    def test_phone_parameters_save_and_reset_keep_desktop_only_values(self):
+        cfg, _ = self.add_relay()
+        desktop = {'extra_body': {'seed': 17}, 'extra_headers': {'X-Name': 'local'}}
+        cfg.models.save({'request_options': {
+            'peter': {**desktop, 'temperature': 0.4},
+            'glance': {'top_p': 0.7},
+        }})
+        values = {'temperature': 0, 'top_p': 0.75, 'max_tokens': 12, 'reasoning_effort': 'high'}
+        patch = {'request_parameters': {'role': 'peter', 'values': values}}
+        expected = {'peter': {**desktop, **values}, 'glance': {'top_p': 0.7}}
+        self.assertEqual(cfg.models.save(patch)['request_options'], expected)
+        self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], expected)
+        with self.assertRaises(SettingsError):
+            cfg.models.save({'request_parameters': {'role': 'peter', 'values': {'extra_body': {}}}})
+        self.assertEqual(cfg.models.save({'request_parameters': {'role': 'peter', 'values': {}}})['request_options'],
+                         {'peter': desktop, 'glance': {'top_p': 0.7}})
+
     def test_key_goes_to_env_only_and_is_masked(self):
         cfg, _ = self.add_relay()
         saved = (self.root / 'data' / 'test' / 'models.json').read_text(encoding='utf-8')

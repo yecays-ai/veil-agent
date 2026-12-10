@@ -1157,9 +1157,7 @@ class Hub(ScreenPopMixin):
                         return
                 self.cond.wait(0.1)
 
-    def _chat_batch(self, first):
-        # P2-1: everything Lan sent before Peter's first reply is one expression, in her order.
-        # Text, photos and stickers stay in one batch instead of being split into separate turns.
+    def _chat_batch(self, first, *, provisional=False):
         if isinstance(first, ChatAction):
             return first
         rows = [first]
@@ -1177,11 +1175,6 @@ class Hub(ScreenPopMixin):
             return None
         events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
                    'persisted': row.persisted} for row in converted]
-        if len(converted) == 1:
-            converted[0].user_events = events
-            converted[0].runtime_context = identity_text('{user_name} is typing.', getattr(getattr(self, 'chat', None), 'cfg', None)) if self.user_typing else None
-            return converted[0]
-
         def complete(committed):
             # Every row of one expression commits in order; his reply is published once, after the last one.
             with self.cond:
@@ -1198,8 +1191,15 @@ class Hub(ScreenPopMixin):
                 for output in buffered:
                     self._publish_output(output)
 
-        text = '\n'.join(str(row) for row in converted)
-        result = ChatInput(text, None, complete, converted[-1].message_id, events)
+        result = (converted[0] if len(converted) == 1 else
+                  ChatInput('\n'.join(map(str, converted)), None, complete, converted[-1].message_id))
+        result.user_events = events
+        if provisional:
+            def restore():
+                with self.inbox.not_empty:
+                    self.inbox.queue.extendleft(reversed(rows))
+                    self.inbox.not_empty.notify()
+            result.restore = restore
         result.runtime_context = identity_text('{user_name} is typing.', getattr(getattr(self, 'chat', None), 'cfg', None)) if self.user_typing else None
         return result
 
@@ -1651,7 +1651,7 @@ class Hub(ScreenPopMixin):
                         self.submissions.popitem(last=False)
                     self.inbox.put((text, media, complete, request_id, persisted))
                     if self.autonomy_busy:
-                        if text.lstrip().startswith('/') or not getattr(self.autonomy, 'active', False):
+                        if text.lstrip().startswith('/'):
                             self.autonomy_interrupted.set()
                     else:
                         self.busy = True
@@ -1959,7 +1959,7 @@ class Hub(ScreenPopMixin):
                 return None
             first = self.inbox.queue.popleft()
             self.inbox.not_full.notify()
-        return self._chat_batch(first)
+        return self._chat_batch(first, provisional=not wait)
 
     def claim_prepared_input(self):
         return self.claim_steer()
