@@ -67,7 +67,12 @@ window.chooseWallpaperCrop = async function (source, { width, height }, save) {
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.drawImage(image, (iw - w / scale) / 2 - x / scale, (ih - h / scale) / 2 - y / scale,
           w / scale, h / scale, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', .88);
+        let dataUrl;
+        for (const quality of [.88, .74, .60, .46]) {
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          if (dataUrl.length <= 6_990_000) break;
+        }
+        if (dataUrl.length > 6_990_000) throw new Error('壁纸压缩后仍过大，请裁小一点。');
         await save(dataUrl);
         finish(dataUrl);
       } catch (reason) {

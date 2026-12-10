@@ -54,6 +54,7 @@ class FreeReplyTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
+        chat.message_receipt_output = hub.output
         hub.chat = chat
         hub.busy = True
         self.assertEqual(hub.submit('one', 'id-1'), 'accepted')
@@ -139,6 +140,7 @@ class FreeReplyTests(unittest.TestCase):
                   media_root=self.store.root / 'test/media')
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(return_value=(message, 10, 2, 0)),
                     output=hub.output)
+        chat.message_receipt_output = hub.output
         self.assertEqual(chat.send('do not reply', user_events=[
             {'content': 'one', 'message_id': 'id-1'},
             {'content': 'two', 'message_id': 'id-2'},

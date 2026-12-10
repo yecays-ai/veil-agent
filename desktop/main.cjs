@@ -731,8 +731,13 @@ ipcMain.handle('chat:save-background', async (event, dataUrl) => {
   const bytes = Buffer.from(dataUrl.slice(prefix.length), 'base64');
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('背景图片无效。');
   const destination = path.join(app.getPath('userData'), 'appearance-background.jpg');
-  await fs.writeFile(destination + '.tmp', bytes);
-  await fs.rename(destination + '.tmp', destination);
+  const temporary = destination + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.writeFile(temporary, bytes);
+    await fs.rename(temporary, destination);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+  }
   settings.backgroundExt = '.jpg'; await save();
 });
 ipcMain.handle('chat:choose-folder', async event => {

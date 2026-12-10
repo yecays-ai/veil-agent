@@ -33,7 +33,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
 from veil.server.chat_timeline import restore_chat_timeline
-from veil.core.agent_types import identity_text, identity_names, user_name, AUTONOMY_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
+from veil.core.agent_types import identity_text, identity_names, user_name, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
@@ -2025,6 +2025,7 @@ def start_server(hub, token, port):
 
 def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
+    chat.message_receipt_output = hub.output
     hub.activity.bind(chat)
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()  # before any poll; later refreshed by each request

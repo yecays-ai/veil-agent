@@ -22,6 +22,8 @@ def restore_chat_timeline(hub, chat):
                  **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))
     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
     latest = processing[-1] if processing else {}
+    # A pending record can be left by a stopped process. Only the live chat loop
+    # may announce processing; replay only durable read receipts.
     read_message_id = next((row.get('read_message_id') for row in reversed(processing)
                             if row.get('read_message_id')), None)
     if read_message_id and any(row.get('message_id') == read_message_id for row in chat.history_events):

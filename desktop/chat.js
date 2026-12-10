@@ -207,7 +207,6 @@ function showEvent(e,motion=false){
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event)),motion);
   }
-  markReadFromMatchingReply(e);
   if(e.kind==='approval'&&e.id!==pendingApproval){
     const card=col.querySelector('.approval[data-id="'+e.id+'"]');
     card.classList.add('done');card.querySelector('.status').textContent='审批已结束';

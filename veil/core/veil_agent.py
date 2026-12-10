@@ -1832,7 +1832,7 @@ class Chat(MessageDelivery):
         if self.last_send_persisted and callable(on_input_committed):
             on_input_committed(True)
         if processing_batch and context.mids:
-            self.publish_read_progress(context.mids[-1])
+            self.publish_message_receipt('message_processing', context.mids[-1])
         self.refresh_tool_inventory()
         runtime_context = [*context.auxiliary_context, *context.runtime_required]
         self._log_context(
@@ -2085,6 +2085,7 @@ class Chat(MessageDelivery):
                                    tolerate_over_bound=True, usage_status=usage_status)
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
+    @staticmethod
     def tool_arguments(raw):
         """Ticket 399/408: JSON, Python-style dicts, a repaired JSON object, or plain text."""
         raw = raw or '{}'

@@ -22,13 +22,3 @@ function syncMessageReceipt(){
     if(owner.nextElementSibling!==messageReceipt)owner.after(messageReceipt);
   });
 }
-function markReadFromMatchingReply(event){
-  if(event.kind!=='assistant'||!event.request_id)return;
-  // History contains the actual turn ID on both bubbles. A live submission ID can differ.
-  // Never let a newer queued message or an unsolicited message count as read by proximity.
-  const matched=[...col.querySelectorAll('.msg.user[data-message-id]')].filter(
-    node=>node.dataset.requestId===event.request_id&&!node.dataset.readAt);
-  if(!matched.length)return;
-  for(const node of matched)node.dataset.readAt=event.time||'true';
-  scrollIfFollowing(syncMessageReceipt);
-}

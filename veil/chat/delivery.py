@@ -52,12 +52,14 @@ class MessageDelivery:
                     record['read_message_id'] = latest_id
                 self.store.append(f'{self.cfg.id}/message-processing.jsonl', record)
                 if latest_id:
-                    self.output(ChatOutput('', message_id=latest_id, receipt='message_read'))
+                    self.publish_message_receipt('message_read', latest_id)
         self.autonomy_mode = False
         return reply
 
-    def publish_read_progress(self, message_id):
-        self.output(ChatOutput('', message_id=message_id, receipt='message_processing'))
+    def publish_message_receipt(self, kind, message_id):
+        sink = getattr(self, 'message_receipt_output', None)
+        if sink is not None:
+            sink(ChatOutput('', message_id=message_id, receipt=kind))
 
     def emit_reply_bubbles(self, output, reply):
         """Emit each saved natural bubble for an ordinary assistant reply."""
@@ -69,7 +71,6 @@ class MessageDelivery:
                               request_id=self.last_reply_request_id,
                               memory_refs=self.turn_memory_refs))
 
-    @staticmethod
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
         from veil.life.virtual_cards import VirtualCardError, build_card
 
