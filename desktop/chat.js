@@ -5,7 +5,7 @@ const voiceHold=$('voice-hold');
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
 let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, pendingApprovalError=false, activityEnabled=false, exiting=false;
-let pollFailures=0;
+let pollFailures=0,serverStartedAt=0;
 const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
 // Ticket P3-3: browse by memory lifecycle, not by legacy tags/domains.
@@ -1440,6 +1440,9 @@ async function poll(){
     const r=await api('/api/events?after='+after);
     if(!r.ok)throw new Error(r.status);
     const s=await r.json();
+    // 服务重启后事件 id 从头计数，旧 after 永远收不到新事件；整页重载重新取初始窗口。
+    if(serverStartedAt&&s.started_at&&s.started_at!==serverStartedAt){location.reload();return}
+    serverStartedAt=s.started_at||serverStartedAt;
     pollPhase='render';
     pollFailures=0;
     $('offline').style.display='none';

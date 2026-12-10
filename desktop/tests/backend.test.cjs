@@ -28,6 +28,25 @@ test('a slow screen-pop discovery cannot erase a newer chat connection', async (
   assert.equal(context.agentEndpoint, connected);
 });
 
+test('a stale agent endpoint is replaced after the service restarts with a new port or token', async () => {
+  const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');
+  const start = source.indexOf('async function discoverRunningAgentForScreenPop()');
+  const end = source.indexOf('\nasync function pollScreenPop()', start);
+  assert.ok(start >= 0 && end > start);
+  let published = 0;
+  const context = { agentEndpoint: { url: 'http://127.0.0.1:1111/?t=old' }, quitting: false,
+    app: { isPackaged: false }, path, __dirname: path.join(__dirname, '..'), agentRoot: () => 'root',
+    validRoot: async () => true, publishIdentity: () => { published += 1; },
+    readEndpoint: async () => ({ url: 'http://127.0.0.1:2222/?t=new' }) };
+  vm.createContext(context);
+  const discover = vm.runInContext('(' + source.slice(start, end) + ')', context);
+  assert.equal(await discover(true), true);
+  assert.equal(context.agentEndpoint.url, 'http://127.0.0.1:2222/?t=new');
+  assert.equal(published, 1);
+  assert.equal(await discover(true), false, 'an unchanged endpoint must not reload windows');
+  assert.equal(published, 1);
+});
+
 test('Windows launchers delegate to the hidden desktop entry', async () => {
   const root = path.join(__dirname, '..', '..');
   const [script, desktopBat, webBat] = await Promise.all([

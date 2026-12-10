@@ -167,6 +167,7 @@ def _push_receipt(hub, row):
 def chat_status(hub):
     notices = getattr(hub.chat, 'user_notices', None)
     return {'runtime_status': hub.runtime_status(),
+            'started_at': getattr(hub, 'started_at', 0),
             'maintenance_attention': notices.maintenance_attention() if notices is not None else 0}
 
 

@@ -3,7 +3,6 @@ import json
 from datetime import datetime
 
 from veil.core.agent_types import ChatOutput
-from veil.server import settings_notices
 
 
 def _unresolved_tail(processing):

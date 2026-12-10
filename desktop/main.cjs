@@ -11,7 +11,7 @@ function publishIdentity(){if(pet&&!pet.isDestroyed())pet.webContents.send('pet:
 let pet, chat, menu, connecting = false, quitting = false, drag, petResize, agentEndpoint, saveTimer, saveChain = Promise.resolve();
 const detachedWindows = new Map(), mergingViews = new Set();
 const screenPopWindows = new Map(), screenPopInFlight = new Set();
-let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false;
+let screenPopPollTimer = null, screenPopPolling = false, quitFlushStarted = false, lastEndpointRetry = 0;
 const VIEW_NAMES = new Set([
   'chat', 'peter', 'activity', 'context', 'memory', 'life', 'mcp', 'more',
   'brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events',
@@ -436,14 +436,19 @@ ipcMain.on('screen-pop:finished', event => {
   recordScreenPopFinished(found.record, found.item);
 });
 async function discoverRunningAgentForScreenPop() {
-  if (agentEndpoint || quitting) return;
+  const replace = arguments[0] === true;
+  if (quitting || (agentEndpoint && !replace)) return false;
   const adjacent = app.isPackaged
     ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
     : path.resolve(__dirname, '..', 'veil-agent');
   const root = agentRoot() || adjacent;
-  if (!await validRoot(root)) return;
+  if (!await validRoot(root)) return false;
   const endpoint = await readEndpoint(root, { requireReady: false });
-  if (!agentEndpoint && endpoint && !quitting) agentEndpoint = endpoint;
+  if (!endpoint || quitting || (agentEndpoint && endpoint.url === agentEndpoint.url)) return false;
+  // 服务重启后端口/token 会更新；必须重读文件，不能继续用旧地址。
+  agentEndpoint = endpoint;
+  publishIdentity();
+  return true;
 }
 async function pollScreenPop() {
   if (screenPopPolling || quitting) return;
@@ -455,9 +460,16 @@ async function pollScreenPop() {
     for (const command of Array.isArray(result.commands) ? result.commands : []) {
       if (command && typeof command.id === 'string') void showScreenPop(command.id);
     }
-  } catch {
-    // Leave agentEndpoint alone: the chat window shares it, and one failed poll must not disconnect chat.
+  } catch (error) {
+    // 旧地址失效（服务重启/换端口）时重读 endpoint，并刷新已打开窗口：页面重新从 after=0 取初始事件。
+    if (agentEndpoint && error?.status === undefined && Date.now() - lastEndpointRetry > 3000) {
+      lastEndpointRetry = Date.now();
+      if (await discoverRunningAgentForScreenPop(true)) reloadAgentWindows();
+    }
   } finally { screenPopPolling = false; }
+}
+function reloadAgentWindows() {
+  for (const win of [chat, ...detachedWindows.values()]) if (win && !win.isDestroyed()) win.webContents.reload();
 }
 function startScreenPopPolling() {
   if (screenPopPollTimer) clearInterval(screenPopPollTimer);
