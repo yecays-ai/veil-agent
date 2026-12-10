@@ -4,9 +4,8 @@ const imageFile=$('image-file'),imageButton=$('image-button'),imagePreview=$('im
 const voiceHold=$('voice-hold');
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
-let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, activityEnabled=false, exiting=false;
+let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, pendingApprovalError=false, activityEnabled=false, exiting=false;
 let pollFailures=0;
-const recentErrors=new Map();
 const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
 // Ticket P3-3: browse by memory lifecycle, not by legacy tags/domains.
@@ -83,16 +82,16 @@ let imageChoice=0;
 const draftRequests=new Map();
 const IMAGE_TYPES=new Set(['image/png','image/jpeg','image/gif','image/webp']);
 const GROUP_GAP=15*60*1000;
-// 工单 392：同一句系统提示只留一条。后端每轮可能都发同一句，以前一条条堆在对话里。
-const NOTICE_REPEAT_MS=6*60*60*1000;
-const recentNotices=new Map();
 const TOAST_LIMIT=3,TOAST_REPEAT_MS=30000;
 function notify(text,kind='notice'){
-  const box=$('toasts'),now=Date.now();
-  // 工单 392：同一句只弹一次，不再连刷十几条；也不显示计数。
-  if(box.lastElementChild?.dataset.text===text&&now-Number(box.lastElementChild.dataset.at||0)<TOAST_REPEAT_MS)return;
+  const box=$('toasts'),now=Date.now(),last=box.lastElementChild;
+  // 连续同类提示仍聚合，但把次数显示出来；不同来源/事件不会被静默吞掉。
+  if(last&&last.dataset.text===text&&last.dataset.kind===kind&&now-Number(last.dataset.at||0)<TOAST_REPEAT_MS){
+    last.dataset.count=String(Number(last.dataset.count||1)+1);last.dataset.at=String(now);
+    last.textContent=last.dataset.base+'（×'+last.dataset.count+'）';return;
+  }
   const node=document.createElement('div');node.className=kind==='error'?'toast error':'toast';
-  node.dataset.text=text;node.dataset.at=String(now);node.textContent=text;
+  node.dataset.text=text;node.dataset.kind=kind;node.dataset.at=String(now);node.dataset.base=text;node.dataset.count='1';node.textContent=text;
   while(box.children.length>=TOAST_LIMIT)box.firstElementChild.remove();
   box.appendChild(node);
   setTimeout(()=>node.remove(),Math.min(15000,Math.max(2000,text.length*80)));
@@ -184,14 +183,6 @@ function showEvent(e,motion=false){
     if(pending)pending.remove();
   }
   if(e.kind==='trace'){scrollIfFollowing(()=>addTrace(e));return}
-  if(e.kind==='notice'&&typeof e.text==='string'){
-    // 工单 392：后端每轮都发同一句，这里只显示第一条。
-    // 只拦来自事件的提示；本地点按钮产生的回执（取消录音等）仍走 add()，不受影响。
-    const key=e.calendar_undo_id||e.text.trim(),seenAt=recentNotices.get(key);
-    if(seenAt!==undefined&&Date.now()-seenAt<NOTICE_REPEAT_MS)return;
-    if(recentNotices.size>=200)recentNotices.clear();
-    recentNotices.set(key,Date.now());
-  }
   if(e.kind==='notice'&&typeof e.life_id==='string'){
     // Ticket 385: "Peter 改了你的…" opens that record; the line itself never enters Peter's history.
     scrollIfFollowing(()=>{const line=add('notice',e.text,e.id,e.time);if(!line)return;line.classList.add('life-notice');
@@ -488,13 +479,11 @@ function renderVirtualCardEvent(node,event){
 }
 function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null){
   if(kind==='error'){
+    // 只按事件身份去重：同一请求/同一事件重复送达只显示一次；不同请求相同文案都必须显示。
     if(requestId&&displayedErrorRequests.has(requestId))return;
     if(id&&displayedEventIds.has(id))return;
-    const previous=recentErrors.get(text),now=Date.now();
-    if(previous&&now-previous.at<10000)return;
     if(requestId)displayedErrorRequests.add(requestId);
     if(id)displayedEventIds.add(id);
-    recentErrors.set(text,{at:now});
   }
   const preview=pending===true;
   const d=preview||!pending?document.createElement('div'):pending;
@@ -560,7 +549,6 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   }
   if(d.parentNode!==col||d.nextSibling!==end)col.insertBefore(d,end);
   if(kind==='user')syncMessageReceipt();
-  if(kind==='error')recentErrors.set(text,{at:Date.now(),count:1,node:d});
   return d;
 }
 function traceBlock(requestId){
@@ -1421,14 +1409,18 @@ async function loadPendingApprovals(force=false){
   pendingApprovalAt=Date.now();
   try{
     const r=await api('/api/pending-approvals');
-    if(!r.ok)return;
+    if(!r.ok)throw new Error(r.status);
     const d=await r.json();
     pendingApprovalItems=Array.isArray(d.items)?d.items:[];
-    renderPendingApprovals();
-    syncDesktopRail();
-  }catch(e){}
+    pendingApprovalError=false;
+  }catch(e){
+    // 读不到申请 ≠ 没有申请：保留旧列表并明确标注，很快重试。
+    pendingApprovalError=true;pendingApprovalAt=Date.now()-5000;
+  }
+  renderPendingApprovals();
+  syncDesktopRail();
 }
-function renderPendingApprovals(){window.veilApprovalsNotify?.render(pendingApprovalItems)}
+function renderPendingApprovals(){window.veilApprovalsNotify?.render(pendingApprovalItems,pendingApprovalError)}
 async function decidePending(id,decision,yes,no){
   yes.disabled=no.disabled=true;
   try{
@@ -2048,7 +2040,10 @@ function renderWindowsApps(data){
   const found=$('windows-apps-candidates');found.textContent='';
   for(const app of data.candidates||[])found.append(windowsAppRow(app,'允许点击和普通输入',()=>changeWindowsApp({add:app.app_id})));
 }
-async function loadWindowsApps(){try{const r=await api('/api/windows-apps');const data=await r.json();if(r.ok)renderWindowsApps(data)}catch(error){}}
+function windowsAppsNotice(){
+  for(const id of ['windows-apps-list','windows-apps-candidates']){const host=$(id);host.textContent='没读到可操作软件列表；';const retry=document.createElement('button');retry.type='button';retry.textContent='重试';retry.onclick=loadWindowsApps;host.append(retry)}
+}
+async function loadWindowsApps(){try{const r=await api('/api/windows-apps');if(!r.ok)throw r.status;renderWindowsApps(await r.json())}catch(error){windowsAppsNotice()}}
 loadWindowsApps();
 const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
 function applyCustomCSS(value){
@@ -2258,7 +2253,7 @@ async function loadMCP(force=false){
     if(signature!==mcpSignature){mcpView=data;mcpSignature=signature;renderMCP()}
     else if(force)$('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
   }
-  catch(error){if(generation===mcpGeneration&&(!mcpReady||force))$('mcp-status').textContent=error.message}
+  catch(error){if(generation===mcpGeneration)$('mcp-status').textContent=(!mcpReady||force)?error.message:'上次刷新失败，显示的是旧状态'}
   finally{mcpLoading=false}
 }
 function saveMCP(change){

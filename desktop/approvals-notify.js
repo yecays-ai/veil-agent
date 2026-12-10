@@ -10,7 +10,7 @@
       if(window.veilDesktop?.notifyApproval)window.veilDesktop.notifyApproval(fresh[0]).catch(()=>{});
     }catch(e){}
   }
-  function render(items){
+  function render(items, loadFailed=false){
     const block=document.getElementById('pending-approvals-block');
     const list=document.getElementById('pending-approvals-list');
     if(!block||!list)return;
@@ -18,8 +18,11 @@
     notifyNewApprovals(pending);
     const inline=document.getElementById('chat-pending-approvals');
     if(inline){inline.hidden=!pending.length;inline.replaceChildren(...pending.map(item=>card(item,true)));}
-    block.hidden=!pending.length;
-    document.getElementById('pending-approvals-count').textContent=pending.length?pending.length+' 件待处理':'';
+    // 读不到申请不等于没有申请：保留旧卡片，明确标出“这次没读到”。
+    block.hidden=!pending.length&&!loadFailed;
+    const count=document.getElementById('pending-approvals-count');
+    if(loadFailed)count.textContent=pending.length?pending.length+' 件待处理 · 没读到最新':'没读到申请列表，正在重试';
+    else count.textContent=pending.length?pending.length+' 件待处理':'';
     list.replaceChildren(...pending.map(item=>card(item,false)));
   }
   function card(item, compact){

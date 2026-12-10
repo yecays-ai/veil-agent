@@ -1962,16 +1962,11 @@ class Chat(MessageDelivery):
             notice_text = ''
             notices = getattr(self, 'user_notices', None)
             if notices is not None:
-                try:
-                    notice_text = notices.chat_context()
-                except UserError:
-                    notice_text = ''
-            if notice_text:
-                changing += '\n' + notice_text
-            try:
-                approvals_text = self.pending_approvals.context()
-            except UserError:
-                approvals_text = ''
+                try: notice_text = notices.chat_context()
+                except UserError as exc: notice_text = self.note_context_read_failure(identity_text('{user_name}的设置通知', self.cfg), exc)
+            if notice_text: changing += '\n' + notice_text
+            try: approvals_text = self.pending_approvals.context()
+            except UserError as exc: approvals_text = self.note_context_read_failure('待审批记录', exc)
             if approvals_text:
                 changing += '\n' + approvals_text
             if return_gap and identity_text('Time since {user_name} last wrote', self.cfg) not in life_note:

@@ -18,7 +18,7 @@ def notify_user_action(hub, text):
     try:
         notices.add(identity_text(text, getattr(chat, 'cfg', None)))
     except Exception:
-        pass
+        logging.getLogger(__name__).exception('Could not record the setting-change notice')
 
 
 def set_activity(hub, enabled, *, notify=True):

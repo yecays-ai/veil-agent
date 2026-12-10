@@ -18,7 +18,7 @@ from veil.windows import guest_profiles
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.core.agent_types import identity_text, NOT_ASKED_TEXT
+from veil.core.agent_types import identity_text, NOT_ASKED_TEXT, UserError
 from veil.tools import approvals
 from veil.windows.desktop_access import DesktopBusy, desktop_access, program_input_made, register_input_tracker
 from veil.windows.desktop_icons import (
@@ -391,22 +391,25 @@ def validate_applications(applications):
     return result
 
 
-def list_approved_apps(path):
-    """The apps Lan approved from a card, for the settings page: [{app_id, label}]."""
+def _read_approved_apps(path):
     try:
         rows = json.loads(Path(path).read_text(encoding='utf-8'))
-        return [{'app_id': app_id, 'label': str(row.get('label', app_id))[:60]} for app_id, row in rows.items()]
-    except (OSError, ValueError, AttributeError):
-        return []
+    except FileNotFoundError: return {}
+    except (OSError, ValueError) as exc:
+        raise UserError(f'已批准软件记录读不出来：{exc}') from exc
+    if not isinstance(rows, dict): raise UserError('已批准软件记录结构不对。')
+    return rows
+
+
+def list_approved_apps(path):
+    """The apps Lan approved from a card, for the settings page: [{app_id, label}]."""
+    rows = _read_approved_apps(path)
+    return [{'app_id': app_id, 'label': str(row.get('label', app_id))[:60]} for app_id, row in rows.items()]
 
 
 def remove_approved_app(path, app_id):
-    path = Path(path)
-    try:
-        rows = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(rows, dict) or app_id not in rows:
+    path = Path(path); rows = _read_approved_apps(path)
+    if app_id not in rows:
         return False
     del rows[app_id]
     tmp = path.with_suffix('.tmp')
@@ -1082,10 +1085,7 @@ class WindowsInteractionTools:
         path = self.approved_apps_path
         if path is None:
             return
-        try:
-            rows = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
-        except (OSError, ValueError):
-            rows = {}
+        rows = _read_approved_apps(path)
         rows[app_id] = {'label': label, 'process_paths': [pattern], 'text_input': True}
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix('.tmp')

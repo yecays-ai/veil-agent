@@ -135,7 +135,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.doesNotMatch(js, /id="lf-owner"|id="lf-mood"/);
   // Dots only for days someone wrote an event, a one-off todo or a mood; daily todos never add one.
   assert.match(js, /\(x\.kind==='event'\|\|lifeOneOffNote\(x\)\)&&x\.state!=='cancelled'&&x\.date===key\)\.length/);
-  assert.match(js, /const key=e\.calendar_undo_id\|\|e\.text\.trim\(\)/);
   assert.match(js, /lifeAutoRecordEnabled=d\.auto_record_enabled;lifeRevision\+\+/);
   assert.match(visual, /\.life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none/);
   assert.match(css, /\.life-detail\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)!important/);
@@ -467,6 +466,70 @@ test('model settings fetch relay models without a text-only input dropdown', asy
   assert.doesNotMatch(modelPayload, /\blimits:/, 'model saves must not resend cached budget limits');
   assert.match(html, /id="open-budget-settings"/);
   assert.match(main, /'\/api\/models\/fetch'/);
+});
+
+
+test('two different requests with the same error text both stay visible, and a repeated event renders once', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const start = script.indexOf('function add(kind,text,id,time');
+  const end = script.indexOf('function traceBlock(', start);
+  assert.ok(start > 0 && end > start, 'add() slice');
+  const makeNode = () => ({ children: [], className: '', dataset: {}, textContent: '',
+    appendChild() {}, append() {}, prepend() {}, querySelector() { return null; }, replaceChildren() {} });
+  const col = { children: [], insertBefore(child) { this.children.push(child); child.parentNode = this; child.nextSibling = null; } };
+  const ctx = { col, typing: null, pendingTextBubbles: new Map(), displayedErrorRequests: new Set(), displayedEventIds: new Set(),
+    document: { createElement: () => makeNode() }, timelineEnd: () => null, syncMessageReceipt() {},
+    selectedMessageIds: new Set(), render: value => value, updateFavoriteBadge() {}, queueBubbleTranslation() {},
+    stickerBubble: () => false, previousMessage: null, window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(script.slice(start, end), ctx);
+  assert.ok(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'));
+  assert.ok(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'),
+    'different requests with the same text must both render');
+  assert.equal(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'), undefined,
+    'the same event/request must render once');
+  assert.equal(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'), undefined,
+    'a repeated delivery of the same request must render once');
+});
+
+test('pending approvals read failure is shown instead of looking like there are no requests', async () => {
+  const vm = require('node:vm');
+  const nodes = {};
+  const makeNode = id => (nodes[id] = { id, hidden: false, children: [], textContent: '',
+    appendChild(x) { this.children.push(x); }, append() {}, replaceChildren(...xs) { this.children = xs; },
+    setAttribute() {}, querySelector() { return null; } });
+  for (const id of ['pending-approvals-block', 'pending-approvals-list', 'pending-approvals-count',
+    'chat-pending-approvals']) makeNode(id);
+  const window = { veilDesktop: { onOpenApprovals() {} } };
+  const document = { getElementById: id => nodes[id], hasFocus: () => true,
+    createElement: () => ({ children: [], className: '', appendChild(x) { this.children.push(x); }, append() {} }) };
+  vm.runInNewContext(await read('approvals-notify.js'), { window, document });
+  window.veilApprovalsNotify.render([], true);
+  assert.equal(nodes['pending-approvals-block'].hidden, false);
+  assert.match(nodes['pending-approvals-count'].textContent, /没读到/);
+  window.veilApprovalsNotify.render([], false);
+  assert.equal(nodes['pending-approvals-block'].hidden, true);
+});
+
+test('windows app list read failure is visible with a retry instead of an empty list', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const start = script.indexOf('function windowsAppsNotice(');
+  const call = script.lastIndexOf('loadWindowsApps();');
+  assert.ok(start > 0 && call > start, 'windows apps loader slice');
+  const makeNode = () => ({ className: '', textContent: '', children: [],
+    appendChild(x) { this.children.push(x); }, append(...xs) { this.children.push(...xs); } });
+  const nodes = { 'windows-apps-list': makeNode(), 'windows-apps-candidates': makeNode() };
+  const ctx = { $: id => nodes[id], document: { createElement: () => makeNode() },
+    api: async () => ({ ok: false, status: 503, json: async () => ({}) }) };
+  vm.createContext(ctx);
+  vm.runInContext(script.slice(start, call), ctx);
+  await ctx.loadWindowsApps();
+  for (const id of ['windows-apps-list', 'windows-apps-candidates']) {
+    assert.match(String(nodes[id].textContent), /没读到可操作软件列表/);
+    assert.equal(nodes[id].children[0].textContent, '重试');
+  }
 });
 
 test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, glance status, and life-done', async () => {

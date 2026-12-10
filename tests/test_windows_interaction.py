@@ -1619,6 +1619,20 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(asked, [])
             self.assertIn('set_text', tools.applications['fastorange']['actions'])
 
+    def test_corrupt_approved_apps_file_is_reported_and_never_overwritten(self):
+        from veil.core.agent_types import UserError
+        from veil.windows.windows_interaction import list_approved_apps
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'approved.json'
+            path.write_text('{broken', encoding='utf-8')
+            with self.assertRaises(UserError):
+                list_approved_apps(path)
+            tools, _backend, _approval, _asked = self.make(directory, [])
+            before = path.read_text(encoding='utf-8')
+            with self.assertRaises(UserError):
+                tools._save_approved_app('fastorange', 'Fast Orange', r'C:\Apps\FastOrange.exe')
+            self.assertEqual(path.read_text(encoding='utf-8'), before)
+
 
 if __name__ == '__main__':
     unittest.main()

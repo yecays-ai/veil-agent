@@ -45,6 +45,15 @@ window.createVeilBrainDiagnostics = function ({
       if (filterModel) qs.set('model', filterModel);
       const res = await reqJson(req, `/api/brain/recall-turns?${qs.toString()}`);
       if (seq !== turnsSeq || renderSeq !== recallRenderSeq) return;
+      if (!res.ok || !res.data) {
+        // 读不到 ≠ 没有：给出可重试的失败态，不渲染“暂无匹配”。
+        trendCard.replaceChildren(el('h3', '', '历史召回与注入趋势'), el('p', 'muted', '暂时无法读取召回数据'));
+        const retry = btn('重试', 'sm');
+        retry.addEventListener('click', () => loadTurns());
+        listPane.replaceChildren(renderEmptyState('暂时无法读取召回轮次', '检查后端连接后重试。'), retry);
+        detailPane.replaceChildren();
+        return;
+      }
       const items = res.data?.items || [];
       const total = res.data?.total || 0;
       const trends = res.data?.trends || [];

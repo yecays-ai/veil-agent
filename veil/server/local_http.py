@@ -575,7 +575,12 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if not self._header_guard():
             return
         path, interaction = self._windows_apps_path()
-        self._send(200, self._windows_apps_view(path, interaction))
+        try:
+            view = self._windows_apps_view(path, interaction)
+        except UserError as exc:
+            self._send(500, {'error': str(exc)})
+            return
+        self._send(200, view)
 
     def _get_instructions(self):
         if not self._header_guard():
@@ -628,16 +633,21 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         path, interaction = self._windows_apps_path()
         body = body if isinstance(body, dict) else {}
         from veil.windows.windows_interaction import remove_approved_app
-        if path is not None and isinstance(body.get('add'), str):
-            if interaction is None or not interaction.approve_open_app(body['add']):
-                self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
+        try:
+            if path is not None and isinstance(body.get('add'), str):
+                if interaction is None or not interaction.approve_open_app(body['add']):
+                    self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
+                    return
+            elif path is not None and isinstance(body.get('remove'), str) and remove_approved_app(path, body['remove']):
+                interaction.applications.pop(body['remove'], None)
+            else:
+                self._send(400, {'error': 'remove'})
                 return
-        elif path is not None and isinstance(body.get('remove'), str) and remove_approved_app(path, body['remove']):
-            interaction.applications.pop(body['remove'], None)
-        else:
-            self._send(400, {'error': 'remove'})
-            return
-        self._send(200, self._windows_apps_view(path, interaction))
+            self._send(200, self._windows_apps_view(path, interaction))
+        except UserError as exc:
+            self._send(400, {'error': str(exc)})
+        except OSError as exc:
+            self._send(500, {'error': f'保存失败：{exc}'})
 
     def _get_workbench(self):
         if not self._header_guard():
