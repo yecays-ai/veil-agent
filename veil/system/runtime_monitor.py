@@ -150,7 +150,7 @@ class RuntimeMonitor:
             self._save(self._row('file_tools', 'recovered', 'safe_recovery',
                                  'tool_recovered', 'No action is needed.'))
             return
-        from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
+        from veil.tools.tool_access import SIDE_EFFECT_TOOLS
         side_effect = name in SIDE_EFFECT_TOOLS if side_effect is None else side_effect
         if state != '出错' and not (side_effect and state in ('结果未知', '部分完成')):
             return

@@ -567,7 +567,7 @@ class MessageDelivery:
             if autonomy:
                 event.update({'autonomy_run_id': run_id,
                               'autonomy_tool_call_id': tool_call_id})
-                from veil.autonomy.autonomy import origin_note
+                from veil.tools.tool_groups import origin_note
                 note = origin_note(self.last_tool_summaries, self.canonical_tool_name)
                 if note:
                     event['autonomy_origin'] = note  # ticket 360: shown to the model only

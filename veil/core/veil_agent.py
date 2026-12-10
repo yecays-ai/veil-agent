@@ -2422,7 +2422,7 @@ class Chat(MessageDelivery):
                     workbench_lock.release()
                 return ex.ExecutorResult('This wake has no allocated tool budget remaining.', '被拒绝')
         if budget_cny is not None and not autonomy:
-            refused = self.budget.approve_workbench_run(task, limits, budget_cny, self.approval, should_stop=lambda: self.user_stop.is_set())
+            refused = self.budget.approve_workbench_run(task, limits, budget_cny, self.approval, should_stop=lambda: self.user_stop.is_set(), authorize=approvals.authorize_detail)
             if refused:
                 if workbench_lock is not None:
                     workbench_lock.release()

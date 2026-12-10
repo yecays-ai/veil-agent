@@ -979,7 +979,7 @@ class ExperienceMemory:
         provider = request_cfg.provider
         if provider.get('cny_per_call'):
             return provider['cny_per_call']
-        from veil.chat.request_context import estimate_request_tokens, image_tokens_for_provider
+        from veil.core.facts import estimate_request_tokens, image_tokens_for_provider
         est_in = min(int(provider['max_input_tokens']),
                      max(0, estimate_request_tokens(messages, image_tokens=image_tokens_for_provider(provider))))
         return (est_in * Decimal(str(provider['input_cny_per_million']))

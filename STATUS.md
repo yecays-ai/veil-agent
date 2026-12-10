@@ -1,5 +1,7 @@
 # 当前状态
 
+> 看屏归因、向上依赖切层与召回尾巴（[#586](https://github.com/yecays-ai/veil-agent/pull/586)，待合并、未部署）：看屏把锁屏/安全桌面、受保护前台（UAC、密码管理器）和裸桌面记为「已降级」而不是「出错」，识别失败时只读一次 `GetForegroundWindow→PID→进程名` 兜底；`windows_list`/`windows_foreground` 发现超时收到 2s，`windows_observe` 拆成发现 2s + 观察 6s；核实历史 `peek_screen` 471 条「进行中」全部有同 `call_id` 收尾行，没有漏写 `finally`。切断 9 处向上依赖：新增叶子 `veil/core/facts.py`，`SIDE_EFFECT_TOOLS`/`READ_ONLY_TOOLS` 归 `veil/tools/tool_access.py`、`origin_note` 归 `veil/tools/tool_groups.py`，`veil/core/budget.py` 的 workbench 预算审批改回调注入，调用方直连共享实现；工作台仍走原来的预算审批，不增新开关。召回判官单次超时 6s→2.5s：判官 model_seconds p90 1.55s / p99 3.28s；改后合计 p99 4.35→3.73s、注入轮次 43.5% 仍 ≥40%，但合计 p90 仍 2.12s，未达工单 p90≤1.5s 目标，留待 3 天复测；未新增并行/开关/重试。
+
 > 模型设置不再要求手动确认工具能力，所选线路直接收到原工具请求，备用顺序及每次请求最多三条线路不变；自主活动和瞄一眼期间遇到正在输入，已生成的文字与贴纸等结束输入后按顺序送入原聊天，不重跑模型。额外自主次数申请只复用同一张待处理卡，处理结束后可以再申请；每次仍需用户单独批准。
 
 > 手机与电脑共用页面：为已配对的手机补齐档案、Brain、指令、诊断、账本、自主控制和已安装 MCP 的开关，手机也可打开花园、GitHub、小红书及乌有乡只读旅程，共用桌面原有数据与保存路径，不改手机布局。Windows 程序安装、供应商接线和本机维护入口仍限桌面。

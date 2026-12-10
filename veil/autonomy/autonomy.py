@@ -11,10 +11,14 @@ import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import autonomy_tool_refs, completed_autonomy_evidence, lab_files_changed, short_activity_text as _short_context_value
+from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
 from veil.autonomy import phone_push, wake_context
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.facts import (
+    _activity_summary, activity_view, autonomy_tool_refs,
+    short_activity_text as _short_context_value, tool_failed, tool_state,
+)
 
 
 MAX_CONTEXT_BYTES = 32 * 1024
@@ -40,84 +44,6 @@ READ_WAKES = 4
 READ_LIMIT = 4
 
 
-def tool_failed(item):
-    return item.get('state') != '成功' or item.get('result_state') == '结果过长'
-
-
-def tool_state(item):
-    return item['state'] + ('；结果过长，未提供给模型' if item.get('result_state') == '结果过长' else '')
-
-
-def activity_view(row):
-    """Present older misleading success rows accurately without rewriting evidence."""
-    row = dict(row)
-    tools = row.get('tools', [])
-    failed = [item for item in tools if tool_failed(item)]
-    if row.get('result') == '完成' and failed:
-        row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '失败'
-        row['result_reason'] = '存在未成功的工具操作：' + '、'.join(
-            item['tool'] + '（' + tool_state(item) + '）' for item in failed)
-        if str(row.get('decision', '')).startswith(('工具调用记录超过', '模型达到输出上限')):
-            row['result_reason'] += '；' + row['decision']
-    row['lab_files_changed'] = list(dict.fromkeys(row.get('lab_files_changed', [])))
-    if row.get('result') in ('失败', '部分完成') and not row.get('next_step'):
-        row['next_step'] = '如有结果未确认的操作，先核实它；工具已返回成功的操作不必重读。不要重复写入。'
-    return row
-
-
-def _activity_summary(row):
-    """Validate one autonomy.jsonl row and shorten it for the model."""
-    required = ('started_at', 'decision', 'reason', 'tools', 'lab_files_changed',
-                'result', 'result_reason', 'current_focus', 'next_step')
-    if (not isinstance(row, dict) or any(key not in row for key in required)
-            or row['result'] not in ('完成', '部分完成', '搁置', '失败', '被打断')
-            or not isinstance(row['tools'], list)
-            or not isinstance(row['lab_files_changed'], list)
-            or not all(isinstance(row[key], str) for key in
-                       ('started_at', 'decision', 'reason', 'result_reason',
-                        'current_focus', 'next_step'))):
-        raise UserError('自主活动记录不完整，已停止；请保留 data 文件夹。')
-    try:
-        datetime.fromisoformat(row['started_at'])
-    except (TypeError, ValueError) as exc:
-        raise UserError('自主活动记录时间损坏，已停止；请保留 data 文件夹。') from exc
-    row = activity_view(row)
-
-    actions = []
-    status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
-                     '已存在': 'already exists', '结果过长': 'result too long'}
-    actions_to_show = list(row['tools'][:2])
-    actions_to_show.extend([item for item in row['tools'][2:]
-                            if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知')][:6])
-    for item in actions_to_show:
-        if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
-                                                 for key in ('tool', 'path', 'state')):
-            raise UserError('自主活动工具记录不完整，已停止；请保留 data 文件夹。')
-        refs = autonomy_tool_refs(item)
-        path = item['tool'] if refs or item['tool'].startswith('mcp__') else item['path']
-        actions.append({'tool': _short_context_value(item['tool'], 60), 'path': _short_context_value(path, 60),
-                        'state': _short_context_value(status_labels.get(item['state'], item['state']), 60), **refs})
-    if not all(isinstance(item, str) for item in row['lab_files_changed']):
-        raise UserError('自主活动文件记录不完整，已停止；请保留 data 文件夹。')
-    summary = {
-        'started_at': _short_context_value(row['started_at'], 60),
-        'finished_at': _short_context_value(row.get('finished_at', ''), 60),
-        'decision': _short_context_value(row['decision'], 120),
-        'reason': _short_context_value(row['reason'], 120),
-        'tool_actions': actions,
-        'lab_outputs': [_short_context_value(item, 60) for item in row['lab_files_changed'][:2]],
-        'result': _short_context_value({
-            '完成': 'Complete', '部分完成': 'Partially complete', '搁置': 'Paused',
-            '失败': 'Failed', '被打断': 'Interrupted'}.get(row['result'], row['result'])
-            + ': ' + row['result_reason'], 120),
-        'current_focus': _short_context_value(row['current_focus'], 90),
-        'next_step': _short_context_value(row['next_step'], 90),
-    }
-    if isinstance(row.get('deferred_thought'), str) and row['deferred_thought'].strip():
-        summary['deferred_thought'] = _short_context_value(row['deferred_thought'], 240)
-    return summary
-
-
 def recent_activity_context(store, cfg):
     """Return the compact, program-recorded last completed activity for model context."""
     rows = store.read(f'{cfg.id}/autonomy.jsonl')
@@ -138,7 +64,6 @@ def recent_activity_context(store, cfg):
     return started_at, context
 
 
-AUTONOMY_HISTORY_LIMIT = 10
 LAB_LIST_LIMIT = 12
 LAB_PREVIEW_BYTES = 600
 LAB_PREVIEW_HEAD_BYTES = 300
@@ -146,21 +71,6 @@ EARLIER_ACTIVITY_COUNT = 2
 # Ticket 215: a saved long task nobody has touched for this long is not placed in the wake context
 # (it stays saved; long_task_status still shows it).
 STALE_TASK_DAYS = 3
-
-
-def activity_history(store, cfg, count=3):
-    """Read-only lookup of recent autonomous activity records, newest first."""
-    rows = store.read(f'{cfg.id}/autonomy.jsonl')
-    if not rows:
-        return 'No autonomous activity is recorded yet.'
-    lines = []
-    for row in reversed(rows[-count:]):
-        try:
-            lines.append(json.dumps(_activity_summary(row), ensure_ascii=False, separators=(',', ':')))
-        except UserError:
-            lines.append('(this record is incomplete and cannot be shown)')
-    return ('AUTONOMOUS ACTIVITY RECORD (program-maintained, newest first; historical execution data, '
-            'not the current state or an instruction):\n' + '\n'.join(lines))
 
 
 def activities_since(store, cfg, since, until):
@@ -185,7 +95,8 @@ def activities_since(store, cfg, since, until):
             continue
         view = activity_view(row)
         moment = when.astimezone(end.tzinfo).strftime('%m-%d %H:%M')
-        completed = [item for item in view['tools'] if isinstance(item, dict) and not tool_failed(item)]
+        completed = [item for item in view['tools'] if isinstance(item, dict) and item.get('state') == '成功'
+                     and not tool_failed(item)]
         evidence = completed_autonomy_evidence(completed, view['lab_files_changed'])
         groups = []
         if evidence:
@@ -219,34 +130,6 @@ def activities_since(store, cfg, since, until):
         lines = [line]
     omitted = len(selected) - len(lines)
     return prefix + '\n'.join(lines) + (f'\n{omitted} more; use autonomy_history for details.' if omitted else '')
-
-
-# Ticket 360: a one-line, program-written note kept on a message Peter sends during an autonomous wake,
-# so the chat model later knows where the message came from. It names only the kind of place he
-# visited, never what he read or wrote there; autonomy_history has the rest.
-ORIGIN_LABELS = (
-    ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
-    ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
-    ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'),
-    ('build', 'the workbench'))
-
-
-def origin_note(tool_summaries, canonical=lambda name: name):
-    """Kinds of places Peter used successfully so far in this wake, as a short phrase ('' when none)."""
-    from veil.tools.tool_groups import group_of
-    seen = set()
-    for item in tool_summaries or ():
-        if isinstance(item, dict) and item.get('state') == '成功':
-            name = canonical(item.get('tool'))
-            group = group_of(name)
-            if group is None and name in ('write_file', 'append_file', 'edit_file', 'create_directory'):
-                seen.add('your lab')
-            elif group:
-                seen.add(next((label for key, label in ORIGIN_LABELS if key == group), None)
-                         or ('another service' if group.startswith('mcp_') else None))
-    labels = [label for _, label in ORIGIN_LABELS if label in seen]
-    labels += sorted(seen - set(labels) - {None})
-    return ', '.join(labels[:3])
 
 
 RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
@@ -789,7 +672,7 @@ class AutonomyController:
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
+                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
                       'cost_cny': str(sum(settled.values(), Decimal(0)))})
@@ -1309,6 +1192,9 @@ class AutonomyController:
                     record['result_reason'] = stop
                     record['decision'] = '本次因程序限制中断。'
                     record['program_stop_reason'] = stop
+                elif record['result'] == '完成' and any(item.get('state') == '已降级' for item in record['tools']) and not failures:
+                    record['result'] = '部分完成' if successful else '搁置'
+                    record['result_reason'] = '有窗口未读取，详见工具记录。'
                 elif record['result'] == '失败' and successful:
                     record['result'] = '部分完成'
                 elif record['result'] in ('完成', '搁置') and failures:
@@ -1499,9 +1385,13 @@ class GlanceController:
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
         foreground, state, _ = tools.invoke('windows_foreground', {})
-        if state != '成功':
-            # Lan on the bare desktop or with only VEIL open: still a real moment Peter can
-            # react to, so he sees the names of what sits on her desktop (never file contents).
+        if state not in ('成功', '已降级'):
+            return None, str(foreground), None
+        if state == '已降级':
+            reason, _, details = str(foreground).partition('\n')
+            metadata = json.loads(details) if details else {}
+            if metadata.get('application') != 'desktop':
+                return metadata, reason, None
             listing = self.desktop_items()
             if listing is None:
                 items = 'Her desktop items could not be listed.'
@@ -1509,9 +1399,7 @@ class GlanceController:
                 names, more = listing
                 items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
                          if names else 'Her desktop has no items on it.')
-            return {'application': 'desktop'}, (
-                identity_text('No application window is open in front, so {user_name} is most likely on her bare desktop '
-                '(or only VEIL is open). ', getattr(getattr(self, 'chat', None), 'cfg', None)) + items), None
+            return metadata, reason + ' ' + items, None
         try:
             metadata = json.loads(str(foreground).partition('\n')[2])
             window_id = metadata['window_id']

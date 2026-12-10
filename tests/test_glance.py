@@ -20,17 +20,47 @@ def controller(results, root):
 
 
 class GlanceObservationTests(unittest.TestCase):
-    def test_no_identifiable_foreground_still_gives_peter_a_glance(self):
-        # Lan on the bare desktop with only VEIL open used to end the glance as 失败.
+    def test_confirmed_desktop_still_gives_peter_desktop_item_names(self):
         with tempfile.TemporaryDirectory() as root:
-            glance = controller([('The foreground window is protected or could not be identified safely.',
-                                  '出错', 'windows_foreground')], root)
+            glance = controller([('No application window is in front (bare desktop).\n{"application":"desktop"}',
+                                  '已降级', 'desktop')], root)
             glance.desktop_items = lambda: (['from-peter.md', 'games/'], False)
             metadata, observed, error = glance._observe()
         self.assertIsNone(error)
         self.assertEqual(metadata['application'], 'desktop')
         self.assertIn('bare desktop', observed)
         self.assertIn('from-peter.md, games/', observed)
+
+    def test_degraded_foreground_keeps_the_program_reason(self):
+        with tempfile.TemporaryDirectory() as root:
+            glance = controller([('The foreground window is protected (lock screen, security prompt or '
+                                  'password manager); this look was skipped without reading it.',
+                                  '已降级', 'windows_foreground')], root)
+            glance.desktop_items = lambda: (['from-peter.md'], False)
+            metadata, observed, error = glance._observe()
+        self.assertIsNone(error)
+        self.assertFalse(metadata)
+        self.assertIn('protected', observed)
+        self.assertNotIn('from-peter.md', observed)
+
+    def test_degraded_app_is_not_reported_as_desktop(self):
+        with tempfile.TemporaryDirectory() as root:
+            glance = controller([('Application identified only.\n{"application":"Game"}',
+                                  '已降级', 'Game')], root)
+            glance.desktop_items = lambda: self.fail('No desktop listing for the app')
+            metadata, observed, error = glance._observe()
+        self.assertIsNone(error)
+        self.assertEqual(metadata['application'], 'Game')
+        self.assertEqual(observed, 'Application identified only.')
+
+    def test_discovery_error_does_not_invent_a_desktop(self):
+        with tempfile.TemporaryDirectory() as root:
+            glance = controller([('Window discovery timed out.', '出错', '')], root)
+            glance.desktop_items = lambda: self.fail('No desktop listing after discovery failure')
+            metadata, observed, error = glance._observe()
+        self.assertIsNone(error)
+        self.assertIsNone(metadata)
+        self.assertEqual(observed, 'Window discovery timed out.')
 
     def test_desktop_item_names_lists_names_only(self):
         with tempfile.TemporaryDirectory() as root:

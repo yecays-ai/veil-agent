@@ -10,75 +10,20 @@ from veil import prompts
 from veil.chat.chat_search import recent_tool_facts_context
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
+from veil.core.facts import (
+    DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
+    MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
+    estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    request_byte_size as request_byte_size, request_schema_bytes,
+)
 from veil.persona.background import background_context
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 
-MESSAGE_FRAMING_BYTES = 16
-DEFAULT_IMAGE_TOKENS = 4096
-DEEPSEEK_IMAGE_TOKENS = 1024
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
 MIN_PLAUSIBLE_USAGE_RATIO = 0.05
 MAX_PLAUSIBLE_USAGE_RATIO = 1.0
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
-
-
-def message_request_bytes(message):
-    # Do not count base64 as text; estimate_request_tokens reserves 4096 tokens per image.
-    sized = message
-    content = message.get('content') if isinstance(message, dict) else None
-    if isinstance(content, list):
-        sized = {**message, 'content': [
-            ({**part, 'image_url': {'url': 'x' * 8192}}
-             if isinstance(part, dict) and part.get('type') == 'image_url' else part)
-            for part in content
-        ]}
-    return len(json.dumps(sized, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
-
-
-def request_schema_bytes(tools):
-    return len(json.dumps(tools or [], ensure_ascii=False).encode('utf-8')) + 256
-
-
-def request_byte_size(messages, tools=None):
-    """Approximate the bytes the provider tokenizes, including per-item framing."""
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    schema_bytes = request_schema_bytes(tools)
-    return message_bytes + schema_bytes
-
-
-def image_tokens_for_provider(provider):
-    """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
-    if isinstance(provider, dict):
-        configured = provider.get('image_tokens')
-        if type(configured) is int and configured > 0:
-            return configured
-        model = str(provider.get('model') or '').casefold()
-        base_url = str(provider.get('base_url') or '').casefold()
-        if 'deepseek' in model or 'deepseek' in base_url:
-            return DEEPSEEK_IMAGE_TOKENS
-    return DEFAULT_IMAGE_TOKENS
-
-
-def estimate_message_tokens(messages, calibration, image_tokens=DEFAULT_IMAGE_TOKENS):
-    ratio = max(0.15, min(1.0, calibration))
-    per_image = image_tokens if type(image_tokens) is int and image_tokens > 0 else DEFAULT_IMAGE_TOKENS
-    image_count = 0
-    for message in messages:
-        content = message.get('content') if isinstance(message, dict) else None
-        if isinstance(content, list):
-            image_count += sum(1 for part in content
-                               if isinstance(part, dict) and part.get('type') == 'image_url')
-    message_bytes = sum(message_request_bytes(message) for message in messages)
-    text_bytes = max(0, message_bytes - image_count * 8192)
-    return math.ceil(text_bytes * ratio + image_count * per_image)
-
-
-def estimate_request_tokens(messages, tools=None, calibration=0.4, image_tokens=DEFAULT_IMAGE_TOKENS):
-    """Preflight estimate using a safety ratio and a model-aware per-image token reserve."""
-    ratio = max(0.15, min(1.0, calibration))
-    schema_bytes = request_schema_bytes(tools)
-    return estimate_message_tokens(messages, ratio, image_tokens=image_tokens) + math.ceil(schema_bytes * ratio)
 
 
 def conservative_token_ratio(observed_ratio):

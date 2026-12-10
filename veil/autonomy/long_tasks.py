@@ -9,12 +9,10 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, UserError, now
-from veil.tools.tool_access import tools_with
+from veil.tools.tool_access import READ_ONLY_TOOLS, SIDE_EFFECT_TOOLS
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
-SIDE_EFFECT_TOOLS = tools_with('w')
-READ_ONLY_TOOLS = tools_with('r')
 MAX_PROGRESS_ITEMS = 40
 MAX_TOOL_EVENTS = 12
 

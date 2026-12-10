@@ -293,3 +293,12 @@ def request_autonomy_budget_shortfall(controller):
                       dedupe_key=f'autonomy-budget-{policy}:{amount}')
     except (UserError, ArithmeticError, ValueError):
         pass
+
+
+def authorize_detail(approval_cb, **kwargs):
+    """Run authorize_now; return the refusal detail instead of raising when the grant is denied."""
+    try:
+        authorize_now(approval_cb, **kwargs)
+    except ApprovalDenied as exc:
+        return exc.raw_answer or exc.reason
+    return None

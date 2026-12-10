@@ -601,9 +601,24 @@ daily_budget_cny = "2"
         self.assertIn('Recent experiences', context)
         self.assertIn('实验室整理', context)
 
-        from veil.autonomy.autonomy import activity_history
+        from veil.core.facts import activity_history
         looked_up = activity_history(self.store, self.cfg)
         self.assertIn('实验室整理', looked_up)
+
+    def test_skipped_glance_is_not_a_completed_observation(self):
+        from veil.autonomy.autonomy import activities_since
+        from veil.core.facts import activity_view
+
+        self.controller.run()
+        row = self.store.read('test/autonomy.jsonl')[-1]
+        row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
+        self.assertEqual(activity_view(row)['result'], '搁置')
+        fake_store = Mock()
+        fake_store.read.return_value = [row]
+        end = datetime.fromisoformat(row['finished_at'])
+        context = activities_since(fake_store, self.cfg, end - timedelta(minutes=5), end)
+        self.assertTrue(context)
+        self.assertNotIn('completed tool actions', context)
 
     def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
         self.controller.run()

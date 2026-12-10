@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
 from veil.core.agent_types import timeline_time
+from veil.core.facts import autonomy_tool_refs, short_activity_text
 from veil.brain.content_safety import safe_tool_activity_detail
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
@@ -282,7 +283,7 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'succeeded'
     if state == '已存在':
         return '[confirmed]', 'succeeded'
-    if state in ('已暂缓', '部分完成'):
+    if state in ('已降级', '已暂缓', '部分完成'):
         return '[confirmed]', 'partial'
     if state == '已停止':
         return '[confirmed]', 'stopped'
@@ -336,7 +337,7 @@ def autonomous_action_receipts(store, character):
 
 
 def side_effect_receipts(rows):
-    from veil.autonomy.long_tasks import SIDE_EFFECT_TOOLS
+    from veil.tools.tool_access import SIDE_EFFECT_TOOLS
 
     for row, orphaned in tool_fact_rows(rows):
         name = row.get('canonical_name') or row['tool']
@@ -348,7 +349,7 @@ def side_effect_receipts(rows):
 def autonomous_receipt_metadata(tasks, name, args, target, autonomy):
     if not autonomy:
         return {}
-    from veil.autonomy.investigation_checkpoint import stable_hash
+    from veil.core.facts import stable_hash
     values = {'target_hash': stable_hash(tasks._normalized_target(target))} if target != name else {}
     path = args.get('path') if isinstance(args, dict) else None
     if name == 'write_file' and isinstance(path, str) and path.replace('\\', '/').lower().startswith('lab/'):
@@ -584,35 +585,6 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state):
                 metadata.update(tool_target=f'memory_id={target_id}',
                                 result_id='memory body edited; previous version kept; no timeline stages merged')
     return metadata
-
-
-_AUTONOMY_ID_FIELD = re.compile(
-    r'(?:thread_id|reply_id|bottle_id|post_id|note_id|id|floor|capture_floor|reply_to)=[0-9]{1,20}')
-
-
-def autonomy_tool_refs(row):
-    """Keep leading numeric locators only; stop before any free text in the ledger."""
-    refs = {}
-    canonical = row.get('canonical_tool')
-    if isinstance(canonical, str) and re.fullmatch(r'mcp__[a-zA-Z0-9_-]{1,110}', canonical):
-        refs['canonical_tool'] = canonical
-    for key in ('tool_target', 'result_id'):
-        fields = []
-        for field in str(row.get(key) or '').split(', '):
-            if not _AUTONOMY_ID_FIELD.fullmatch(field) or len(', '.join([*fields, field])) > 140:
-                break
-            fields.append(field)
-        if fields:
-            refs[key] = ', '.join(fields)
-    return refs
-
-
-def short_activity_text(value, limit=180):
-    text = ' '.join(str(value or '').split())
-    raw = text.encode('utf-8')
-    if len(raw) <= limit:
-        return text
-    return raw[:limit - 3].decode('utf-8', 'ignore') + '…'
 
 
 def autonomy_tool_evidence(item, limit=120):

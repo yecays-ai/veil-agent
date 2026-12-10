@@ -33,7 +33,7 @@ PNG_DATA_URI = 'data:image/png;base64,' + base64.b64encode(
 
 class FakeBackend:
     def __init__(self, windows=None, controls=None, image=PNG_DATA_URI, block_capture=False):
-        self.windows = windows or [
+        self.windows = windows if windows is not None else [
             {'id': 'w-' + '1' * 24, 'app': 'Notepad', 'process': 'notepad.exe',
              'title': 'notes.txt - Notepad', 'state': 'visible, foreground', 'foreground': True},
         ]
@@ -46,8 +46,12 @@ class FakeBackend:
         self.read_calls = 0
         self.capture_calls = 0
         self.block_capture = block_capture
+        self.foreground = None
         self.capture_started = threading.Event()
         self.capture_stopped = threading.Event()
+
+    def foreground_identity(self):
+        return self.foreground
 
     def list_windows(self, stopped):
         self.list_calls += 1
@@ -352,9 +356,75 @@ class WindowsObserverTests(unittest.TestCase):
              'title': 'tab', 'state': 'minimized', 'foreground': False},
         ])
         result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
-        self.assertEqual(state, '出错')
+        self.assertEqual(state, '已降级')
         self.assertIn('Only VEIL is visible in front', str(result))
         self.assertNotIn('protected', str(result).lower())
+
+    def test_protected_foreground_is_degraded_not_a_failure(self):
+        backend = FakeBackend(windows=[])
+        backend.foreground = {'pid': 4, 'process': 'logonui.exe', 'title': 'Windows Security',
+                              'class_name': 'LockScreen'}
+        result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
+
+        self.assertEqual(state, '已降级')
+        self.assertIn('protected', str(result).lower())
+
+    def test_bare_desktop_foreground_is_degraded(self):
+        backend = FakeBackend(windows=[])
+        backend.foreground = {'pid': 4, 'process': 'explorer.exe', 'title': '',
+                              'class_name': 'Progman'}
+        result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
+
+        self.assertEqual(state, '已降级')
+        self.assertIn('desktop', str(result).lower())
+
+    def test_unidentified_foreground_is_still_an_error(self):
+        backend = FakeBackend(windows=[])
+        result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
+
+        self.assertEqual(state, '出错')
+        self.assertIn('could not be identified', str(result))
+
+    def test_identified_but_unlistable_foreground_is_degraded(self):
+        backend = FakeBackend(windows=[])
+        backend.foreground = {'pid': 4, 'process': 'game.exe', 'title': '',
+                              'class_name': 'Chrome_WidgetWin_1'}
+        result, state, _ = self.make_tools(backend).invoke('windows_foreground', {})
+
+        self.assertEqual(state, '已降级')
+        self.assertIn('Game', str(result))
+        self.assertIn('没有读取窗口内容', str(result))
+
+    def test_timeout_is_split_between_discovery_and_observation(self):
+        tools = WindowsObservationTools(True, backend=FakeBackend(), platform_enabled=True)
+
+        self.assertEqual(tools.discovery_wait_seconds, 2.0)
+        self.assertEqual(tools.observation_wait_seconds, 6.0)
+        self.assertEqual(tools.timeout_seconds, 8)
+
+    def test_discovery_timeout_does_not_block_next_window_read(self):
+        window_id = 'w-' + '1' * 24
+        backend = FakeBackend()
+        original_list = backend.list_windows
+        release = threading.Event()
+
+        def slow_list(stopped):
+            release.wait(2)
+            return original_list(stopped)
+
+        tools = WindowsObservationTools(True, backend=backend, platform_enabled=True, timeout_seconds=1)
+        self.assertLessEqual(tools.discovery_wait_seconds + tools.observation_wait_seconds, 1)
+        backend.list_windows = slow_list
+        args = {'window_id': window_id, 'visual_fallback': 'never'}
+        try:
+            result, state, _ = tools.invoke('windows_observe', args)
+            self.assertEqual(state, '出错')
+            self.assertIn('discovery timed out', str(result))
+        finally:
+            release.set()
+        backend.list_windows = original_list
+        _, state, _ = tools.invoke('windows_observe', args)
+        self.assertEqual(state, '成功')
 
     def test_normal_chat_captures_browser_screenshot(self):
         backend = FakeBackend(

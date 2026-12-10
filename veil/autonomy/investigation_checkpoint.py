@@ -6,6 +6,7 @@ from pathlib import Path
 import uuid
 
 from veil.core.agent_types import UserError, identity_text, now, timeline_time
+from veil.core.facts import stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
 from veil.chat.stickers import sticker_write_requested
@@ -38,23 +39,6 @@ def _signature(name, arguments):
     encoded = json.dumps(arguments, ensure_ascii=False,
                          sort_keys=True, separators=(',', ':')).encode('utf-8')
     return name + ':' + hashlib.sha256(encoded).hexdigest()[:16]
-
-
-def stable_hash(value):
-    """Stable hash for duplicate detection. Never store the raw value for this purpose."""
-    try:
-        text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str)
-    except (TypeError, ValueError):
-        text = repr(value)
-    return hashlib.sha1(text.encode('utf-8')).hexdigest()
-
-
-def tool_arguments_hash(arguments):
-    """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
-    try:
-        return stable_hash(json.loads(arguments or '{}'))
-    except (TypeError, ValueError):
-        return stable_hash(arguments or '')
 
 
 class InvestigationCheckpoint:
