@@ -824,42 +824,7 @@ class Chat(MessageDelivery):
                 break
 
     def claim_due_reply_later(self):
-        path = self.store.root / self.cfg.id / 'reply-later.json'
-        try:
-            saved = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError, TypeError):
-            return None
-        current = datetime.now().astimezone()
-        wakes = []
-        for stamp in saved.get('wake_log', []):
-            try:
-                if isinstance(stamp, str) and datetime.fromisoformat(stamp).astimezone().date() == current.date():
-                    wakes.append(stamp)
-            except ValueError:
-                continue
-        daily = int((self.cfg.tools or {}).get('reply_later_daily_wakes', 20))
-        if len(wakes) >= daily:
-            return None
-        for row in saved.get('pending', []):
-            if not isinstance(row, dict) or row.get('state') != 'pending':
-                continue
-            try:
-                due = datetime.fromisoformat(row['due']).astimezone()
-            except (ValueError, TypeError, KeyError):
-                continue
-            controller = self.autonomy_controller
-            bounds = controller._quiet_bounds(due) if controller and controller.quiet_enabled() else None
-            if bounds:
-                due = bounds[1]
-                row['due'] = due.isoformat()
-            if due > current:
-                continue
-            row['state'] = 'claimed'
-            wakes.append(current.isoformat())
-            saved['wake_log'] = wakes[-100:]
-            self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
-            return row
-        return None
+        return settings_notices.claim_due_reply_later(self)
 
     def start_new_conversation(self):
         self.model_router.cancel_paused_task('new_conversation')
@@ -2899,6 +2864,8 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if action == 'calendar_daily_due':
                 settings_notices.daily_due(chat, raw_text.payload, output)
                 continue
+            if action == 'scheduled_notice':
+                output(raw_text.payload); continue
             if action == 'regenerate':
                 user = raw_text.payload['user']
                 try:

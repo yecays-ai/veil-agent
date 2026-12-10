@@ -243,6 +243,7 @@ class ModelRouter:
         self.clock = clock
         self._sleep = sleep or time.sleep
         self._claimed_task_id = None
+        self.last_terminal_notice = None
         self.turn = threading.local()
 
     def _now(self):
@@ -825,9 +826,15 @@ class ModelRouter:
 
     # ---- Paused task persistence & scheduled resume --------------------
 
-    def paused_task(self):
+    def paused_task(self, task_id=None):
         with self.store.mutex, self.lock:
-            return self._find_task(self._read())
+            return self._find_task(self._read(), task_id)
+
+    def _record_terminal_notice(self, task, text):
+        """Remember one user-visible terminal resume result so the scheduler can deliver it once."""
+        if task.get('autonomy') or task.get('role') == 'glance' or not task.get('request_id'):
+            return
+        self.last_terminal_notice = (str(task['request_id']), text)
 
     def _earliest_resume_after(self, chat, role):
         now_dt = self._now()
@@ -979,6 +986,8 @@ class ModelRouter:
                 task['status'] = 'exhausted'
                 task['updated_at'] = now_dt.isoformat()
                 self._save(state)
+                self._record_terminal_notice(task, '自动续跑失败，这条消息没有完成：'
+                                             + (task.get('failure_reason') or '多次自动恢复失败'))
                 return None
             if ledger_recovery.is_unverified(chat.store.root):
                 return None
@@ -991,6 +1000,7 @@ class ModelRouter:
                 task['cancel_reason'] = 'authorization_or_key_revoked'
                 task['updated_at'] = now_dt.isoformat()
                 self._save(state)
+                self._record_terminal_notice(task, '自动续跑已停止，这条消息没有完成：模型授权或 API Key 已失效，请到模型设置检查。')
                 return None
             ready = [c for c in eligible_any if not self.candidate_health(c['id'])['in_cooldown']]
             if not ready:

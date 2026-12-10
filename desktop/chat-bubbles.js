@@ -236,3 +236,17 @@ function renderBubbleWithMotion(event,render,live=false){
   ],{duration:freshOrigin?240:200,easing:'cubic-bezier(.2,.75,.25,1)'});
   return node;
 }
+
+function bubbleDelay(text){const n=Array.from(text).length;return n<=60?1200:n<=200?2400:3600}
+function revealNext(){
+  if(revealTimer!==null||!revealQueue.length)return;
+  const e=revealQueue[0];
+  let delay=0;
+  if(e.kind==='assistant')delay=Math.max(0,bubbleDelay(e.text)-(roundHasReply?0:Math.max(0,Date.now()-roundStartedAt)));
+  const reveal=()=>{
+    revealTimer=null;revealQueue.shift();
+    applyRevealedEvent(e);
+    setBusy(busy);revealNext();
+  };
+  if(delay)revealTimer=setTimeout(reveal,delay);else reveal();
+}

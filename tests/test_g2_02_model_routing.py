@@ -754,7 +754,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(task['status'], 'exhausted')
         self.assertEqual(task['failed_candidates'], [])
         self.assertIn('上下文', task['failure_reason'])
-        self.assertEqual(out, [])
+        self.assertEqual(len(out), 1)
+        self.assertIn('自动续跑', str(out[0]))
+        self.assertIn('没有完成', str(out[0]))
+        self.assertIn('上下文', str(out[0]))
+        self.assertTrue(out[0].is_error)
+        self.assertEqual(out[0].request_id, 'temporarily-down')
         self._advance(3600)
         self.assertIsNone(router.claim_due_paused_task(chat))
 
@@ -799,6 +804,63 @@ class G202ModelRoutingTests(unittest.TestCase):
             reply2 = chat.send('Next turn')
         self.assertEqual(reply2, 'Next turn back on default.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
+
+    def test_exhausted_paused_task_leaves_one_visible_failure_result(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        router = chat.model_router
+        router.save_paused_task(chat, role='peter', autonomy=False, request_id='exhausted-1',
+                                goal='test', input_text='test', completed_results=[],
+                                failure_reason='连续失败', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        with patch('veil.core.model_routing._can_auto_resume', return_value=False):
+            self.assertIsNone(router.claim_due_paused_task(chat))
+        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        self.assertEqual(action, 'scheduled_notice')
+        self.assertIn('自动续跑失败', str(payload))
+        self.assertIn('没有完成', str(payload))
+        self.assertEqual(payload.request_id, 'exhausted-1')
+        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+
+    def test_lost_authorization_paused_task_leaves_one_visible_result(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        router = chat.model_router
+        router.save_paused_task(chat, role='peter', autonomy=False, request_id='revoked-1',
+                                goal='test', input_text='test', completed_results=[],
+                                failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        with patch.object(router, '_candidates_for_role', return_value=[]):
+            self.assertIsNone(router.claim_due_paused_task(chat))
+        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        self.assertEqual(action, 'scheduled_notice')
+        self.assertIn('没有完成', str(payload))
+        self.assertIn('授权', str(payload))
+        self.assertEqual(payload.request_id, 'revoked-1')
+
+    def test_user_stopped_paused_task_does_not_add_a_terminal_notice(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        router = chat.model_router
+        router.save_paused_task(chat, role='peter', autonomy=False, request_id='stopped-1',
+                                goal='test', input_text='test', completed_results=[],
+                                failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        chat.user_stop.set()
+        self.assertIsNone(router.claim_due_paused_task(chat))
+        self.assertIsNone(router.last_terminal_notice)
+        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+
+    def test_corrupt_paused_task_state_is_reported_once(self):
+        harness = FakeProviderHarness({})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        router = chat.model_router
+        router.path.parent.mkdir(parents=True, exist_ok=True)
+        router.path.write_text('{bad state', encoding='utf-8')
+        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        self.assertEqual(action, 'scheduled_notice')
+        self.assertIn('模型切换记录无法读取', str(payload))
+        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
 
     def test_all_failed_dispatch_logs_provider_error_once_per_attempt(self):
         harness = FakeProviderHarness({

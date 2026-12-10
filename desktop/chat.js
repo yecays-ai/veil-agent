@@ -5,7 +5,7 @@ const voiceHold=$('voice-hold');
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
 let pendingApproval=null,activityEnabled=false,exiting=false;
-let pollFailures=0;
+let pollFailures=0,serverStartedAt=0;
 const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
 // Ticket P3-3: browse by memory lifecycle, not by legacy tags/domains.
@@ -122,7 +122,6 @@ function setPage(name){
   if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 }
 function resizeBox(){box.style.height='auto';box.style.height=Math.min(box.scrollHeight,200)+'px'}
-function bubbleDelay(text){const n=Array.from(text).length;return n<=60?1200:n<=200?2400:3600}
 function scrollIfFollowing(action){
   const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
   const result=action();if(stick)log.scrollTop=log.scrollHeight;return result;
@@ -176,9 +175,7 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='reset'){
-    closeMessageActions();
-    multiSelect=false;selectedMessageIds.clear();updateSelectionBar();
-    clearBubbleTranslations();pendingTextBubbles.clear();col.replaceChildren();typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+    resetChatTimeline();
     scrollIfFollowing(()=>add('notice',e.text,e.id,e.time));
     return;
   }
@@ -218,18 +215,6 @@ function applyRevealedEvent(e){
 function flushRevealQueue(){
   if(revealTimer!==null){clearTimeout(revealTimer);revealTimer=null}
   while(revealQueue.length)applyRevealedEvent(revealQueue.shift());
-}
-function revealNext(){
-  if(revealTimer!==null||!revealQueue.length)return;
-  const e=revealQueue[0];
-  let delay=0;
-  if(e.kind==='assistant')delay=Math.max(0,bubbleDelay(e.text)-(roundHasReply?0:Math.max(0,Date.now()-roundStartedAt)));
-  const reveal=()=>{
-    revealTimer=null;revealQueue.shift();
-    applyRevealedEvent(e);
-    setBusy(busy);revealNext();
-  };
-  if(delay)revealTimer=setTimeout(reveal,delay);else reveal();
 }
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
@@ -1409,12 +1394,24 @@ function renderLiveContext(live){
 }
 
 const approvalList=window.veilApprovalsNotify.createLoader({api,notify,onChange:syncDesktopRail});
+function resetChatTimeline(keepUnsent=false){
+  clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
+  closeMessageActions();multiSelect=false;selectedMessageIds.clear();updateSelectionBar();clearBubbleTranslations();
+  const unsent=keepUnsent?[...col.querySelectorAll('.msg')].filter(node=>unsentVoiceBlobs.has(node.dataset.mediaId)||node.querySelector('.voice-retry')):[];
+  if(keepUnsent)unsent.push(...pendingTextBubbles.values());else pendingTextBubbles.clear();
+  col.replaceChildren(...unsent);typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+}
 async function poll(){
   let pollPhase='fetch';
   try{
     const r=await api('/api/events?after='+after);
     if(!r.ok)throw new Error(r.status);
     const s=await r.json();
+    if(serverStartedAt&&s.started_at&&s.started_at!==serverStartedAt){
+      after=0;serverStartedAt=s.started_at;displayedEventIds.clear();displayedErrorRequests.clear();
+      resetChatTimeline(true);setTimeout(poll,0);return;
+    }
+    serverStartedAt=s.started_at||serverStartedAt;
     pollPhase='render';
     pollFailures=0;
     $('offline').style.display='none';
@@ -1630,10 +1627,10 @@ async function finishVoice(){
     savedMedia.transcription_pending=true;
     flushRevealQueue();
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
-    try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
+    try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送；刷新会丢失，请点重试';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
   }catch(e){
     const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
-    savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
+    savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，刷新/关窗会丢失，请点重试'};
     unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}

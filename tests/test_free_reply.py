@@ -4,10 +4,12 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
 from veil.core.agent_types import RequestFailed
+from veil.server import settings_notices
+from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub, ChatAction
 from veil.core.veil_agent import ActivityState
 
@@ -423,6 +425,61 @@ class FreeReplyTests(unittest.TestCase):
         uncommitted_after = chat.recover_uncommitted_incoming()
         self.assertEqual(uncommitted_after, [])
 
+
+    def seed_due_reply_later(self, row_id='rl-1', state='pending'):
+        self.store.replace('test/reply-later.json', {'pending': [{
+            'id': row_id, 'batch_id': 'batch-1', 'due': '2020-01-01T00:00:00+08:00',
+            'note': 'think again', 'state': state}], 'wake_log': []})
+
+    def test_reply_later_cap_does_not_starve_a_paused_turn(self):
+        router = Mock()
+        router.claim_due_paused_task.return_value = {'id': 'paused'}
+        chat = SimpleNamespace(claim_due_reply_later=lambda: {'daily_cap': '2026-12-10'}, model_router=router)
+        self.assertEqual('scheduled_notice', settings_notices.claim_due_scheduled_work(chat)[0])
+        self.assertEqual(('paused_task_resume', {'id': 'paused'}), settings_notices.claim_due_scheduled_work(chat))
+
+    def test_due_reply_later_claim_writes_pending_processing_record(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
+        self.seed_due_reply_later()
+        row = chat.claim_due_reply_later()
+        self.assertEqual(row['id'], 'rl-1')
+        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['pending'][0]['state'], 'claimed')
+        processing = self.store.read('test/message-processing.jsonl')
+        self.assertEqual(processing[-1]['batch_id'], 'reply_later:rl-1')
+        self.assertEqual(processing[-1]['request_id'], 'reply_later:rl-1')
+        self.assertEqual(processing[-1]['state'], 'pending')
+
+    def test_due_reply_later_finishes_both_records_on_success_and_failure(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
+        self.seed_due_reply_later('rl-2')
+        due = {'id': 'rl-2', 'batch_id': 'batch-1', 'note': 'think again'}
+        with patch.object(chat, 'send', return_value='好的'), patch.object(chat, 'emit_reply_bubbles'):
+            settings_notices.reply_later_due(chat, due, lambda *_: None)
+        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['pending'][0]['state'], 'replied')
+        self.assertTrue(saved['pending'][0]['finished_at'])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+        self.seed_due_reply_later('rl-3', state='claimed')
+        with patch.object(chat, 'send', side_effect=RequestFailed('模型接口出错。')):
+            settings_notices.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
+        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['pending'][0]['state'], 'failed')
+        self.assertIn('模型接口出错', saved['pending'][0]['reason'])
+        failure = self.store.read('test/message-processing.jsonl')[-1]
+        self.assertEqual((failure['batch_id'], failure['state']), ('reply_later:rl-3', 'failed'))
+        self.assertIn('模型接口出错', failure['reason'])
+
+    def test_startup_reconciliation_settles_stale_claimed_rows_silently(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
+        chat.history, chat.rounds = chat.recent()
+        self.seed_due_reply_later('dead-1', state='claimed')
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
+                  media_root=self.store.root / 'test/media')
+        restore_chat_timeline(hub, chat)
+        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['pending'][0]['state'], 'failed')
+        self.assertEqual(hub.events, [])
 
 if __name__ == '__main__':
     unittest.main()
