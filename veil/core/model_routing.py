@@ -18,10 +18,7 @@ from veil.core.model_settings import BUILTIN_PREFIX
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 
-MAX_TOTAL_ATTEMPTS = 4
-MAX_CANDIDATE_RETRIES = 1
-MAX_TOTAL_WAIT_SECONDS = 8.0
-DEFAULT_RETRY_BASE_SECONDS = 0.5
+MAX_TOTAL_ATTEMPTS = 3
 TRANSIENT_COOLDOWN_BASE_SECONDS = 60
 RATE_LIMIT_COOLDOWN_BASE_SECONDS = 30
 AUTH_COOLDOWN_SECONDS = 900
@@ -115,31 +112,31 @@ def _is_tool_schema_rejection(status, detail):
 
 
 def classify_provider_error(exc):
-    """Return (kind, retryable_same_candidate, allow_failover, retry_after_seconds)."""
+    """Return (kind, allow_failover, retry_after_seconds)."""
     if isinstance(exc, (BudgetExceeded, TooLong, ModelStopped, KeyboardInterrupt, EOFError)):
-        return 'local_stop', False, False, None
+        return 'local_stop', False, None
     if isinstance(exc, RequestNotSent):
-        return 'not_sent', False, False, None
+        return 'not_sent', False, None
     if isinstance(exc, UserError):
-        return 'local_stop', False, False, None
+        return 'local_stop', False, None
     status = getattr(exc, 'status_code', None)
     name = type(exc).__name__
     detail = str(getattr(exc, 'message', None) or exc)
     lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
     retry_after = _retry_after_seconds(exc)
     if any(marker in lowered for marker in CONTEXT_LIMIT_MARKERS):
-        return 'context_limit', False, True, None
+        return 'context_limit', True, None
     if _is_tool_schema_rejection(status, lowered):
-        return 'tool_schema_rejected', False, True, None
+        return 'tool_schema_rejected', True, None
     if status in (401, 403) or name in ('AuthenticationError', 'PermissionDeniedError'):
-        return 'auth', False, True, None
+        return 'auth', True, None
     if status == 429 or name == 'RateLimitError':
-        return 'rate_limit', True, True, retry_after
+        return 'rate_limit', True, retry_after
     if status in (408, 504) or isinstance(exc, TimeoutError) or 'Timeout' in name:
-        return 'timeout', True, True, retry_after
+        return 'timeout', True, retry_after
     if (isinstance(status, int) and 500 <= status < 600) or 'Connection' in name:
-        return 'unavailable', True, True, retry_after
-    return 'provider_error', False, False, None
+        return 'unavailable', True, retry_after
+    return 'provider_error', isinstance(status, int) and 400 <= status < 600, None
 
 
 def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None, log_error=True):
@@ -574,20 +571,6 @@ class ModelRouter:
                 f"({candidate['provider'].get('model')}, channel {candidate['name']}) for this turn. "
                 'Long-term default is unchanged.'), '成功', 'model_routing'
 
-    def _wait_with_cancel(self, chat, seconds, *, autonomy):
-        if seconds <= 0:
-            return True
-        deadline = time.monotonic() + seconds
-        while True:
-            if not autonomy and chat.user_stop.is_set():
-                return False
-            if autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
-                return False
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return True
-            self._sleep(min(0.1, remaining))
-
     def _ordered_candidates(self, chat, role, active_candidate_id=None):
         candidates = self._candidates_for_role(chat, role)
         by_id = {c['id']: c for c in candidates}
@@ -718,17 +701,12 @@ class ModelRouter:
         ordered = self._ordered_candidates(chat, role, active_candidate_id=active_candidate_id)
         has_real_models = self._should_check_key(chat)
         total_attempts = 0
-        total_waited = 0.0
         unused_reservation = initial_reservation
         last_exc = None
         last_cand_cfg = None
         last_reservation = None
         last_provider_kind = None
         failed_reasons = []
-        # Give each authorized candidate a first attempt before same-model retries can
-        # consume the slots intended for later candidates. Every attempt still needs budget.
-        attempt_limit = max(MAX_TOTAL_ATTEMPTS, len(ordered))
-
         def release_unused():
             nonlocal unused_reservation
             if unused_reservation:
@@ -738,8 +716,8 @@ class ModelRouter:
                     pass
                 unused_reservation = None
 
-        for index, (candidate, require_explicit) in enumerate(ordered):
-            if total_attempts >= attempt_limit:
+        for candidate, require_explicit in ordered:
+            if total_attempts >= MAX_TOTAL_ATTEMPTS:
                 break
             cand_id = candidate['id']
             chosen_route = (candidate is ordered[0][0] and candidate['is_default']
@@ -759,105 +737,86 @@ class ModelRouter:
             model_messages, sent_bytes = (
                 prepare_messages(cand_cfg) if callable(prepare_messages) else (messages, 0)
             )
-            candidate_attempts = 0
-            while total_attempts < attempt_limit and candidate_attempts <= MAX_CANDIDATE_RETRIES:
-                paused_id = getattr(self.turn, 'paused_task_id', None)
-                if ((not autonomy or paused_id) and chat.user_stop.is_set()
-                        or (paused_id and self.is_paused_task_cancelled(paused_id))):
-                    release_unused()
-                    raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-                if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
-                    release_unused()
-                    raise ModelStopped('Autonomous activity yielded before retry.')
+            paused_id = getattr(self.turn, 'paused_task_id', None)
+            if ((not autonomy or paused_id) and chat.user_stop.is_set()
+                    or (paused_id and self.is_paused_task_cancelled(paused_id))):
+                release_unused()
+                raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
+            if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+                release_unused()
+                raise ModelStopped('Autonomous activity yielded before retry.')
 
-                # Reserve independently for this specific attempt on cand_cfg.
-                try:
-                    if unused_reservation and self._same_reservation(chat, unused_reservation, cand_cfg):
-                        attempt_res = chat.budget.ensure_reserve(
-                            unused_reservation, cand_cfg, messages=model_messages, tools=tools)
-                        unused_reservation = None
-                    else:
-                        release_unused()
-                        attempt_res = chat.budget.reserve(
-                            cand_cfg, messages=model_messages, tools=tools)[0]
-                except BudgetExceeded as exc:
-                    failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
-                    last_exc = exc
-                    break
-
-                chat.budget.mark_dispatched(attempt_res)
-                total_attempts += 1
-                candidate_attempts += 1
-                started = time.monotonic()
-                try:
-                    response = self._call_with_candidate(
-                        chat, cand_cfg, model_messages, tools=tools,
-                        detail=detail, message_output=message_output,
-                    )
-                except (ModelStopped, KeyboardInterrupt, EOFError):
-                    raise
-                except RequestNotSent as exc:
-                    chat.budget.release_not_sent(attempt_res)
-                    if not has_real_models or len(ordered) == 1:
-                        raise
-                    failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
-                    last_exc = exc
-                    break
-                except UserError:
-                    # Local/ledger/missing-usage error: keep reservation occupied, do NOT retry or failover.
-                    raise
-                except Exception as exc:
-                    if has_images and chat._is_image_input_rejection(exc):
-                        kind, retryable, allow_failover, retry_after = 'image_unsupported', False, True, None
-                    else:
-                        kind, retryable, allow_failover, retry_after = classify_provider_error(exc)
-                    self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
-                    last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
-                    last_provider_kind = kind
-                    can_retry_same = (
-                        retryable
-                        and candidate_attempts <= MAX_CANDIDATE_RETRIES
-                        and total_attempts + (len(ordered) - index - 1) < attempt_limit
-                    )
-                    if can_retry_same:
-                        delay = retry_after if retry_after is not None else DEFAULT_RETRY_BASE_SECONDS * candidate_attempts
-                        remaining_wait = MAX_TOTAL_WAIT_SECONDS - total_waited
-                        if delay <= remaining_wait and remaining_wait > 0:
-                            # Charge the failed dispatched attempt conservatively before reserving a retry.
-                            chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
-                            last_reservation = None
-                            if not self._wait_with_cancel(chat, delay, autonomy=autonomy):
-                                raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-                            total_waited += delay
-                            continue
-                    # Done with this candidate: record failure & cooldown (no paid probing).
-                    self.record_failure(
-                        cand_id, kind, exc,
-                        set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
-                        retry_after=retry_after,
-                    )
-                    failed_reasons.append({'id': cand_id, 'reason': kind})
-                    if not allow_failover:
-                        break
-                    # Before trying another candidate, settle this dispatched failed attempt at upper bound
-                    # so its unknown cost stays charged and the next candidate gets an independent reservation.
-                    has_more = total_attempts < attempt_limit and candidate is not ordered[-1][0]
-                    if has_more:
-                        chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
-                        last_reservation = None
-                    break
+            # Reserve independently for this specific attempt on cand_cfg.
+            try:
+                if unused_reservation and self._same_reservation(chat, unused_reservation, cand_cfg):
+                    attempt_res = chat.budget.ensure_reserve(
+                        unused_reservation, cand_cfg, messages=model_messages, tools=tools)
+                    unused_reservation = None
                 else:
-                    latency = round(time.monotonic() - started, 3)
-                    if tools and getattr(response[0], 'tool_calls', None):
-                        self.turn.tools_observed_on = (request_id, cand_id, cand_cfg.provider.get('base_url'),
-                                                       cand_cfg.provider.get('model'))
-                    self.record_success(cand_id, latency)
-                    chat.last_actual_model = {
-                        'id': cand_id, 'channel': cand_cfg.provider_name,
-                        'model': cand_cfg.provider.get('model', ''),
-                        'label': cand_cfg.provider.get('label') or cand_cfg.provider.get('model', ''),
-                    }
-                    return response, cand_cfg, cand_id, attempt_res, sent_bytes, latency
+                    release_unused()
+                    attempt_res = chat.budget.reserve(
+                        cand_cfg, messages=model_messages, tools=tools)[0]
+            except BudgetExceeded as exc:
+                failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
+                last_exc = exc
+                continue
+
+            chat.budget.mark_dispatched(attempt_res)
+            total_attempts += 1
+            started = time.monotonic()
+            try:
+                response = self._call_with_candidate(
+                    chat, cand_cfg, model_messages, tools=tools,
+                    detail=detail, message_output=message_output,
+                )
+            except (ModelStopped, KeyboardInterrupt, EOFError):
+                raise
+            except RequestNotSent as exc:
+                chat.budget.release_not_sent(attempt_res)
+                total_attempts -= 1
+                if not has_real_models or len(ordered) == 1:
+                    raise
+                failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
+                last_exc = exc
+                continue
+            except UserError:
+                # Local/ledger/missing-usage error: keep reservation occupied, do NOT retry or failover.
+                raise
+            except Exception as exc:
+                if has_images and chat._is_image_input_rejection(exc):
+                    kind, allow_failover, retry_after = 'image_unsupported', True, None
+                else:
+                    kind, allow_failover, retry_after = classify_provider_error(exc)
+                self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
+                last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
+                last_provider_kind = kind
+                # Done with this candidate: record failure & cooldown (no paid probing).
+                self.record_failure(
+                    cand_id, kind, exc,
+                    set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
+                    retry_after=retry_after,
+                )
+                failed_reasons.append({'id': cand_id, 'reason': kind})
+                if not allow_failover:
+                    break
+                # Before trying another candidate, settle this dispatched failed attempt at upper bound
+                # so its unknown cost stays charged and the next candidate gets an independent reservation.
+                has_more = total_attempts < MAX_TOTAL_ATTEMPTS and candidate is not ordered[-1][0]
+                if has_more:
+                    chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
+                    last_reservation = None
+            else:
+                latency = round(time.monotonic() - started, 3)
+                if tools and getattr(response[0], 'tool_calls', None):
+                    self.turn.tools_observed_on = (request_id, cand_id, cand_cfg.provider.get('base_url'),
+                                                   cand_cfg.provider.get('model'))
+                self.record_success(cand_id, latency)
+                chat.last_actual_model = {
+                    'id': cand_id, 'channel': cand_cfg.provider_name,
+                    'model': cand_cfg.provider.get('model', ''),
+                    'label': cand_cfg.provider.get('label') or cand_cfg.provider.get('model', ''),
+                }
+                return response, cand_cfg, cand_id, attempt_res, sent_bytes, latency
 
         release_unused()
         # All candidates failed or were unavailable.
@@ -889,7 +848,9 @@ class ModelRouter:
             else:
                 err.chat_message = '当前模型暂时不可用，可以稍后再点「请求回复」。'
         err.failed_candidates = failed_reasons
-        err.all_candidates_unavailable = not (
+        if total_attempts == MAX_TOTAL_ATTEMPTS:
+            err.chat_message = '\u5df2\u8bd5\u8fc7\u4e09\u6761\u6a21\u578b\u7ebf\u8def\uff0c\u672c\u8f6e\u5df2\u505c\u6b62\u3002' + str(err)
+        err.all_candidates_unavailable = total_attempts < MAX_TOTAL_ATTEMPTS and not (
             failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
         )
         raise err
