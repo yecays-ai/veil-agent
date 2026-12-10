@@ -27,11 +27,11 @@ MAX_OUTPUT_TOKENS = 200
 QUERY_CHARS = 600
 CARD_CHARS = 300
 
-# H-8 on 2026-11-30: of 116 judge failures in the local diagnostics log, 90 were
-# timeout/model at the 4.0 s request timeout, and successful calls already reached p99 4.3 s.
-# 6.0 s is the value proposed by the P6-1/P6-4 audits for this exact experiment; it adds no
-# retry or degradation path, only headroom for the same single judge call.
-DEFAULTS = {'enabled': True, 'timeout_seconds': 6.0, 'ombre_candidates': 8, 'vector_candidates': 8,
+# Measured on this machine's recall diagnostics (last 200 turns, 2026-12-10): judge model time
+# median 0.84 s / p90 1.55 s / p99 3.28 s, embedding wait median 0.25 s / p90 0.87 s. Only 4
+# turns (2.0%) ran the judge past 2.5 s, so 2.5 s keeps the same single call and pool fallback
+# without a retry or extra path.
+DEFAULTS = {'enabled': True, 'timeout_seconds': 2.5, 'ombre_candidates': 8, 'vector_candidates': 8,
             'breaker_failures': 3, 'breaker_seconds': 300}
 
 # The same cold-socket cost the embedding client pays applies to the judge's own call (measured on
