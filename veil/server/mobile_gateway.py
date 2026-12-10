@@ -10,7 +10,10 @@ import re
 import ssl
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from dotenv import dotenv_values
+
 from veil.core.model_settings import ROLES
+from veil.core.runtime_env import env_file
 from veil.server.local_http import LocalRequestHandler
 from veil.server.mobile_assets import MobileAssets
 
@@ -166,6 +169,8 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         path = url.path
         if not post and (path == '/mobile' or path.startswith('/mobile/')):
             item = path.removeprefix('/mobile').lstrip('/')
+            if self._get_notification_avatar(item, query):
+                return
             if item not in ('', 'assets/pep.png', 'ui-styles.json') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
                 self._send(404, {'error':'asset not available'})
                 return
@@ -399,7 +404,7 @@ class GatewayServer(ThreadingHTTPServer):
             super().finish_request(secured, client_address)
 
 
-def create_server(host, port, network, data_dir, phone_token, character, *, tls=None):
+def create_server(host, port, network, data_dir, phone_token, character, *, tls=None, bark_icon_url=''):
     address = ipaddress.IPv4Address(host)
     network = ipaddress.IPv4Network(network)
     if (address not in network or not address.is_private or address.is_unspecified
@@ -412,6 +417,7 @@ def create_server(host, port, network, data_dir, phone_token, character, *, tls=
     if not address.is_loopback and tls is None:
         raise ValueError('The LAN phone gateway requires HTTPS')
     server = GatewayServer((host, port), MobileGateway)
+    server.bark_icon_url = bark_icon_url
     server.tls = tls
     server.scheme = 'https' if tls else 'http'
     server.network, server.data_dir = network, Path(data_dir)
@@ -435,7 +441,9 @@ def main():
         if args.certificate:
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(args.certificate, args.certificate_key)
-        server = create_server(args.host, args.port, args.network, args.data_dir, key, args.character, tls=tls)
+        values = dotenv_values(env_file(), interpolate=False, encoding='utf-8-sig')
+        server = create_server(args.host, args.port, args.network, args.data_dir, key, args.character,
+                               tls=tls, bark_icon_url=(values.get('VEIL_BARK_ICON_URL') or '').strip())
     except (ValueError, OSError) as exc:
         parser.error('Could not start mobile gateway: ' + type(exc).__name__)
     with server:

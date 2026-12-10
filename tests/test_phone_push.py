@@ -31,6 +31,17 @@ class PhonePushTests(unittest.TestCase):
                                        'url': 'https://phone.example/'})
             worker.return_value.start.assert_called_once()
 
+    def test_push_icon_is_optional_and_never_carries_chat_credentials(self):
+        with TemporaryDirectory() as folder:
+            cfg = SimpleNamespace(root=folder, name='Companion')
+            path = Path(folder, '.env')
+            key = 'VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test\n'
+            image = 'https://phone.example/mobile/assets/bark-avatar-' + 'a' * 32 + '.jpg'
+            path.write_text(key + 'VEIL_BARK_ICON_URL=' + image, encoding='utf-8')
+            self.assertEqual(phone_push._payload(cfg)['icon'], image)
+            path.write_text(key + 'VEIL_BARK_ICON_URL=' + image + '?t=private-session', encoding='utf-8')
+            self.assertNotIn('icon', phone_push._payload(cfg))
+
     def test_approval_push_does_not_include_request_details(self):
         with TemporaryDirectory() as folder, patch.object(phone_push, 'Thread') as worker:
             cfg = SimpleNamespace(root=folder, name='Companion')

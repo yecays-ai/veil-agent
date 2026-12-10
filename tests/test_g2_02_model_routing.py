@@ -282,11 +282,12 @@ class G202ModelRoutingTests(unittest.TestCase):
                 'fake-primary', tool_calls=[_tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'})]))
 
         def backup(req):
+            self.assertTrue(req['tools'])
             self.assertEqual([(msg['tool_call_id'], msg['content']) for msg in req['messages'] if msg['role'] == 'tool'],
                              [('write', 'Wrote safe.txt')])
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Backup ok.'))
+            return httpx.Response(200, json=_completion_json('fake-unknown-caps', 'Backup ok.'))
 
-        harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': backup})
+        harness = FakeProviderHarness({'fake-primary': primary, 'fake-unknown-caps': backup})
         tools = FakeTools()
         cfg, store, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         from veil.server.web_agent import Hub
@@ -296,17 +297,17 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': True}})
         view = hub.save_models({'fallback': {'id': 'builtin:backup', 'enabled': True}})
         self.assertEqual(view['authorized_models'], ['builtin:unknown_caps', 'builtin:backup'])
-        view = hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': False}})
-        self.assertEqual(view['authorized_models'], ['builtin:backup'])
+        view = hub.save_models({'fallback': {'id': 'builtin:backup', 'enabled': False}})
+        self.assertEqual(view['authorized_models'], ['builtin:unknown_caps'])
         persisted = load_character(self.root, 'test').models
         self.assertEqual(persisted.primary_id('autonomy'), original_role)
-        self.assertEqual(persisted.public()['authorized_models'], ['builtin:backup'])
+        self.assertEqual(persisted.public()['authorized_models'], ['builtin:unknown_caps'])
 
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             reply = chat.send('Auth failover', autonomy=True)
         self.assertEqual(reply, 'Backup ok.')
-        # No blind retry of the failing step and no replay of the completed write.
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        # The authorized backup takes the step with tools even without a capability flag.
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-unknown-caps'])
         self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
 
         # Now mark ledger unverified: must stop before ANY dispatch or failover.
@@ -317,11 +318,11 @@ class G202ModelRoutingTests(unittest.TestCase):
                 chat.send('Should not dispatch')
         self.assertEqual(harness.calls, [])
 
-    def test_4_unauthorized_keyed_revoked_and_unknown_capability_rejected(self):
+    def test_4_unauthorized_and_revoked_keys_are_rejected(self):
         harness = FakeProviderHarness({
             'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'down'}}),
             'fake-unauth': lambda _r: httpx.Response(200, json=_completion_json('fake-unauth', 'SHOULD NOT RUN')),
-            'fake-unknown-caps': lambda _r: httpx.Response(200, json=_completion_json('fake-unknown-caps', 'SHOULD NOT RUN')),
+            'fake-unknown-caps': lambda _r: httpx.Response(401, json={'error': {'message': 'invalid key'}}),
             'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Authorized backup ok.')),
         })
         # Authorize unknown_caps (tools capability unknown!) and backup; leave keyed_unauth unauthorized!
@@ -340,11 +341,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(state_unk, '被拒绝')
         self.assertIn('tools_capability_unknown', res_unk)
 
-        # Failover skips keyed_unauth AND unknown_caps, lands on compatible authorized backup.
+        # Failover tries the authorized backups in order, never the unselected keyed route.
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             reply = chat.send('Run with tools')
         self.assertEqual(reply, 'Authorized backup ok.')
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        self.assertEqual([c['model'] for c in harness.calls],
+                         ['fake-primary', 'fake-primary', 'fake-unknown-caps', 'fake-backup'])
 
         # Revoke backup after selecting it -> pre-dispatch catches revocation immediately.
         _, state_sel, _ = chat.model_router.invoke_tool(

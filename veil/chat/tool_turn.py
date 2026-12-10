@@ -1066,10 +1066,9 @@ class ToolTurn:
             if not self.checkpoint_interrupted:
                 chat.investigation.complete(self.request_id, self.checkpoint_resuming)
             return '', self.summaries
-        if not self.final:
-            if not self.autonomy:
-                chat.investigation.interrupt('step_limit', self.request_id, self.checkpoint_resuming)
-                self.checkpoint_interrupted = True
+        if not self.final and not self.autonomy:
+            chat.investigation.interrupt('step_limit', self.request_id, self.checkpoint_resuming)
+            self.checkpoint_interrupted = True
             self.final = 'The tool-step limit for this request has been reached.'
             chat.output(self.final)
         if not self.autonomy and not self.checkpoint_interrupted:

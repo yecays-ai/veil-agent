@@ -64,7 +64,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       const index=selected.indexOf(m.id);
       input.checked=index>=0;
       input.disabled=modelsSaving||(!m.key_set&&index<0);
-      const detail=!m.key_set?' · 没有 Key':m.supports_tools===true?'':' · 未确认支持工具，仅在不带工具时备用';
+      const detail=!m.key_set?' · 没有 Key':m.supports_tools===false?' · 不支持工具':'';
       row.append(input,document.createTextNode((index<0?'':(index+1)+'. ')+modelName(m)+detail));
       input.onchange=async()=>{
         for(const item of list.children)item.firstChild.disabled=true;
