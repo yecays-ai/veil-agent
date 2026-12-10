@@ -282,31 +282,23 @@ body.detached-window[data-current-page="chat"] .composer>.chat-input-shell{flex:
 body.detached-window[data-current-page="chat"] #composer-tray{flex:1 0 100%;width:100%;min-width:0;overflow:hidden}
 body.detached-window[data-current-page="chat"] #composer-tray>button{min-width:0;overflow:hidden}
 body.detached-window[data-current-page="chat"] #composer-tray>button>[data-lucide]{width:32px;height:32px;max-width:100%}
-.virtual-card{width:100%;min-height:242px;box-sizing:border-box;display:flex;flex-direction:column;padding:16px;border:1px solid var(--veil-rule);border-radius:16px;background:var(--veil-paper);box-shadow:none}
-.virtual-card-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;color:var(--veil-ink);font-weight:650}
-.virtual-card-icon{width:36px;height:36px;display:grid;place-items:center;border-radius:12px;background:var(--veil-accent-soft);color:var(--veil-accent)}
-.virtual-card-icon .lucide-icon{width:19px;height:19px}
-.virtual-card-value{font-size:21px;font-weight:700;color:var(--veil-ink)}.virtual-card-note{margin:5px 0 12px;color:var(--veil-soft);font-size:12px;overflow-wrap:anywhere}
-.virtual-card-state{margin-top:auto;padding-top:10px;border-top:1px solid var(--veil-rule);color:var(--veil-soft);font-size:11px}
-.virtual-card-actions{display:flex;gap:8px;margin-top:10px}.virtual-card-actions button{min-height:32px;padding:0 12px;border:1px solid var(--veil-rule);border-radius:10px;background:transparent;color:var(--veil-ink);font-size:12px}
+/* Virtual cards use the same compact proportions on desktop and mobile. */
+.virtual-card{width:100%;min-width:0;box-sizing:border-box;display:grid;border:1px solid color-mix(in srgb,var(--veil-accent) 28%,var(--veil-rule));border-radius:20px;background:var(--veil-paper);color:var(--veil-ink);overflow:hidden}
+.virtual-card-head{display:flex;align-items:center;gap:9px;padding:14px 14px 8px;min-width:0}
+.virtual-card-icon{flex:0 0 40px;width:40px;height:40px;display:grid;place-items:center;border-radius:13px;background:var(--veil-accent-soft);color:var(--veil-accent);font-size:1.45em;overflow:hidden}
+.virtual-card-icon .lucide-icon{width:20px;height:20px}
+.virtual-card-heading{min-width:0;display:grid;line-height:1.25}
+.virtual-card-heading small,.virtual-card-heading strong{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.virtual-card-heading small{font-size:.72em;color:var(--veil-soft)}
+.virtual-card-heading strong{font-size:.88em;font-weight:600}
+.virtual-card-value{min-width:0;padding:6px 14px 4px;font-size:1.65em;line-height:1.15;font-variant-numeric:tabular-nums;letter-spacing:-.02em;overflow-wrap:anywhere}
+.virtual-card-event .virtual-card-value{padding:4px 14px 12px;font-size:1.35em}
+.virtual-card-note{max-height:2.6em;margin:2px 0 9px;padding:0 14px;color:var(--veil-soft);font-size:.86em;line-height:1.3;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+.virtual-card-state{padding:11px 14px;border-top:1px solid var(--veil-rule);color:var(--veil-soft);font-size:.74em}
+.virtual-card-actions{display:flex;gap:8px;padding:0 14px 14px}.virtual-card-actions button{flex:1;min-height:38px;padding:0 8px;border:1px solid var(--veil-rule);border-radius:12px;background:transparent;color:var(--veil-ink);font-size:12px}
 .virtual-card-actions button:first-child{border-color:transparent;background:var(--veil-accent);color:white}
 .virtual-card-dialog{width:min(420px,calc(100vw - 32px));padding:0;border:1px solid var(--veil-rule);border-radius:18px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)));color:var(--veil-ink);box-shadow:0 24px 80px #10182045}
 .virtual-card-dialog::backdrop{background:#11182755;backdrop-filter:blur(3px)}.virtual-card-dialog form{display:grid;gap:14px;padding:20px}
 .virtual-card-dialog header{display:flex;align-items:center;justify-content:space-between;font-size:16px}.virtual-card-dialog header button{width:32px;height:32px;border:0;border-radius:50%;background:transparent;color:var(--veil-soft);font-size:20px}
 .virtual-card-dialog label{display:grid;gap:6px;color:var(--veil-soft);font-size:12px}.virtual-card-dialog input,.virtual-card-dialog textarea{width:100%;min-height:40px;padding:9px 11px;border:1px solid var(--veil-rule);border-radius:11px;background:transparent;color:var(--veil-ink);font:inherit;font-size:14px;resize:vertical}
 .virtual-card-dialog p{margin:0;color:var(--veil-soft);font-size:11px}.virtual-card-dialog footer{display:flex;justify-content:flex-end}.virtual-card-dialog footer button{min-height:38px;padding:0 18px;border:0;border-radius:12px;background:var(--veil-clay);color:white}
-
-/* Consistent virtual card sizing for both sides */
-.virtual-card, .virtual-card-event {
-  width: 100%;
-  max-width: none;
-  box-sizing: border-box;
-}
-.msg.user .virtual-card, .msg.assistant .virtual-card {
-  margin-left: auto;
-  margin-right: 0;
-}
-.msg.assistant .virtual-card {
-  margin-left: 0;
-  margin-right: auto;
-}

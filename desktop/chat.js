@@ -423,22 +423,30 @@ async function submitVirtualCardAction(button,action,messageId){
     add('error',error.message||'虚拟卡片操作失败，请重试。');
   }
 }
+function virtualCardHeading(label,detail,giftIcon){
+  const head=document.createElement('header');head.className='virtual-card-head';
+  const icon=document.createElement('span');icon.className='virtual-card-icon';icon.setAttribute('aria-hidden','true');
+  if(giftIcon)icon.textContent=giftIcon;
+  else icon.innerHTML=window.veilIcon('wallet',20);
+  const copy=document.createElement('span');copy.className='virtual-card-heading';
+  const caption=document.createElement('small');caption.textContent=detail;
+  const title=document.createElement('strong');title.textContent=label;
+  copy.append(caption,title);head.append(icon,copy);return head;
+}
 function renderVirtualCard(node,card){
   if(!card||!['transfer','gift'].includes(card.type))return;
   node.classList.add('virtual-card-message');
   const cardNode=document.createElement('section');cardNode.className='virtual-card';
-  const head=document.createElement('div');head.className='virtual-card-head';
-  const icon=document.createElement('span');icon.className='virtual-card-icon';
-  if(card.type==='gift')icon.innerHTML=window.veilIcon('gift',18);
-  else icon.innerHTML=window.veilIcon('wallet',18);
-  const title=document.createElement('span');title.textContent=card.type==='transfer'?'虚拟转账':'虚拟礼物';head.append(icon,title);
+  const gift=card.type==='gift';
+  cardNode.append(virtualCardHeading(gift?'虚拟礼物':'虚拟转账',cardRelation(card),gift?(card.icon||'🎁'):null));
   const value=document.createElement('strong');value.className='virtual-card-value';
-  value.textContent=card.type==='transfer'?`¥${card.amount||'0'}`:(card.icon||'🎁');
-  const relation=document.createElement('p');relation.className='virtual-card-note';relation.textContent=cardRelation(card);
+  value.textContent=gift?'':'¥'+(card.amount||'0');
+  if(!gift)cardNode.append(value);
   const note=document.createElement('p');note.className='virtual-card-note';
-  note.textContent=card.type==='transfer'?(card.note||'仅聊天虚拟互动'):(card.content||'');
+  note.textContent=gift?(card.content||''):(card.note||'仅聊天虚拟互动');
+  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
   const state=document.createElement('div');state.className='virtual-card-state';state.textContent=cardStatusText(card);
-  cardNode.append(head,value,relation,note,state);
+  cardNode.append(state);
   const choices=virtualCardActions(card);
   if(choices.length){
     const actions=document.createElement('div');actions.className='virtual-card-actions';
@@ -459,19 +467,19 @@ function renderVirtualCardEvent(node,event){
   if(!event||!['transfer','gift'].includes(event.type))return;
   node.classList.add('virtual-card-message');
   const cardNode=document.createElement('section');cardNode.className='virtual-card virtual-card-event';
-  const head=document.createElement('div');head.className='virtual-card-head';
-  const icon=document.createElement('span');icon.className='virtual-card-icon';
-  if(event.type==='gift')icon.innerHTML=window.veilIcon('gift',18);
-  else icon.innerHTML=window.veilIcon('wallet',18);
-  const title=document.createElement('span');title.textContent=event.type==='transfer'?'转账结果':'礼物结果';head.append(icon,title);
+  const gift=event.type==='gift';
   const who=event.actor==='user'?'你':characterName();
-  const verb=event.type==='transfer'?{receive:'收下了',decline:'拒绝了',return:'退回了'}[event.action]||'处理了':(event.action==='accept'?'收下了':'退回了');
-  const value=document.createElement('strong');value.className='virtual-card-value';
-  value.textContent=event.type==='transfer'?`${who}${verb} ¥${event.amount||''}`:`${who}${verb} ${event.icon||'🎁'}`;
+  const verb=gift?(event.action==='accept'?'收下了':'退回了'):{receive:'收下了',decline:'拒绝了',return:'退回了'}[event.action]||'处理了';
+  cardNode.append(virtualCardHeading(gift?'礼物结果':'转账结果',who+verb,gift?(event.icon||'🎁'):null));
+  if(!gift){
+    const value=document.createElement('strong');value.className='virtual-card-value';
+    value.textContent='¥'+(event.amount||'');cardNode.append(value);
+  }
   const note=document.createElement('p');note.className='virtual-card-note';
-  note.textContent=event.type==='transfer'?(event.note||'仅聊天虚拟互动'):(event.content||'');
+  note.textContent=gift?(event.content||''):(event.note||'');
+  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
   const state=document.createElement('div');state.className='virtual-card-state';state.textContent='仅改这张虚拟卡片';
-  cardNode.append(head,value,note,state);
+  cardNode.append(state);
   const favorite=node.dataset.favorite==='true';
   const avatarHead=node.querySelector(':scope > .msg-assistant-head');
   node.replaceChildren(cardNode);

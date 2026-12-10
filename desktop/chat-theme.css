@@ -99,8 +99,8 @@ body .msg.user {
 
 /* 保持贴纸、虚拟卡片边界不被裁剪 */
 body .msg.virtual-card-message {
-  width: min(300px, calc(100% - 46px));
-  max-width: min(300px, calc(100% - 46px));
+  width: min(260px, calc(100% - 46px));
+  max-width: 100%;
   padding: 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
