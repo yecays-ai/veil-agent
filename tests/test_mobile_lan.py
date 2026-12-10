@@ -51,6 +51,9 @@ class FakeDesktop(BaseHTTPRequestHandler):
                      'status': 'connected', 'tools': ['fixture_tool'],
                      'command': 'fixture_program', 'args': ['private_fixture'], 'cwd': None}
                 ]}
+                if self.server.observer:
+                    value['services'].append({'managed': 'nowhere', 'status': 'connected',
+                                              'observer_url': self.server.observer})
             content, mime = json.dumps(value).encode(), 'application/json'
         self.send_response(200)
         self.send_header('Content-Type', mime)
@@ -64,9 +67,10 @@ class FakeDesktop(BaseHTTPRequestHandler):
 
 class MobileLanTest(TestCase):
     @contextmanager
-    def phone(self, folder):
+    def phone(self, folder, observer=None):
         desktop = ThreadingHTTPServer(('127.0.0.1', 0), FakeDesktop)
         desktop.calls = []
+        desktop.observer = observer
         desktop.persona = "Existing desktop persona"
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
@@ -141,6 +145,7 @@ class MobileLanTest(TestCase):
             for path in reads:
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path)[0], 200)
+                    self.assertEqual(calls[-1], ('GET', path, None))
             for path, body in writes.items():
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, body)[0], 200)
@@ -154,7 +159,8 @@ class MobileLanTest(TestCase):
             count = len(calls)
             self.assertEqual(self.request(port, path, {'action': 'migrate_learned', 'apply': True})[0], 400)
             self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 400)
-            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/workbench'):
+            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/workbench',
+                         '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
                 self.assertEqual(self.request(port, path, {})[0], 404)
             self.assertEqual(len(calls), count)
 
@@ -175,9 +181,38 @@ class MobileLanTest(TestCase):
             self.assertFalse(forwarded['enabled'])
             self.assertEqual(self.request(port, path, {**payload, 'revision': 6})[0], 409)
             for row in ({**switch, 'command': 'not_an_installed_program'},
-                        {**switch, 'permission': 'direct'}, {**switch, 'id': 'new'}):
+                        {**switch, 'permission': 'direct'}, {**switch, 'direct_grant': True},
+                        {**switch, 'id': 'new'}):
                 self.assertEqual(self.request(port, path, {**payload, 'services': [row]})[0], 400)
                 self.assertEqual(calls[-1][0], 'GET')
+
+    def test_phone_nowhere_reads_existing_observer_without_forwarding_credentials(self):
+        calls = []
+
+        class Observer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append((self.path, self.headers.get('X-Token')))
+                result = {'pos': [35, 139]} if self.path == '/state' else [{'text': 'Hello'}]
+                body = json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with TemporaryDirectory() as folder, serve(ThreadingHTTPServer(('127.0.0.1', 0), Observer)) as observer:
+            with self.phone(folder, f'http://127.0.0.1:{observer}') as (port, _):
+                path = '/api/mobile/nowhere'
+                self.assertEqual(self.request(port, path, key=None)[0], 403)
+                self.assertEqual(self.request(port, path + '?path=/message')[0], 400)
+                self.assertEqual(self.request(port, path, {})[0], 404)
+                self.assertEqual(calls, [])
+                status, _, raw = self.request(port, path)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw), {'state': {'pos': [35, 139]}, 'postcards': [{'text': 'Hello'}]})
+                self.assertEqual(calls, [('/state', None), ('/postcards', None)])
 
     def test_lan_requires_tls_and_snapshot_queries_are_scoped(self):
         with TemporaryDirectory() as folder:

@@ -23,7 +23,7 @@ GET = {
     '/api/brain/overview', '/api/brain/growth', '/api/brain/day-changes', '/api/brain/growth-report',
     '/api/brain/recall-turns', '/api/brain/recall-report', '/api/brain/consolidation',
     '/api/brain/health', '/api/brain/health/export',
-    '/api/instructions', '/api/budget/summary', '/api/mcp',
+    '/api/instructions', '/api/budget/summary', '/api/mcp', '/api/mobile/nowhere',
     '/api/diagnostics/overview', '/api/diagnostics/links', '/api/diagnostics/issues',
     '/api/diagnostics/trace', '/api/diagnostics/report', '/api/diagnostics/memory-review',
 }
@@ -36,7 +36,7 @@ PAGE_WRITES = {
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
     '/api/budget/category', '/api/models', '/api/experience-memory', '/api/work-checkpoint',
     '/api/activity', '/api/glance', '/api/quiet-hours', '/api/mcp',
-    '/api/diagnostics/handoff', '/api/diagnostics/verify-tool', '/api/diagnostics/memory-review',
+    '/api/diagnostics/memory-review',
 }
 POST = PAGE_WRITES | {
     '/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media',
@@ -58,6 +58,7 @@ BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/life': 20_000, '/a
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
+                    '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
                     '/api/stickers/upload': 55}
 
@@ -122,10 +123,10 @@ def _mcp_config_for_phone(current, requested):
             'id', 'builtin', 'adapter', 'managed', 'direct_grant', 'command', 'args', 'cwd',
             'permission', 'enabled') if key in existing}
         entry['enabled'] = row['enabled']
-        if entry.get('managed') == 'nowhere' and 'direct_grant' in row:
-            if type(row['direct_grant']) is not bool:
-                raise ValueError('Invalid MCP approval')
-            entry['direct_grant'] = row['direct_grant']
+        if entry.get('managed') == 'nowhere' and not row['enabled']:
+            entry['direct_grant'] = False
+        if row.get('direct_grant') is True and not entry.get('direct_grant'):
+            raise ValueError('A phone switch cannot grant direct tool permission')
         config.append(entry)
     if installed:
         raise ValueError('Remove installed MCP programs on the desktop')
@@ -286,6 +287,12 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 if not isinstance(items, list) or query['id'][0] not in items:
                     self._send(404, {'error':'No linked memory for this message'})
                     return
+            if path == '/api/mobile/nowhere':
+                if query:
+                    self._send(400, {'error': 'invalid observer request'})
+                else:
+                    self._nowhere_observation(conn, headers)
+                return
             if path == '/api/mcp' and body is not None:
                 requested = json.loads(body)
                 conn.request('GET', path, headers=headers)
@@ -325,15 +332,53 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 view = json.loads(result)
                 result = json.dumps({
                     'enabled': view['enabled'], 'revision': view['revision'],
-                    'services': [{key: row[key] for key in MCP_STATUS_FIELDS if key in row}
+                    'error': 'MCP settings could not be loaded on the computer' if view.get('error') else None,
+                    'services': [{**{key: row[key] for key in MCP_STATUS_FIELDS if key in row},
+                                  'error': 'Check the computer for MCP error details' if row.get('error') else None}
                                  for row in view['services']],
                 }).encode()
             self._send(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
+        except TimeoutError:
+            self._send(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
+                             if body is not None else '桌面读取超时'})
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
             self._send(503, {'error':'Desktop service unavailable, please retry'})
         finally:
             if conn is not None:
                 conn.close()
+
+
+    def _nowhere_observation(self, desktop, headers):
+        desktop.request('GET', '/api/mcp', headers=headers)
+        reply = desktop.getresponse()
+        raw = reply.read(512 * 1024 + 1)
+        if reply.status != 200 or len(raw) > 512 * 1024:
+            self._send(503, {'error': 'Unable to read the MCP status'})
+            return
+        services = json.loads(raw)['services']
+        service = next((row for row in services if row.get('managed') == 'nowhere'
+                        and row.get('status') == 'connected'), {})
+        origin = service.get('observer_url') or ''
+        # Only the desktop's registered observer may be queried. Never accept
+        # a client destination, follow a redirect, or forward either token.
+        match = re.fullmatch(r'http://127\.0\.0\.1:([0-9]{1,5})/?', origin)
+        if not match or not 1 <= int(match[1]) <= 65535:
+            self._send(503, {'error': 'Nowhere is not connected'})
+            return
+        observer = HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
+        try:
+            result = {}
+            for name in ('state', 'postcards'):
+                observer.request('GET', '/' + name)
+                reply = observer.getresponse()
+                raw = reply.read(2 * 1024 * 1024 + 1)
+                if reply.status != 200 or len(raw) > 2 * 1024 * 1024:
+                    self._send(503, {'error': 'Nowhere sent an unavailable page'})
+                    return
+                result[name] = json.loads(raw)
+            self._send(200, result)
+        finally:
+            observer.close()
 
 
 class GatewayServer(ThreadingHTTPServer):

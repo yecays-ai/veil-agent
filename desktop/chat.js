@@ -2310,10 +2310,10 @@ function renderMCP(){
     switchLabel.append(toggle,track);heading.append(title,status,switchLabel);card.append(heading);
     toggle.onchange=async()=>{
       const enabled=toggle.checked;
-      if(travel&&enabled&&!confirm(('让 '+characterName()+' 直接调用乌有乡工具，改他自己的地点和旅程。继续？'))){toggle.checked=service.enabled;return}
+      if(travel&&enabled&&!window.veilMobile&&!confirm(('让 '+characterName()+' 直接调用乌有乡工具，改他自己的地点和旅程。继续？'))){toggle.checked=service.enabled;return}
       toggle.disabled=true;
       try{
-        if(!await saveMCP(current=>({...current,services:current.services.map(item=>item.id===service.id?{...item,enabled,...(travel?{direct_grant:enabled}:{})}:item)})))toggle.checked=service.enabled;
+        if(!await saveMCP(current=>({...current,services:current.services.map(item=>item.id===service.id?{...item,enabled,...(travel&&(!window.veilMobile||!enabled)?{direct_grant:enabled}:{})}:item)})))toggle.checked=service.enabled;
       }finally{toggle.disabled=false}
     };
     if(service.error){const error=document.createElement('p');error.className='mcp-error';error.textContent=service.error;card.append(error)}
@@ -2325,10 +2325,10 @@ function renderMCP(){
     if(travel){const project=document.createElement('p');project.className='mcp-tools';project.textContent='旋复 / 乌有乡 · CC BY-NC 4.0（含 VEIL 兼容修正） · https://github.com/yuyixuanfu/nowhere · https://creativecommons.org/licenses/by-nc/4.0/';details.append(project)}
     if(tools.length){const toolList=document.createElement('p');toolList.className='mcp-tools';toolList.textContent=tools.join('、');details.append(toolList)}
     const actions=document.createElement('div');actions.className='tool-row';
-    if(travel&&service.observer_url){const observe=document.createElement('button');observe.type='button';observe.textContent='查看旅程地图';observe.onclick=()=>window.veilDesktop.openNowhere(service.observer_url);actions.append(observe)}
+    if(travel&&service.observer_url&&!window.veilMobile){const observe=document.createElement('button');observe.type='button';observe.textContent='查看旅程地图';observe.onclick=()=>window.veilDesktop.openNowhere(service.observer_url);actions.append(observe)}
     if(!service.builtin&&!service.managed){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑';edit.onclick=()=>openMCPForm(service);
       const remove=document.createElement('button');remove.type='button';remove.textContent='移除';remove.onclick=()=>{if(confirm(`移除 MCP 服务 ${service.id}？`))saveMCP(current=>({...current,services:current.services.filter(item=>item.id!==service.id)}))};actions.append(edit,remove)}
-    if(actions.childElementCount)details.append(actions);
+    if(window.veilMobile?.appendMCPView?.(service,actions)||actions.childElementCount)details.append(actions);
     card.append(details);list.append(card);
   }
   restoreFocus?.focus({preventScroll:true});

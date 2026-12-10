@@ -83,6 +83,8 @@ class PeterPageTests(unittest.TestCase):
                 status, _, raw = request(phone, path, {'action': 'save_persona', 'text': 'Edited on phone'})
                 self.assertEqual(status, 200)
                 self.assertEqual(self.hub.chat.cfg.persona, 'Edited on phone')
+                self.assertEqual((self.root / 'persona' / 'test.md').read_text(
+                    encoding='utf8').strip(), 'Edited on phone')
                 status, _, raw = request(desktop, path, key=phone_test.LOCAL_KEY)
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(raw)['persona']['text'], 'Edited on phone')

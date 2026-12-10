@@ -7,7 +7,7 @@ const path = require('node:path');
 const script = readFileSync(path.join(__dirname, '../chat.js'), 'utf8');
 const renderer = script.slice(script.indexOf('function renderMCP(){'), script.indexOf('function openMCPForm('));
 
-function render({ service = {}, enabled = true, allow = true, success = true } = {}) {
+function render({ service = {}, enabled = true, allow = true, success = true, mobile = false } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; }
     get childElementCount() { return this.children.length; }
@@ -24,8 +24,14 @@ function render({ service = {}, enabled = true, allow = true, success = true } =
   const item = { id: 'sample', enabled: false, status: 'off', permission: 'ask', tools: ['echo'], ...service };
   const state = { enabled, services: [item] };
   const calls = [];
-  const context = vm.createContext({ characterName: () => 'Ghost', document, $: id => ids[id], mcpReady: true, mcpView: state, mcpActionError: '', setTimeout() {},
+  const window = {};
+  const context = vm.createContext({ window, characterName: () => 'Ghost', document, $: id => ids[id], mcpReady: true, mcpView: state, mcpActionError: '', setTimeout() {},
     confirm: () => allow, saveMCP: async fn => { calls.push(fn(state)); return success; } });
+  if (mobile) {
+    window.veilMobile = {};
+    const bridge = readFileSync(path.join(__dirname, '../mobile-bridge.js'), 'utf8');
+    vm.runInContext(bridge.slice(bridge.indexOf('  const servicePages'), bridge.indexOf('  const no =')), context);
+  }
   const redraw = () => vm.runInContext(`${renderer}\nrenderMCP()`, context);
   redraw();
   return { ids, list: ids['mcp-list'], calls, redraw };
@@ -66,4 +72,22 @@ test('managed service requires assent to enable and revokes the grant on disable
     if (expectSave) assert.equal(calls[0].services[0].direct_grant, !previous);
     else assert.equal(control.checked, previous);
   }
+});
+
+test('phone tool details open the known service page without handing over the phone session', () => {
+  for (const [id, url] of [
+    ['galatea_garden', 'https://galatea.abysslumina.com/'],
+    ['github', 'https://github.com/'],
+    ['xiaohongshu', 'https://www.xiaohongshu.com/explore'],
+  ]) {
+    const { list } = render({ mobile: true, service: { id } });
+    const [link] = list.all('a');
+    assert.equal(link.href, url);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+  }
+  const { list } = render({ mobile: true, service: { id: 'printer' } });
+  assert.equal(list.all('a').length, 0);
+  const travel = render({ mobile: true, service: { id: 'nowhere', managed: 'nowhere' } });
+  assert.equal(typeof travel.list.all('button')[0].onclick, 'function');
 });

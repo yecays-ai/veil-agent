@@ -116,11 +116,19 @@ class MCPServicesTest(unittest.TestCase):
             self.manager.save({'enabled': True, 'services': [
                 {**self.config()['services'][0], 'id': []}]})
 
-    def test_concurrent_revision_rejects_stale_snapshot(self):
-        self.assertEqual(self.manager.view()['revision'], 0)
-        self.manager.save(self.config(enabled=False), expected_revision=0)
+    def test_restart_rejects_mcp_snapshot_from_previous_process(self):
+        revision = self.manager.view()['revision']
+        self.manager.save(self.config(enabled=False), expected_revision=revision)
+        restarted = MCPServices(self.manager.path)
         with self.assertRaises(MCPConflict):
-            self.manager.save(self.config(enabled=True), expected_revision=0)
+            restarted.save(self.config(enabled=True), expected_revision=revision)
+        self.assertFalse(restarted.view()['enabled'])
+
+    def test_concurrent_revision_rejects_stale_snapshot(self):
+        revision = self.manager.view()['revision']
+        self.manager.save(self.config(enabled=False), expected_revision=revision)
+        with self.assertRaises(MCPConflict):
+            self.manager.save(self.config(enabled=True), expected_revision=revision)
         self.assertFalse(self.manager.view()['enabled'])
 
     def test_missing_working_directory_keeps_other_config(self):
