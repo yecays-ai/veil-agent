@@ -9,7 +9,10 @@ const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
 // removed in the G1 CSS closeout, so cascade-level assertions read the merged load order.
 const CSS_FILES = ['chat.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
   'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css'];
-const readCssAll = async () => (await Promise.all(CSS_FILES.map(read))).join('\n');
+const stylesheetLinks = html => [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)]
+  .map(([, href]) => href);
+const readCssAll = async () =>
+  (await Promise.all(stylesheetLinks(await read('chat.html')).map(read))).join('\n');
 
 test('sticker grid keeps its image rows visible inside the scrolling panel', async () => {
   const [css, js] = await Promise.all([read('desktop-visual-system.css'), read('chat.js')]);
@@ -92,8 +95,7 @@ test('every existing tab detaches into the shared chat view and can merge withou
 
 test('desktop redesign keeps real pages in one shell with a collapsible draggable sidebar and live rail', async () => {
   const [html, css, js, visual, shell] = await Promise.all([read('chat.html'), read('desktop-redesign.css'), read('chat.js'), read('desktop-visual-system.css'), read('workspace-shell.css')]);
-  assert.match(html, /href="desktop-redesign\.css"/);
-  assert.match(html, /href="desktop-visual-system\.css"/);
+  assert.deepEqual(stylesheetLinks(html), CSS_FILES);
   assert.match(html, /id="sidebar-toggle"/);
   assert.match(html, /id="rail-toggle"/);
   assert.match(html, /id="desktop-rail"/);
