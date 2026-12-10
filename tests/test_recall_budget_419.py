@@ -351,7 +351,9 @@ max_steps = 2
         self.assertGreaterEqual(joined.count('[bucket_id:'), 1)
         self.assertLess(joined.count('[bucket_id:'), 5)
         self.assertTrue(memory.last_recall_debug['dropped'])
-        match = re.search(r'\[bucket_id:[^\]]+\][^\n]*\n(.*?)(?:\n\n|\Z)', joined, re.S)
+        recall = next(row['content'] for row in sent
+                      if row['role'] == 'system' and row['content'].startswith(prompts.text('memory.recall.head')))
+        match = re.search(r'\[bucket_id:[^\]]+\][^\n]*\n(.*?)(?:\n\n|\Z)', recall, re.S)
         self.assertIsNotNone(match)
         body = match.group(1).split('\n(')[0].rstrip()
         self.assertTrue(body.endswith('.'), 'a partially shown memory must end on a sentence')
