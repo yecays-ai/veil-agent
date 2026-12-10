@@ -18,6 +18,13 @@ LOG = [
 ]
 
 
+class ToolFactStatusTests(unittest.TestCase):
+    def test_a_degraded_observation_is_partial_not_a_failure(self):
+        from veil.chat.chat_search import _classify_tool_fact_row
+
+        self.assertEqual(_classify_tool_fact_row({'state': '已降级'}), ('[confirmed]', 'partial'))
+
+
 class ChatSearchTests(unittest.TestCase):
     def test_keywords_split_from_one_string(self):
         self.assertEqual(split_keywords(['厂家、吧唧']), ['厂家', '吧唧'])

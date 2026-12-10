@@ -1383,8 +1383,8 @@ class GlanceController:
             return None, None, 'Windows 桌面观察不可用。'
         foreground, state, _ = tools.invoke('windows_foreground', {})
         if state != '成功':
-            # Lan on the bare desktop or with only VEIL open: still a real moment Peter can
-            # react to, so he sees the names of what sits on her desktop (never file contents).
+            # Bare desktop, only VEIL in front, or a protected surface: still a real moment Peter
+            # can react to. A degraded look keeps the program's own reason instead of guessing.
             listing = self.desktop_items()
             if listing is None:
                 items = 'Her desktop items could not be listed.'
@@ -1392,9 +1392,11 @@ class GlanceController:
                 names, more = listing
                 items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
                          if names else 'Her desktop has no items on it.')
+            reason = (str(foreground)[:300] if state == '已降级' else
+                      'No application window is open in front, so {user_name} is most likely on her bare desktop '
+                      '(or only VEIL is open). ')
             return {'application': 'desktop'}, (
-                identity_text('No application window is open in front, so {user_name} is most likely on her bare desktop '
-                '(or only VEIL is open). ', getattr(getattr(self, 'chat', None), 'cfg', None)) + items), None
+                identity_text(reason, getattr(getattr(self, 'chat', None), 'cfg', None)) + items), None
         try:
             metadata = json.loads(str(foreground).partition('\n')[2])
             window_id = metadata['window_id']

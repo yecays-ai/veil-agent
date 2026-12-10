@@ -123,7 +123,7 @@ def short_activity_text(value, limit=180):
 
 
 def tool_failed(item):
-    return item.get('state') != '成功' or item.get('result_state') == '结果过长'
+    return item.get('state') not in ('成功', '已降级') or item.get('result_state') == '结果过长'
 
 
 def tool_state(item):
@@ -167,7 +167,7 @@ def _activity_summary(row):
 
     actions = []
     status_labels = {'成功': 'succeeded', '被拒绝': 'rejected', '出错': 'failed', '待选择': 'waiting for your choice',
-                     '已存在': 'already exists', '结果过长': 'result too long'}
+                     '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
     actions_to_show = list(row['tools'][:2])
     actions_to_show.extend([item for item in row['tools'][2:]
                             if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知')][:6])

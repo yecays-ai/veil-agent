@@ -283,7 +283,7 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'succeeded'
     if state == '已存在':
         return '[confirmed]', 'succeeded'
-    if state in ('已暂缓', '部分完成'):
+    if state in ('已降级', '已暂缓', '部分完成'):
         return '[confirmed]', 'partial'
     if state == '已停止':
         return '[confirmed]', 'stopped'

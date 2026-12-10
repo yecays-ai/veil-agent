@@ -32,6 +32,18 @@ class GlanceObservationTests(unittest.TestCase):
         self.assertIn('bare desktop', observed)
         self.assertIn('from-peter.md, games/', observed)
 
+    def test_degraded_foreground_keeps_the_program_reason(self):
+        with tempfile.TemporaryDirectory() as root:
+            glance = controller([('The foreground window is protected (lock screen, security prompt or '
+                                  'password manager); this look was skipped without reading it.',
+                                  '已降级', 'windows_foreground')], root)
+            glance.desktop_items = lambda: (['from-peter.md'], False)
+            metadata, observed, error = glance._observe()
+        self.assertIsNone(error)
+        self.assertEqual(metadata['application'], 'desktop')
+        self.assertIn('protected', observed)
+        self.assertIn('from-peter.md', observed)
+
     def test_desktop_item_names_lists_names_only(self):
         with tempfile.TemporaryDirectory() as root:
             desktop = Path(root)

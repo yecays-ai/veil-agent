@@ -22,6 +22,7 @@ from veil.windows.windows_discovery import (
     BROWSER_PROCESSES, SENSITIVE_LABEL, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
 )
 from veil import prompts
+from veil.windows.windows_enumeration import enumerate_top_level_windows
 
 
 WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({
@@ -38,6 +39,11 @@ MAX_TEXT_CHARS = 4000
 MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 MAX_CAPTURE_PIXELS = 8_000_000
 OBSERVATION_TIMEOUT_SECONDS = 8
+# Ticket 480: a look is split into a discovery budget (pure Win32) and an observation
+# budget (UI Automation + capture), so a slow discovery cannot eat the whole timeout.
+DISCOVERY_TIMEOUT_SECONDS = 2
+OBSERVATION_READ_SECONDS = 6
+_DISCOVERED = object()
 UIA_SEARCH_TIMEOUT_SECONDS = 2
 # Ticket 406: a window whose UI Automation provider never answers is abandoned instead of
 # pinning the shared desktop gate. The cap counts threads that are still alive, so abandoned
@@ -45,7 +51,6 @@ UIA_SEARCH_TIMEOUT_SECONDS = 2
 # cannot make every later read pay the timeout again, while other windows stay readable.
 MAX_ABANDONED_READS = 3
 UNRESPONSIVE_WINDOW_SECONDS = 600
-DWMWA_CLOAKED = 14
 # Another desktop operation holds the shared gate for a moment while it works with the foreground window or
 # clipboard; waiting a few seconds avoids bouncing the observation, but never over half its own time limit.
 DESKTOP_LOCK_WAIT_SECONDS = 3
@@ -110,6 +115,10 @@ class ObservationError(RuntimeError):
 
 class ProtectedWindow(ObservationError):
     pass
+
+
+class ObservationDegraded(ObservationError):
+    """A protected or unidentified surface: the look was skipped cleanly, not a failure."""
 
 
 class ObservationPaused(ObservationError):
@@ -300,6 +309,11 @@ class WindowsObservationTools:
         self.max_result_bytes = max(512, min(int(max_result_bytes), MAX_RESULT_BYTES))
         self.timeout_seconds = max(1, min(int(timeout_seconds), OBSERVATION_TIMEOUT_SECONDS))
         self.lock_wait_seconds = min(DESKTOP_LOCK_WAIT_SECONDS, self.timeout_seconds / 2)
+        self.discovery_wait_seconds = min(float(DISCOVERY_TIMEOUT_SECONDS),
+                                          self.timeout_seconds / 2)
+        self.observation_wait_seconds = max(
+            1.0, min(float(OBSERVATION_READ_SECONDS),
+                     self.timeout_seconds - self.discovery_wait_seconds))
         self.tools = list(WINDOW_TOOL_SCHEMAS) if self.enabled and self.platform_enabled else []
         self._summary_lock = threading.Lock()
         self._window_summaries = {}
@@ -383,8 +397,15 @@ class WindowsObservationTools:
 
         def worker():
             try:
-                result, state, actual_summary = self._operate(
-                    name, args, stopped, allow_browser_visual=allow_browser_visual)
+                if uia_read:
+                    safe_windows = self._discover(stopped)
+                    result_queue.put_nowait((None, None, None, _DISCOVERED))
+                    result, state, actual_summary = self._operate(
+                        name, args, stopped, allow_browser_visual=allow_browser_visual,
+                        safe_windows=safe_windows)
+                else:
+                    result, state, actual_summary = self._operate(
+                        name, args, stopped, allow_browser_visual=allow_browser_visual)
                 result_queue.put_nowait((result, state, actual_summary, None))
             except BaseException as exc:
                 try:
@@ -421,7 +442,10 @@ class WindowsObservationTools:
                 thread.start()
                 try:
                     result, state, actual_summary, error = result_queue.get(
-                        timeout=self.timeout_seconds)
+                        timeout=self.discovery_wait_seconds)
+                    if error is _DISCOVERED:
+                        result, state, actual_summary, error = result_queue.get(
+                            timeout=self.observation_wait_seconds)
                 except queue.Empty:
                     cancelled.set()
                     self._register_abandoned(thread)
@@ -459,6 +483,8 @@ class WindowsObservationTools:
                     'This window may contain credentials or protected security content. It was not read or captured.',
                     '检测到凭据或受保护安全界面；未读取、未截图。', '被拒绝',
                 )
+            elif isinstance(error, ObservationDegraded):
+                message, detail, state = str(error), str(error), '已降级'
             elif isinstance(error, ObservationError):
                 message, detail, state = str(error), str(error), '出错'
             elif isinstance(error, ImportError):
@@ -504,9 +530,7 @@ class WindowsObservationTools:
             self._unresponsive.pop(window_key, None)
             return False
 
-    def _operate(self, name, args, stopped, *, allow_browser_visual=True):
-        if stopped():
-            raise ObservationPaused('The autonomous activity was paused.')
+    def _discover(self, stopped):
         windows = self.backend.list_windows(stopped)
         safe_windows = [item for item in windows
                         if isinstance(item, dict) and not _is_protected_window(item)]
@@ -515,6 +539,13 @@ class WindowsObservationTools:
                 item.get('id'): _text(item.get('app') or item.get('process') or 'application', 80)
                 for item in safe_windows if isinstance(item, dict)
             }
+        return safe_windows
+
+    def _operate(self, name, args, stopped, *, allow_browser_visual=True, safe_windows=None):
+        if stopped():
+            raise ObservationPaused('The autonomous activity was paused.')
+        if safe_windows is None:
+            safe_windows = self._discover(stopped)
         if name == 'windows_list':
             limited = safe_windows[:MAX_WINDOWS]
             rows = []
@@ -560,7 +591,27 @@ class WindowsObservationTools:
             if not selected:
                 if behind_veil:
                     raise ObservationError('Only VEIL is visible in front; no other non-minimized window is behind it.')
-                raise ObservationError('The foreground window is protected or could not be identified safely.')
+                identify = getattr(self.backend, 'foreground_identity', None)
+                identity = identify() if callable(identify) else None
+                if identity is None:
+                    raise ObservationError('The foreground window could not be identified safely.')
+                if _is_protected_window(identity):
+                    raise ObservationDegraded(
+                        'The foreground window is protected (lock screen, security prompt or password manager); '
+                        'this look was skipped without reading it.')
+                if identity['class_name'] in ('Progman', 'Shell_TrayWnd', 'WorkerW') or not identity['title']:
+                    raise ObservationDegraded(
+                        'No application window is in front right now (bare Windows desktop or a shell surface).')
+                if not identity['process']:
+                    raise ObservationError('The foreground window could not be identified safely.')
+                app = WindowsDesktopBackend._friendly_app(identity['process'])
+                result = self._success(
+                    {'application': app, 'process': identity['process'], 'degraded': True,
+                     'note': 'Only the application was identified; the window is not safely listable.'},
+                    f'已识别当前前台应用：{app}。这个窗口不在可安全读取的普通窗口列表里，'
+                    '本次只确认了应用，没有读取窗口内容。',
+                    '前台窗口不可安全读取；只识别到应用，未读取内容。')
+                return result, '已降级', app
             result = {
                 'window_id': selected['id'],
                 'application': _text(selected.get('app') or selected.get('process') or 'application', 80),
@@ -706,17 +757,17 @@ class WindowsDesktopBackend:
         user32.CloseDesktop.restype = ctypes.wintypes.BOOL
         desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
         if not desktop:
-            raise ObservationError('The Windows input desktop is unavailable; observation stopped.')
+            raise ObservationDegraded('The Windows input desktop is unavailable (locked or secure desktop); observation stopped.')
         try:
             size = ctypes.c_uint()
             user32.GetUserObjectInformationW(desktop, 2, None, 0, ctypes.byref(size))  # UOI_NAME
             if not size.value:
-                raise ObservationError('The Windows input desktop could not be verified; observation stopped.')
+                raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.')
             name = ctypes.create_unicode_buffer(size.value // ctypes.sizeof(ctypes.c_wchar) + 1)
             if not user32.GetUserObjectInformationW(desktop, 2, name, size.value, ctypes.byref(size)):
-                raise ObservationError('The Windows input desktop could not be verified; observation stopped.')
+                raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.')
             if name.value.casefold() != 'default':
-                raise ObservationError('The computer is on a locked or secure Windows desktop; observation stopped.')
+                raise ObservationDegraded('The computer is on a locked or secure Windows desktop; observation stopped.')
         finally:
             user32.CloseDesktop(desktop)
 
@@ -782,21 +833,24 @@ class WindowsDesktopBackend:
         }
         return known.get(stem, stem.replace('-', ' ').replace('_', ' ').title() or 'Application')
 
-    @staticmethod
-    def _enumerate_top_level_windows():
-        """Visible top-level windows in z-order (front to back), from Win32 only.
+    def foreground_identity(self):
+        """Raw identity of the foreground window, for degraded classification only.
 
-        Ticket 406: the UIA3 desktop tree is unreliable on this machine (it returns zero or one
-        element), so window discovery no longer asks UI Automation for the desktop's children.
-        Every later step still reads the chosen window through UI Automation by its HWND.
+        Ticket 480: when the safe window list drops the foreground window (protected,
+        bare desktop, untitled overlay), this one read tells a protected desktop apart
+        from a genuine identification failure. It reads the process name and title only;
+        it never activates the window or reads its content.
         """
         import ctypes.wintypes
 
         user32 = ctypes.windll.user32
-        user32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
-        user32.IsWindowVisible.restype = ctypes.wintypes.BOOL
-        user32.IsIconic.argtypes = [ctypes.wintypes.HWND]
-        user32.IsIconic.restype = ctypes.wintypes.BOOL
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+        handle = user32.GetForegroundWindow()
+        if not handle:
+            return None
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
+                                                    ctypes.POINTER(ctypes.wintypes.DWORD)]
         user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
         user32.GetWindowTextLengthW.restype = ctypes.c_int
         user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
@@ -805,68 +859,23 @@ class WindowsDesktopBackend:
         user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
                                          ctypes.c_int]
         user32.GetClassNameW.restype = ctypes.c_int
-        user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
-                                                    ctypes.POINTER(ctypes.wintypes.DWORD)]
-        user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
-        user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND,
-                                         ctypes.POINTER(ctypes.wintypes.RECT)]
-        user32.GetWindowRect.restype = ctypes.wintypes.BOOL
-        user32.EnumWindows.argtypes = [ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL,
-                                                          ctypes.wintypes.HWND,
-                                                          ctypes.wintypes.LPARAM),
-                                       ctypes.wintypes.LPARAM]
-        user32.EnumWindows.restype = ctypes.wintypes.BOOL
-        try:
-            dwmapi = ctypes.windll.dwmapi
-            dwmapi.DwmGetWindowAttribute.argtypes = [ctypes.wintypes.HWND,
-                                                     ctypes.wintypes.DWORD,
-                                                     ctypes.c_void_p,
-                                                     ctypes.wintypes.DWORD]
-            dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
-        except Exception:
-            dwmapi = None
-
-        rows = []
-
-        def visit(hwnd, _param):
-            try:
-                if not user32.IsWindowVisible(hwnd):
-                    return True
-                length = user32.GetWindowTextLengthW(hwnd)
-                title = ''
-                if length > 0:
-                    buffer = ctypes.create_unicode_buffer(length + 1)
-                    if user32.GetWindowTextW(hwnd, buffer, length + 1):
-                        title = buffer.value
-                class_buffer = ctypes.create_unicode_buffer(128)
-                user32.GetClassNameW(hwnd, class_buffer, 128)
-                pid = ctypes.wintypes.DWORD()
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                rect = ctypes.wintypes.RECT()
-                user32.GetWindowRect(hwnd, ctypes.byref(rect))
-                cloaked = 0
-                if dwmapi is not None:
-                    value = ctypes.c_int(0)
-                    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value),
-                                                    ctypes.sizeof(value)) == 0:
-                        cloaked = int(value.value)
-                rows.append({
-                    'handle': int(hwnd),
-                    'pid': int(pid.value),
-                    'title': title,
-                    'class_name': class_buffer.value,
-                    'minimized': bool(user32.IsIconic(hwnd)),
-                    'width': max(0, int(rect.right) - int(rect.left)),
-                    'height': max(0, int(rect.bottom) - int(rect.top)),
-                    'cloaked': cloaked,
-                })
-            except Exception:
-                return True
-            return True
-
-        user32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND,
-                                              ctypes.wintypes.LPARAM)(visit), 0)
-        return rows
+        pid = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+        length = user32.GetWindowTextLengthW(handle)
+        title = ''
+        if length > 0:
+            text = ctypes.create_unicode_buffer(length + 1)
+            if user32.GetWindowTextW(handle, text, length + 1):
+                title = text.value
+        class_name = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(handle, class_name, 128)
+        info = self._process_info(int(pid.value)) if pid.value else None
+        return {
+            'pid': int(pid.value),
+            'process': PureWindowsPath(info[0]).name.casefold() if info else '',
+            'title': _text(title, MAX_WINDOW_TITLE),
+            'class_name': class_name.value,
+        }
 
     def list_windows(self, stopped):
         import ctypes.wintypes
@@ -876,7 +885,7 @@ class WindowsDesktopBackend:
         user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
         foreground = int(user32.GetForegroundWindow() or 0)
-        return self._windows_from_rows(self._enumerate_top_level_windows(), foreground, stopped)
+        return self._windows_from_rows(enumerate_top_level_windows(), foreground, stopped)
 
     def _windows_from_rows(self, rows, foreground, stopped):
         """Turn raw Win32 window rows into the identity records the rest of VEIL consumes."""
