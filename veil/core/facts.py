@@ -1,7 +1,6 @@
 """Leaf helpers shared by brain, chat, tools and autonomy: request size, stable hashes, recorded activity.
 
-Only the standard library and veil.core.agent_types are imported here; the modules that used to own these
-functions re-export them unchanged (ticket 480).
+Only the standard library and veil.core.agent_types are imported here.
 """
 import hashlib
 import json
@@ -141,6 +140,9 @@ def activity_view(row):
             item['tool'] + '（' + tool_state(item) + '）' for item in failed)
         if str(row.get('decision', '')).startswith(('工具调用记录超过', '模型达到输出上限')):
             row['result_reason'] += '；' + row['decision']
+    if row.get('result') == '完成' and any(item.get('state') == '已降级' for item in tools):
+        row['result'] = '部分完成' if any(item.get('state') == '成功' for item in tools) else '搁置'
+        row['result_reason'] = '有窗口未读取，详见工具记录。'
     row['lab_files_changed'] = list(dict.fromkeys(row.get('lab_files_changed', [])))
     if row.get('result') in ('失败', '部分完成') and not row.get('next_step'):
         row['next_step'] = '如有结果未确认的操作，先核实它；工具已返回成功的操作不必重读。不要重复写入。'

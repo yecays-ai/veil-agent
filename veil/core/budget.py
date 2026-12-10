@@ -10,8 +10,8 @@ import uuid
 
 from veil.chat.request_context import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
-    estimate_request_tokens, image_tokens_for_provider,
 )
+from veil.core.facts import estimate_request_tokens, image_tokens_for_provider
 from veil.core.agent_types import identity_text, BudgetExceeded, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -937,13 +937,12 @@ class Budget:
             })
         return rows
 
-    def approve_workbench_run(self, task, limits, requested, ask, *, should_stop=None, authorize=None):
+    def approve_workbench_run(self, task, limits, requested, ask, *, authorize, should_stop=None):
         """Peter asked for a bigger cost limit for this one job. Lan decides via unified approval;
         a yes raises this run's limit, plus today's day/month limit by whatever the job would not fit in.
         Returns a refusal text, or None when the limit was raised.
 
-        authorize is injected by the caller (approvals.authorize_detail) so this module never imports the
-        tools layer; without it the request fails closed like a refusal."""
+        The caller supplies the existing approval function so budget does not import the tools layer."""
         try:
             wanted = Decimal(str(requested))
         except (ArithmeticError, ValueError):
@@ -962,12 +961,9 @@ class Budget:
         scope = {'op': 'workbench_budget', 'task': shown, 'wanted': str(wanted)}
         prompt = identity_text(f'{{character_name}} 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
                                f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ', self.cfg)
-        if authorize is None:
-            detail = 'unavailable'
-        else:
-            detail = authorize(ask, kind='budget', summary=shown, scope=scope, prompt=prompt,
-                               amount_cny=str(wanted), should_stop=should_stop)
-        if detail:
+        detail = authorize(ask, kind='budget', summary=shown, scope=scope, prompt=prompt,
+                           amount_cny=str(wanted), should_stop=should_stop)
+        if detail is not None:
             return identity_text(f'{{user_name}} did not approve the higher cost limit ({detail}). The job was not run. '
                                  f'You can run it again within ¥{current}, or split it.', self.cfg)
         if shortfall > 0:

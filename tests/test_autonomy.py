@@ -600,7 +600,7 @@ daily_budget_cny = "2"
         self.assertIn('Recent experiences', context)
         self.assertIn('实验室整理', context)
 
-        from veil.autonomy.autonomy import activity_history
+        from veil.core.facts import activity_history
         looked_up = activity_history(self.store, self.cfg)
         self.assertIn('实验室整理', looked_up)
 

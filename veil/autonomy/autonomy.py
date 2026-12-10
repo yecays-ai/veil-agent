@@ -11,15 +11,14 @@ import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import autonomy_tool_refs, completed_autonomy_evidence, lab_files_changed, short_activity_text as _short_context_value
+from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
 from veil.autonomy import phone_push, wake_context
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.facts import (
-    AUTONOMY_HISTORY_LIMIT as AUTONOMY_HISTORY_LIMIT, _activity_summary,
-    activity_history as activity_history, activity_view, tool_failed, tool_state,
+    _activity_summary, activity_view, autonomy_tool_refs,
+    short_activity_text as _short_context_value, tool_failed, tool_state,
 )
-from veil.tools.tool_groups import origin_note as origin_note
 
 
 MAX_CONTEXT_BYTES = 32 * 1024
@@ -96,7 +95,8 @@ def activities_since(store, cfg, since, until):
             continue
         view = activity_view(row)
         moment = when.astimezone(end.tzinfo).strftime('%m-%d %H:%M')
-        completed = [item for item in view['tools'] if isinstance(item, dict) and not tool_failed(item)]
+        completed = [item for item in view['tools'] if isinstance(item, dict) and item.get('state') == '成功'
+                     and not tool_failed(item)]
         evidence = completed_autonomy_evidence(completed, view['lab_files_changed'])
         groups = []
         if evidence:
@@ -672,7 +672,7 @@ class AutonomyController:
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
+                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
                       'cost_cny': str(sum(settled.values(), Decimal(0)))})
@@ -1192,6 +1192,9 @@ class AutonomyController:
                     record['result_reason'] = stop
                     record['decision'] = '本次因程序限制中断。'
                     record['program_stop_reason'] = stop
+                elif record['result'] == '完成' and any(item.get('state') == '已降级' for item in record['tools']) and not failures:
+                    record['result'] = '部分完成' if successful else '搁置'
+                    record['result_reason'] = '有窗口未读取，详见工具记录。'
                 elif record['result'] == '失败' and successful:
                     record['result'] = '部分完成'
                 elif record['result'] in ('完成', '搁置') and failures:
@@ -1382,9 +1385,13 @@ class GlanceController:
         if tools is None:
             return None, None, 'Windows 桌面观察不可用。'
         foreground, state, _ = tools.invoke('windows_foreground', {})
-        if state != '成功':
-            # Bare desktop, only VEIL in front, or a protected surface: still a real moment Peter
-            # can react to. A degraded look keeps the program's own reason instead of guessing.
+        if state not in ('成功', '已降级'):
+            return None, str(foreground), None
+        if state == '已降级':
+            reason, _, details = str(foreground).partition('\n')
+            metadata = json.loads(details) if details else {}
+            if metadata.get('application') != 'desktop':
+                return metadata, reason, None
             listing = self.desktop_items()
             if listing is None:
                 items = 'Her desktop items could not be listed.'
@@ -1392,11 +1399,7 @@ class GlanceController:
                 names, more = listing
                 items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
                          if names else 'Her desktop has no items on it.')
-            reason = (str(foreground)[:300] if state == '已降级' else
-                      'No application window is open in front, so {user_name} is most likely on her bare desktop '
-                      '(or only VEIL is open). ')
-            return {'application': 'desktop'}, (
-                identity_text(reason, getattr(getattr(self, 'chat', None), 'cfg', None)) + items), None
+            return metadata, reason + ' ' + items, None
         try:
             metadata = json.loads(str(foreground).partition('\n')[2])
             window_id = metadata['window_id']

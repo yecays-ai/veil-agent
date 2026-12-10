@@ -311,9 +311,8 @@ class WindowsObservationTools:
         self.lock_wait_seconds = min(DESKTOP_LOCK_WAIT_SECONDS, self.timeout_seconds / 2)
         self.discovery_wait_seconds = min(float(DISCOVERY_TIMEOUT_SECONDS),
                                           self.timeout_seconds / 2)
-        self.observation_wait_seconds = max(
-            1.0, min(float(OBSERVATION_READ_SECONDS),
-                     self.timeout_seconds - self.discovery_wait_seconds))
+        self.observation_wait_seconds = min(float(OBSERVATION_READ_SECONDS),
+                                            self.timeout_seconds - self.discovery_wait_seconds)
         self.tools = list(WINDOW_TOOL_SCHEMAS) if self.enabled and self.platform_enabled else []
         self._summary_lock = threading.Lock()
         self._window_summaries = {}
@@ -440,19 +439,27 @@ class WindowsObservationTools:
                 thread = threading.Thread(target=worker, name='veil-windows-observation',
                                           daemon=True)
                 thread.start()
+                discovered = False
                 try:
                     result, state, actual_summary, error = result_queue.get(
                         timeout=self.discovery_wait_seconds)
                     if error is _DISCOVERED:
+                        discovered = True
                         result, state, actual_summary, error = result_queue.get(
                             timeout=self.observation_wait_seconds)
                 except queue.Empty:
                     cancelled.set()
-                    self._register_abandoned(thread)
-                    if window_key and not getattr(thread, 'done', False):
+                    if discovered:
+                        self._register_abandoned(thread)
+                    if discovered and window_key and not getattr(thread, 'done', False):
                         with self._stuck_lock:
                             self._unresponsive[window_key] = time.monotonic()
                     cancel_synchronous_io(thread)
+                    if not discovered:
+                        return WindowsToolResult(
+                            'Windows window discovery timed out; no window content was read.',
+                            activity_detail='查找窗口超时；本次未读取窗口内容。',
+                        ), '出错', summary
                     return WindowsToolResult(
                         'Windows observation timed out and stopped. No further observation step was started.',
                         activity_detail='窗口无响应：已放弃这次读取、尝试取消并释放桌面锁。',
@@ -590,7 +597,8 @@ class WindowsObservationTools:
                 behind_veil = True
             if not selected:
                 if behind_veil:
-                    raise ObservationError('Only VEIL is visible in front; no other non-minimized window is behind it.')
+                    return self._desktop_foreground(
+                        'Only VEIL is visible in front; no other non-minimized window is behind it.')
                 identify = getattr(self.backend, 'foreground_identity', None)
                 identity = identify() if callable(identify) else None
                 if identity is None:
@@ -599,8 +607,8 @@ class WindowsObservationTools:
                     raise ObservationDegraded(
                         'The foreground window is protected (lock screen, security prompt or password manager); '
                         'this look was skipped without reading it.')
-                if identity['class_name'] in ('Progman', 'Shell_TrayWnd', 'WorkerW') or not identity['title']:
-                    raise ObservationDegraded(
+                if identity['class_name'] in ('Progman', 'Shell_TrayWnd', 'WorkerW'):
+                    return self._desktop_foreground(
                         'No application window is in front right now (bare Windows desktop or a shell surface).')
                 if not identity['process']:
                     raise ObservationError('The foreground window could not be identified safely.')
@@ -704,6 +712,9 @@ class WindowsObservationTools:
         if image:
             result.image_data_uri = image
         return result, '成功' if not (read_error and image is None) else '出错', summary
+
+    def _desktop_foreground(self, reason):
+        return self._success({'application': 'desktop'}, reason, '没有可读取的前台应用。'), '已降级', 'desktop'
 
     def _success(self, payload, text, activity_detail):
         bounded = dict(payload)

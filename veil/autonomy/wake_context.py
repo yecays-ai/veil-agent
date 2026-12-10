@@ -7,7 +7,7 @@ from veil.core.agent_types import UserError
 
 def situation(controller, wake_reason=None):
     """Structured, program-maintained wake state for leisure gating and association (P6-S6-2)."""
-    from veil.autonomy.autonomy import _short_context_value, activity_view
+    from veil.core.facts import activity_view, short_activity_text as _short_context_value
     stamp = datetime.now().astimezone()
     task = controller.chat.long_tasks.read()
     active_task = (task if task and task.get('status') != 'completed'
