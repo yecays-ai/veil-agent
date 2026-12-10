@@ -134,6 +134,17 @@ class StickerToolTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('bubble_up sticker:', text)
 
+    def test_a_wrong_name_or_pack_lists_what_can_be_copied(self):
+        self.library.add_pack('空包')
+        text, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('丑猫/打人', text)
+        self.assertNotIn('Names:  ', text)
+        text, state = run_tool(self.library, {'pack': '不存在的包'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('丑猫 (1)', text)
+        self.assertIn('空包 (0)', text)
+
     def test_peter_looks_only_when_he_asks(self):
         text, state = run_tool(self.library, {'pack': '丑猫', 'look': '打人'})
         self.assertEqual(state, '成功')
