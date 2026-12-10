@@ -15,6 +15,7 @@ from veil.tools import workbench_switch
 
 
 workbench_lock = threading.Lock()
+profile_page_write_lock = threading.Lock()
 
 MAX_MEDIA_BYTES = MAX_PHOTO_BYTES
 MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -611,7 +612,9 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_peter_page(self, body):
         try:
-            self._send(200, self.hub.save_peter_page(body))
+            with profile_page_write_lock:
+                data = self.hub.save_peter_page(body)
+            self._send(200, data)
         except UserError as exc:
             text = str(exc)
             self._send(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})

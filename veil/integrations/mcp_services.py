@@ -403,7 +403,7 @@ class MCPServices:
         self.managed_env = dict(managed_env or {})
         self.card_renderer = None
         self.config = {'enabled': False, 'services': []}
-        self.revision = 0
+        self.revision = time.time_ns() // 1_000
         config_existed = self.path.exists()
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))

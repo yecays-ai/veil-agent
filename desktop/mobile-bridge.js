@@ -29,6 +29,7 @@ if (!window.veilDesktop) {
   const token = new URLSearchParams(location.search).get('t') || '';
   const request = async (path, body, timeoutMs = 30000) => {
     const controller = new AbortController();
+    if (path === '/api/brain/consolidation/run' || path === '/api/brain/health/scan') timeoutMs = 120000;
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     try {
       const response = await fetch(path, {
@@ -45,6 +46,84 @@ if (!window.veilDesktop) {
       return { ok: false, status: 0, data: { error: error.message || '连接中断。' } };
     } finally { clearTimeout(timer); }
   };
+  const servicePages = new Map([
+    ['galatea_garden', ['打开花园', 'https://galatea.abysslumina.com/']],
+    ['github', ['打开 GitHub', 'https://github.com/']],
+    ['xiaohongshu', ['打开小红书', 'https://www.xiaohongshu.com/explore']],
+  ]);
+  window.veilMobile.appendMCPView = (service, actions) => {
+    const page = servicePages.get(service.id);
+    if (page) {
+      const link = document.createElement('a');
+      [link.textContent, link.href] = page;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      actions.append(link);
+    } else if (service.managed === 'nowhere') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '查看旅程地图';
+      button.onclick = openNowhere;
+      actions.append(button);
+    } else return false;
+    return true;
+  };
+  async function openNowhere() {
+    const panel = document.createElement('dialog');
+    panel.className = 'phone-attachment-preview';
+    panel.setAttribute('aria-label', '乌有乡旅程');
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = '关闭';
+    close.onclick = () => panel.close();
+    const content = document.createElement('section');
+    content.style.overflow = 'auto';
+    const line = (tag, message) => {
+      const node = document.createElement(tag);
+      node.textContent = message;
+      content.append(node);
+      return node;
+    };
+    const summary = line('p', '正在读取乌有乡旅程…');
+    panel.append(close, content);
+    panel.addEventListener('close', () => panel.remove(), { once: true });
+    document.body.append(panel);
+    panel.showModal();
+    const result = await request('/api/mobile/nowhere');
+    if (!panel.open) return;
+    if (!result.ok) {
+      summary.textContent = '现在读不到旅程。确认乌有乡已连上，再打开看看。';
+      return;
+    }
+    const state = result.data.state || {};
+    const path = Array.isArray(state.path) ? state.path : [];
+    const points = path.map(({lat, lon}) => [lon, lat])
+      .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
+    const coords = Array.isArray(state.pos) ? state.pos : [];
+    summary.textContent = coords.length === 2 && coords.every(Number.isFinite)
+      ? '当前位置：' + coords.map(n => n.toFixed(3)).join('，') : '还没有当前位置。';
+    if (points.length > 1) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const map = document.createElementNS(ns, 'svg');
+      map.setAttribute('viewBox', '-180 -90 360 180');
+      map.setAttribute('role', 'img');
+      map.setAttribute('aria-label', '本次旅程的经纬度路线');
+      const route = document.createElementNS(ns, 'polyline');
+      route.setAttribute('points', points.map(([lon, lat]) => lon + ',' + (-lat)).join(' '));
+      route.setAttribute('fill', 'none');
+      route.setAttribute('stroke', 'currentColor');
+      map.append(route);
+      content.append(map);
+    }
+    if (state.last_text) line('p', state.last_text);
+    line('h3', '明信片');
+    const postcards = Array.isArray(result.data.postcards) ? result.data.postcards : [];
+    if (!postcards.length) line('p', '还没有明信片。');
+    for (const card of postcards) {
+      if (card.stamp?.place) line('h4', card.stamp.place);
+      if (card.text) line('p', card.text);
+    }
+  }
   const no = () => Promise.resolve(false);
   const listen = () => {};
   const fileUrl = (kind, name, pattern) => {
