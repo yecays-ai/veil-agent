@@ -5,6 +5,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
+// Style ownership is the last layer that still defines a rule; historical duplicate layers were
+// removed in the G1 CSS closeout, so cascade-level assertions read the merged load order.
+const CSS_FILES = ['chat.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
+  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css'];
+const stylesheetLinks = html => [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)]
+  .map(([, href]) => href);
+const readCssAll = async () =>
+  (await Promise.all(stylesheetLinks(await read('chat.html')).map(read))).join('\n');
 
 test('sticker grid keeps its image rows visible inside the scrolling panel', async () => {
   const [css, js] = await Promise.all([read('desktop-visual-system.css'), read('chat.js')]);
@@ -40,8 +48,9 @@ test('chat shell exposes appearance CSS, custom background, global and per-page 
   assert.match(css, /background:transparent/);
   assert.match(css, /--window-alpha:\.88/);
   assert.match(css, /--bubble-alpha:\.9/);
-  assert.match(css, /:root\[data-theme="light"\][^}]*background:transparent/);
-  assert.match(css, /:root\[data-theme="light"\][^}]*--panel-2:rgb\(var\(--surface-2-rgb\)\/var\(--window-alpha\)\)/);
+  const cssAll = await readCssAll();
+  assert.match(cssAll, /:root\[data-theme="light"\][^}]*background:transparent/);
+  assert.match(cssAll, /:root\[data-theme="light"\][^}]*--panel-2:rgb\(var\(--surface-2-rgb\)\/var\(--window-alpha\)\)/);
   assert.match(css, /#window-background/);
   assert.match(js, /localStorage\.setItem\(APPEARANCE_KEY/);
   assert.match(js, /setProperty\('--window-alpha'/);
@@ -85,9 +94,8 @@ test('every existing tab detaches into the shared chat view and can merge withou
 });
 
 test('desktop redesign keeps real pages in one shell with a collapsible draggable sidebar and live rail', async () => {
-  const [html, css, js, visual] = await Promise.all([read('chat.html'), read('desktop-redesign.css'), read('chat.js'), read('desktop-visual-system.css')]);
-  assert.match(html, /href="desktop-redesign\.css"/);
-  assert.match(html, /href="desktop-visual-system\.css"/);
+  const [html, css, js, visual, shell] = await Promise.all([read('chat.html'), read('desktop-redesign.css'), read('chat.js'), read('desktop-visual-system.css'), read('workspace-shell.css')]);
+  assert.deepEqual(stylesheetLinks(html), CSS_FILES);
   assert.match(html, /id="sidebar-toggle"/);
   assert.match(html, /id="rail-toggle"/);
   assert.match(html, /id="desktop-rail"/);
@@ -95,10 +103,11 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(html, /<h1><span data-identity-text="\{character_name\}">角色<\/span><\/h1>/);
   assert.match(html, /data-page="chat"[^>]*><span data-lucide="message-square"><\/span><span class="nav-label">聊天<\/span>/);
   assert.doesNotMatch(html, /和 Peter 聊聊/);
-  assert.match(css, /grid-template-columns:clamp\(176px,17vw,232px\) minmax\(0,1fr\) clamp\(250px,21vw,304px\)/);
+  // G1 CSS closeout: the three-column shell is now owned by the last layer that defines it.
+  assert.match(visual, /body\.rail-visible:not\(\.detached-window\):not\(\.sidebar-collapsed\)\{grid-template-columns:208px minmax\(0,1fr\) minmax\(250px,300px\)\}/);
   assert.match(css, /body\.detached-window \.topbar,body\.detached-window \.navigation,body\.detached-window \.desktop-rail/);
   assert.match(visual, /body:not\(\.detached-window\)\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--window-alpha\)\)/);
-  assert.match(visual, /body:not\(\.detached-window\) \.topbar\{[^}]*background:rgb\(var\(--surface-rgb\)\/var\(--window-alpha\)\)/);
+  assert.match(shell, /body:not\(\.detached-window\) \.topbar \{[^}]*background: var\(--panel\)/);
   assert.match(visual, /body:not\(\.detached-window\) \.page\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)/);
   assert.match(visual, /\.desktop-rail\{[^}]*background:rgb\(var\(--veil-rail-rgb\)\/var\(--window-alpha\)\)/);
   assert.match(visual, /body\.rail-visible:not\(\.detached-window\) \.desktop-rail\{display:flex!important\}/);
@@ -111,8 +120,8 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(css, /body:not\(\.detached-window\) \.chat-input-shell\{grid-column:2;position:relative;display:flex/);
   assert.match(visual, /body:not\(\.detached-window\) \.composer,body\.detached-window\[data-current-page="chat"\] \.composer\{display:flex;flex-wrap:wrap/);
   assert.match(css, /body\.detached-window\[data-current-page="chat"\] #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
-  assert.match(css, /body:not\(\.detached-window\) #voice-hold\{position:absolute;right:2px;bottom:1px;width:32px;height:32px;min-width:32px\}/);
-  assert.match(css, /#send\{grid-column:3;width:38px;height:38px/);
+  assert.match(css, /body:not\(\.detached-window\) #voice-hold\{position:absolute;right:2px;bottom:1px;\}/);
+  assert.match(visual, /body:not\(\.detached-window\) #send\{grid-column:3;width:38px;height:38px/);
   assert.match(css, /\.voice-tools\{display:none;position:absolute;z-index:12/);
   assert.match(css, /#request-reply\{display:none;position:absolute;z-index:12;left:136px/);
   assert.match(css, /\.veil-select-menu\.open\{display:block\}/);
@@ -321,7 +330,7 @@ test('text sent with a sticker keeps its own bubble (ticket 418)', async () => {
   assert.match(js, /c\.className='msg-sticker-caption'/);
   assert.match(css, /\.msg\.sticker-msg \.msg-sticker-caption\{[^}]*border:1px solid var\(--line\)[^}]*border-radius:13px/);
   assert.match(css, /\.msg\.sticker-msg \.msg-sticker-caption\{[^}]*white-space:pre-wrap/);
-  assert.match(css, /\.msg\.user\.sticker-msg \.msg-sticker-caption\{[^}]*background:var\(--user\)/);
+  assert.match(glass, /\.msg\.user\.sticker-msg \.msg-sticker-caption\{background:color-mix\(in srgb, rgb\(var\(--user-rgb\)\) 82%, transparent\)/);
   assert.match(js, /if\(!stickerBubble\(d,text\)\)d\.innerHTML=render\(text\)/);
   assert.match(glass, /\.msg\.sticker-msg \.msg-sticker-caption\{background:color-mix/);
 });
