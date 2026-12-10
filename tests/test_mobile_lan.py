@@ -103,7 +103,6 @@ class MobileLanTest(TestCase):
             '/api/approve': {'id': 1, 'answer': 'n'},
             '/api/voice': {'mime': 'audio/ogg', 'data': 'test'},
             '/api/voice/retry': {'media_id': 'fixture'},
-            '/api/transcribe': {'mime': 'audio/ogg', 'data': 'test'},
             '/api/stickers': {'action': 'fixture'},
             '/api/stickers/upload': {'pack': 'fixture', 'data': 'test'},
         }

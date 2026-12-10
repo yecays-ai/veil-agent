@@ -51,9 +51,10 @@ class FreeReplyTests(unittest.TestCase):
 
     def test_accepted_rows_are_durable_immediately_and_not_saved_twice(self):
         model = Mock(return_value=(SimpleNamespace(content='answer', tool_calls=[]), 10, 2, 0))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=hub.output)
+        chat.message_receipt_output = hub.output
         hub.chat = chat
         hub.busy = True
         self.assertEqual(hub.submit('one', 'id-1'), 'accepted')
@@ -66,6 +67,11 @@ class FreeReplyTests(unittest.TestCase):
         chat.send(str(batch), user_events=batch.user_events)
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows if r['role'] == 'user'], ['one', 'two'])
+        events = hub.snapshot(0)['events']
+        self.assertEqual([(e['kind'], e['message_id']) for e in events
+                          if e['kind'] in ('message_processing', 'message_read')],
+                         [('message_processing', 'id-2'), ('message_read', 'id-2')])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['read_message_id'], 'id-2')
 
     def test_empty_answer_is_asked_once_more_not_taken_as_silence(self):
         # Ticket 153: only stay_silent is silence; an empty answer is a provider failure.
@@ -125,15 +131,23 @@ class FreeReplyTests(unittest.TestCase):
                                           complete=None, runtime_context=None), 'request')
         self.assertEqual(chat.send_message_count, 0)
 
-    def test_stay_silent_ends_the_turn_showing_nothing(self):
+    def test_stay_silent_marks_latest_message_read_without_assistant_bubble(self):
         call = SimpleNamespace(id='quiet', function=SimpleNamespace(name='stay_silent', arguments='{}'))
         message = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda exclude_none=True: {
             'role': 'assistant', 'tool_calls': [{'id': 'quiet', 'type': 'function', 'function': {
                 'name': 'stay_silent', 'arguments': '{}'}}]})
-        shown = []
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
+                  media_root=self.store.root / 'test/media')
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(return_value=(message, 10, 2, 0)),
-                    output=shown.append)
-        self.assertEqual(chat.send('do not reply'), '')
+                    output=hub.output)
+        chat.message_receipt_output = hub.output
+        self.assertEqual(chat.send('do not reply', user_events=[
+            {'content': 'one', 'message_id': 'id-1'},
+            {'content': 'two', 'message_id': 'id-2'},
+        ]), '')
+        events = hub.snapshot(0)['events']
+        self.assertEqual([e['message_id'] for e in events if e['kind'] == 'message_read'], ['id-2'])
+        self.assertFalse([e for e in events if e['kind'] == 'assistant'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'silent')
         self.assertFalse([row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'assistant'])
 

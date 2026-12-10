@@ -33,7 +33,8 @@ class DesktopComposerContract(unittest.TestCase):
         self.assertIsNotNone(dom.tray)
         self.assertIn('hidden', dom.tray)
         self.assertTrue({'sticker-button', 'transfer-button', 'gift-button',
-                         'image-button', 'speech-toggle'} <= dom.buttons)
+                         'image-button'} <= dom.buttons)
+        self.assertNotIn('speech-toggle', dom.buttons)
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
     def test_a_failed_composing_sync_is_retried_and_never_cached_as_sent(self):
@@ -199,13 +200,13 @@ class DesktopComposerContract(unittest.TestCase):
         const ctx = vm.createContext({
           composerPanel: null,
           $: node, box: node('box'), imageFile: node('image-file'),
-          log: node('log'), imageButton: node('image-button'), speechButton: node('speech-toggle'),
+          log: node('log'), imageButton: node('image-button'),
           stickerButton: node('sticker-button'), stickerManage: false,
           document: node('document'), ResizeObserver: class { observe() {} },
           window: {addEventListener() {}},
           crypto: { randomUUID: () => 'fixture-id-123' },
           chooseImages: files => assert.deepEqual([...files], [fakeImage]),
-          syncComposing: () => {},
+          syncComposing: () => {}, setBusy() {}, busy: false,
           speechRecorder: null, speechPermissionPending: false,
           startSpeech: () => { ctx.speechRecorder = {}; },
           stopSpeech: cancel => { ctx.speechRecorder = null; ctx.speechPermissionPending = false; ctx.cancel = cancel; },
@@ -216,7 +217,6 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext([
           section('const composerMore=', "document.querySelectorAll('[data-cmd="),
           section('imageButton.onclick=', "['dragenter','dragover']"),
-          section('speechButton.onclick=', "window.addEventListener('pagehide'"),
           section('stickerButton.onclick=', "$('sticker-manage').onclick"),
         ].join('\n'), ctx);
         const tap = id => node(id).onclick({ stopPropagation() {} });
@@ -241,13 +241,6 @@ class DesktopComposerContract(unittest.TestCase):
           node('image-file').files = [fakeImage];
           node('image-file').onchange();
           assert.equal(tray.hidden, true);
-          tap('composer-more'); tap('speech-toggle');
-          assert.ok(ctx.speechRecorder);
-          tap('speech-toggle');
-          assert.equal(ctx.cancel, false);
-          ctx.speechPermissionPending = true;
-          tap('speech-toggle');
-          assert.equal(ctx.cancel, true);
           tap('transfer-button');
           assert.ok(modal.open);
           assert.ok(node('virtual-card-amount').required);
@@ -299,7 +292,7 @@ class DesktopComposerContract(unittest.TestCase):
         detachedCtx.reportComposing(false);
         assert.equal(detachedPosts.length, 0, 'detached non-chat window must not push composing');
 
-        // 2. Main chat window tracks plus panel, speechIsActive, and heartbeats past 25s.
+        // 2. Main chat window tracks plus panel and heartbeats past 25s.
         const mainPosts = [];
         let fakeNow = 1000;
         const timers = [];
@@ -343,16 +336,7 @@ class DesktopComposerContract(unittest.TestCase):
 
         mainCtx.composerPanel = null;
         vm.runInContext('pickerOpen = false;', mainCtx);
-        mainCtx.speechState = 'listening';
         mainCtx.syncComposing();
-        assert.equal(vm.runInContext('composingState', mainCtx), true);
-        mainCtx.speechState = 'processing';
-        mainCtx.syncComposing();
-        assert.equal(vm.runInContext('composingState', mainCtx), true);
-        mainCtx.speechState = 'idle';
-        mainCtx.syncComposing();
-        assert.equal(mainPosts.at(-1).body.composing, false);
-
         // Getting permission and starting the recorder are one uninterrupted expression.
         const voice = script.slice(script.indexOf('async function startVoice('),
                                    script.indexOf('async function uploadVoice('));
@@ -389,7 +373,7 @@ class DesktopComposerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_busy_allows_voice_and_speech_and_user_event_flushes_reveal_queue(self):
+    def test_busy_allows_voice_and_user_event_flushes_reveal_queue(self):
         js = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
@@ -414,6 +398,7 @@ class DesktopComposerContract(unittest.TestCase):
         const ctx = vm.createContext({
           revealQueue: [], revealTimer: null, roundStartedAt: Date.now(), roundHasReply: false,
           displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
+          messageReceipt: null, replyDotsReady: () => true,
           busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null, stopReplyPending: false, stopReplyInFlight: false,
           sending: false, voiceSending: false, voiceRecorder: null, voicePermissionPending: false,
           speechRecorder: null, speechPermissionPending: false, speechState: 'idle',
@@ -455,8 +440,7 @@ class DesktopComposerContract(unittest.TestCase):
         });
         vm.runInContext([
           section('function applyRevealedEvent(', 'function esc('),
-          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function setBusy(')),
-          section('async function startSpeech(', 'speechButton.onclick='),
+          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function phoneComposerOpen(')),
           section('async function startVoice(', 'function stopVoice('),
         ].join('\n'), ctx);
 
@@ -467,7 +451,7 @@ class DesktopComposerContract(unittest.TestCase):
           assert.deepEqual(prefetched,[1]);
           assert.equal(rendered.length, 0);
 
-          // Busy + revealQueue must NOT disable voiceHold or block startVoice / startSpeech.
+          // Busy + revealQueue must NOT disable voiceHold or block startVoice.
           ctx.setBusy(true);
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
@@ -493,8 +477,7 @@ class DesktopComposerContract(unittest.TestCase):
           ctx.setBusy(true);
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
           await ctx.startVoice();
-          await ctx.startSpeech();
-          assert.equal(micCalls, 2, 'startVoice and startSpeech both proceed while busy');
+          assert.equal(micCalls, 1, 'startVoice proceeds while busy');
 
           ctx.receiveEvent({ id: 2, kind: 'user', text: 'steer message', time: new Date().toISOString() }, false);
           assert.equal(ctx.revealQueue.length, 0);

@@ -52,61 +52,21 @@ if (!window.veilDesktop) {
       return Promise.reject(new Error('无效的文件名。'));
     return Promise.resolve(`/${kind}/${encodeURIComponent(name)}?t=${encodeURIComponent(token)}`);
   };
-  const jpegBackground = async file => {
-    if ((file.type && !file.type.startsWith('image/')) || file.size > 25 * 1024 * 1024)
-      throw new Error('请选择小于 25 MB 的图片。');
-    const url = URL.createObjectURL(file);
-    const photo = new Image();
-    try {
-      await new Promise((resolve, reject) => {
-        photo.onload = resolve;
-        photo.onerror = () => reject(new Error('这张图片无法打开，请换一张。'));
-        photo.src = url;
-      });
-    } finally { URL.revokeObjectURL(url); }
-    const width = photo.naturalWidth, height = photo.naturalHeight;
-    if (!width || !height || width * height > 40_000_000) throw new Error('图片尺寸过大。');
-    const scale = Math.min(1, 2048 / Math.max(width, height));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(photo, 0, 0, canvas.width, canvas.height);
-    let blob;
-    for (const quality of [.86, .72, .58, .44]) {
-      blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
-      if (blob && blob.size <= 5 * 1024 * 1024) break;
-    }
-    if (!blob || blob.size > 5 * 1024 * 1024) throw new Error('背景图片压缩后仍过大。');
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('背景图片读取失败。'));
-      reader.readAsDataURL(blob);
-    });
-  };
-  const chooseBackground = () => new Promise((resolve, reject) => {
+  const chooseBackground = () => new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
-    input.style.cssText = 'position:fixed;left:-9999px';
+    input.hidden = true;
     document.body.append(input);
-    const done = (value, error) => { input.remove(); error ? reject(error) : resolve(value); };
+    const done = file => { input.remove(); resolve(file ? { name: file.name, file } : null); };
     input.addEventListener('cancel', () => done(null), { once: true });
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) { done(null); return; }
-      try {
-        const dataUrl = await jpegBackground(file);
-        const result = await request('/api/mobile/background', { data: dataUrl.split(',')[1] }, 120000);
-        if (!result.ok) throw new Error(result.data.error || '背景图片保存失败。');
-        done({ name: file.name, dataUrl });
-      } catch (error) { done(null, error); }
-    };
+    input.onchange = () => done(input.files?.[0]);
     input.click();
   });
+  const saveBackground = async dataUrl => {
+    const result = await request('/api/mobile/background', { data: dataUrl.split(',')[1] }, 120000);
+    if (!result.ok) throw new Error(result.data.error || '背景图片保存失败。');
+  };
   window.veilDesktop = {
     request, reconnect: () => location.reload(),
     mediaUrl: name => fileUrl('media', name, /^[A-Za-z0-9_.-]{1,180}$/),
@@ -133,7 +93,7 @@ if (!window.veilDesktop) {
     onOpenLifeRecord: listen, onOpenInstruction: listen, onOpenApprovals: listen,
     onThemeChanged: listen, onAvatarChanged: listen, onCustomCssChanged: listen,
     focusView: no, detachView: no, mergeView: no, collapse: no, expand: no,
-    chooseFolder: no, chooseBackground,
+    chooseFolder: no, chooseBackground, saveBackground,
     clearBackground: async () => (await request('/api/mobile/background', { clear: true })).ok,
     getBackground: async () => (await request('/api/mobile/background')).data.dataUrl || null,
     // Mobile custom CSS uses the shared browser storage, not a desktop file.
@@ -174,19 +134,60 @@ if (!window.veilDesktop) {
   send.addEventListener('pointerdown', keepDraftFocus);
   send.addEventListener('mousedown', keepDraftFocus);
 
+  // Focus is synchronous; the iPhone keyboard geometry can arrive a few frames later.
+  let dismissedKeyboard = false;
+  window.veilMobile.isEditingDraft = () => document.activeElement === draft && !dismissedKeyboard;
+  const composerVisibilityChanged = () => window.dispatchEvent(new Event('veil:composer-visibility'));
+  const resumeDraft = () => {
+    dismissedKeyboard = false;
+    composerVisibilityChanged();
+  };
+  draft.addEventListener('focus', resumeDraft);
+  draft.addEventListener('pointerdown', resumeDraft);
+  draft.addEventListener('input', resumeDraft);
+  draft.addEventListener('blur', composerVisibilityChanged);
+
+  const log = document.getElementById('log');
+  let timeSwipe = null;
+  log.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.pointerType === 'mouse' || event.clientX < 22) return;
+    timeSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  log.addEventListener('pointermove', event => {
+    if (timeSwipe?.id !== event.pointerId) return;
+    const left = timeSwipe.x - event.clientX, vertical = Math.abs(timeSwipe.y - event.clientY);
+    if (vertical > 12 && vertical > Math.abs(left)) { finishTimeSwipe(event); return; }
+    log.classList.toggle('show-message-times', left > 18 && left > vertical * 1.5);
+  });
+  function finishTimeSwipe(event) {
+    if (timeSwipe?.id !== event.pointerId) return;
+    timeSwipe = null;
+    log.classList.remove('show-message-times');
+  }
+  window.addEventListener('pointerup', finishTimeSwipe);
+  window.addEventListener('pointercancel', finishTimeSwipe);
+
   const viewport = window.visualViewport;
   if (viewport) {
     const root = document.documentElement;
-    const log = document.getElementById('log');
     const iosStandalone = navigator.standalone === true;
-    let frame = 0;
+    root.classList.toggle("phone-standalone", iosStandalone);
+    let frame = 0, layoutWidth = window.innerWidth, restingHeight = window.innerHeight;
     const syncViewport = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        const keyboard = document.activeElement === draft && Math.abs(viewport.scale - 1) < .01
-          && window.innerHeight - viewport.height > 100;
+        if (Math.abs(window.innerWidth - layoutWidth) > 60) {
+          layoutWidth = window.innerWidth;
+          restingHeight = window.innerHeight;
+        }
+        restingHeight = Math.max(restingHeight, window.innerHeight);
+        const focused = document.activeElement === draft;
+        const atNormalScale = Math.abs(viewport.scale - 1) < .01;
+        const keyboard = focused && atNormalScale && restingHeight - viewport.height > 100;
         const wasOpen = root.classList.contains('phone-keyboard-open');
+        if (keyboard) dismissedKeyboard = false;
+        else if (wasOpen && focused && atNormalScale) dismissedKeyboard = true;
         const followingBottom = log && log.clientHeight > 0 &&
           log.scrollHeight - log.scrollTop - log.clientHeight < 80;
         if (keyboard) {
@@ -201,13 +202,15 @@ if (!window.veilDesktop) {
             const safeTop = parseFloat(style.getPropertyValue('--phone-safe-top'));
             const safeBottom = parseFloat(style.getPropertyValue('--phone-safe-bottom'));
             const reserved = screen.height - window.innerHeight;
-            const alreadyInset = Math.abs(screen.width - window.innerWidth) <= 2 &&
+            const shellAlreadyCovers = document.body.getBoundingClientRect().height >= screen.height - 2;
+            const alreadyInset = !shellAlreadyCovers && Math.abs(screen.width - window.innerWidth) <= 2 &&
               Math.abs(viewport.height - window.innerHeight) <= 2 && viewport.offsetTop <= 1 &&
               safeBottom > 0 && safeTop > safeBottom && Math.abs(reserved - safeTop) <= 2;
             root.style.setProperty('--phone-system-bottom', alreadyInset ? safeBottom + 'px' : '0px');
           }
         }
         root.classList.toggle('phone-keyboard-open', keyboard);
+        if (wasOpen !== keyboard) composerVisibilityChanged();
         if (wasOpen && !keyboard && window.scrollY) window.scrollTo(0, 0);
         // Keep the last bubble by the composer when resizing, but never pull someone out of older messages.
         if (followingBottom && (wasOpen || keyboard)) log.scrollTop = log.scrollHeight;

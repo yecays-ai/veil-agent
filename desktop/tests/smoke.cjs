@@ -26,7 +26,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   app.setPath('userData', temp);
   await fs.writeFile(path.join(temp, 'desktop.json'), JSON.stringify({ root: temp, size: 320 }));
   const token = 'fictional_token_123456789';
-  let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false, quotedSendStarted = false;
+  let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false;
+  let finishQuotedSend;
   let relationshipPosted = null, failRelationshipOnce = true;
   let relationshipRows = [
     { id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', evidence_degraded: true },
@@ -95,7 +96,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     } else if (url.pathname === '/api/send') {
       const body = await readBody(req);
       if (body.text.includes('fictional quoted draft')) {
-        quotedSendStarted = true; await new Promise(resolve => setTimeout(resolve, 800)); json(res, {}); return;
+        assert.ok(body.text.includes('> Fictional saved history'), 'chosen quote did not reach the send API');
+        await new Promise(resolve => { finishQuotedSend = resolve; });
+        events.push({ id: nextId++, message_id: body.request_id, kind: 'user', text: body.text, request_id: body.request_id, time: new Date().toISOString() });
+        json(res, {}); return;
       }
       if (body.media?.id?.startsWith('fictional-voice')) {
         assert.equal(body.text, '[voice message]', 'recording is submitted before transcription completes');
@@ -331,7 +335,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await snapshotWindow.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0);true');
   await wait(()=>snapshotWindow.isDestroyed(),'context window did not merge');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("chat")');
-  assert.equal(await chat.webContents.executeJavaScript('getComputedStyle(document.querySelector("#voice-hold")).position'), 'absolute', 'voice-message control must sit inside the input field');
+  assert.equal(await chat.webContents.executeJavaScript(`(() => {
+    const input = document.querySelector('.chat-input-shell').getBoundingClientRect();
+    const mic = document.querySelector('#voice-hold').getBoundingClientRect();
+    return mic.left >= input.left && mic.right <= input.right &&
+      Math.abs((mic.top + mic.bottom) - (input.top + input.bottom)) <= 2;
+  })()`), true, 'voice-message control must sit centered inside the input field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").getBoundingClientRect().width >= 30'), true, 'voice-message control must remain visible');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").parentElement.classList.contains("chat-input-shell")'),true,'voice-message control must stay attached to the text field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
@@ -345,7 +354,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.querySelector("#detached-title").textContent === "Ghost · 聊天"'),'detached chat title did not update to the configured identity');
   detachedChat.setSize(360,460);
   await wait(()=>detachedChat.webContents.executeJavaScript('document.body.classList.contains("detached-window") && document.querySelector("#voice-hold").getBoundingClientRect().width>0'),'narrow detached chat did not finish rendering');
-  assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.right<=shell.right&&send.right<=composer.right&&getComputedStyle(document.querySelector("#voice-hold")).position==="absolute"})()'),true,'narrow detached composer must keep the voice control inside its input');
+  assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.left>=shell.left&&mic.right<=shell.right&&send.right<=composer.right&&Math.abs(mic.top+mic.bottom-shell.top-shell.bottom)<=2})()'),true,'narrow detached composer must keep the voice control inside its input');
   await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click()');
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const trayEl=document.querySelector("#composer-tray"),tray=trayEl.getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),reply=document.querySelector("#request-reply").getBoundingClientRect();const ok=tray.top>=shell.bottom&&mic.right<=shell.right&&reply.left>=shell.right&&trayEl.scrollWidth<=trayEl.clientWidth;if(ok)return true;return JSON.stringify({trayTop:Math.round(tray.top),shellBottom:Math.round(shell.bottom),micRight:Math.round(mic.right),shellRight:Math.round(shell.right),replyLeft:Math.round(reply.left),scrollWidth:trayEl.scrollWidth,clientWidth:trayEl.clientWidth,hidden:trayEl.hidden,replyPos:getComputedStyle(reply).position});})()'),true,'narrow detached composer must keep the tray below the input and reply outside it');
   await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click();setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
@@ -412,7 +421,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(mediaPermission.canCheckChatMedia(null,'media',{mediaType:'audio',requestingUrl,isMainFrame:true},chat),false);
   assert.equal(await chat.webContents.executeJavaScript('typeof window.veilDesktop.request'), 'function');
   assert.equal(await chat.webContents.executeJavaScript('typeof require'), 'undefined');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-toggle").disabled'), false);
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-toggle") === null'), true);
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=mcp]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#mcp-status").textContent.includes("0 个服务")'), 'MCP panel did not load');
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-add").click();document.querySelector("#mcp-id").value="echo";document.querySelector("#mcp-command").value="python";document.querySelector("#mcp-form").requestSubmit()');
@@ -439,10 +448,16 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`document.querySelector('.message-memory-dialog button').click();document.querySelector('[data-message-id="fictional-history"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));Array.from(document.querySelectorAll('.chat-action-item')).find(x=>x.textContent.includes('Quote')).click()`);
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector("#quote-bar").hidden && document.querySelector("#quote-text").textContent === "Fictional saved history"'), true, 'quote should show the selected message');
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="fictional quoted draft";document.querySelector("#send").click()');
-  await wait(() => quotedSendStarted, 'quoted send did not start');
+  await wait(() => finishQuotedSend, 'quoted send did not start');
+  assert.equal(await chat.webContents.executeJavaScript(`(() => {
+    const box = document.querySelector("#box");
+    const bubble = [...document.querySelectorAll("#log .msg.user")].find(node => node.textContent.includes("fictional quoted draft"));
+    return box.value === "" && document.querySelector("#quote-bar").hidden && !!bubble?.textContent.includes("Fictional saved history");
+  })()`), true, 'the sent quote should appear on the pending bubble, not stay in the composer');
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="new draft"');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#send").disabled'), 'quoted send did not finish');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#box").value === "new draft" && !document.querySelector("#quote-bar").hidden && document.querySelector("#quote-text").textContent === "Fictional saved history"'), true, 'editing during send should preserve draft and quote');
+  finishQuotedSend();
+  await wait(() => chat.webContents.executeJavaScript('!!document.querySelector("#log .msg.user[data-message-id]") && !document.querySelector("#send").disabled'), 'quoted send did not finish');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#box").value === "new draft" && document.querySelector("#quote-bar").hidden'), true, 'send confirmation must keep the new draft without reusing the old quote');
   await chat.webContents.executeJavaScript('document.querySelector("#quote-cancel").click();document.querySelector("#box").value=""');
 
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="fictional hello"; document.querySelector("#send").click()');
@@ -450,7 +465,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => chat.webContents.executeJavaScript('!!document.querySelector(".approval button:not(.yes)")'), 'approval missing');
   await chat.webContents.executeJavaScript('document.querySelector(".approval button:not(.yes)").click()');
   await wait(() => approvals === 1, `permission refusal was not delivered; requests=${requests.join(',')}; approval=${JSON.stringify(approvalBodies)}; card=${JSON.stringify(await chat.webContents.executeJavaScript('(()=>{const c=document.querySelector(".approval");return c&&{id:c.dataset.id,className:c.className,status:c.querySelector(".status").textContent,buttons:[...c.querySelectorAll("button")].map(b=>({text:b.textContent,disabled:b.disabled}))}})()'))}`);
-  assert.equal(approvalBodies[0].answer, 'n'); assert.equal(approvalBodies[0].id, 4);
+  assert.equal(approvalBodies[0].answer, 'n'); assert.equal(approvalBodies[0].id, events.find(event => event.kind === 'approval').id);
 
   await chat.webContents.executeJavaScript(`(async()=>{const canvas=document.createElement('canvas');canvas.width=1800;canvas.height=1800;const ctx=canvas.getContext('2d');const pixels=ctx.createImageData(1800,1800);let n=0x13579bdf;for(let i=0;i<pixels.data.length;i+=4){n^=n<<13;n^=n>>>17;n^=n<<5;pixels.data[i]=n&255;pixels.data[i+1]=(n>>>8)&255;pixels.data[i+2]=(n>>>16)&255;pixels.data[i+3]=255}ctx.putImageData(pixels,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(blob.size<=5*1024*1024)throw new Error('fixture must exceed 5 MB');const file=new File([blob],'fictional.png',{type:'image/png'});const input=document.querySelector('#image-file');Object.defineProperty(input,'files',{configurable:true,value:[file]});return input.onchange()})()`);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), `image preview missing: ${JSON.stringify(await chat.webContents.executeJavaScript('(()=>({errors:[...document.querySelectorAll(".error")].map(e=>e.textContent),input:document.querySelector("#image-file").files?.[0]&&{name:document.querySelector("#image-file").files[0].name,type:document.querySelector("#image-file").files[0].type,size:document.querySelector("#image-file").files[0].size},preview:document.querySelector("#image-preview").textContent,hidden:document.querySelector("#image-preview").hidden}))()'))}`);

@@ -1,4 +1,15 @@
 #mobile-apps, #mobile-settings, .mobile-header-avatar { display: none; }
+/* Keep the close target below iOS system controls, even for full-height screenshots. */
+html.mobile .image-lightbox {
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  gap: 8px;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px)
+    max(12px, env(safe-area-inset-right, 0px))
+    max(12px, env(safe-area-inset-bottom, 0px))
+    max(12px, env(safe-area-inset-left, 0px));
+}
+html.mobile .image-lightbox-close { position: static; justify-self: end; width: 44px; height: 44px; }
+html.mobile .image-lightbox-img { max-width: min(100%, 1400px); max-height: 100%; min-height: 0; }
 html.mobile .phone-attachment-preview {
   box-sizing: border-box; margin: auto; padding: 10px;
   width: min(94vw, 680px); max-width: none; height: min(83dvh, 850px);
@@ -8,23 +19,32 @@ html.mobile .phone-attachment-preview {
 html.mobile .phone-attachment-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
 html.mobile .phone-attachment-preview button { justify-self: end; min-height: 44px; }
 html.mobile .phone-attachment-preview iframe { border: 0; width: 100%; height: 100%; background: white; }
-html.mobile:not(.mobile-voice) :is(#voice-hold, #speech-toggle),
+html.mobile:not(.mobile-voice) #voice-hold,
 html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !important; }
 
 @media (max-width: 700px) {
-  html.mobile {
+  html.mobile:root {
     --phone-safe-top: env(safe-area-inset-top, 0px);
     --phone-header-height: calc(56px + var(--phone-safe-top));
-    --phone-header-fill: color-mix(in srgb, var(--veil-paper) 88%, transparent);
+    --phone-glass: color-mix(in srgb, var(--veil-paper) 52%, transparent);
     --phone-safe-bottom: env(safe-area-inset-bottom, 0px);
     --phone-composer-bottom: max(9px, calc(var(--phone-safe-bottom) - var(--phone-system-bottom, 0px)));
     --phone-avatar-column: calc(max(36px, var(--custom-avatar-size, 36px)) + 8px);
-    background: var(--veil-paper);
+    /* One viewport wallpaper, including safe areas, like the original chat room. */
+    --phone-wallpaper-shade: rgb(var(--veil-canvas-rgb) / calc(1 - var(--background-opacity, 1) * (1 - var(--phone-chat-shade, var(--window-alpha, .88)))));
+    background-color: var(--veil-paper);
+    background-image: linear-gradient(var(--phone-wallpaper-shade), var(--phone-wallpaper-shade)), var(--user-background, none);
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+    width: 100%; height: 100%; min-height: 0;
   }
-  html.mobile { width: 100%; height: 100%; min-height: 0; }
+  html.mobile #window-background { display: none; }
+  html.mobile #log.page[data-page-view="chat"] { background: transparent; }
   html.mobile.phone-keyboard-open { --phone-composer-bottom: 6px; }
   html.mobile body:not(.detached-window) {
     width: 100%; height: var(--phone-viewport-height, 100dvh); min-height: 0; border: 0; border-radius: 0;
+    background: transparent;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--phone-header-height) minmax(0, 1fr) auto;
   }
@@ -35,21 +55,18 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     grid-column: 1; grid-row: 1; min-height: 0; padding: var(--phone-safe-top) 8px 0;
     display: grid; grid-template: minmax(0, 1fr) / 44px minmax(0, 1fr) 44px;
     align-items: center; justify-content: stretch; gap: 0;
-    background: var(--phone-header-fill);
-    border-bottom-color: var(--veil-rule);
-    -webkit-backdrop-filter: blur(16px) saturate(.9);
-    backdrop-filter: blur(16px) saturate(.9);
+    background: var(--phone-glass);
+    border: 0; box-shadow: none;
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    backdrop-filter: blur(18px) saturate(145%);
   }
   /* The same header paints behind the iOS status icons and below them. */
+  /* Match the original VEIL installed shell: use the large viewport for its canvas. */
+  html.mobile.phone-standalone:root { height: 100lvh; }
+  html.mobile.phone-standalone body:not(.detached-window) { height: var(--phone-viewport-height, 100lvh); }
   @media (display-mode: standalone) {
-    /* Use the app's containing viewport, leaving the home indicator clear only in the footer. */
-    html.mobile body:not(.detached-window) { height: var(--phone-viewport-height, 100%); }
-    html.mobile {
-      --phone-header-fill: linear-gradient(to bottom,
-        color-mix(in srgb, var(--veil-accent) 58%, #241d2b) 0,
-        color-mix(in srgb, var(--veil-accent) 40%, #302838) max(34px, calc(var(--phone-safe-top) - 12px)),
-        var(--veil-paper) calc(var(--phone-safe-top) + 12px));
-    }
+    html.mobile:root { height: 100lvh; }
+    html.mobile body:not(.detached-window) { height: var(--phone-viewport-height, 100lvh); }
   }
   html.mobile body:not(.detached-window) .topbar .identity { grid-area: 1 / 2; display: flex; flex-direction: row; min-width: 0; justify-self: center; align-items: center; gap: 8px; }
   html.mobile .topbar .identity .mobile-header-avatar { display: block; width: 34px; height: 34px; border-radius: 12px; object-fit: cover; }
@@ -72,35 +89,33 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile body:not(.detached-window) #composer-footer {
     grid-column: 1; grid-row: 3;
     padding: 7px max(10px, env(safe-area-inset-right)) var(--phone-composer-bottom) max(10px, env(safe-area-inset-left));
-    border-top: 0; background: transparent;
+    border: 0; background: var(--phone-glass); box-shadow: none;
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    backdrop-filter: blur(18px) saturate(145%);
   }
-  html.mobile #composer {
-    --custom-composer-radius: 22px;
-    --custom-composer-bg: color-mix(in srgb, var(--veil-paper) 94%, transparent);
-    gap: 4px;
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+  html.mobile #log { touch-action: pan-y pinch-zoom; }
+  html.mobile #log.show-message-times #col { padding-inline-end: 48px; }
+  html.mobile #log.show-message-times .msg[data-clock]::after {
+    content: attr(data-clock);
+    position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%);
+    color: var(--veil-soft); font-size: 11px; line-height: 1; white-space: nowrap;
+    font-variant-numeric: tabular-nums; pointer-events: none;
   }
-  /* veil's inline frosted sheet: the input stays in its row, with the tools below it. */
-  html.mobile #composer-footer:has(#composer:is(.tools-open, .stickers-open)) {
-    position: relative; z-index: 2;
-    background: color-mix(in srgb, var(--veil-paper) 90%, transparent);
-    border-top: 1px solid var(--veil-rule);
-    -webkit-backdrop-filter: blur(26px) saturate(1.5);
-    backdrop-filter: blur(26px) saturate(1.5);
-  }
-  html.mobile #composer:is(.tools-open, .stickers-open) {
-    --custom-composer-bg: transparent;
-    --custom-composer-border: 0;
-    --custom-composer-radius: 0;
-    box-shadow: none !important;
-    padding: 0 !important;
+  html.mobile #composer { gap: 4px; }
+  html.mobile body:not(.detached-window) #composer-footer:has(#composer.tools-open) {
+    background: transparent;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  html.mobile #composer:is(.tools-open, .stickers-open) .chat-input-shell {
-    border-radius: 21px !important;
-    background: color-mix(in srgb, var(--veil-ink) 6%, var(--veil-paper)) !important;
+  html.mobile #composer-footer:has(#composer.stickers-open) {
+    position: relative; z-index: 2;
+  }
+  /* Stickers sit on the same glass as the composer, not on a second tinted sheet. */
+  html.mobile #composer #sticker-panel {
+    background: transparent;
+    border: 0; box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
   html.mobile #composer #composer-tray {
     max-height: min(35dvh, 240px);
@@ -112,19 +127,11 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     background: color-mix(in srgb, var(--veil-ink) 8%, transparent);
   }
   html.mobile #composer #composer-tray > button > [data-lucide] svg { width: 22px; height: 22px; }
-  html.mobile #composer #composer-tray #speech-toggle {
-    grid-column: 1 / -1; flex-direction: row; justify-self: start; gap: 6px;
-    min-height: 44px; padding: 0 8px;
-  }
-  html.mobile #composer #composer-tray #speech-toggle > [data-lucide] {
-    width: 24px; height: 24px; background: transparent;
-  }
-  html.mobile #composer #composer-tray #speech-toggle > [data-lucide] svg { width: 18px; height: 18px; }
   html.mobile body:not(.detached-window) #composer > :is(#composer-more, #request-reply, #send) {
-    inline-size: 44px; block-size: 44px; min-inline-size: 44px; flex-shrink: 0;
+    inline-size: 40px; block-size: 40px; min-inline-size: 40px; flex-shrink: 0;
   }
   html.mobile #composer #box {
-    min-height: 44px; padding-block: 11px; font-size: 16px; line-height: 1.4;
+    font-size: 16px;
   }
   html.mobile :is(#composer, .topbar) button:focus-visible {
     outline: 2px solid var(--veil-accent);

@@ -1831,6 +1831,8 @@ class Chat(MessageDelivery):
         self._turn_recall_request_id = context.bind_recall_request(request_id)
         if self.last_send_persisted and callable(on_input_committed):
             on_input_committed(True)
+        if processing_batch and context.mids:
+            self.publish_message_receipt('message_processing', context.mids[-1])
         self.refresh_tool_inventory()
         runtime_context = [*context.auxiliary_context, *context.runtime_required]
         self._log_context(
@@ -1897,7 +1899,7 @@ class Chat(MessageDelivery):
         if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
             self.autonomy_interrupted = True
         return self._publish_send_reply(reply, usage, request_id, tool_summaries, autonomy,
-                                        opening_turn, processing_batch, context.rows)
+                                        opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
         # Per-call durability fact used by UI adapters when failures can occur
@@ -2046,7 +2048,7 @@ class Chat(MessageDelivery):
         return request_id, processing_batch
 
     def _publish_send_reply(self, reply, usage, request_id, tool_summaries, autonomy,
-                            opening_turn, processing_batch, rows):
+                            opening_turn, processing_batch, message_ids):
         with saving():
             if not isinstance(reply, str):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
@@ -2081,27 +2083,7 @@ class Chat(MessageDelivery):
                 reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
                 self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
-        if opening_turn:
-            self.opening_pending = False
-        if not autonomy:
-            self.history, self.rounds = self.recent()
-            if processing_batch:
-                state = ('replied' if self.sent_messages or (isinstance(reply, str) and reply.strip())
-                         else 'reply_later' if self.reply_later_called else 'silent')
-                self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
-                    'batch_id': processing_batch, 'state': state, 'at': now()})
-        self.autonomy_mode = False
-        return reply
-
-    def emit_reply_bubbles(self, output, reply):
-        """Emit each saved natural bubble for an ordinary assistant reply."""
-        if self.reply_displayed:
-            return
-        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
-        for part, msg_id in bubbles:
-            output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
-                              request_id=self.last_reply_request_id,
-                              memory_refs=self.turn_memory_refs))
+        return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
     @staticmethod
     def tool_arguments(raw):
