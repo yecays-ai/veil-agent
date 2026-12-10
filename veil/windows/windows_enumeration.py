@@ -22,17 +22,7 @@ def enumerate_top_level_windows():
     user32.IsWindowVisible.restype = ctypes.wintypes.BOOL
     user32.IsIconic.argtypes = [ctypes.wintypes.HWND]
     user32.IsIconic.restype = ctypes.wintypes.BOOL
-    user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
-    user32.GetWindowTextLengthW.restype = ctypes.c_int
-    user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
-                                      ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
-                                     ctypes.c_int]
-    user32.GetClassNameW.restype = ctypes.c_int
-    user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
-                                                ctypes.POINTER(ctypes.wintypes.DWORD)]
-    user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+    _configure_identity(user32)
     user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND,
                                      ctypes.POINTER(ctypes.wintypes.RECT)]
     user32.GetWindowRect.restype = ctypes.wintypes.BOOL
@@ -57,16 +47,7 @@ def enumerate_top_level_windows():
         try:
             if not user32.IsWindowVisible(hwnd):
                 return True
-            length = user32.GetWindowTextLengthW(hwnd)
-            title = ''
-            if length > 0:
-                buffer = ctypes.create_unicode_buffer(length + 1)
-                if user32.GetWindowTextW(hwnd, buffer, length + 1):
-                    title = buffer.value
-            class_buffer = ctypes.create_unicode_buffer(128)
-            user32.GetClassNameW(hwnd, class_buffer, 128)
-            pid = ctypes.wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            pid, title, class_name = _window_identity(user32, hwnd)
             rect = ctypes.wintypes.RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
             cloaked = 0
@@ -77,9 +58,9 @@ def enumerate_top_level_windows():
                     cloaked = int(value.value)
             rows.append({
                 'handle': int(hwnd),
-                'pid': int(pid.value),
+                'pid': pid,
                 'title': title,
-                'class_name': class_buffer.value,
+                'class_name': class_name,
                 'minimized': bool(user32.IsIconic(hwnd)),
                 'width': max(0, int(rect.right) - int(rect.left)),
                 'height': max(0, int(rect.bottom) - int(rect.top)),
@@ -92,3 +73,48 @@ def enumerate_top_level_windows():
     user32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND,
                                           ctypes.wintypes.LPARAM)(visit), 0)
     return rows
+
+
+def _configure_identity(user32):
+    import ctypes.wintypes
+
+    user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
+                                      ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
+                                     ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
+                                                ctypes.POINTER(ctypes.wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+
+
+def _window_identity(user32, hwnd):
+    import ctypes.wintypes
+
+    length = user32.GetWindowTextLengthW(hwnd)
+    title = ''
+    if length > 0:
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        if user32.GetWindowTextW(hwnd, buffer, length + 1):
+            title = buffer.value
+    class_buffer = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, class_buffer, 128)
+    pid = ctypes.wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value), title, class_buffer.value
+
+
+def foreground_window_identity():
+    import ctypes.wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+    handle = user32.GetForegroundWindow()
+    if not handle:
+        return None
+    _configure_identity(user32)
+    return _window_identity(user32, handle)

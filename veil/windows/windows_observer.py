@@ -22,7 +22,7 @@ from veil.windows.windows_discovery import (
     BROWSER_PROCESSES, SENSITIVE_LABEL, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
 )
 from veil import prompts
-from veil.windows.windows_enumeration import enumerate_top_level_windows
+from veil.windows.windows_enumeration import enumerate_top_level_windows, foreground_window_identity
 
 
 WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({
@@ -845,48 +845,13 @@ class WindowsDesktopBackend:
         return known.get(stem, stem.replace('-', ' ').replace('_', ' ').title() or 'Application')
 
     def foreground_identity(self):
-        """Raw identity of the foreground window, for degraded classification only.
-
-        Ticket 480: when the safe window list drops the foreground window (protected,
-        bare desktop, untitled overlay), this one read tells a protected desktop apart
-        from a genuine identification failure. It reads the process name and title only;
-        it never activates the window or reads its content.
-        """
-        import ctypes.wintypes
-
-        user32 = ctypes.windll.user32
-        user32.GetForegroundWindow.argtypes = []
-        user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
-        handle = user32.GetForegroundWindow()
-        if not handle:
+        identity = foreground_window_identity()
+        if identity is None:
             return None
-        user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND,
-                                                    ctypes.POINTER(ctypes.wintypes.DWORD)]
-        user32.GetWindowTextLengthW.argtypes = [ctypes.wintypes.HWND]
-        user32.GetWindowTextLengthW.restype = ctypes.c_int
-        user32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
-                                          ctypes.c_int]
-        user32.GetWindowTextW.restype = ctypes.c_int
-        user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR,
-                                         ctypes.c_int]
-        user32.GetClassNameW.restype = ctypes.c_int
-        pid = ctypes.wintypes.DWORD()
-        user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
-        length = user32.GetWindowTextLengthW(handle)
-        title = ''
-        if length > 0:
-            text = ctypes.create_unicode_buffer(length + 1)
-            if user32.GetWindowTextW(handle, text, length + 1):
-                title = text.value
-        class_name = ctypes.create_unicode_buffer(128)
-        user32.GetClassNameW(handle, class_name, 128)
-        info = self._process_info(int(pid.value)) if pid.value else None
-        return {
-            'pid': int(pid.value),
-            'process': PureWindowsPath(info[0]).name.casefold() if info else '',
-            'title': _text(title, MAX_WINDOW_TITLE),
-            'class_name': class_name.value,
-        }
+        pid, title, class_name = identity
+        info = self._process_info(pid) if pid else None
+        return {'pid': pid, 'process': PureWindowsPath(info[0]).name.casefold() if info else '',
+                'title': _text(title, MAX_WINDOW_TITLE), 'class_name': class_name}
 
     def list_windows(self, stopped):
         import ctypes.wintypes
