@@ -66,7 +66,7 @@ class ThoughtIndexTests(unittest.TestCase):
     def test_line_stays_short_so_the_index_is_not_a_second_memory(self):
         result, state, _ = self.index.invoke({'action': 'note', 'text': 'x' * 161})
         self.assertEqual(state, '被拒绝')
-        self.assertIn('Ombre', result)
+        self.assertIn('memory', result)
         self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': 'missing'})[1], '被拒绝')
         self.assertEqual(self.index.invoke({'action': 'note'})[1], '被拒绝')
 

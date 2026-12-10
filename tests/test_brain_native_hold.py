@@ -44,14 +44,7 @@ class NativeHoldAuthorityTests(unittest.TestCase):
                     'brain': {'write_authority': True, 'shadow': False},
                     'retrieval': {'backend': 'brain'}}
         cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-        class Backend:
-            def list_tools(self):
-                return [tool('trace'), tool('dream')]
-
-            def call(self, name, args):
-                return ''
-        backend = Backend()
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock(), backend)
+        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
         self.tools = NativeMemoryTools(self.memory)

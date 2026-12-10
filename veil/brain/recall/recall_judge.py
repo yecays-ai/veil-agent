@@ -1,18 +1,12 @@
-"""Ticket 382: a small relevance judge for automatic recall.
+"""Relevance judge for automatic recall.
 
-Ombre's automatic search is a keyword search with a vector side channel that almost never opens (docs/tickets/382). Lan's
-everyday sentences rarely repeat the words a memory was written with, so memories that fit are missed while weakly related
-ones fill the three slots. The judge looks at a short list (Ombre's visible hits plus the nearest memories by vector) and says
-which of them bear directly on what she just said, best first, or none. It only chooses memories; it never writes, edits or
-hides one, and it says nothing about how Peter should answer.
+The judge looks at a short candidate list (Brain's hybrid search hits plus nearest memories by vector)
+and chooses which directly bear on the message, best first, or none. It only chooses memories; it
+never writes, edits or hides one.
 
-Ticket 419: the judge is no longer capped at two (three for autonomous wakes). It may name every
-candidate that directly bears on the message; the whole-round memory budget in ``recall_budget``
-decides how many of them actually fit in the request.
-
-Failure rule (Lan, 2026-11-17): the judge answering "none" means no memory this turn, nothing is filled back from Ombre.
-Only a technical failure (timeout, request error, broken JSON, no embedding, budget) falls back to today's recall (ticket 381).
-Three failures in a row switch the judge off for a few minutes so a dead provider cannot slow every message.
+Failure rule: the judge answering "none" means no memory this turn (nothing is filled back).
+Only a technical failure (timeout, request error, broken JSON, no embedding, budget) falls back
+to the candidate pool. Three failures in a row switch the judge off for a few minutes.
 """
 from veil.core.character_config import identity_text, user_name, character_name
 import hashlib
@@ -292,7 +286,7 @@ class RecallJudge:
         self._warm_model_async()
 
     def prefetch(self, query):
-        """Start embedding her sentence now, so it overlaps with Ombre's own search instead of adding to it."""
+        """Start embedding the query now, so it overlaps with reading the event ledger."""
         self._touch_connections()
         try:
             future = self._pool.submit(self._embed, query)

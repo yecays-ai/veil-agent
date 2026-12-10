@@ -1,5 +1,5 @@
 """P3-3: legacy hidden markers no longer hide a memory; archived/deleted lifecycle still does."""
-import json
+import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from test_memory import Backend
+from test_memory import seed_brain_memory
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 
@@ -23,17 +23,16 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
                              {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native',
                               'recall': {'cooldown_turns': 0}})
-        self.backend = Backend(self.store.root / 'fake' / 'memory' / 'dynamic')
-        self.backend.rows = {'legacy': {'content': 'FICTIONAL_LEGACY_HIDDEN_MARKER'},
-                             'normal': {'content': 'FICTIONAL_VISIBLE_MARKER'}}
-        for key in self.backend.rows:
-            self.backend.write_row(key)
+        self.memory = self.open()
         self.store.append('fake/chat.jsonl', {'role': 'user', 'content': 'fictional chat'})
         self.history = (self.store.root / 'fake' / 'chat.jsonl').read_bytes()
-        self.memory = self.open()
+        seed_brain_memory(self.memory, 'legacy', 'FICTIONAL_LEGACY_HIDDEN_MARKER query', title='Legacy')
+        seed_brain_memory(self.memory, 'normal', 'FICTIONAL_VISIBLE_MARKER query', title='Normal')
+        self.memory.refresh_opening()
 
     def open(self):
-        memory = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
+        memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
 
@@ -43,10 +42,17 @@ class LegacyHiddenContextTests(unittest.TestCase):
     def tearDown(self):
         self.assertEqual((self.store.root / 'fake' / 'chat.jsonl').read_bytes(), self.history)
 
+    def _update_brain_row(self, memory_id, **fields):
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        try:
+            cols = ', '.join(f'{k} = ?' for k in fields)
+            conn.execute(f'UPDATE memories SET {cols} WHERE id = ?', (*fields.values(), memory_id))
+            conn.commit()
+        finally:
+            conn.close()
+
     def test_legacy_dont_surface_is_ignored_by_context_and_visibility(self):
-        path = self.backend.vault / 'legacy.md'
-        path.write_text('---\nid: legacy\ndont_surface: true\ntype: dynamic\n---\n'
-                        'FICTIONAL_LEGACY_HIDDEN_MARKER', encoding='utf-8')
+        self._update_brain_row('legacy', dont_surface=1)
         self.assertIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
         self.assertTrue(self.memory.refresh_visibility('legacy'))
         self.assertFalse(self.memory.is_hidden('legacy'))
@@ -56,16 +62,6 @@ class LegacyHiddenContextTests(unittest.TestCase):
         native._trace({'bucket_id': 'legacy', 'dont_surface': True}, None)
         self.assertFalse(self.memory.is_hidden('legacy'))
         self.assertIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
-
-    def _update_brain_row(self, memory_id, **fields):
-        import sqlite3
-        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-        try:
-            cols = ', '.join(f'{k} = ?' for k in fields)
-            conn.execute(f'UPDATE memories SET {cols} WHERE id = ?', (*fields.values(), memory_id))
-            conn.commit()
-        finally:
-            conn.close()
 
     def test_archived_tombstone_and_deleted_still_fail_closed(self):
         for label, fields in (
@@ -78,7 +74,6 @@ class LegacyHiddenContextTests(unittest.TestCase):
                 self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
 
     def test_deletion_pending_state_is_still_excluded(self):
-        import sqlite3
         self.memory.state['entries']['legacy'] = {'title': 'old', 'hidden': True,
                                                   'deleted': True, 'delete_pending': True}
         conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
@@ -102,13 +97,12 @@ class LegacyHiddenContextTests(unittest.TestCase):
         self.assertIn('FICTIONAL_LEGACY_HIDDEN_MARKER', sent)
         self.assertIn('FICTIONAL_VISIBLE_MARKER', sent)
 
-    def test_nested_relation_type_does_not_make_visibility_unknown(self):
-        self.backend.rows['linked'] = {'content': 'FICTIONAL_LINKED', 'type': 'dynamic'}
-        self.backend.write_row('linked')
+    def test_visible_dynamic_memory_has_no_visibility_notices(self):
+        seed_brain_memory(self.memory, 'linked', 'FICTIONAL_LINKED', mtype='dynamic')
         self.assertTrue(self.memory.refresh_visibility('linked'))
         self.assertEqual(self.memory.notices(), [])
 
-    def test_unreadable_legacy_metadata_is_still_withheld(self):
+    def test_unreadable_metadata_is_still_withheld(self):
         from veil.brain.storage.brain_read import BrainRead
         with patch.object(BrainRead, 'memory', side_effect=RuntimeError('unreadable')):
             self.assertNotIn('FICTIONAL_VISIBLE_MARKER', self.context())

@@ -468,7 +468,7 @@ output_cny_per_million = "8"
         for rendered in ('not json', None):
             tools.invoke.return_value = (rendered, '成功', '')
             self.assertEqual(self.call(path),
-                             (503, {'error': 'Ombre memory could not be read right now.'}))
+                             (503, {'error': 'Brain memory could not be read right now.'}))
         tools.invoke.reset_mock()
         self.assertEqual(self.call('/api/memory/read?offset=bad'),
                          (400, {'error': 'Invalid memory offset.'}))

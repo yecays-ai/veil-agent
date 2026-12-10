@@ -1,19 +1,17 @@
 """Automatic recall ordering, event deduplication and bounded rendering.
 
 Pure helpers used by `memory_agent.Memory.context()`. Nothing here rewrites a memory: it only
-decides which of the candidates Ombre already returned are shown this turn, and how much of each.
+decides which of the retrieved candidates are shown this turn, and how much of each.
 
-- Same event: two candidates count as one event (a repeat) when Ombre linked them as `same_event` or their
+- Same event: two candidates count as one event (a repeat) when linked as `same_event` or their
   stored content vectors are at least `dedup_similarity` apart; only the first is shown.
-- Stages (ticket 369): memories joined by `continuation_of`, `continues` or Peter's own link_to notes are
+- Stages (ticket 369): memories joined by `continuation_of`, `continues` or link_to notes are
   different stages of one experience, not repeats. Each may be recalled within the shared memory budget.
 - Rotation (opening and autonomous wakes, whose query does not name a topic): candidates are
   ordered by importance, and among equal importance the one shown longest ago comes first.
 - Long memories: the whole body is shown by default. ``excerpt_chars`` is 0 (no per-memory cap);
   an old config that still sets a number keeps that limit, but the cut now lands on a paragraph or
   sentence boundary and always says how to read the rest.
-- Random recall: Ombre's own "忽然想起来" section, which its search adds when it found fewer than
-  three hits, may contribute one memory, labelled as random.
 """
 import re
 from datetime import datetime, timezone
@@ -69,7 +67,7 @@ def settings(memory_cfg):
 
 
 def front_matter(raw):
-    """Scalars and relation links from one Ombre Markdown file. Unknown shapes are left out."""
+    """Scalars and relation links from one Markdown memory record. Unknown shapes are left out."""
     meta = {'links': []}
     if not isinstance(raw, str):
         return meta

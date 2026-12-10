@@ -1,6 +1,6 @@
-"""Native Ombre memory tools exposed through the shared chat tool loop.
+"""Native Brain memory tools exposed through the shared chat tool loop.
 
-The model decides what is worth keeping; Ombre does the tagging and same-event merge.
+The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
 Deleting is not offered to the model: /delete stays with the user.
 """
 from types import SimpleNamespace
@@ -16,24 +16,21 @@ import uuid
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS, vault_path as role_vault_path
+from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_tool_protocol import (
     MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
 )
 
-# Ticket 427/441: Ombre's feature tools are gone. Only trace (edit/archive/delete) remains, and
-# P3-1 defines its schema locally so memory no longer needs an Ombre process just to describe tools.
-OMBRE_TOOLS = ('trace',)
-NATIVE_TOOLS = ('hold', 'breath_search', *OMBRE_TOOLS, 'memory_history', 'memory_catalog', 'memory_read',
+NATIVE_TOOLS = ('hold', 'breath_search', 'trace', 'memory_history', 'memory_catalog', 'memory_read',
                 'memory_timeline')
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 # Ticket 421: Peter's own save is no longer capped at 600 characters. The real ceiling is the model's
 # output budget (a tool call cannot be longer than the answer it came in), so the program only guards
 # against a payload the model could not have written. 0 means no fixed character cap.
 MEMORY_CHARS = 0
-# Ombre allows 20 pinned memories; VEIL keeps the permanent front row much smaller (ticket 184).
+# VEIL keeps the permanent front row small (ticket 184).
 PINNED_LIMIT = 8
 CATALOG_PAGE = 5
 MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
@@ -118,32 +115,6 @@ TRACE = SimpleNamespace(name='trace', inputSchema={
         'delete=true asks the user (autonomous activity creates a pending request).'
         ' edit_reason says why you change it now and is kept only in VEIL history.'))
 
-# Ticket 145: Ombre's own docstrings are long Chinese text about its internals and test
-# helpers. Peter gets the same schema with short model-facing descriptions of what VEIL allows.
-OMBRE_DESCRIPTIONS = {'trace': TRACE.description}
-
-TRACE_HIDDEN_FIELDS = ('hard_delete', 'deletion_request_id', 'deletion_decision', 'deletion_ai_reason')
-
-
-def ombre_tool_for_model(tool):
-    """Keep Ombre's parameters; drop schema titles and fields VEIL refuses; describe briefly."""
-    schema = json.loads(json.dumps(tool.inputSchema))
-    schema.pop('title', None)
-    properties = schema.setdefault('properties', {})
-    for value in properties.values():
-        if isinstance(value, dict):
-            value.pop('title', None)
-    if tool.name == 'trace':
-        for name in TRACE_HIDDEN_FIELDS:
-            properties.pop(name, None)
-        properties['edit_reason'] = {
-            'type': 'string',
-            'description': 'Optional: why you are making this change now. Kept only in VEIL history, not sent to the memory store.',
-        }
-    description = OMBRE_DESCRIPTIONS.get(tool.name, tool.description)
-    return SimpleNamespace(name=tool.name, inputSchema=schema, description=description)
-
-
 def _unquote(value):
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] == "'":
@@ -157,7 +128,7 @@ def _unquote(value):
 
 
 def parse_frontmatter(raw):
-    """Read the simple YAML Ombre writes: scalars, '- item' lists and wrapped scalars."""
+    """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
     lines = raw.splitlines()
     if not lines or lines[0].strip() != '---':
         return {}, raw
@@ -185,12 +156,6 @@ def parse_frontmatter(raw):
         elif isinstance(value, str):
             meta[name] = _unquote(value)
     return meta, '\n'.join(lines[end + 1:])
-
-
-def as_list(value):
-    if isinstance(value, list):
-        return [str(item) for item in value]
-    return [value] if value else []
 
 
 MONTHS = {name: index for index, names in enumerate(
@@ -222,17 +187,14 @@ def dates_in(text):
 
 
 
-from veil.brain.storage.brain_authority import EditedMemoryBody, has_write_authority
+from veil.brain.storage.brain_authority import EditedMemoryBody
+
 
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
         self.model = model if callable(model) else None
         self.search_results = {}
-        # P3-1: trace's schema is defined locally; memory no longer needs an Ombre process to
-        # describe or authorize it. No dream tool: it was a no-op under Brain authority.
-        self.ombre_tools = {'trace': TRACE}
-        model_tools = [ombre_tool_for_model(tool) for tool in self.ombre_tools.values()]
         self.description = DESCRIPTION
         self.autonomy_mode = False
         # Ticket 363: VEIL's own notes on each memory (locks, links, sources, merges) and the save Peter
@@ -256,7 +218,7 @@ class NativeMemoryTools:
                 self.events.dream_pass('startup')
             except Exception as exc:
                 logging.getLogger(__name__).warning('startup event recovery failed (%s)', type(exc).__name__)
-        self.tools = [HOLD, SEARCH, *model_tools, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
+        self.tools = [HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
                       *([MEMORY_TIMELINE] if self.events is not None else [])]
 
     def _memory_limit(self):
@@ -303,88 +265,40 @@ class NativeMemoryTools:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
     def _visible_records(self, include_hidden=False):
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.memory.brain_authority.db_path) as reader:
-                    entries = reader.panel_entries(limit=10000)
-                    records = {}
-                    for entry in entries:
-                        if entry.get('delete_pending') or entry.get('is_hidden'):
-                            continue
-                        if entry['bucket'] not in ('dynamic', 'permanent'):
-                            continue
-                        if (entry.get('type') or entry['bucket']).casefold() not in ('dynamic', 'permanent', 'feel'):
-                            continue
-                        records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
-                    return records
-            except Exception:
-                return {}
-        # Read only actual bucket folders, never letters, plans, sources or private files.
-        vault_path = role_vault_path(self.memory.store.root, self.memory.cfg.id)
-        hidden = self.memory.hidden_ids()
-        from veil.tools.tools_agent import _redirected
-        if not vault_path.exists():
+        from veil.brain.storage.brain_read import BrainRead
+        try:
+            with BrainRead(self.memory.brain_authority.db_path) as reader:
+                entries = reader.panel_entries(limit=10000)
+                records = {}
+                for entry in entries:
+                    if entry.get('delete_pending') or (entry.get('is_hidden') and not include_hidden):
+                        continue
+                    if entry['bucket'] not in ('dynamic', 'permanent'):
+                        continue
+                    if (entry.get('type') or entry['bucket']).casefold() not in ('dynamic', 'permanent', 'feel'):
+                        continue
+                    records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
+                return records
+        except Exception:
             return {}
-        if _redirected(vault_path):
-            raise ValueError('redirected vault')
-        vault = vault_path.resolve()
-        records = {}
-        for folder in ('dynamic', 'permanent', 'feel'):
-            for path in (vault / folder).rglob('*.md'):
-                if (not path.resolve().is_relative_to(vault) or _redirected(path)
-                        or any(_redirected(parent) for parent in path.parents if parent.is_relative_to(vault))):
-                    continue
-                raw = path.read_text(encoding='utf-8')
-                lines = raw.splitlines()
-                if not lines or lines[0].strip() != '---':
-                    continue
-                end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
-                if end is None:
-                    continue
-                meta = {}
-                for line in lines[1:end]:
-                    key, sep, value = line.partition(':')
-                    # Match Memory.refresh_visibility(): relation_links may contain
-                    # nested YAML keys such as ``type`` which are not bucket metadata.
-                    if sep and not line[:1].isspace():
-                        meta[key.strip()] = self.memory._frontmatter_scalar(value)
-                if meta.get('type', folder).casefold() not in ('dynamic', 'permanent', 'feel'):
-                    continue
-                if meta.get('source_tool', '').casefold() == 'letter' or '__letter__' in '\n'.join(lines[1:end]):
-                    continue
-                key = meta.get('id', '')
-                if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', key) or (key in hidden and not include_hidden):
-                    continue
-                if meta.get('deleted_at', '').casefold() not in ('', 'null', 'none', 'false'):
-                    continue
-                if self.memory.state['entries'].get(key, {}).get('deleted'):
-                    continue
-                if key in records:
-                    raise ValueError('ambiguous memory ID')
-                records[key] = (meta.get('title') or meta.get('name') or key, raw)
-        return records
 
     def _visible_id(self, memory_id):
         """Existence by ID, never by a bounded list; same bucket/delete rules as the page."""
         if not isinstance(memory_id, str) or not memory_id:
             return False
-        auth = getattr(self.memory, 'brain_authority', None)
-        if auth is not None:
-            try:
-                from veil.brain.storage.brain_read import BrainRead
-                with BrainRead(auth.db_path) as reader:
-                    row = reader.connection.execute(
-                        'SELECT bucket FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0',
-                        (memory_id,)).fetchone()
-                    if row is None or row['bucket'] not in ('dynamic', 'permanent'):
-                        return False
-                    return reader.connection.execute(
-                        "SELECT 1 FROM delete_requests WHERE memory_id=? AND status='pending'",
-                        (memory_id,)).fetchone() is None
-            except Exception:
-                return False
-        return memory_id in self._visible_records()
+        try:
+            from veil.brain.storage.brain_read import BrainRead
+            with BrainRead(self.memory.brain_authority.db_path) as reader:
+                row = reader.connection.execute(
+                    'SELECT bucket FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0',
+                    (memory_id,)).fetchone()
+                if row is None or row['bucket'] not in ('dynamic', 'permanent'):
+                    return False
+                return reader.connection.execute(
+                    "SELECT 1 FROM delete_requests WHERE memory_id=? AND status='pending'",
+                    (memory_id,)).fetchone() is None
+        except Exception:
+            return False
 
     def panel_versions(self, memory_id):
         """Earlier versions of one memory, newest first, as plain text Lan can read and restore."""
@@ -407,9 +321,7 @@ class NativeMemoryTools:
         fields = {'content': chosen['body']}
         if chosen['title']:
             fields['title'] = chosen['title']
-        # Restoring puts back exactly what was there: the page's 1500-character box is for typing by hand, and
-        # recall showing only the first 600 characters (ticket 353) never touches what is stored. Only what Ombre
-        # itself would refuse (its per-memory byte limit) stops a restore.
+        # Restoring puts back exactly what was there; only the per-memory byte limit stops a restore.
         if len(chosen['body'].encode('utf-8')) > MERGED_MEMORY_LIMIT_BYTES:
             return False, '这个旧版本超过记忆库能保存的长度，没有恢复。'
         args = {'bucket_id': memory_id, **fields, 'edit_reason': identity_text('{user_name} restored an earlier version on the memory page.', self.memory.cfg)}
@@ -422,51 +334,19 @@ class NativeMemoryTools:
         return True, note
 
     def panel_archived(self):
-        """Archived memories (merged copies and ones Ombre let fade), never ones Lan deleted."""
-        if has_write_authority(self.memory):
-            # P2-B: with Brain authoritative the vault archive is a stale Ombre copy. The list and
-            # the unarchive check must come from brain.db or the page shows old rows and refuses
-            # memories archived after the switch.
-            from veil.brain.storage.brain_read import BrainRead
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                rows = reader.archived(limit=10000)
-                titles = {into: reader.title(into) or into
-                          for into in {row['merged_into'] for row in rows} if into}
-            out = []
-            for row in rows:
-                into = row['merged_into']
-                out.append({'memory_id': row['memory_id'], 'title': row['title'],
-                            'created': row['created'] or '', 'body': (row['body'] or '').strip(),
-                            'merged_into': into,
-                            'merged_into_title': titles.get(into, '')})
-            return out
-        vault_path = role_vault_path(self.memory.store.root, self.memory.cfg.id)
-        archive = vault_path / 'archive'
-        try:
-            notes = self.sidecar.all()
-        except Exception:
-            notes = {}
+        """Archived memories (merged copies and archived entries), never deleted ones."""
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            rows = reader.archived(limit=10000)
+            titles = {into: reader.title(into) or into
+                      for into in {row['merged_into'] for row in rows} if into}
         out = []
-        if not archive.exists():
-            return out
-        from veil.tools.tools_agent import _redirected
-        if _redirected(vault_path) or _redirected(archive):
-            raise ValueError('redirected vault')
-        vault = vault_path.resolve()
-        for path in archive.rglob('*.md'):
-            if not path.resolve().is_relative_to(vault) or _redirected(path):
-                continue
-            meta, body = parse_frontmatter(path.read_text(encoding='utf-8'))
-            key = str(meta.get('id') or '')
-            if (not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', key)
-                    or self.memory.state['entries'].get(key, {}).get('deleted')
-                    or meta.get('source_tool', '').casefold() == 'letter'):
-                continue
-            into = notes.get(key, {}).get('merged_into')
-            out.append({'memory_id': key, 'title': meta.get('title') or meta.get('name') or key,
-                        'created': meta.get('created', ''), 'body': body.strip(),
-                        'merged_into': into, 'merged_into_title': (self.memory.title_for(into) or '') if into else ''})
-        out.sort(key=lambda row: row['created'], reverse=True)
+        for row in rows:
+            into = row['merged_into']
+            out.append({'memory_id': row['memory_id'], 'title': row['title'],
+                        'created': row['created'] or '', 'body': (row['body'] or '').strip(),
+                        'merged_into': into,
+                        'merged_into_title': titles.get(into, '')})
         return out
 
     def panel_unarchive(self, memory_id):
@@ -555,22 +435,12 @@ class NativeMemoryTools:
             return None
 
     def _pinned_ids(self):
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                return set(reader.pinned_ids())
-        pinned = set()
-        for key, (_, raw) in self._visible_records(include_hidden=True).items():
-            if str(parse_frontmatter(raw)[0].get('pinned', '')).casefold() in ('true', '1', 'yes'):
-                pinned.add(key)
-        return pinned
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            return set(reader.pinned_ids())
 
     def library_stats(self, records=None):
-        """Ticket 427: one status line Peter can ask for, replacing Ombre's pulse.
-
-        Counts what Lan may see plus how much is archived, the newest write and the
-        on-disk size. It reads the vault directly, so it costs no model call and no Ombre round trip.
-        """
+        """One status line for memory_catalog: counts, newest write and size from Brain."""
         records = self._visible_records() if records is None else records
         events = sum(1 for _, raw in records.values() if 'import_marker:' in raw[:600])
         stamps = []
@@ -578,22 +448,12 @@ class NativeMemoryTools:
             stamp = self._created_of(raw)
             if stamp is not None:
                 stamps.append(stamp)
-        archived = 0
-        if getattr(self.memory, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_read import BrainRead
-            try:
-                with BrainRead(self.memory.brain_authority.db_path) as reader:
-                    archived = len(reader.archived(limit=10000))
-            except Exception:
-                archived = 0
-        else:
-            vault = role_vault_path(self.memory.store.root, self.memory.cfg.id)
-            try:
-                for path in (vault / 'archive').rglob('*.md'):
-                    if path.is_file() and not path.is_symlink():
-                        archived += 1
-            except OSError:
-                pass
+        from veil.brain.storage.brain_read import BrainRead
+        try:
+            with BrainRead(self.memory.brain_authority.db_path) as reader:
+                archived = len(reader.archived(limit=10000))
+        except Exception:
+            archived = 0
         size = sum(len(raw.encode('utf-8')) for _, raw in records.values())
         newest = max(stamps).strftime('%Y-%m-%d') if stamps else ''
         parts = [f'{len(records)} memories']
@@ -804,31 +664,22 @@ class NativeMemoryTools:
                 return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
             return identity_text('{user_name} approved and the memory was deleted.', self.memory.cfg), '成功', f'{summary}（已删除）'
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
-        brain_authority = has_write_authority(self.memory)
-        # BrainWriter can compare the hash inside the same write transaction; the Ombre path cannot.
-        brain_atomic = bool(expected_sha) and brain_authority
+        brain_atomic = bool(expected_sha)
         operation_id = None
         try:
             safe_args = {key: value for key, value in args.items()
                          if key not in (*banned, 'edit_reason', 'delete', 'expected_sha256')}
-            # The authorized edit path must remain an edit after MCP conversion.
             safe_args['delete'] = False
-            if brain_authority:
-                # BrainWriter archives the old version inside the same write transaction, so this
-                # layer must not add a second copy. Pass the reason through so a panel edit or a
-                # version restore is recorded as itself, not as 'trace'. Keep the exact raw Markdown
-                # (title included) so Brain's restore_version can restore the old title too.
-                safe_args['edit_reason'] = edit_reason
-                safe_args['archive_raw'] = True
+            # BrainWriter archives the old version inside the same write transaction. Keep the
+            # exact raw Markdown (title included) so Brain's restore_version can restore the title too.
+            safe_args['edit_reason'] = edit_reason
+            safe_args['archive_raw'] = True
             if brain_atomic:
                 safe_args['expected_sha256'] = expected_sha
             operation_id, duplicate_operation = self.memory.begin_write(safe_args)
             if duplicate_operation is not None:
                 return ('This memory update is still unconfirmed after its earlier connection failure. '
                         'It was not sent again; check the memory service before another edit.'), '出错', summary
-            if not brain_authority and not self._save_version(memory_id, args, old):
-                self.memory.finish_write(operation_id, 'not_submitted')
-                return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
             result = self.memory.call('trace', safe_args, write_operation=operation_id)
         except WriteConflict:
             if operation_id:
@@ -1188,43 +1039,25 @@ class NativeMemoryTools:
                 return (head + ': 《' + str(saved['title']) + '》 (event ' + str(saved['event_id'])
                         + '). Later parts of the same thing update this one; use memory_timeline to read it '
                           'from the start.' + note), '成功', f"故事：{summary}"
-        importance, pinned = args.get('importance'), args.get('pinned')
-        if importance is not None or pinned is not None:
-            if target_id is not None:
-                return 'importance and pinned apply only to a new memory. Change an existing one with trace.', '被拒绝', summary
-            if importance is not None and (type(importance) is not int or not 1 <= importance <= 10):
-                return 'importance must be a whole number from 1 to 10.', '被拒绝', summary
-            if pinned is not None and type(pinned) is not bool:
-                return 'pinned must be true or false.', '被拒绝', summary
-            if pinned:
-                if self.autonomy_mode:
-                    return identity_text('Pinning is available only while chatting with {user_name}, not during autonomous activity.', self.memory.cfg), '被拒绝', summary
-                if importance is not None:
-                    return 'A pinned memory always has importance 10; do not pass importance with pinned.', '被拒绝', summary
-                if not why.strip():
-                    return 'A pinned memory needs why_remembered: say why it must always surface first.', '被拒绝', summary
-                if len(self._pinned_ids()) >= PINNED_LIMIT:
-                    return (f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace first, or save this '
-                            'one without pinned.'), '被拒绝', summary
         if target_id is not None:
             return self._rewrite(args, summary)
         if link_to is not None and (not isinstance(link_to, str) or not self._editable(link_to)):
             return ('link_to must be a memory you were shown: an automatic recall, a breath_search result or one the '
                     'program offered. Search again and use its ID.'), '被拒绝', summary
         related = self._related(title.strip(), content.strip()) if link_to is None else []
-        ombre_args = {'content': content.strip(), 'title': title.strip()}
+        hold_args = {'content': content.strip(), 'title': title.strip()}
         if why.strip():
-            ombre_args['why_remembered'] = why.strip()
+            hold_args['why_remembered'] = why.strip()
         if pinned:
-            ombre_args['pinned'] = True
+            hold_args['pinned'] = True
         elif importance is not None:
-            ombre_args['importance'] = importance
-        operation_id, duplicate_operation = self.memory.begin_write(ombre_args)
+            hold_args['importance'] = importance
+        operation_id, duplicate_operation = self.memory.begin_write(hold_args)
         if duplicate_operation is not None:
             return ('This save is still unconfirmed after its earlier connection failure. '
                     'It was not sent again; check the memory service before creating a new save.'), '出错', summary
         try:
-            text = self.memory.call('hold', ombre_args, write_operation=operation_id)
+            text = self.memory.call('hold', hold_args, write_operation=operation_id)
         except MemoryToolError as exc:
             if exc.code in {'closed', 'connection'}:
                 return ('The memory service was closed before this save was submitted. '
@@ -1232,10 +1065,10 @@ class NativeMemoryTools:
             return ('The save result is unconfirmed. Do not claim the memory was saved; it was not sent again '
                     'and will remain pending for safe review after recovery.'), '出错', summary
         try:
-            kind = self.memory.record_native(ombre_args, text)
+            kind = self.memory.record_native(hold_args, text)
         except ValueError:
-            # Memory.call already records Ombre's confirmed response before
-            # this local index update.  Report the local failure without
+            # Memory.call already records Brain's confirmed response before
+            # this local index update. Report the local failure without
             # inviting a duplicate hold.
             return 'The save was confirmed, but its local memory index could not be updated. Do not save it again; reopen the memory service before continuing.', '出错', summary
         memory_id = self.memory.created_id(text)
@@ -1297,15 +1130,8 @@ class NativeMemoryTools:
         old_document = self.memory.raw_content_for(target_id)
         if old_document is None:
             return 'The complete target memory could not be read, so nothing was changed.', '被拒绝', summary
-        if not (write_authority := has_write_authority(self.memory)):
-            if not self._save_version(target_id, {'content': content, 'why_remembered': why},
-                                      old_document, operation_reason='hold(target_id) 重写'):
-                return 'The complete previous version could not be safely archived, so nothing was changed.', '出错', summary
-        trace_args = {'bucket_id': target_id, 'content': content, 'edit_reason': 'hold(target_id) 重写'}
-        if write_authority:
-            # P6-S2 review: store the full old Markdown (including front matter) inside the single
-            # Brain version row instead of creating a second duplicate version row.
-            trace_args['archive_raw'] = True
+        trace_args = {'bucket_id': target_id, 'content': content,
+                      'edit_reason': 'hold(target_id) 重写', 'archive_raw': True}
         if isinstance(title, str) and title.strip():
             trace_args['title'] = title.strip()[:TITLE_LIMIT]
         if why.strip():
@@ -1336,29 +1162,13 @@ class NativeMemoryTools:
         return result, '成功', f'重写：{summary}（{target_id}）{note}'
 
     def _archive(self, memory_id, into, reason):
-        """Move a memory to Ombre's archive (not deleted: Lan restores it on the memory page)."""
-        if has_write_authority(self.memory):
-            try:
-                self.memory.call('trace', {'bucket_id': memory_id, 'merge_into': into})
-            except Exception:
-                return False
-            self.memory.bucket_details_cache.pop(memory_id, None)
-            self.search_results.pop(memory_id, None)
-            try:
-                self.sidecar.merged_into(memory_id, into)
-            except Exception:
-                pass
-            return True
-        old = self.memory.raw_content_for(memory_id)
-        if old is None or not self._save_version(memory_id, {'archived': True}, old, operation_reason=reason):
-            return False
+        """Move a duplicate memory to Brain's archive (not deleted: restorable on the memory page)."""
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'delete': True})
+            self.memory.call('trace', {'bucket_id': memory_id, 'merge_into': into})
         except Exception:
             return False
-        self.memory.bucket_details_cache.pop(memory_id, None); self.search_results.pop(memory_id, None)
-        if self.memory.refresh_visibility(memory_id):
-            return False
+        self.memory.bucket_details_cache.pop(memory_id, None)
+        self.search_results.pop(memory_id, None)
         try:
             self.sidecar.merged_into(memory_id, into)
         except Exception:
@@ -1369,7 +1179,7 @@ class NativeMemoryTools:
         query = args.get('query')
         if not isinstance(query, str) or not query.strip():
             return 'The search query must be non-empty text.', '被拒绝', 'breath_search'
-        ombre_args = {'query': query.strip(), 'mode': 'automatic', 'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS}
+        search_args = {'query': query.strip(), 'mode': 'automatic', 'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS}
         try:
             start = self._date_bound(args.get('date_from'), upper=False)
             end = self._date_bound(args.get('date_to'), upper=True)
@@ -1378,12 +1188,11 @@ class NativeMemoryTools:
         if start and end and start > end:
             return 'date_from cannot be later than date_to.', '被拒绝', 'breath_search'
         if start:
-            ombre_args['date_from'] = args['date_from'].strip()
+            search_args['date_from'] = args['date_from'].strip()
         if end:
-            ombre_args['date_to'] = args['date_to'].strip()
-        text = self.memory.call('breath_search', ombre_args)
-        # Ticket 384: Ombre returns archived memories too. Check each hit's current state on disk first, then keep
-        # three, so an archived old version neither takes a slot nor is shown to Peter (same order as recall, 381).
+            search_args['date_to'] = args['date_to'].strip()
+        text = self.memory.call('breath_search', search_args)
+        # Filter archived/deleted hits before capping at 3.
         found = self.memory.context_visible(ordinary_hits(text, limit=3 + SEARCH_SPARE_HITS))[:3]
         # Keep earlier results so a memory found a moment ago can still be extended (ticket 183).
         self.memory.mark_surfaced([key for key, _ in found])

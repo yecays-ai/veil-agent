@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,25 +9,8 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import HOLD, MEMORY_CATALOG, PINNED_LIMIT, SEARCH, NativeMemoryTools, ToolSet
-from test_memory import Backend
-from test_native_memory import _seed_brain_md
+from test_memory import seed_brain_memory
 from veil.core.veil_agent import Budget, Character, Store
-
-
-class PinningBackend(Backend):
-    """Like Ombre: hold(pinned=True) answers with the pin line, not 新建."""
-    def list_tools(self):
-        names = ('trace', 'dream')
-        return [SimpleNamespace(name=name, inputSchema={'type': 'object', 'properties': {}},
-                                description=f'upstream {name}') for name in names]
-
-    def call(self, name, args):
-        if name == 'hold' and args.get('pinned'):
-            self.calls.append((name, args))
-            key = f'pin{len(self.rows):09x}'
-            self.rows[key] = dict(args)
-            return f'📌钉选→{key} 未分类'
-        return super().call(name, args)
 
 
 class Base(unittest.TestCase):
@@ -39,43 +23,60 @@ class Base(unittest.TestCase):
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.backend = PinningBackend(self.store.root / 'fake' / 'memory' / 'dynamic')
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
+        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='files ',
             consume_capability_event=lambda: None, announce_autonomy=lambda: None,
             invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
         self.tools = ToolSet(files, NativeMemoryTools(self.memory, 8192))
         self.native = self.tools.native
-        self.vault = self.store.root / 'fake' / 'memory'
 
-    def write(self, key, created=None, folder='dynamic', extra=''):
-        path = self.vault / folder / f'{key}.md'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        stamp = f"created: '{created}'\n" if created else ''
-        raw = f'---\nid: {key}\ntitle: T {key}\n{stamp}{extra}---\nbody {key}\n'
-        path.write_text(raw, encoding='utf-8')
-        _seed_brain_md(self.memory, key, raw, bucket=folder)
+    def write(self, key, created='', folder='dynamic', pinned=False, dont_surface=False):
+        seed_brain_memory(
+            self.memory, key, f'body {key}\n', title=f'T {key}',
+            created=created, bucket=folder, mtype=folder, pinned=pinned)
+        if dont_surface:
+            conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+            try:
+                conn.execute('UPDATE memories SET dont_surface=1 WHERE id=?', (key,))
+                conn.commit()
+            finally:
+                conn.close()
 
-    def holds(self):
-        return [args for name, args in self.backend.calls if name == 'hold']
+    def _row(self, memory_id):
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            return conn.execute('SELECT * FROM memories WHERE id=?', (memory_id,)).fetchone()
+        finally:
+            conn.close()
+
+    def _count(self):
+        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
+        try:
+            return conn.execute('SELECT COUNT(*) FROM memories').fetchone()[0]
+        finally:
+            conn.close()
 
 
 class HoldImportanceTests(Base):
     def test_importance_is_forwarded_for_a_new_memory(self):
         result, state, _ = self.tools.invoke('hold', {'title': 'A', 'content': 'a', 'importance': 8})
         self.assertEqual(state, '成功', result)
-        self.assertEqual(self.holds()[-1]['importance'], 8)
-        _, state, _ = self.tools.invoke('hold', {'title': 'B', 'content': 'b'})
+        mid_a = result.split('memory_id: ')[1].split()[0]
+        self.assertEqual(self._row(mid_a)['importance'], 8)
+        result, state, _ = self.tools.invoke('hold', {'title': 'B', 'content': 'b'})
         self.assertEqual(state, '成功')
-        self.assertNotIn('importance', self.holds()[-1])
+        mid_b = result.split('memory_id: ')[1].split()[0]
+        self.assertEqual(self._row(mid_b)['importance'], 5)
 
-    def test_bad_importance_or_pinned_values_never_reach_ombre(self):
+    def test_bad_importance_or_pinned_values_never_write_to_brain(self):
         for extra in ({'importance': 0}, {'importance': 11}, {'importance': True}, {'importance': '7'},
                       {'importance': 5.5}, {'pinned': 'yes'}, {'pinned': 1}):
             _, state, _ = self.tools.invoke('hold', {'title': 'x', 'content': 'x', **extra})
             self.assertEqual(state, '被拒绝', extra)
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), 0)
 
     def test_importance_and_pinned_are_refused_when_updating_an_existing_memory(self):
         self.memory.mark_surfaced(['mem001'])
@@ -83,7 +84,7 @@ class HoldImportanceTests(Base):
             result, state, _ = self.tools.invoke('hold', {'target_id': 'mem001', 'content': 'more', **extra})
             self.assertEqual(state, '被拒绝')
             self.assertIn('trace', result)
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), 0)
 
     def test_schema_documents_both_fields(self):
         self.assertEqual(HOLD.inputSchema['properties']['importance']['maximum'], 10)
@@ -98,26 +99,26 @@ class PinnedTests(Base):
         _, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                  'why_remembered': 'always', 'importance': 7})
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), 0)
 
-    def test_pinned_save_is_recorded_even_though_ombre_answers_with_a_pin_line(self):
+    def test_pinned_save_is_recorded_with_importance_10(self):
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'must surface first'})
         self.assertEqual(state, '成功', result)
-        sent = self.holds()[-1]
-        self.assertIs(sent['pinned'], True)
-        self.assertNotIn('importance', sent)
-        self.assertIn('memory_id: pin', result)
+        mid = result.split('memory_id: ')[1].split()[0]
+        row = self._row(mid)
+        self.assertEqual(row['pinned'], 1)
+        self.assertEqual(row['importance'], 10)
         self.assertEqual(len(self.memory.state['entries']), 1)
 
-    def test_pinned_is_capped_below_ombres_own_limit(self):
+    def test_pinned_is_capped_at_pinned_limit(self):
         for i in range(PINNED_LIMIT):
-            self.write(f'p{i}', folder='permanent', extra='pinned: true\ntype: permanent\n')
+            self.write(f'p{i}', folder='permanent', pinned=True)
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'again'})
         self.assertEqual(state, '被拒绝')
         self.assertIn(str(PINNED_LIMIT), result)
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), PINNED_LIMIT)
         # An ordinary save is unaffected by a full pinned shelf.
         _, state, _ = self.tools.invoke('hold', {'title': 'N', 'content': 'n', 'importance': 7})
         self.assertEqual(state, '成功')
@@ -127,17 +128,16 @@ class PinnedTests(Base):
         result, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                       'why_remembered': 'x'})
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), 0)
 
     def test_hidden_pinned_memories_still_count_toward_the_cap(self):
         for i in range(PINNED_LIMIT):
-            extra = 'pinned: true\ntype: permanent\n' + ('dont_surface: true\n' if i == 0 else '')
-            self.write(f'p{i}', folder='permanent', extra=extra)
+            self.write(f'p{i}', folder='permanent', pinned=True, dont_surface=(i == 0))
         self.assertEqual(len(self.native._pinned_ids()), PINNED_LIMIT)
         _, state, _ = self.tools.invoke('hold', {'title': 'P', 'content': 'p', 'pinned': True,
                                                  'why_remembered': 'again'})
         self.assertEqual(state, '被拒绝')
-        self.assertEqual(self.holds(), [])
+        self.assertEqual(self._count(), PINNED_LIMIT)
 
     def test_trace_cannot_pin_during_autonomous_activity(self):
         self.write('plain')
@@ -146,7 +146,7 @@ class PinnedTests(Base):
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('autonomous', result)
-        self.assertNotIn('trace', [n for n, _ in self.backend.calls])
+        self.assertEqual(self._row('plain')['pinned'], 0)
 
     def test_trace_pin_needs_a_reason(self):
         self.write('plain')
@@ -154,26 +154,23 @@ class PinnedTests(Base):
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('edit_reason', result)
-        self.assertNotIn('trace', [n for n, _ in self.backend.calls])
         _, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': '  '})
         self.assertEqual(state, '被拒绝')
-        self.assertNotIn('trace', [n for n, _ in self.backend.calls])
         for odd_pin in ('true', '1', 1.0):
             _, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': odd_pin, 'edit_reason': '\u200b '})
             self.assertEqual(state, '被拒绝', odd_pin)
-        self.assertNotIn('trace', [n for n, _ in self.backend.calls])
+        self.assertEqual(self._row('plain')['pinned'], 0)
 
     def test_trace_cannot_pin_past_the_cap(self):
         for i in range(PINNED_LIMIT):
-            self.write(f'p{i}', folder='permanent', extra='pinned: true\ntype: permanent\n')
+            self.write(f'p{i}', folder='permanent', pinned=True)
         self.write('plain')
         self.memory.state['entries']['plain'] = {'title': 'T plain', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body plain'}
         self.memory.state['entries']['p0'] = {'title': 'T p0', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body p0'}
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': 'why'})
         self.assertEqual(state, '被拒绝')
         self.assertIn(str(PINNED_LIMIT), result)
-        self.assertNotIn('trace', [n for n, _ in self.backend.calls])
-
+        self.assertEqual(self._row('plain')['pinned'], 0)
 
 
 class CatalogBrowseTests(Base):
@@ -215,7 +212,6 @@ class CatalogBrowseTests(Base):
         self.assertEqual(total, 5)
         rows, total = self.walk(created_from='2026-10-30')
         self.assertEqual(sorted(row['memory_id'] for row in rows), ['m5', 'm6'])
-        # A memory with no readable creation date cannot prove it is in the period.
         self.assertNotIn('nodate', [row['memory_id'] for row in rows])
 
     def test_default_order_and_item_shape_stay_compatible(self):
@@ -229,11 +225,10 @@ class CatalogBrowseTests(Base):
         for args in ({'order': 'random'}, {'created_from': '2026-13-01'}, {'created_to': 'yesterday'},
                      {'created_from': '2026-11-02', 'created_to': '2026-11-01'}, {'created_from': 5}):
             self.assertEqual(self.native.invoke('memory_catalog', args)[1], '被拒绝', args)
-        # A cursor that is no longer in the listing asks to restart instead of silently skipping.
         self.assertEqual(self.native.invoke('memory_catalog', {'order': 'newest', 'after': 'gone'})[1], '被拒绝')
 
     def test_legacy_dont_surface_stays_in_time_browsing(self):
-        self.write('secret', created='2026-10-20T10:00:00+08:00', extra='dont_surface: true\n')
+        self.write('secret', created='2026-10-20T10:00:00+08:00', dont_surface=True)
         self.write('open', created='2026-10-20T11:00:00+08:00')
         rows, total = self.walk(order='newest', created_from='2026-10-20', created_to='2026-10-20')
         self.assertEqual([row['memory_id'] for row in rows], ['open', 'secret'])
@@ -241,7 +236,7 @@ class CatalogBrowseTests(Base):
 
 
 class SearchDateTests(Base):
-    def test_dates_reach_ombre_only_when_valid(self):
+    def test_dates_reach_search_only_when_valid(self):
         calls = []
         self.memory.call = lambda name, args, **kw: calls.append((name, args)) or ''
         text, state, _ = self.native.invoke('breath_search', {'query': 'x', 'date_from': '2026-10-19', 'date_to': '2026-10-25'})

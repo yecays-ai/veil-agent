@@ -84,7 +84,7 @@ class ApiRoutes:
             try:
                 self._send(200, json.loads(rendered))
             except (TypeError, ValueError):
-                self._send(503, {'error': 'Ombre memory could not be read right now.'})
+                self._send(503, {'error': 'Brain memory could not be read right now.'})
 
     def _get_events(self, query):
         if self._header_guard():
@@ -528,7 +528,7 @@ class ApiRoutes:
             self._send(400, {'error': '无效请求。'})
             return
         if self.hub.memory_tools is None:
-            self._send(404, {'error': 'Ombre 记忆暂不可用。'})
+            self._send(404, {'error': '记忆服务暂不可用。'})
             return
         try:
             tools = self.hub.memory_tools
