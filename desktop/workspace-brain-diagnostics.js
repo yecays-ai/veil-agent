@@ -33,6 +33,7 @@ window.createVeilBrainDiagnostics = function ({
     const listPane = el('div', 'index-pane');
     const detailPane = el('article', 'veil-card reader-pane');
     const pager = el('div', 'inline-controls');
+    const turnsError = el('div', 'inline-controls');
     let selectedId = focusTurnId || '';
     let detailSeq = 0;
     let turnsSeq = 0;
@@ -45,6 +46,13 @@ window.createVeilBrainDiagnostics = function ({
       if (filterModel) qs.set('model', filterModel);
       const res = await reqJson(req, `/api/brain/recall-turns?${qs.toString()}`);
       if (seq !== turnsSeq || renderSeq !== recallRenderSeq) return;
+      if (!res.ok || !res.data) {
+        const retry = btn('重试', 'sm');
+        retry.addEventListener('click', () => loadTurns());
+        turnsError.replaceChildren(el('p', 'muted', '暂时无法读取召回轮次，已加载的内容保留。'), retry);
+        return;
+      }
+      turnsError.replaceChildren();
       const items = res.data?.items || [];
       const total = res.data?.total || 0;
       const trends = res.data?.trends || [];
@@ -295,7 +303,7 @@ window.createVeilBrainDiagnostics = function ({
     }
 
     split.append(listPane, detailPane);
-    host.replaceChildren(filterBar, trendCard, split, pager);
+    host.replaceChildren(filterBar, turnsError, trendCard, split, pager);
     await loadTurns();
     return;
   }

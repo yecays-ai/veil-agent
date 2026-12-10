@@ -135,7 +135,6 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.doesNotMatch(js, /id="lf-owner"|id="lf-mood"/);
   // Dots only for days someone wrote an event, a one-off todo or a mood; daily todos never add one.
   assert.match(js, /\(x\.kind==='event'\|\|lifeOneOffNote\(x\)\)&&x\.state!=='cancelled'&&x\.date===key\)\.length/);
-  assert.match(js, /const key=e\.calendar_undo_id\|\|e\.text\.trim\(\)/);
   assert.match(js, /lifeAutoRecordEnabled=d\.auto_record_enabled;lifeRevision\+\+/);
   assert.match(visual, /\.life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none/);
   assert.match(css, /\.life-detail\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)!important/);
@@ -216,7 +215,7 @@ test('live context view shows request activity and can be detached read-only', a
   assert.match(main, /url\.pathname === '\/api\/pending-approvals'/);
   assert.match(main, /detachedView === 'peter'/);
   assert.match(html, /id="pending-approvals-block"/);
-  assert.match(js, /loadPendingApprovals/);
+  assert.match(js, /veilApprovalsNotify\.createLoader/);
   assert.match(js, /if\(detachedView\)\{\$\('voice-style-toggle'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
 });
 
@@ -467,6 +466,84 @@ test('model settings fetch relay models without a text-only input dropdown', asy
   assert.doesNotMatch(modelPayload, /\blimits:/, 'model saves must not resend cached budget limits');
   assert.match(html, /id="open-budget-settings"/);
   assert.match(main, /'\/api\/models\/fetch'/);
+});
+
+
+test('two different requests with the same error text both stay visible, and a repeated event renders once', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const start = script.indexOf('function add(kind,text,id,time');
+  const end = script.indexOf('function traceBlock(', start);
+  assert.ok(start > 0 && end > start, 'add() slice');
+  const makeNode = () => ({ children: [], className: '', dataset: {}, textContent: '',
+    appendChild() {}, append() {}, prepend() {}, querySelector() { return null; }, replaceChildren() {} });
+  const col = { children: [], insertBefore(child) { this.children.push(child); child.parentNode = this; child.nextSibling = null; } };
+  const ctx = { col, typing: null, pendingTextBubbles: new Map(), displayedErrorRequests: new Set(), displayedEventIds: new Set(),
+    document: { createElement: () => makeNode() }, timelineEnd: () => null, syncMessageReceipt() {},
+    selectedMessageIds: new Set(), render: value => value, updateFavoriteBadge() {}, queueBubbleTranslation() {},
+    stickerBubble: () => false, previousMessage: null, window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(script.slice(start, end), ctx);
+  assert.ok(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'));
+  assert.ok(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'),
+    'different requests with the same text must both render');
+  assert.equal(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'), undefined,
+    'the same event/request must render once');
+  assert.equal(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'), undefined,
+    'a repeated delivery of the same request must render once');
+});
+
+test('pending approvals read failure is shown instead of looking like there are no requests', async () => {
+  const vm = require('node:vm');
+  const nodes = {};
+  const makeNode = id => (nodes[id] = { id, hidden: false, children: [], textContent: '',
+    appendChild(x) { this.children.push(x); }, append() {}, replaceChildren(...xs) { this.children = xs; },
+    setAttribute() {}, querySelector() { return null; } });
+  for (const id of ['pending-approvals-block', 'pending-approvals-list', 'pending-approvals-count',
+    'chat-pending-approvals']) makeNode(id);
+  const window = { veilDesktop: { onOpenApprovals() {} } };
+  const document = { getElementById: id => nodes[id], hasFocus: () => true,
+    createElement: () => ({ children: [], className: '', appendChild(x) { this.children.push(x); }, append() {} }) };
+  vm.runInNewContext(await read('approvals-notify.js'), { window, document });
+  window.veilApprovalsNotify.render([], true);
+  assert.equal(nodes['pending-approvals-block'].hidden, false);
+  assert.match(nodes['pending-approvals-count'].textContent, /没读到/);
+  window.veilApprovalsNotify.render([], false);
+  assert.equal(nodes['pending-approvals-block'].hidden, true);
+});
+
+test('windows app refresh preserves old state and discards a stale failure', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const start = script.indexOf('let windowsAppsSeq=');
+  const end = script.indexOf('\nloadWindowsApps();',start);
+  const nodes = {};
+  const makeNode = () => ({ children: [], textContent: '',
+    before(node) { nodes[node.id] = node; }, remove() { delete nodes[this.id]; },
+    append(...xs) { this.children.push(...xs); } });
+  nodes['windows-apps-list'] = makeNode();
+  nodes['windows-apps-candidates'] = makeNode();
+  nodes['windows-apps-list'].textContent = 'previous list';
+  const pending = [];
+  const ctx = { $: id => nodes[id], document: { createElement: makeNode },
+    api: () => new Promise(resolve => pending.push(resolve)) };
+  vm.createContext(ctx);
+  vm.runInContext(script.slice(start, end), ctx);
+  const fail = { ok: false, status: 503 };
+  const ok = { ok: true, json: async () => ({ apps: [] }) };
+  let readResult = ctx.loadWindowsApps();
+  pending.shift()(fail);
+  await readResult;
+  assert.equal(nodes['windows-apps-list'].textContent, 'previous list');
+  assert.equal(nodes['windows-apps-error'].children[0].textContent, '重试');
+  const stale = ctx.loadWindowsApps();
+  const latest = ctx.loadWindowsApps();
+  const [oldReply, newReply] = pending.splice(0);
+  newReply(ok);
+  await latest;
+  oldReply(fail);
+  await stale;
+  assert.equal(nodes['windows-apps-error'], undefined);
 });
 
 test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, glance status, and life-done', async () => {

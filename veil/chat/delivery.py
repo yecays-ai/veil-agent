@@ -57,6 +57,18 @@ class MessageDelivery:
                               event['message_id'], event['request_id'], event.get('memory_refs'),
                               event.get('attachments')))
 
+    def note_context_read_failure(self, label, exc):
+        """Tell lan once when saved context cannot be read; the current chat still goes through."""
+        failures = self.__dict__.setdefault('_context_read_failures', {})
+        if exc is None:
+            failures.pop(label, None)
+            return ''
+        if failures.get(label) == str(exc):
+            return ''
+        failures[label] = str(exc)
+        self.output(ChatOutput(f'{label}读不出来，这一轮先不带这部分信息：{exc}', is_error=True))
+        return ''
+
     def cancel_autonomy_messages(self):
         pending = getattr(self, '_held_autonomy_messages', None)
         if not pending:

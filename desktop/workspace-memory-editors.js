@@ -8,11 +8,20 @@ window.createVeilMemoryEditors = function ({
 
   async function renderEventsWorkspace(host, req, focusEventId = null) {
     const renderSeq = ++eventsRenderSeq;
-    host.replaceChildren(el('p', '', '正在加载共同经历与事件故事…'));
+    host.querySelector('.events-load-status')?.remove();
+    const loadStatus = el('div', 'events-load-status', '正在加载共同经历与事件故事…');
+    host.prepend(loadStatus);
     const { ok, data } = await reqJson(req, '/api/memory/events');
     if (renderSeq !== eventsRenderSeq) return;  // a newer navigation already owns the view
+    if (!ok) {
+      // 读不到 ≠ 没有：给出可重试的失败态，不渲染“暂无事件故事”。
+      const retry = btn('重试', 'sm');
+      retry.addEventListener('click', () => renderEventsWorkspace(host, req, focusEventId));
+      loadStatus.replaceChildren(el('p', 'muted', '暂时无法读取共同经历，已加载的内容保留。'), retry);
+      return;
+    }
     const events = data?.events || data?.items || [];
-    if (!ok || !Array.isArray(events) || !events.length) {
+    if (!Array.isArray(events) || !events.length) {
       host.replaceChildren(renderEmptyState('暂无事件故事', '共同经历会在自动梳理后按时间线沉淀在这里。'));
       return;
     }

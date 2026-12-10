@@ -2,28 +2,30 @@
 import json
 from pathlib import Path
 
+from veil.core.agent_types import UserError
+
 
 def _read_all_jsonl(path, max_rows=5000):
-    if not path or not Path(path).is_file():
+    if not path:
         return []
     rows = []
     try:
-        with Path(path).open(encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
+        with Path(path).open(encoding='utf-8') as fh:
+            for line_number, line in enumerate(fh, 1):
+                if not line.strip():
                     continue
                 try:
                     obj = json.loads(line)
-                    if isinstance(obj, dict):
-                        rows.append(obj)
-                except ValueError:
-                    continue
-    except OSError:
+                    if not isinstance(obj, dict):
+                        raise ValueError('expected record')
+                except ValueError as exc:
+                    raise UserError(f'{Path(path).name} 第 {line_number} 行无法读取。') from exc
+                rows.append(obj)
+    except FileNotFoundError:
         return []
-    if max_rows and len(rows) > max_rows:
-        return rows[-max_rows:]
-    return rows
+    except (OSError, UnicodeError) as exc:
+        raise UserError(f'{Path(path).name} 暂时无法读取。') from exc
+    return rows[-max_rows:] if max_rows else rows
 
 
 def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
