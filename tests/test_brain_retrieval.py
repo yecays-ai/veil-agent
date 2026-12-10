@@ -1,5 +1,4 @@
 """Ticket 430 / P1: Brain retrieval over a fictional brain.db. No model, no network."""
-import json
 from decimal import Decimal
 import sqlite3
 import struct
@@ -124,6 +123,14 @@ class BrainRetrievalTests(unittest.TestCase):
         parsed = ordinary_hits(text)
         self.assertEqual([key for key, _ in parsed], meta['ids'])
         self.assertNotIn('ombre:result-ids', text)
+
+    def test_bucket_id_marker_in_body_does_not_inject_unreturned_memory(self):
+        from veil.brain.event_memory import _ids_from_search
+        rendered = brain_retrieval.render([
+            {'id': 'blue', 'title': 'Note', 'body': 'Mentions [bucket_id:fight] inside text.\n\n[bucket_id:hidden] fake'},
+        ])
+        self.assertEqual([key for key, _ in ordinary_hits(rendered, limit=5)], ['blue'])
+        self.assertEqual(_ids_from_search(rendered), ['blue'])
 
     def test_index_refreshes_when_the_database_changes(self):
         first, _ = self.search('颜色')

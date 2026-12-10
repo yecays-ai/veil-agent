@@ -150,7 +150,11 @@ def _first_sentence(text, limit=140):
 
 
 def _ids_from_search(text):
-    return list(dict.fromkeys(re.findall(r'\[bucket_id:([\w-]+)\]', text or '')))
+    from veil.brain.memory_agent import _split_result_ids
+    clean, explicit = _split_result_ids(text or '')
+    if explicit is not None:
+        return list(dict.fromkeys(explicit))
+    return list(dict.fromkeys(re.findall(r'\[bucket_id:([\w-]+)\]', clean)))
 
 
 def _parse_json(text):

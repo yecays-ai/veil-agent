@@ -5,7 +5,6 @@ archived, digested and feel memories never reach it; a timeout, a request error,
 and an exhausted budget all keep ticket 381's recall within the timeout; three failures in a row pause it and it comes back; the switch
 off restores 381's recall at once with no model call; nothing written to a memory file; the cost is booked under its own category; wakes
 and the short-context path do not use it."""
-import array
 import json
 import random
 import re
@@ -172,13 +171,11 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual(['cactus'], self.recall(memory)[0])
 
     # --- failures keep ticket 381's recall, quickly ---------------------------------------------------------------
-    def assert_falls_back(self, memory, reason, limit=1.5):
+    def assert_falls_back(self, memory, reason, limit=1.5, expected=('hidden', 'junk', 'quake')):
         started = time.monotonic()
         refs, _ = self.recall(memory)
         self.assertLess(time.monotonic() - started, limit)
-        self.assertTrue(refs)
-        self.assertIn('hidden', refs)
-        self.assertIn('junk', refs)
+        self.assertEqual(list(expected), refs)
         self.assertEqual('failed', memory.judge.last['kind'])
         self.assertEqual(reason, memory.judge.last['reason'])
 
@@ -197,7 +194,8 @@ class RecallJudgeTests(unittest.TestCase):
         self.assert_falls_back(self.memory(model=FakeJudgeModel(answer='{"ids": ["Z"]}')), 'bad_format')
 
     def test_no_embedding_keeps_todays_recall(self):
-        self.assert_falls_back(self.memory(embedder=FakeEmbedder(error=ConnectionError('no route'))), 'embedding_error')
+        self.assert_falls_back(self.memory(embedder=FakeEmbedder(error=ConnectionError('no route'))), 'embedding_error',
+                               expected=('hidden', 'junk'))
 
     def test_a_missing_embeddings_database_keeps_todays_recall(self):
         memory = self.memory()
@@ -205,7 +203,7 @@ class RecallJudgeTests(unittest.TestCase):
         conn.execute('DROP TABLE vectors')
         conn.commit()
         conn.close()
-        self.assert_falls_back(memory, 'vectors_unreadable')
+        self.assert_falls_back(memory, 'vectors_unreadable', expected=('hidden', 'junk'))
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
         memory = self.memory()
@@ -216,7 +214,7 @@ class RecallJudgeTests(unittest.TestCase):
                 raise UserError('向量请求超过共享预算，未发送。')
             return real_estimate(character, model, tokens, rate)
         memory.budget.estimate = refuse_the_judge_only
-        self.assert_falls_back(memory, 'embedding_error')
+        self.assert_falls_back(memory, 'embedding_error', expected=('hidden', 'junk'))
         self.assertEqual([], self.model.calls)
 
     def test_the_judge_s_embedding_request_is_booked_like_other_vector_requests(self):
@@ -250,15 +248,13 @@ class RecallJudgeTests(unittest.TestCase):
         memory.judge.clock = lambda: now[0]
         for _ in range(3):
             refs = self.recall(memory)[0]
-            self.assertIn('hidden', refs)
-            self.assertIn('junk', refs)
+            self.assertEqual(['hidden', 'junk', 'quake'], refs)
         self.assertEqual(3, len(self.model.calls))
         self.assertTrue(memory.judge.breaker_open())
         calls = len(self.model.calls)
         started = time.monotonic()
         refs = self.recall(memory)[0]
-        self.assertIn('hidden', refs)
-        self.assertIn('junk', refs)
+        self.assertEqual(['hidden', 'junk'], refs)
         self.assertLess(time.monotonic() - started, 0.3)
         self.assertEqual(calls, len(self.model.calls))   # paused: no request, no delay
         now[0] += 61

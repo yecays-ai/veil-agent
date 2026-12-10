@@ -5,11 +5,14 @@ authoritative read/write path are unchanged.
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
+
+RESULT_IDS_MARKER = '=== brain:result-ids ==='
 
 DEFAULTS = {
     'backend': 'brain',
@@ -400,11 +403,14 @@ def get_index(db_path, settings):
 
 
 def render(results):
-    """Render ranked Brain search results as [bucket_id:...] blocks."""
+    """Render ranked Brain search results as [bucket_id:...] blocks with an explicit ID footer."""
+    if not results:
+        return ''
     lines = []
     for item in results:
         lines.append('[bucket_id:%s] %s\n%s' % (item['id'], item['title'], item['body']))
-    return '\n\n'.join(lines)
+    ids = json.dumps({'bucket_ids': [item['id'] for item in results]}, ensure_ascii=False)
+    return '\n\n'.join(lines) + f'\n\n{RESULT_IDS_MARKER}\n```json\n{ids}\n```'
 
 
 def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None,

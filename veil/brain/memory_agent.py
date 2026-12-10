@@ -71,14 +71,48 @@ class _QueryVectorCapture:
         return getattr(self._inner, name)
 
 
+_RESULT_IDS_MARKER = '=== brain:result-ids ==='
+
+
+def _split_result_ids(text):
+    """Split rendered search text into (clean_body, explicit_bucket_ids_or_None)."""
+    if not text:
+        return '', None
+    head, marker, tail = text.rpartition(_RESULT_IDS_MARKER)
+    if not marker:
+        return text, None
+    match = re.match(r'\s*```json\s*(\{.*?\})\s*```\s*$', tail, re.S)
+    if not match:
+        return text, None
+    try:
+        ids = json.loads(match.group(1)).get('bucket_ids')
+    except (ValueError, AttributeError):
+        return text, None
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        return text, None
+    return (head[:-2] if head.endswith('\n\n') else head), ids
+
+
 def blocks(text):
-    matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', text))
-    return [(m.group(1), text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)])
+    clean, _ = _split_result_ids(text)
+    matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', clean))
+    return [(m.group(1), clean[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(clean)])
             for i, m in enumerate(matches)]
 
 
 def ordinary_hits(text, limit=3):
-    return blocks(text)[:limit]
+    clean, allowed = _split_result_ids(text)
+    if allowed is not None:
+        allowed_set = set(allowed)
+        matches = [m for m in re.finditer(r'(?:^|\n\n)\[bucket_id:([\w-]+)\]', clean)
+                   if m.group(1) in allowed_set]
+        found = {}
+        for i, m in enumerate(matches):
+            start = m.start() + (2 if clean[m.start():m.start() + 2] == '\n\n' else 0)
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(clean)
+            found.setdefault(m.group(1), clean[start:end])
+        return [(key, found[key]) for key in allowed[:limit] if key in found]
+    return blocks(clean)[:limit]
 
 
 # Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.

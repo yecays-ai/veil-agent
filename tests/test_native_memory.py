@@ -375,10 +375,16 @@ class MemoryToolGuardTests(unittest.TestCase):
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'corrected memory',
                                                'why_remembered': 'fix a mistake'})
         self.assertEqual(state, '成功')
-        self.assertIn('old memory body', self.memory.store.read('fake/memory-versions.jsonl')[0]['old_content'])
+        before_body = self.memory.content_for('mem001', refresh=True)
+        before_raw = self.memory.raw_content_for('mem001')
+        before_versions = self.memory.store.read('fake/memory-versions.jsonl')
+        self.assertIn('old memory body', before_versions[0]['old_content'])
         history, history_state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(history_state, '成功')
         self.assertIn('old memory body', history)
+        self.assertEqual(self.memory.content_for('mem001', refresh=True), before_body)
+        self.assertEqual(self.memory.raw_content_for('mem001'), before_raw)
+        self.assertEqual(self.memory.store.read('fake/memory-versions.jsonl'), before_versions)
 
     def test_trace_wrapper_readback_resolves_full_progress_task_without_extra_progress(self):
         tasks = LongTaskStore(self.store, 'fake')
