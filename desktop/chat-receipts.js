@@ -11,7 +11,8 @@ function syncMessageReceipt(){
     messageReceipt=document.createElement('div');
     messageReceipt.className='message-receipt';
   }
-  if(!owner.dataset.readShown&&!phoneComposerOpen()&&owner.dataset.readAt){
+  if(!owner.dataset.readShown&&!phoneComposerOpen()&&
+     (owner.dataset.readAt||(owner.dataset.processing&&typing?.children[1]?.dataset.kind==='reply'))){
     owner.dataset.readShown='true';
   }
   const label=owner.dataset.readShown?'已读':'已送达';

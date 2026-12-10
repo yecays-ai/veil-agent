@@ -99,16 +99,6 @@ class MessageDelivery:
         self.autonomy_mode = False
         return reply
 
-    def _mark_autonomous_message_read(self, state):
-        message_id = self.reply_later_batch
-        if not message_id or message_id == getattr(self, '_autonomy_read_message_id', None):
-            return
-        self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
-            'batch_id': message_id, 'state': state, 'at': now(), 'read_message_id': message_id,
-        })
-        self._autonomy_read_message_id = message_id
-        self.publish_message_receipt('message_read', message_id)
-
     def publish_message_receipt(self, kind, message_id):
         sink = getattr(self, 'message_receipt_output', None)
         if sink is not None:
@@ -211,8 +201,6 @@ class MessageDelivery:
                 (output or self.output)(ChatOutput(
                     f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
                     memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
-                if autonomy and not self.reply_later_called:
-                    self._mark_autonomous_message_read('replied')
         result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
                   'It is an in-chat gesture, not real money or property.', self.cfg))
         if done and not autonomy:
@@ -558,8 +546,6 @@ class MessageDelivery:
                     (output or self.output)(ChatOutput(f'{self.cfg.name}: {displayed_text}', media,
                                                        message_id, request_id, getattr(self, 'turn_memory_refs', []),
                                                        [attachment] if attachment else []))
-                    if autonomy and not print_receipt and not self.reply_later_called:
-                        self._mark_autonomous_message_read('replied')
             except BaseException:
                 if media and not committed:
                     self.voice.discard(media)
@@ -653,7 +639,6 @@ class MessageDelivery:
         # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
         if self.autonomy_mode:
             if self.reply_later_batch:
-                self._mark_autonomous_message_read('silent')
                 return 'No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent'
             return 'stay_silent needs an incoming chat message.', '被拒绝', 'stay_silent'
         if self.force_reply:

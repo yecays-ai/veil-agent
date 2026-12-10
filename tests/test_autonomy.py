@@ -874,7 +874,6 @@ daily_budget_cny = "2"
             invoke=Mock(return_value=('saved', '成功', 'lab/note.md')))
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
         controller = AutonomyController(chat, self.hub)
-        chat.message_receipt_output = self.hub.output
         self.hub.chat, self.hub.autonomy = chat, controller
         chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
         self.hub.autonomy_busy = True
@@ -886,11 +885,6 @@ daily_budget_cny = "2"
         rows = self.store.read(chat.path)
         self.assertEqual(sum(r.get('message_id') == choice for r in rows), 1)
         self.assertEqual(sum(r.get('content') == 'Answer now.' for r in rows), int(choice == 'send_message'))
-        expected_read = [] if choice == 'reply_later' else [choice]
-        self.assertEqual([row['read_message_id'] for row in self.store.read('test/message-processing.jsonl')
-                          if row.get('read_message_id')], expected_read)
-        self.assertEqual([event['message_id'] for event in self.hub.snapshot(0)['events']
-                          if event['kind'] == 'message_read'], expected_read)
         if choice == 'reply_later':
             reminders = json.loads((self.store.root / 'test/reply-later.json').read_text('utf-8'))
             self.assertEqual(reminders['pending'][0]['batch_id'], choice)
