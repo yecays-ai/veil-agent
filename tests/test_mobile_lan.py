@@ -150,6 +150,11 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, body)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, body))
+            backups = {'authorized_models': ['builtin:backup']}
+            self.assertEqual(self.request(port, '/api/models', backups)[0], 200)
+            self.assertEqual(calls[-1], ('POST', '/api/models', backups))
+            self.assertEqual(self.request(port, '/api/models', backups, key=None)[0], 403)
+            self.assertEqual(self.request(port, '/api/models', {**backups, 'endpoints': []})[0], 400)
             path = '/api/peter-page'
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],

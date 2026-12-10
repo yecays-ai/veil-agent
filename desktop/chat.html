@@ -236,6 +236,9 @@
       <div class="setting-row"><span>记忆后台</span><select id="use-background" aria-label="记忆后台用的模型"></select></div>
       <p class="setting-hint" id="background-hint">重启后生效</p>
       <div class="setting-row"><span>费用上限</span><button id="open-budget-settings" type="button">打开预算管理</button></div>
+      <h4>自动备用模型</h4>
+      <p class="setting-hint">聊天、自主活动或瞄一眼遇到接口故障时，按勾选顺序尝试。不填则不自动切换。备用请求照常计费，也受预算限制。</p>
+      <div id="model-fallback-list" class="model-list"></div>
       <h4>接口</h4><div id="endpoint-list" class="model-list"><p class="muted">还没有接口</p></div>
       <button id="add-endpoint" type="button">添加接口</button>
       <form id="endpoint-form" class="model-form" hidden>
@@ -263,6 +266,7 @@
         <div class="setting-row"><label>最长输入（tokens）<input id="builtin-model-max-input" type="number" min="4096" max="2000000" step="1" required></label><label>该模型输出上限（tokens）<input id="builtin-model-max-output" type="number" min="1" max="65536" step="1" placeholder="使用上方普通回复上限"></label><label>思考模式<select id="builtin-model-thinking"><option value="enabled">开启</option><option value="disabled">关闭</option></select></label></div>
         <div class="setting-row"><label>推理返回字段<select id="builtin-model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
         <div class="setting-row"><label>输入 ¥/百万 tokens<input id="builtin-model-input-price" type="number" min="0" max="10000" step="any" required></label><label>缓存输入 ¥/百万 tokens<input id="builtin-model-cached-price" type="number" min="0" max="10000" step="any" required></label><label>输出 ¥/百万 tokens<input id="builtin-model-output-price" type="number" min="0" max="10000" step="any" required></label></div>
+        <label class="check-row"><input id="builtin-model-tools" type="checkbox">已确认此接口和模型支持工具调用</label>
         <div class="tool-row"><button type="submit">保存内置模型</button><button id="builtin-model-reset" type="button">恢复参数默认（保留 Key）</button><button id="builtin-model-cancel" type="button">取消</button></div>
       </form>
       <button id="add-model" type="button">添加模型</button>
@@ -281,6 +285,7 @@
         <label data-billing-field="tokens">缓存输入 ¥/百万 tokens<input id="model-cached-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">输出 ¥/百万 tokens<input id="model-output-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <div class="setting-row"><label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label><label>推理返回字段<select id="model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
+        <label class="check-row"><input id="model-supports-tools" type="checkbox">已确认此接口和模型支持工具调用</label>
         <label class="check-row"><input id="model-thinking" type="checkbox" checked>思考模式（DeepSeek 必开）</label>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>
