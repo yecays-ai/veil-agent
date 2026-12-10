@@ -9,7 +9,6 @@
 :root{
   /* 兜底色：老 WebView 不认 color-mix 时用这两行，删了会变成透明块 */
   --glass-a: rgba(255,253,250,.80);
-  --glass-b: rgba(255,253,250,.58);
   --glass-a: color-mix(in srgb, var(--veil-paper) 80%, transparent);
   --glass-b: color-mix(in srgb, var(--veil-paper) 58%, transparent);
   --glass-blur: blur(24px) saturate(1.9) brightness(1.04);
@@ -49,17 +48,14 @@ body.detached-window .composer,
 /* 顶栏、侧栏只留左边那条分界线，别和外描边打架 */
 body:not(.detached-window) .navigation{border-right:1px solid var(--glass-line);border-top:0;border-bottom:0}
 body:not(.detached-window) .topbar{border-bottom:1px solid var(--glass-line)}
-body:not(.detached-window) #composer-footer{border-top:1px solid var(--glass-line)}
 
 /* 输入框本体也是浮层：里面再垫一层，让文字块和玻璃分开 */
 body:not(.detached-window) .composer #box{background:transparent}
 
 /* 气泡跟着背景走一点，但不做成玻璃：内容区要能读 */
-.msg.assistant{background:color-mix(in srgb, rgb(var(--bubble-rgb)) 78%, transparent)}
 /* Ticket 418: text sent with a sticker keeps a bubble, so it has to follow the same glass colour as other bubbles. */
 .msg.sticker-msg .msg-sticker-caption{background:color-mix(in srgb, rgb(var(--bubble-rgb)) 78%, transparent)}
 .msg.user.sticker-msg .msg-sticker-caption{background:color-mix(in srgb, rgb(var(--user-rgb)) 82%, transparent)}
-.msg.user{background:color-mix(in srgb, rgb(var(--user-rgb)) 82%, transparent)}
 
 /* 弹层、菜单这类临时浮层同样一份玻璃 */
 .composer-tray,
@@ -106,4 +102,3 @@ details.settings-section>summary:before{
 }
 details.settings-section[open]>summary:before{transform:rotate(45deg)}
 details.settings-section>.section-body{padding:0 0 14px}
-

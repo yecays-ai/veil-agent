@@ -136,7 +136,6 @@ body:not(.detached-window) .topbar {
   align-items: center;
   gap: 10px 14px;
   padding: 8px 18px;
-  -webkit-app-region: drag;
 }
 
 .page.active {
@@ -343,10 +342,10 @@ body:not(.detached-window) .topbar {
 }
 .kpi-card:hover { transform: translateY(-2px); border-color: var(--veil-accent); }
 .kpi-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--veil-soft); }
-.kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--veil-ink); }
+.kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em;  color: var(--veil-ink); }
 .kpi-sub { font-size: 11.5px; color: var(--veil-soft); }
 
-.overview-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.9fr); gap: 14px; align-items: start; }
+.overview-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.9fr); gap: 14px;  }
 @media (max-width: 960px) { .overview-grid { grid-template-columns: 1fr; } }
 
 /* Dual-Stack Growth Chart & Multi-View Coordinates */
@@ -548,7 +547,7 @@ body:not(.detached-window) .topbar {
 .health-kpis { display: flex; flex-wrap: wrap; gap: 16px; }
 .health-kpi-item { display: grid; gap: 2px; min-width: 72px; }
 .health-kpi-item small { font-size: 11px; color: var(--veil-soft); }
-.health-kpi-item strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.health-kpi-item strong { font-size: 17px;  }
 .health-meter-bar { height: 8px; border-radius: 999px; overflow: hidden; display: flex; background: var(--surface-muted); margin-top: 8px; }
 .health-meter-good { background: var(--good); }
 .health-meter-warn { background: var(--warn); }
@@ -574,9 +573,9 @@ body:not(.detached-window) .topbar {
   padding: 20px 22px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22);
 }
 .avatar-preview-frame {
-  width: 96px; height: 96px; border-radius: var(--custom-avatar-radius, 18px);
-  overflow: hidden; border: 2px solid var(--veil-rule-strong); margin: 0 auto 12px;
-  display: grid; place-items: center; background: var(--surface-muted);
+  width: 96px; height: 96px;
+  overflow: hidden;  margin: 0 auto 12px;
+  display: grid; place-items: center;
 }
 .avatar-preview-frame img { width: 100%; height: 100%; object-fit: cover; }
 
@@ -592,7 +591,7 @@ body:not(.detached-window) .topbar {
 .workspace-activity-aside{display:grid;gap:12px;min-width:0}
 #activity-view .workspace-feed,#activity-view .workspace-activity-service{padding:17px;min-width:0}
 #activity-view .workspace-feed .activity-filters{display:flex;flex-wrap:wrap;gap:4px;margin:10px 0 16px}
-#activity-view .workspace-feed .activity-timeline{position:relative;border-left:1px solid var(--veil-rule,var(--line));margin-left:6px;padding-left:17px}
+#activity-view .workspace-feed .activity-timeline{position:relative;margin-left:6px}
 #activity-view .workspace-feed .activity-timeline>:not(p){position:relative}
 #activity-view .workspace-feed .activity-timeline>:not(p)::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--veil-accent,var(--accent));position:absolute;left:-21px;top:16px;pointer-events:none}
 #activity-view .workspace-activity-service .activity-overview{border:0;box-shadow:none;padding:10px 0;background:none}
@@ -654,7 +653,7 @@ body.sidebar-collapsed .workspace-nav-title,body.sidebar-collapsed .workspace-br
 body.sidebar-collapsed .workspace-nav-group{border-bottom:1px solid var(--line);padding-bottom:7px}
 .workspace-heading{margin:0 auto 18px;max-width:1200px}
 .workspace-heading .workspace-kicker,.workspace-hero .workspace-kicker{margin-inline:0}
-.workspace-heading h2{font:normal clamp(24px,2.8vw,34px)/1.2 Georgia,'Microsoft YaHei UI',serif;margin:6px 0;letter-spacing:-.02em}
+.workspace-heading h2{font:normal clamp(24px,2.8vw,34px)/1.2 Georgia,'Microsoft YaHei UI',serif;margin:6px 0}
 .workspace-heading p,.workspace-card p{margin:4px 0 8px;line-height:1.55}
 .workspace-content{max-width:1200px;margin:0 auto;display:grid;gap:14px;min-width:0}
 .workspace-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:13px}
