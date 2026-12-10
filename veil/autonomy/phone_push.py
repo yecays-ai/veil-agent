@@ -4,7 +4,7 @@ from http.client import HTTPSConnection, HTTPException
 import json
 import logging
 import re
-from threading import Lock, Thread
+from threading import Thread
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -72,24 +72,14 @@ def notify(cfg, kind):
 
 
 def for_wake(output, cfg):
-    """Only the first chat bubble or confirmed danmaku in the wake rings."""
-    sent = False
-    lock = Lock()
-
-    def notify_once(kind):
-        nonlocal sent
-        with lock:
-            if sent:
-                return
-            sent = True
-        notify(cfg, kind)
+    """Notify for each delivered chat bubble or confirmed danmaku."""
 
     @wraps(output)
     def deliver(message):
         output(message)
         if (getattr(message, 'message_id', None) and not getattr(message, 'is_error', False)
                 and not getattr(message, 'virtual_card_event', None)):
-            notify_once('chat')
+            notify(cfg, 'chat')
 
-    deliver.notify_danmaku = lambda: notify_once('danmaku')
+    deliver.notify_danmaku = lambda: notify(cfg, 'danmaku')
     return deliver

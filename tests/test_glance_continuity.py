@@ -4,7 +4,7 @@ import time
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import test_chat
 from veil.core.agent_types import now
@@ -81,7 +81,7 @@ class GlanceContinuityTests(unittest.TestCase):
                          ['Caught you browsing the fictional AI forum!'])
         self.assertNotIn('PRIVATE RAW WINDOW CONTENT', json.dumps(tool_rows))
 
-    def test_confirmed_danmaku_and_followup_chat_share_a_bark_notification(self):
+    def test_confirmed_danmaku_does_not_consume_followup_chat_notifications(self):
         from veil.autonomy import phone_push
         from veil.core.agent_types import ChatOutput
         from unittest.mock import patch
@@ -98,7 +98,9 @@ class GlanceContinuityTests(unittest.TestCase):
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
             self.chat.autonomy_message_output(ChatOutput('visible bubble', message_id='saved'))
-            notify.assert_called_once_with(self.cfg, 'danmaku')
+            self.chat.autonomy_message_output(ChatOutput('next bubble', message_id='saved-next'))
+            self.assertEqual(notify.call_args_list,
+                             [call(self.cfg, 'danmaku'), call(self.cfg, 'chat'), call(self.cfg, 'chat')])
 
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):
         self.shown_glance()

@@ -9,7 +9,7 @@ from veil.core.agent_types import ChatOutput
 
 
 class PhonePushTests(unittest.TestCase):
-    def test_one_private_ping_for_visible_autonomous_messages(self):
+    def test_each_visible_autonomous_message_gets_a_private_ping(self):
         with TemporaryDirectory() as folder, patch.object(phone_push, 'Thread') as worker:
             cfg = SimpleNamespace(root=folder, name='Companion')
             path = Path(folder) / '.env'
@@ -24,12 +24,12 @@ class PhonePushTests(unittest.TestCase):
             publish(ChatOutput('secret chat body', message_id='one'))
             publish(ChatOutput('another bubble', message_id='two'))
             self.assertEqual(len(messages), 5)
-            worker.assert_called_once()
-            payload, = worker.call_args.kwargs['args']
-            self.assertEqual(payload, {'device_key': 'dummy-example', 'title': 'Companion',
-                                       'body': '给你发了一条新消息', 'group': 'VEIL',
-                                       'url': 'https://phone.example/'})
-            worker.return_value.start.assert_called_once()
+            expected = {'device_key': 'dummy-example', 'title': 'Companion',
+                        'body': '给你发了一条新消息', 'group': 'VEIL',
+                        'url': 'https://phone.example/'}
+            self.assertEqual([call.kwargs['args'] for call in worker.call_args_list],
+                             [(expected,), (expected,)])
+            self.assertEqual(worker.return_value.start.call_count, 2)
 
     def test_push_icon_is_optional_and_never_carries_chat_credentials(self):
         with TemporaryDirectory() as folder:
