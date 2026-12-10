@@ -113,6 +113,11 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
     schema = json.loads(json.dumps(SEND_MESSAGE))
     schema['function']['description'] = prompts.text('chat.send_message')
     properties = schema['function']['parameters']['properties']
+    if voice:
+        properties['voice'] = {
+            'type': 'boolean',
+            'description': 'true sends this message as a voice message in your own voice; the text is also kept.',
+        }
     properties['transfer'] = {
         'type': 'object', 'description': 'Virtual transfer in chat; no real money.',
         'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}},
@@ -142,11 +147,6 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
             'type': 'string', 'minLength': 1, 'maxLength': 80,
             'description': ('Optional capture_ref token returned by a browsing tool in this turn to send that '
                             'captured view as a chat image (do not combine with file).')}
-    if voice:
-        schema['function']['parameters']['properties']['voice'] = {
-            'type': 'boolean',
-            'description': 'true sends this message as a voice message in your own voice; the text is also kept.',
-        }
     return schema
 
 
