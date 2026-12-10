@@ -67,7 +67,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
 
 class MobileLanTest(TestCase):
     @contextmanager
-    def phone(self, folder, observer=None):
+    def phone(self, folder, observer=None, **options):
         desktop = ThreadingHTTPServer(('127.0.0.1', 0), FakeDesktop)
         desktop.calls = []
         desktop.observer = observer
@@ -75,7 +75,7 @@ class MobileLanTest(TestCase):
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
                 json.dumps({'port': port, 'token': LOCAL_KEY}), encoding='utf8')
-            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture')) as phone:
+            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)) as phone:
                 yield phone, desktop.calls
 
     def request(self, port, path, data=None, *, key=KEY):
@@ -109,14 +109,15 @@ class MobileLanTest(TestCase):
             self.assertEqual(calls, [('GET', '/api/health', None)])
 
     def test_bark_can_fetch_only_the_configured_jpeg_without_the_chat_key(self):
-        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+        name = 'bark-avatar-' + 'a' * 32 + '.jpg'
+        path = '/mobile/assets/' + name
+        with TemporaryDirectory() as folder, self.phone(folder, bark_icon_url='https://phone.invalid' + path) as (port, calls):
             role = Path(folder) / 'fixture'
             role.mkdir()
-            name = 'bark-avatar-' + 'a' * 32 + '.jpg'
             image = b'\xff\xd8\xfffixture\xff\xd9'
             (role / name).write_bytes(image)
             (role / 'secret.jpg').write_bytes(image)
-            path = '/mobile/assets/' + name
+            (role / name.replace('a' * 32, 'b' * 32)).write_bytes(image)
             status, headers, body = self.request(port, path, key=None)
             self.assertEqual((status, headers['Content-Type'], body), (200, 'image/jpeg', image))
             for bad in (path + '?t=private', '/mobile/assets/secret.jpg',

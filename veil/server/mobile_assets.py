@@ -6,6 +6,7 @@ import re
 import threading
 from tempfile import NamedTemporaryFile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from veil.paths import PROJECT_ROOT as ROOT
 
@@ -53,13 +54,14 @@ class MobileAssets:
             return False
         path = self.server.data_dir / self.server.character / match[1]
         try:
-            if query or path.is_symlink():
+            configured = urlsplit(self.server.bark_icon_url)
+            if query or configured.scheme != 'https' or configured.path != '/mobile/' + item or path.is_symlink():
                 raise FileNotFoundError
             with path.open('rb') as source:
                 image = source.read(1024 * 1024 + 1)
             if len(image) > 1024 * 1024 or not image.startswith(b'\xff\xd8\xff') or not image.endswith(b'\xff\xd9'):
                 raise FileNotFoundError
-        except OSError:
+        except (OSError, ValueError):
             self._send(404, {'error': 'not found'})
         else:
             self._send(200, image, 'image/jpeg')
