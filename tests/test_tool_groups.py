@@ -61,13 +61,16 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
         self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
         # Phase 2b: rarer lab/workspace tools are opened on demand.
-        for name in ('run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
+        for name in ('run_lab_python', 'move_lab_file', 'grant_append',
                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'):
             self.assertEqual(group_of(name), 'lab', name)
         for name in ('set_wake_rhythm', 'card_action', 'capability_history'):
             self.assertEqual(group_of(name), 'self', name)
-        # Kept always-on on purpose.
-        self.assertIsNone(group_of('lab_file_digest'))
+        # Kept always-on on purpose (including core tangible gestures).
+        for name in ('lab_file_digest', 'mcp__printer__print_note', 'open_lab_game',
+                     'preview_lab_page', 'desktop_create_file'):
+            self.assertIsNone(group_of(name), name)
+        self.assertEqual(group_of('mcp__printer__preview_image'), 'mcp_printer')
         self.assertEqual(group_of('desktop_icons_read'), 'desktop_files')
         self.assertEqual(group_of('mcp__galatea_garden__get_thread'), 'garden_forum')
         self.assertEqual(group_of('mcp__galatea_garden__nostos_status'), 'garden_play')
@@ -92,6 +95,17 @@ tool_groups = ["web", "github"]
         self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
                          ['web', 'github'])
         self.assertIn('web (', expand['function']['description'])
+
+    def test_print_note_is_offered_without_opening_the_rest_of_the_printer(self):
+        self.chat.tool_groups = ('other',)
+        printer = [{'type': 'function', 'function': {'name': name, 'description': 'Test printer tool',
+                                                   'parameters': {'type': 'object', 'properties': {}}}}
+                   for name in ('mcp__printer__print_note', 'mcp__printer__preview_image')]
+        with patch.object(self.chat.mcp_services, 'schemas', return_value=printer):
+            schemas = {s['function']['name']: s['function'] for s in self.chat.tool_schemas()}
+        self.assertIn('mcp__printer__print_note', schemas)
+        self.assertNotIn('mcp__printer__preview_image', schemas)
+        self.assertNotIn('printing a note', schemas['expand_capability']['description'])
 
     def test_delegate_guidance_lists_only_tools_offered_after_group_collapsing(self):
         provider = {'model': 'fixture-delegate', 'label': 'Fixture Delegate',
