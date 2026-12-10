@@ -588,13 +588,16 @@ class MessageDelivery:
                      'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending'})
         self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
         self.reply_later_called = True
-        self.turn_done = True
+        if not self.autonomy_mode:
+            self.turn_done = True
         return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
 
     def stay_silent(self):
         # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
         if self.autonomy_mode:
-            return 'stay_silent is only for chat turns.', '被拒绝', 'stay_silent'
+            if self.reply_later_batch:
+                return 'No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent'
+            return 'stay_silent needs an incoming chat message.', '被拒绝', 'stay_silent'
         if self.force_reply:
             return identity_text('{user_name} pressed Request Reply, so this turn needs actual message text.', self.cfg), '被拒绝', 'stay_silent'
         self.silent_chosen = True

@@ -244,11 +244,12 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 raise ValueError('This profile action is desktop-only')
         elif path == '/api/models':
             limits = payload.get('limits')
-            candidates = payload.get('authorized_models')
+            fallback = payload.get('fallback')
             budget_only = (set(payload) == {'limits'} and isinstance(limits, dict)
                            and limits and not set(limits) - {'daily_cny', 'monthly_cny'})
-            backups_only = (set(payload) == {'authorized_models'} and isinstance(candidates, list)
-                            and all(isinstance(item, str) for item in candidates))
+            backups_only = (set(payload) == {'fallback'} and isinstance(fallback, dict)
+                            and set(fallback) == {'id', 'enabled'}
+                            and isinstance(fallback['id'], str) and type(fallback['enabled']) is bool)
             if not (budget_only or backups_only):
                 raise ValueError('请在电脑上管理模型接口；手机可切换已有模型、选备用和调整预算')
         elif path == '/api/models/use':

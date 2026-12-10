@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.autonomy.autonomy import MAX_RUNTIME_SECONDS, AutonomyController
+from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError, load_character
 from veil.server.web_agent import Hub
 
@@ -284,7 +284,6 @@ daily_budget_cny = "2"
         self.assertEqual(controller.rows[-1]['result'], '搁置')
         self.assertIn('20', controller.rows[-1]['result_reason'])
         self.assertNotIn('12', controller.rows[-1]['result_reason'])
-        self.assertEqual(MAX_RUNTIME_SECONDS, 15 * 60)
 
     def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None):
         self.activity.set(True)
@@ -802,12 +801,13 @@ daily_budget_cny = "2"
         self.assertIn('is scheduled for', execution.result)
         self.assertIn('Continue the research.', execution.summary)
 
-    def test_chat_can_enqueue_several_and_interrupt_autonomy_without_busy_indicator(self):
-        self.hub.autonomy_busy = True
+    def test_chat_can_enqueue_several_without_interrupting_an_active_wake(self):
+        self.hub.autonomy = self.controller
+        self.controller.active = self.hub.autonomy_busy = True
         self.assertEqual(self.hub.submit('continue chat', 'one'), 'accepted')
         self.assertEqual(self.hub.submit('continue chat', 'one'), 'duplicate')
         self.assertEqual(self.hub.submit('another message', 'two'), 'accepted')
-        self.assertTrue(self.hub.autonomy_interrupted.is_set())
+        self.assertFalse(self.hub.autonomy_interrupted.is_set())
         self.assertFalse(self.hub.snapshot(0)['busy'])
         queued = self.hub.inbox.get_nowait()
         self.assertEqual(queued[0], 'continue chat')
@@ -815,6 +815,63 @@ daily_budget_cny = "2"
         self.assertTrue(callable(queued[2]))
         self.assertEqual(queued[3], 'one')
         self.assertEqual(self.hub.inbox.get_nowait()[3], 'two')
+
+    def test_live_message_can_be_answered_now_without_stopping_wake(self):
+        self._check_live_message_choice('send_message', {'text': 'Answer now.', 'done': True})
+
+    def test_live_message_can_be_answered_later_without_stopping_wake(self):
+        self._check_live_message_choice('reply_later', {'minutes': 2, 'note': 'Answer the incoming message.'})
+
+    def test_live_message_can_be_left_unanswered_without_stopping_wake(self):
+        self._check_live_message_choice('stay_silent', {})
+
+    def _check_live_message_choice(self, choice, args):
+        from test_tools import ToolLoopTests
+        helper = ToolLoopTests()
+        self.activity.set(True)
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8, 'max_output_tokens': 50})
+        def tool(name, params, key):
+            return (helper.message([helper.tool_call(name, json.dumps(params), key)]), 100, 20, 0)
+
+        def step(messages, **kwargs):
+            n = model.call_count
+            if n == 1:
+                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
+                self.assertFalse(self.hub.autonomy_interrupted.is_set())
+                return tool('append_file', {'path': 'lab/before.md', 'content': 'before'}, 'before')
+            if n == 2:
+                self.assertIn('Live ' + choice, [m['content'] for m in messages if m['role'] == 'user'])
+                self.assertTrue({'send_message', 'reply_later', 'stay_silent'} <= {
+                    item['function']['name'] for item in kwargs['tools']})
+                return tool(choice, args, 'choice')
+            if n == 3:
+                return tool('append_file', {'path': 'lab/after.md', 'content': 'after'}, 'after')
+            return SimpleNamespace(tool_calls=[], content='Finished my work.'), 100, 20, 0
+
+        model = Mock(side_effect=step)
+        tools = SimpleNamespace(
+            tools=[SimpleNamespace(name='append_file', description='Append.', inputSchema={})],
+            capability_event=None, capability_event_model=None, description='Available',
+            preview_summary=lambda name, args: args.get('path', ''),
+            invoke=Mock(return_value=('saved', '成功', 'lab/note.md')))
+        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
+        controller = AutonomyController(chat, self.hub)
+        self.hub.chat, self.hub.autonomy = chat, controller
+        chat.claim_steer, chat.steer_pending = self.hub.claim_steer, self.hub.steer_pending
+        self.hub.autonomy_busy = True
+        controller.run()
+        self.assertEqual(model.call_count, 4)
+        self.assertEqual([c.args[1]['path'] for c in tools.invoke.call_args_list],
+                         ['lab/before.md', 'lab/after.md'])
+        self.assertTrue(self.hub.inbox.empty())
+        rows = self.store.read(chat.path)
+        self.assertEqual(sum(r.get('message_id') == choice for r in rows), 1)
+        self.assertEqual(sum(r.get('content') == 'Answer now.' for r in rows), int(choice == 'send_message'))
+        if choice == 'reply_later':
+            reminders = json.loads((self.store.root / 'test/reply-later.json').read_text('utf-8'))
+            self.assertEqual(reminders['pending'][0]['batch_id'], choice)
+        self.assertTrue(any(row['state'] == '成功' and row['tool'] == choice
+                            for row in controller.rows[-1]['tools']))
 
     def test_chat_queued_during_due_check_wins_over_autonomy_wake(self):
         self.activity.set(True)

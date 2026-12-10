@@ -9,6 +9,7 @@ test('model settings save just the ordered backup list and reflect server state'
   const ids = new Map();
   const node = () => ({
     children: [], value: '',
+    get firstChild() { return this.children[0]; },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
     addEventListener() {},
@@ -24,7 +25,7 @@ test('model settings save just the ordered backup list and reflect server state'
     })), authorized_models: ['b'] };
   const api = async (path, body) => {
     assert.equal(path, '/api/models');
-    assert.deepEqual(JSON.parse(JSON.stringify(body)), { authorized_models: ['b', 'a'] });
+    assert.deepEqual(JSON.parse(JSON.stringify(body)), { fallback: { id: 'a', enabled: true } });
     view = { ...view, authorized_models: ['b', 'a'] };
     return { ok: true, json: async () => ({ models: view }) };
   };

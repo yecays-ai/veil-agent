@@ -282,7 +282,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 'fake-primary', tool_calls=[_tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'})]))
 
         def backup(req):
-            self.assertTrue(any(msg['role'] == 'tool' and 'safe.txt' in msg['content'] for msg in req['messages']))
+            self.assertEqual([(msg['tool_call_id'], msg['content']) for msg in req['messages'] if msg['role'] == 'tool'],
+                             [('write', 'Wrote safe.txt')])
             return httpx.Response(200, json=_completion_json('fake-backup', 'Backup ok.'))
 
         harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': backup})
@@ -292,7 +293,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub(self.root, 'test')
         hub.chat = chat
         original_role = cfg.models.primary_id('autonomy')
-        view = hub.save_models({'authorized_models': ['builtin:backup']})
+        hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': True}})
+        view = hub.save_models({'fallback': {'id': 'builtin:backup', 'enabled': True}})
+        self.assertEqual(view['authorized_models'], ['builtin:unknown_caps', 'builtin:backup'])
+        view = hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': False}})
         self.assertEqual(view['authorized_models'], ['builtin:backup'])
         persisted = load_character(self.root, 'test').models
         self.assertEqual(persisted.primary_id('autonomy'), original_role)

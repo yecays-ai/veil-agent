@@ -497,7 +497,7 @@ class Chat(MessageDelivery):
             from veil.life.virtual_cards import CARD_ACTION
             messaging.append(CARD_ACTION)
         if messaging and not self.force_reply:
-            choices = (REPLY_LATER,) if self.autonomy_mode else (STAY_SILENT, REPLY_LATER)
+            choices = (STAY_SILENT, REPLY_LATER) if not self.autonomy_mode or self.reply_later_batch else (REPLY_LATER,)
             messaging.extend(with_text(schema, f'chat.{schema["function"]["name"]}') for schema in choices)
         if messaging and self.sticker_library is not None:
             from veil.chat import stickers

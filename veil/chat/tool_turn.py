@@ -169,8 +169,12 @@ class ToolTurn:
         # Ticket 150: Lan sent more while this step was generating. Peter reads it in this
         # same turn instead of ending on older messages and answering her in a separate turn.
         pending = chat.steer_pending
-        return bool(not self.autonomy and callable(pending) and callable(chat.claim_steer)
-                    and step + 1 < self.max_steps and not chat.user_stop.is_set() and pending())
+        next_limit = self.max_steps - (1 if self.autonomy else 0)
+        can_steer = (not chat.user_stop.is_set() if not self.autonomy else
+                     not (chat.glance_mode or chat.autonomy_cost_limited or chat.autonomy_step_limited
+                          or (chat.autonomy_should_yield and chat.autonomy_should_yield())))
+        return bool(can_steer and callable(pending) and callable(chat.claim_steer)
+                    and step + 1 < next_limit and pending())
 
     def take_steer(self, steered):
         chat = self.chat
@@ -181,6 +185,15 @@ class ToolTurn:
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now. reply_later is unavailable.', getattr(getattr(self, 'chat', None), 'cfg', None)),
                 pending_later) if x)})
         else:
+            if self.autonomy:
+                if not chat.reply_later_batch:
+                    self.loop_messages.append({'role': 'system', 'content': identity_text(
+                        '{user_name} sent a chat message while you were doing your own thing. '
+                        'Read the new message below. You can reply now with send_message, use reply_later, '
+                        'or stay_silent. None of these ends your autonomous activity; you can keep going.',
+                        chat.cfg)})
+                chat.reply_later_batch = steered.message_id
+                chat.reply_later_called = False
             incoming = chat.accept_steer(steered, self.request_id)
             self.has_user_uploaded_photo |= chat._message_has_image(incoming)
             if self.loop_messages[-1].get('role') == 'user':
@@ -194,7 +207,7 @@ class ToolTurn:
                 self.loop_messages[-1] = incoming
             else:
                 self.loop_messages.append(incoming)
-            if self.refresh_input:
+            if self.refresh_input and not self.autonomy:
                 self.refresh_input(self.loop_messages, steered)
         # Text written after her new message answers her; it is not a restatement of earlier bubbles.
         chat.reply_displayed = False
@@ -282,6 +295,10 @@ class ToolTurn:
             return False
         self.text_only_recovery = self.force_text_only_reply
         self.force_text_only_reply = False
+        if (self.autonomy and not chat.glance_mode and not autonomy_limit_reached
+                and step < self.max_steps - 1 and not self.continuation_prefix and not self.text_only_recovery
+                and callable(chat.claim_steer) and (steered := chat.claim_steer(wait=False)) is not None):
+            self.take_steer(steered)
         self.offered = (None if step >= self.max_steps - 1 or autonomy_limit_reached or self.continuation_prefix or self.text_only_recovery
                    else chat.tool_schemas())
         return True
@@ -589,7 +606,9 @@ class ToolTurn:
                 self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step)
             except BudgetExceeded:
                 self.next_reservation = None
-            steered = chat.claim_steer() if self.next_reservation else None
+            steered = chat.claim_steer(wait=False) if self.autonomy and self.next_reservation else None
+            if not self.autonomy and self.next_reservation:
+                steered = chat.claim_steer()
             if steered is not None:
                 # Unsent text is an obsolete draft, not a message she has already received.
                 self.final = ''
