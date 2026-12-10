@@ -1,5 +1,7 @@
 # 当前状态
 
+> 模型设置不再要求手动确认工具能力，所选线路直接收到原工具请求，备用顺序及每次请求最多三条线路不变；自主活动和瞄一眼期间遇到正在输入，已生成的文字与贴纸等结束输入后按顺序送入原聊天，不重跑模型。
+
 > 手机与电脑共用页面：为已配对的手机补齐档案、Brain、指令、诊断、账本、自主控制和已安装 MCP 的开关，手机也可打开花园、GitHub、小红书及乌有乡只读旅程，共用桌面原有数据与保存路径，不改手机布局。Windows 程序安装、供应商接线和本机维护入口仍限桌面。
 
 > 清理 Ombre 与 `.md` vault 遗留分支（本单，待合并、未部署）：移除 `memory_agent.py` 中的 legacy 假后端参数/路由、`mcp_stage`/`safe_error_stage`、`DEGRADED_NOTICE`、`ombre:result-ids` 解析及 `state.jsonl` 旧 `pending_writes` 迁移兼容（并修复 `embedder()` 为 `None` 时 `search_candidates` 先预约再报错记账的问题）；移除 `memory_native.py` 中扫描 `.md` vault 文件系统的死分支、`OMBRE_TOOLS`/`ombre_tool_for_model` 及 `has_write_authority` 分叉；移除 `brain_authority.py` 非权威计费分支、`brain_retrieval.py` 中的 `ID_BLOCK` 与 `backend=ombre` 切换、`recall_relevance.py` 中已废弃的 `embeddings.db` 读取器（`all_vectors`/`decode_vector`），以及 `event_memory.py`/`experience_memory.py` 中的 Ombre 兼容胶水。保持 `hold`/`breath_search`/`trace`/`memory_*` 对外契约与历史账本/诊断键不变；将受影响的记忆与召回测试全部迁移到真实 `BrainAuthority`/SQLite 夹具。净减少 927 行代码（`veil/` -445，`tests/` -482），未触碰正式 `data/peter/memory/`。

@@ -1395,31 +1395,44 @@ class Hub(ScreenPopMixin):
     def input_fn(self, _prompt=''):
         return self._input_fn()
 
+    def _flush_autonomy_messages(self):
+        flush = getattr(self.chat, 'flush_autonomy_messages', None)
+        with self.cond:
+            if flush and not (self.stopping or self.stopped or self.is_user_composing()):
+                flush()
+
+    def _take_chat_input(self, text):
+        composing = not (isinstance(text, ChatAction) or self._is_command(text))
+        if not isinstance(text, ChatAction):
+            self.last_interaction = time.monotonic()
+        if composing:
+            self._wait_for_complete_expression()
+        with self.cond:
+            self.busy = True
+        item = self._chat_batch(text)
+        if composing:
+            self._flush_autonomy_messages()
+        return item
+
     def _input_fn(self):
         with self.cond:
             self.busy = False
             self.ready = True
+        text = None
         while True:
-            try:
-                text = self.inbox.get_nowait()
-            except queue.Empty:
-                text = None
+            if text is None:
+                try:
+                    text = self.inbox.get_nowait()
+                except queue.Empty:
+                    pass
             if text is not None:
-                if isinstance(text, ChatAction):
-                    with self.cond:
-                        self.busy = True
-                    return text
-                self.last_interaction = time.monotonic()
-                if not self._is_command(text):
-                    self._wait_for_complete_expression()
-                with self.cond:
-                    self.busy = True
-                item = self._chat_batch(text)
+                item, text = self._take_chat_input(text), None
                 if item is not None:
                     return item
                 continue
             if self.stopping or self.stopped:
                 raise EOFError
+            self._flush_autonomy_messages()
             if self.chat is not None and time.monotonic() >= self.next_calendar_poll:
                 self.next_calendar_poll = time.monotonic() + 5
                 try:
@@ -1475,19 +1488,6 @@ class Hub(ScreenPopMixin):
             except queue.Empty:
                 if self.stopping or self.stopped:
                     raise EOFError
-                continue
-            if isinstance(text, ChatAction):
-                with self.cond:
-                    self.busy = True
-                return text
-            self.last_interaction = time.monotonic()
-            if not self._is_command(text):
-                self._wait_for_complete_expression()
-            with self.cond:
-                self.busy = True
-            item = self._chat_batch(text)
-            if item is not None:
-                return item
 
     def request_stop(self):
         """Reject new work and ask the chat loop to finish its current step."""

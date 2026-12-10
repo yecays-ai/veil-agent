@@ -1,4 +1,5 @@
 import json
+import queue
 import tempfile
 import tomllib
 import unittest
@@ -1387,39 +1388,93 @@ daily_budget_cny = "2"
         self.assertEqual([], record['tools'])
         self.assertEqual([], record['lab_files_changed'])
 
-    def test_autonomy_defers_message_while_lan_is_composing_and_hands_thought_to_next_chat(self):
+    def test_autonomy_delivers_the_original_bubbles_and_sticker_once_after_composing(self):
+        from veil.chat.attachment_utils import inspect_attachment
+        from veil.chat.stickers import StickerLibrary
+
         self.activity.set(True)
-        self.hub.is_user_composing = lambda: True
+        self.hub.chat = self.chat
+        self.hub.set_typing(True)
         self.chat.pending_recall_message_id = None
-        pushed = []
-        self.chat.output = pushed.append
+        self.chat.output = self.hub.output
+        self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
+        self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        self.hub.media_root = self.root / 'media'
+        self.hub.media_root.mkdir()
+        file_bytes = b'synthetic notes'
+        self.chat.attachment_reader = lambda name: {**inspect_attachment(name, file_bytes), 'data': file_bytes}
+        self.chat.attachment_saver = self.hub.save_attachment
+        expected = ['first line', 'second line', '[表情包：dogs/hello]', 'sticker caption', 'attached']
 
         def send_while_composing(*args, **kwargs):
             self.chat.autonomy_mode = True
-            result, state, _tool = self.chat.send_message(
-                json.dumps({'text': '想给你看一张刚截到的有趣图片'}),
-                self.chat.autonomy_run_id,
-                'call-defer-1',
-            )
-            self.assertEqual(state, '已暂缓')
-            self.assertIn('composing', result)
-            return '决定：先记下念头，等她发完再看。'
+            self.chat.turn_memory_refs = ['fictional-memory']
+            for n, payload in enumerate(({'text': 'first line\nsecond line', 'done': True},
+                                         {'sticker': 'dogs/hello', 'text': 'sticker caption'},
+                                         {'file': 'notes.txt', 'text': 'attached'})):
+                for _ in range(2):
+                    result, state, _tool = self.chat.send_message(
+                        json.dumps(payload), self.chat.autonomy_run_id, f'call-{n}')
+                    self.assertEqual(state, '已暂缓')
+                    self.assertIn('queued', result)
+            return '决定：已经排队。'
 
         self.chat.send = send_while_composing
-        self.controller.run()
+        with patch('veil.autonomy.phone_push.notify') as notify:
+            self.controller.run()
+            notify.assert_not_called()
+            self.assertEqual(self.store.read(self.chat.path), [])
+            self.hub._flush_autonomy_messages()
+            self.assertEqual(self.store.read(self.chat.path), [])
+            self.chat.turn_memory_refs = []
+            self.hub.set_typing(False)
+            self.hub.next_calendar_poll = float('inf')
+            with patch.object(self.hub.inbox, 'get_nowait', side_effect=queue.Empty), \
+                 patch.object(self.hub.inbox, 'get', side_effect=EOFError):
+                with self.assertRaises(EOFError):
+                    self.hub.input_fn()
+            self.hub._flush_autonomy_messages()
+        rows = self.store.read(self.chat.path)
+        self.assertEqual([r['content'] for r in rows], expected)
+        live = [e for e in self.hub.events if e['kind'] == 'assistant']
+        self.assertEqual([e['message_id'] for e in live], [r['message_id'] for r in rows])
+        self.assertEqual([e['text'] for e in live], expected)
+        self.assertEqual(notify.call_count, len(expected))
+        self.assertEqual([e['memory_refs'] for e in live], [['fictional-memory']] * len(expected))
+        self.assertEqual(live[-1]['attachments'][0]['id'], rows[-1]['attachments'][0]['id'])
+        self.model.assert_not_called()
 
-        self.assertEqual(pushed, [])
-        chat_rows = [r for r in self.store.read(self.chat.path) if r.get('role') == 'assistant']
-        self.assertEqual(chat_rows, [])
-        record = self.controller.rows[-1]
-        self.assertEqual(record.get('deferred_thought'), '想给你看一张刚截到的有趣图片')
+    def test_queued_bubble_flushes_before_a_completed_multi_message_batch_returns(self):
+        self.hub.chat = self.chat
+        self.chat.output = self.hub.output
+        self.hub.set_typing(True)
+        self.chat.autonomy_mode = True
+        self.chat.autonomy_run_id = 'wake-before-batch'
+        self.chat.autonomy_composing_active = self.hub.is_user_composing
+        self.assertEqual(self.chat.send_message('{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
+        self.chat.autonomy_mode = False
 
-        from veil.autonomy.autonomy import recent_activity_context
-        _, handoff_ctx = recent_activity_context(self.store, self.cfg)
-        self.assertIn('想给你看一张刚截到的有趣图片', handoff_ctx)
+        self.hub.inbox.put('first')
+        self.hub.inbox.put('second')
+        self.hub.set_typing(False)
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0):
+            self.assertEqual(str(self.hub.input_fn()), 'first\nsecond')
+        self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['held'])
+        self.model.assert_not_called()
 
+    def test_stop_cancels_a_queued_autonomous_bubble(self):
+        self.hub.chat = self.chat
+        self.hub.set_typing(True)
+        self.chat.autonomy_mode = True
+        self.chat.autonomy_run_id = 'wake-1'
+        self.chat.autonomy_composing_active = self.hub.is_user_composing
+        self.assertEqual(self.chat.send_message('{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
+        self.assertTrue(self.hub.stop_turn())
+        self.hub.set_typing(False)
+        self.hub._flush_autonomy_messages()
+        self.assertEqual(self.store.read(self.chat.path), [])
 
-    def test_deferred_thought_survives_request_failed_and_reaches_glance_experiences(self):
+    def test_queued_bubble_survives_request_failed_and_historical_glance_thought_stays_readable(self):
         from veil.brain.recent_experiences import recent_experience_context, record_glance
         self.activity.set(True)
         self.hub.is_user_composing = lambda: True
@@ -1436,7 +1491,8 @@ daily_budget_cny = "2"
 
         self.chat.send = fail_after_defer
         self.controller.run()
-        self.assertEqual(self.controller.rows[-1].get('deferred_thought'), '差点没说出的念头')
+        self.chat.flush_autonomy_messages()
+        self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['差点没说出的念头'])
 
         record_glance(self.store, self.cfg, {
             'started_at': '2026-12-02T00:00:00+08:00',

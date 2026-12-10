@@ -117,31 +117,12 @@ output_cny_per_million = "8"
 
         self.chat.autonomy_composing_active = lambda: True
         self.assertEqual(self.send({'text': text})[1], '已暂缓')
-        self.assertEqual(self.chat.autonomy_deferred_thoughts, [text])
         self.assertEqual(self.shown, [])
 
-        lock_available = []
-        original_delivery = self.chat._deliver_message
-
-        def deliver(*args, **kwargs):
-            outcome = original_delivery(*args, **kwargs)
-            if len(self.shown) == 1:
-                def try_composing():
-                    acquired = gate.acquire(False)
-                    lock_available.append(acquired)
-                    if acquired:
-                        gate.release()
-
-                typing_thread = threading.Thread(target=try_composing)
-                typing_thread.start()
-                typing_thread.join()
-            return outcome
-
-        self.chat._deliver_message = deliver
         self.chat.autonomy_composing_active = lambda: False
-        self.assertEqual(self.send({'text': text})[1], '成功')
+        with gate:
+            self.chat.flush_autonomy_messages()
         self.assertEqual(self.shown, ['Test: first paragraph', 'Test: second paragraph'])
-        self.assertEqual(lock_available, [False])
         self.assertEqual(self.send({'text': text})[1], '已存在')
         self.assertEqual(len(self.shown), 2)
 
