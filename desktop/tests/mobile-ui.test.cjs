@@ -57,7 +57,7 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
   const context = {
     document: {getElementById: () => null, hidden:false},
     window: {addEventListener() {}, matchMedia: () => ({matches: reduced})},
-    box, log, typing, performance:{now:() => 1000}, requestAnimationFrame:fn => callbacks.push(fn),
+    box, log, typing, col:{lastElementChild:null}, performance:{now:() => 1000}, requestAnimationFrame:fn => callbacks.push(fn),
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../chat-bubbles.js'), 'utf8'), context);
   const user = {kind:'user', request_id:'local-send'};
@@ -104,5 +104,37 @@ test('live send paths connect confirmed messages to the shared motion renderer',
   assert.match(chat,/rememberBubbleOrigin\(requestId,image\.cancel\?\.previousElementSibling\|\|box\)/);
   assert.match(chat,/const firstReply=e\.kind==='assistant'&&!roundHasReply/);
   assert.match(chat,/showEvent\(e,firstReply\?'first-reply':true\)/);
-  assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>add\(e\.kind.*\),motion\)/);
+  assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
+});
+
+test('phone dots show for a pending reply without a trace once keyboard and panels close', () => {
+  const make = () => ({dataset:{},children:[],setAttribute(){}, querySelector(){return null}, remove(){}, append(...kids){this.children.push(...kids)}, appendChild(kid){this.children.push(kid)}});
+  let keyboard = false, editing = true;
+  const nodes = new Map();
+  const context={
+    window:{veilMobile:{isEditingDraft:()=>editing},addEventListener(){}},
+    document:{getElementById:()=>null, documentElement:{classList:{contains:()=>keyboard}},createElement:make},
+    $:id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)},
+    box:{value:''},sendBtn:make(),voiceHold:make(),col:make(),typing:null,composerPanel:null,
+    messageReceipt:null,replyDotsReady:()=>true,
+    busy:false,revealQueue:[],selectedImages:[],transcribingVoice:false,stopping:false,stopped:false,
+    sending:false,choosingImage:false,voiceSending:false,voiceRecorder:null,
+    voicePermissionPending:false,scrollIfFollowing:action=>action(),
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-bubbles.js'),'utf8'),context);
+  context.setBusy(true);
+  assert.equal(context.typing,null, 'do not flash dots before keyboard resize');
+  editing=false;
+  keyboard=true;
+  context.setBusy(true);
+  assert.equal(context.typing,null, 'do not flash dots during keyboard transition');
+  keyboard=false;
+  context.composerPanel='stickers';
+  context.setBusy(true);
+  assert.equal(context.typing,null);
+  context.composerPanel=null;
+  context.setBusy(true);
+  assert.equal(context.typing.children[1].children.length,3);
+  context.setBusy(false);
+  assert.equal(context.typing,null);
 });

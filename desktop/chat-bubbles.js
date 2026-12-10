@@ -138,6 +138,9 @@ async function fetchBubbleTranslation(text,job){
 }
 
 let stopReplyPending=false, stopReplyInFlight=false;
+function phoneComposerOpen(){
+  return window.veilMobile&&(composerPanel||window.veilMobile.isEditingDraft?.()||document.documentElement.classList.contains('phone-keyboard-open'));
+}
 function setBusy(b){
   busy=b;
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
@@ -149,14 +152,16 @@ function setBusy(b){
   const stopLabel=stopReplyInFlight||stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息';
   const label=stopReplyInFlight||canStop?stopLabel:'发送';
   sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
-  sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||speechIsActive()||!!voiceRecorder||voicePermissionPending));
+  sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||!!voiceRecorder||voicePermissionPending));
   const replyBtn=$('request-reply'),stopInComposer=waiting&&hasDraft&&!transcribingVoice&&!stopping&&!stopped;
   replyBtn.dataset.mode=stopInComposer?'stop':'request';
   replyBtn.title=stopInComposer?stopLabel:'请求回复';
   replyBtn.setAttribute('aria-label',replyBtn.title);
   replyBtn.disabled=stopReplyInFlight||(stopInComposer&&stopReplyPending);
-  voiceHold.disabled=(sending||stopping||stopped||voiceSending||speechIsActive())&&!voiceRecorder;
-  if(waiting&&!typing&&!stopped){
+  voiceHold.disabled=(sending||stopping||stopped||voiceSending)&&!voiceRecorder;
+  const stillComposing=phoneComposerOpen();
+  const showIndicator=waiting&&!stopped&&(transcribingVoice||(!stillComposing&&replyDotsReady()));
+  if(showIndicator&&!typing){
     scrollIfFollowing(()=>{
       typing=document.createElement('div');typing.id='typing';typing.className='msg assistant';typing.setAttribute('role','status');
       const avatar=document.createElement('img');avatar.className='typing-avatar';avatar.alt='';
@@ -165,7 +170,7 @@ function setBusy(b){
       typing.append(avatar,indicator);col.appendChild(typing);
     });
   }
-  if(waiting&&typing){
+  if(showIndicator&&typing){
     const indicator=typing.children[1];
     if(indicator.dataset.kind!==(transcribingVoice?'voice':'reply')){
       indicator.dataset.kind=transcribingVoice?'voice':'reply';
@@ -174,7 +179,8 @@ function setBusy(b){
       typing.setAttribute('aria-label',transcribingVoice?'正在转写语音':'正在回复');
     }
   }
-  if((!waiting||stopped)&&typing){typing.remove();typing=null}
+  if(!showIndicator&&typing){scrollIfFollowing(()=>typing.remove());typing=null}
+  if(messageReceipt)syncMessageReceipt();
 }
 async function stopTurn(){
   if(stopReplyPending||transcribingVoice||stopping||stopped)return;
@@ -195,7 +201,7 @@ async function requestReply(event){
 
 // Shared-element motion: measure the source, render once, animate only the confirmed bubble.
 // Reference: https://motion.dev/examples/js-shared-view-animation
-const pendingBubbleMotion=new Map();
+const pendingBubbleMotion=new Map(), shiftEffects=new WeakMap();
 const bubbleMotionAllowed=()=>!document.hidden&&!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 function rememberBubbleOrigin(id,source=box){
   if(!bubbleMotionAllowed())return;
@@ -209,20 +215,33 @@ function renderBubbleWithMotion(event,render,live=false){
   const freshOrigin=origin&&performance.now()-origin.at<8000&&origin.rect.width>0?origin.rect:null;
   const follow=(live||freshOrigin)&&bubbleMotionAllowed()&&log.scrollHeight-log.scrollTop-log.clientHeight<80;
   const source=follow&&(freshOrigin||reply?.getBoundingClientRect?.());
+  const view=source&&log.getBoundingClientRect();
+  const positions=[];
+  if(freshOrigin&&follow){
+    for(let item=col.lastElementChild;item&&positions.length<14;item=item.previousElementSibling){
+      const rect=item.getBoundingClientRect();
+      if(rect.bottom<view.top)break;
+      positions.push([item,rect.top]);
+    }
+  }
   const node=render();
   if(!source||!node||typeof node.animate!=='function')return node;
-  requestAnimationFrame(()=>{
-    if(!node.isConnected||!bubbleMotionAllowed()||log.scrollHeight-log.scrollTop-log.clientHeight>=80)return;
-    const to=node.getBoundingClientRect(),view=log.getBoundingClientRect();
-    if(to.bottom<=view.top||to.top>=view.bottom)return;
-    // Avoid a long sweep if a keyboard resize or a reconnect changed the coordinate space.
-    const cap=(n,max)=>Math.max(-max,Math.min(max,n));
-    const x=cap((freshOrigin?source.right-to.right:source.left-to.left),92);
-    const y=cap(source.top+source.height/2-to.top-to.height/2,96);
-    node.animate([
-      {transform:'translate('+x+'px,'+y+'px) scale(.96)',opacity:freshOrigin ? .55 : .24,transformOrigin:freshOrigin?'right center':'left center'},
-      {transform:'none',opacity:1,transformOrigin:freshOrigin?'right center':'left center'}
-    ],{duration:freshOrigin?240:200,easing:'cubic-bezier(.2,.75,.25,1)'});
-  });
+  const to=node.getBoundingClientRect();
+  if(to.bottom<=view.top||to.top>=view.bottom)return node;
+  // The scroll jump happens before paint; invert it for the visible old rows.
+  for(const [item,top] of positions){
+    shiftEffects.get(item)?.cancel();
+    const shift=top-item.getBoundingClientRect().top;
+    if(Math.abs(shift)>0.5)shiftEffects.set(item,item.animate(
+      [{translate:'0 '+shift+'px'},{translate:'0 0px'}],
+      {duration:240,easing:'cubic-bezier(.2,.75,.25,1)'}));
+  }
+  const cap=(n,max)=>Math.max(-max,Math.min(max,n));
+  const x=cap((freshOrigin?source.right-to.right:source.left-to.left),92);
+  const y=cap(source.top+source.height/2-to.top-to.height/2,96);
+  node.animate([
+    {transform:'translate('+x+'px,'+y+'px) scale(.96)',opacity:freshOrigin ? .84 : .35,transformOrigin:freshOrigin?'right center':'left center'},
+    {transform:'none',opacity:1,transformOrigin:freshOrigin?'right center':'left center'}
+  ],{duration:freshOrigin?240:200,easing:'cubic-bezier(.2,.75,.25,1)'});
   return node;
 }

@@ -343,14 +343,12 @@
       <div class="chat-input-shell"><textarea id="box" rows="1" placeholder="和 角色 说点什么…" data-identity-placeholder="和 {character_name} 说点什么…"></textarea><button id="voice-hold" type="button" aria-label="录制语音消息" aria-pressed="false" title="录制语音消息"><span data-lucide="mic"></span></button></div>
       <button id="request-reply" type="button" aria-label="请求回复" title="请求回复"><span class="request-reply-icon" data-lucide="sparkles"></span><span class="compose-stop-icon" data-lucide="stop"></span></button>
       <button id="send" aria-label="发送"><span class="compose-send-icon" data-lucide="send"></span><span class="compose-stop-icon" data-lucide="stop"></span></button>
-      <span id="speech-status" role="status" aria-live="polite">点麦克风录音，再点转文字</span>
       <span id="voice-record-status" class="voice-record-status" role="status" aria-live="polite" hidden><span id="voice-record-label"></span><button id="voice-record-cancel" type="button" aria-label="删除这条录音" title="删除这条录音" hidden>删除</button></span>
       <section id="composer-tray" class="composer-tray" aria-label="添加内容" hidden>
         <button id="sticker-button" type="button"><span data-lucide="smile"></span><span>表情包</span></button>
         <button id="image-button" type="button"><span data-lucide="image-plus"></span><span>图片</span></button>
         <button id="transfer-button" type="button"><span data-lucide="wallet"></span><span>虚拟转账</span></button>
         <button id="gift-button" type="button"><span data-lucide="gift"></span><span>礼物</span></button>
-        <button id="speech-toggle" type="button" aria-label="开始语音识别" aria-pressed="false"><span data-lucide="captions"></span><span>语音转文字</span></button>
       </section>
       <section id="sticker-panel" class="composer-tray sticker-tray" hidden aria-label="表情包">
         <div class="sticker-tabs"><div id="sticker-packs" class="sticker-tab-list" role="tablist" aria-label="图集"></div><button id="sticker-manage" class="sticker-manage" type="button" aria-label="管理表情包" title="管理表情包"><span data-lucide="settings-2"></span></button></div>
@@ -394,6 +392,18 @@
   <script src="chat-inspection.js"></script>
   <script src="chat-model-settings.js"></script>
   <script src="chat-bubbles.js"></script>
+  <dialog id="wallpaper-crop" aria-labelledby="wallpaper-crop-title">
+    <form>
+      <h2 id="wallpaper-crop-title">调整壁纸</h2>
+      <p>拖动图片调整位置，滑动下方滑杆缩放。</p>
+      <div class="wallpaper-crop-frame"><img alt="壁纸裁剪预览" draggable="false"></div>
+      <label>缩放<input type="range" min="1" max="3" step="0.01" value="1"></label>
+      <p role="alert" hidden></p>
+      <footer><button type="button" data-cancel>取消</button><button type="submit">保存壁纸</button></footer>
+    </form>
+  </dialog>
+  <script src="wallpaper-crop.js"></script>
+  <script src="chat-receipts.js"></script>
   <script src="emoji-data.js"></script>
   <script src="chat.js"></script>
   <script src="approvals-notify.js"></script>

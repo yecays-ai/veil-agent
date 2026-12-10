@@ -32,7 +32,8 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.core.agent_types import identity_text, identity_names, user_name, AUTONOMY_WAKE, GLANCE_WAKE, ChatOutput, UserError, now
+from veil.server.chat_timeline import restore_chat_timeline
+from veil.core.agent_types import identity_text, identity_names, user_name, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
@@ -1313,9 +1314,12 @@ class Hub(ScreenPopMixin):
         life_id = getattr(text, 'life_id', None)   # ticket 385: a notice about a calendar record
         calendar_undo_id = getattr(text, 'calendar_undo_id', None)
         calendar_can_remind = getattr(text, 'calendar_can_remind', False)
+        receipt = getattr(text, 'receipt', None)
         text = str(text)
         prefix = f'{self.name}: '
-        if trace in ('thought', 'tool'):
+        if receipt in ('message_processing', 'message_read') and isinstance(message_id, str):
+            self.push(receipt, '', message_id=message_id)
+        elif trace in ('thought', 'tool'):
             # Ticket 226: tool lines and the model's reasoning are folded under the reply they belong to.
             self.push('trace', text, trace=trace,
                       **({'request_id': request_id} if isinstance(request_id, str) else {}),
@@ -2021,6 +2025,7 @@ def start_server(hub, token, port):
 
 def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
+    chat.message_receipt_output = hub.output
     hub.activity.bind(chat)
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()  # before any poll; later refreshed by each request
@@ -2065,28 +2070,7 @@ def serve_chat(chat, hub, acceptance=False):
                 pass
     settings_notices.connect_approval_timeline(hub, chat, publish_removed)
     settings_notices.start_maintenance(hub)
-    for message in chat.history_events:
-        media = message.get('media') or (hub.media_for_request(message.get('request_id'))
-                                         if message['role'] == 'user' else None)
-        if message['role'] == 'assistant' and isinstance(media, dict):
-            media = hub.register_voice_media(media)
-        attachments = [hub.attachment_info(item.get('id')) for item in message.get('attachments', [])
-                       if isinstance(item, dict)]
-        attachments = [item for item in attachments if item]
-        hub.push(message['role'], message['content'], time=message['time'], history=True,
-                 message_id=message['message_id'], request_id=message.get('request_id'),
-                 favorite=message.get('favorite') is True,
-                 memory_refs=message.get('memory_refs', []),
-                 **({'attachments': attachments} if attachments else {}),
-                 **({'media': media} if media else {}),
-                 **({'virtual_card': message['virtual_card']} if isinstance(message.get('virtual_card'), dict) else {}),
-                 **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))
-    processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
-    latest = processing[-1] if processing else {}
-    if (latest.get('state') == 'failed' and latest.get('request_id')
-            and settings_notices.latest_chat_request(chat.history_events) == latest['request_id']):
-        hub.output(ChatOutput(latest.get('reason') or '上一轮未完成回复。',
-                              request_id=latest['request_id'], is_error=True))
+    restore_chat_timeline(hub, chat)
     # The UI history is a bounded window; replay decisions must use the durable
     # full chat log or an older successful voice send looks pending on restart.
     completed_voice_ids = {

@@ -364,7 +364,7 @@ output_cny_per_million = "8"
         self.assertEqual(clean_voice_transcript('Wait 😊 until the end 🐱'),
                          'Wait 😊 until the end 🐱')
 
-    def test_sensevoice_dictation_response_does_not_append_emotion_emoji(self):
+    def test_sensevoice_voice_response_does_not_append_emotion_emoji(self):
         class Response:
             headers = {}
             def __enter__(self): return self
@@ -374,25 +374,6 @@ output_cny_per_million = "8"
                 'veil.server.web_agent.urlopen', return_value=Response()):
             transcript, error = self.hub.transcribe_voice_bytes(b'fictional audio', 'audio/wav')
         self.assertEqual((transcript, error), ('Recognized words', None))
-
-    def test_dictation_endpoint_uses_sensevoice_without_persisting_a_voice_message(self):
-        with patch.object(self.hub, 'transcribe_voice_bytes', return_value=('这是一条测试转写', None)) as transcribe:
-            status, result = self.call('/api/transcribe', {
-                'mime': 'audio/wav', 'name': 'dictation.wav',
-                'data': base64.b64encode(b'fictional audio').decode()})
-        self.assertEqual(status, 200)
-        self.assertEqual(result['transcript'], '这是一条测试转写')
-        self.assertEqual(result['transcription_error'], '')
-        self.assertNotIn('media', result)
-        transcribe.assert_called_once_with(b'fictional audio', 'audio/wav', 'dictation.wav')
-        self.assertEqual(self.hub.media_index, {})
-
-    def test_dictation_endpoint_rejects_unsupported_audio_before_transcription(self):
-        with patch.object(self.hub, 'transcribe_voice_bytes') as transcribe:
-            status, _ = self.call('/api/transcribe', {
-                'mime': 'image/png', 'data': base64.b64encode(b'not audio').decode()})
-        self.assertEqual(status, 400)
-        transcribe.assert_not_called()
 
     def test_new_conversation_emits_reset_event(self):
         self.hub.output('新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。')
@@ -1160,7 +1141,7 @@ output_cny_per_million = "8"
         post_paths = set(ApiRoutes._POST_ROUTES) | {
             '/api/brain/health/scan', '/api/brain/health/settings',
             '/api/memory/edit', '/api/life', '/api/media', '/api/voice',
-            '/api/transcribe', '/api/stickers/upload',
+            '/api/stickers/upload',
             '/api/diagnostics/handoff', '/api/diagnostics/verify-tool',
         }
         for path in sorted(get_paths):
