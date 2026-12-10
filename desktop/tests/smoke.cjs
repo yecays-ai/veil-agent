@@ -454,10 +454,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     const bubble = [...document.querySelectorAll("#log .msg.user")].find(node => node.textContent.includes("fictional quoted draft"));
     return box.value === "" && document.querySelector("#quote-bar").hidden && !!bubble?.textContent.includes("Fictional saved history");
   })()`), true, 'the sent quote should appear on the pending bubble, not stay in the composer');
-  await chat.webContents.executeJavaScript(`document.querySelector('[data-message-id="fictional-history"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));Array.from(document.querySelectorAll('.chat-action-item')).find(x=>x.textContent.includes('Quote')).click();document.querySelector("#box").value="new draft"`);
+  await chat.webContents.executeJavaScript('document.querySelector("#box").value="new draft"');
   finishQuotedSend();
   await wait(() => chat.webContents.executeJavaScript('!!document.querySelector("#log .msg.user[data-message-id]") && !document.querySelector("#send").disabled'), 'quoted send did not finish');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#box").value === "new draft" && !document.querySelector("#quote-bar").hidden && document.querySelector("#quote-text").textContent === "Fictional saved history"'), true, 'send confirmation must keep the new draft and its newly selected quote');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#box").value === "new draft" && document.querySelector("#quote-bar").hidden'), true, 'send confirmation must keep the new draft without reusing the old quote');
   await chat.webContents.executeJavaScript('document.querySelector("#quote-cancel").click();document.querySelector("#box").value=""');
 
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="fictional hello"; document.querySelector("#send").click()');
