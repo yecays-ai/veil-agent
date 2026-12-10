@@ -1619,19 +1619,32 @@ class ApprovedAppCardTests(unittest.TestCase):
             self.assertEqual(asked, [])
             self.assertIn('set_text', tools.applications['fastorange']['actions'])
 
+    def test_approval_is_not_granted_when_persistence_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tools, _backend, approval, _asked = self.make(directory, ['y'])
+            args = {'app_id': 'fastorange', 'window_id': self.WID, 'action': 'activate'}
+            with patch.object(tools, '_save_approved_app', side_effect=PermissionError('fixture')):
+                with self.assertRaises(PermissionError):
+                    tools.approve_open_app('fastorange')
+                _result, state, _ = tools.invoke('windows_manage', args, approval)
+            self.assertEqual(state, '被拒绝')
+            self.assertNotIn('fastorange', tools.applications)
+
     def test_corrupt_approved_apps_file_is_reported_and_never_overwritten(self):
         from veil.core.agent_types import UserError
         from veil.windows.windows_interaction import list_approved_apps
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'approved.json'
-            path.write_text('{broken', encoding='utf-8')
-            with self.assertRaises(UserError):
-                list_approved_apps(path)
-            tools, _backend, _approval, _asked = self.make(directory, [])
-            before = path.read_text(encoding='utf-8')
-            with self.assertRaises(UserError):
-                tools._save_approved_app('fastorange', 'Fast Orange', r'C:\Apps\FastOrange.exe')
-            self.assertEqual(path.read_text(encoding='utf-8'), before)
+            for before in ('{broken', '{"other": []}'):
+                with self.subTest(contents=before):
+                    path.write_text(before, encoding='utf-8')
+                    with self.assertRaises(UserError):
+                        list_approved_apps(path)
+                    tools, _backend, _approval, _asked = self.make(directory, [])
+                    with self.assertRaises(UserError):
+                        tools.approve_open_app('fastorange')
+                    self.assertEqual(path.read_text(encoding='utf-8'), before)
+                    self.assertNotIn('fastorange', tools.applications)
 
 
 if __name__ == '__main__':

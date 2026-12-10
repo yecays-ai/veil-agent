@@ -4,7 +4,7 @@ const imageFile=$('image-file'),imageButton=$('image-button'),imagePreview=$('im
 const voiceHold=$('voice-hold');
 let after=0, busy=true, transcribingVoice=false, stopping=false, stopped=false, typing=null, sending=false;
 let revealQueue=[], revealTimer=null, roundStartedAt=0, roundHasReply=false, previousMessage=null;
-let pendingApproval=null, pendingApprovalItems=[], pendingApprovalAt=0, pendingApprovalError=false, activityEnabled=false, exiting=false;
+let pendingApproval=null,activityEnabled=false,exiting=false;
 let pollFailures=0,serverStartedAt=0;
 const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
@@ -88,13 +88,17 @@ function notify(text,kind='notice'){
   // 连续同类提示仍聚合，但把次数显示出来；不同来源/事件不会被静默吞掉。
   if(last&&last.dataset.text===text&&last.dataset.kind===kind&&now-Number(last.dataset.at||0)<TOAST_REPEAT_MS){
     last.dataset.count=String(Number(last.dataset.count||1)+1);last.dataset.at=String(now);
-    last.textContent=last.dataset.base+'（×'+last.dataset.count+'）';return;
+    last.textContent=last.dataset.base+'（×'+last.dataset.count+'）';expireToast(last,text);return;
   }
   const node=document.createElement('div');node.className=kind==='error'?'toast error':'toast';
   node.dataset.text=text;node.dataset.kind=kind;node.dataset.at=String(now);node.dataset.base=text;node.dataset.count='1';node.textContent=text;
   while(box.children.length>=TOAST_LIMIT)box.firstElementChild.remove();
   box.appendChild(node);
-  setTimeout(()=>node.remove(),Math.min(15000,Math.max(2000,text.length*80)));
+  expireToast(node,text);
+}
+function expireToast(node,text){
+  clearTimeout(node.expiryTimer);
+  node.expiryTimer=setTimeout(()=>node.remove(),Math.min(15000,Math.max(2000,text.length*80)));
 }
 function setPage(name){
   if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
@@ -1402,36 +1406,7 @@ function renderLiveContext(live){
   renderVoiceStyle(live.voice_style);
 }
 
-async function loadPendingApprovals(force=false){
-  if(!force&&Date.now()-pendingApprovalAt<10000)return;
-  pendingApprovalAt=Date.now();
-  try{
-    const r=await api('/api/pending-approvals');
-    if(!r.ok)throw new Error(r.status);
-    const d=await r.json();
-    pendingApprovalItems=Array.isArray(d.items)?d.items:[];
-    pendingApprovalError=false;
-  }catch(e){
-    // 读不到申请 ≠ 没有申请：保留旧列表并明确标注，很快重试。
-    pendingApprovalError=true;pendingApprovalAt=Date.now()-5000;
-  }
-  renderPendingApprovals();
-  syncDesktopRail();
-}
-function renderPendingApprovals(){window.veilApprovalsNotify?.render(pendingApprovalItems,pendingApprovalError)}
-async function decidePending(id,decision,yes,no){
-  yes.disabled=no.disabled=true;
-  try{
-    const r=await api('/api/pending-approvals',{id,decision});
-    const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'处理失败');
-    notify(decision==='approved'?'已同意。':'已拒绝。','success');
-    await loadPendingApprovals(true);
-  }catch(e){
-    notify(e.message||'处理失败','error');
-    yes.disabled=no.disabled=false;
-  }
-}
+const approvalList=window.veilApprovalsNotify.createLoader({api,notify,onChange:syncDesktopRail});
 function resetChatTimeline(keepUnsent=false){
   clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
   closeMessageActions();multiSelect=false;selectedMessageIds.clear();updateSelectionBar();clearBubbleTranslations();
@@ -1477,7 +1452,7 @@ async function poll(){
     $('activity-state').textContent=state;
     $('activity-status').textContent='自主活动'+state;
     renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
-    void loadPendingApprovals();
+    void approvalList.load();
     renderLiveContext(s.live_context);
     renderModels(s.models);
     $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';$('activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
@@ -2034,8 +2009,13 @@ $('workbench-add').onclick=async()=>{
   catch(error){notify(error.message||'没选上','error')}
 };
 workbenchBusy=workbenchBusy.then(loadWorkbench);
-async function changeWindowsApp(change){
-  try{const r=await api('/api/windows-apps',change);const data=await r.json();if(!r.ok){notify(data.error||'没保存成功','error');return}renderWindowsApps(data)}catch(error){notify(error.message||'没保存成功','error')}
+let windowsAppsSeq=0,windowsAppsChanges=Promise.resolve();
+function changeWindowsApp(change){
+  windowsAppsChanges=windowsAppsChanges.then(async()=>{
+    ++windowsAppsSeq;
+    try{const r=await api('/api/windows-apps',change);const data=await r.json();if(!r.ok)throw new Error(data.error||'没保存成功');++windowsAppsSeq;renderWindowsApps(data)}catch(error){notify(error.message||'没保存成功','error')}
+  });
+  return windowsAppsChanges;
 }
 function windowsAppRow(app,text,handler){
   const row=document.createElement('div');row.className='wb-folder';
@@ -2044,6 +2024,7 @@ function windowsAppRow(app,text,handler){
   return row;
 }
 function renderWindowsApps(data){
+  $('windows-apps-error')?.remove();
   const list=$('windows-apps-list');list.textContent='';
   for(const app of data.builtin||[])list.append(windowsAppRow(app,'',null));
   for(const app of data.apps||[])list.append(windowsAppRow(app,'撤销',()=>changeWindowsApp({remove:app.app_id})));
@@ -2051,9 +2032,16 @@ function renderWindowsApps(data){
   for(const app of data.candidates||[])found.append(windowsAppRow(app,'允许点击和普通输入',()=>changeWindowsApp({add:app.app_id})));
 }
 function windowsAppsNotice(){
-  for(const id of ['windows-apps-list','windows-apps-candidates']){const host=$(id);host.textContent='没读到可操作软件列表；';const retry=document.createElement('button');retry.type='button';retry.textContent='重试';retry.onclick=loadWindowsApps;host.append(retry)}
+  if($('windows-apps-error'))return;
+  const error=document.createElement('div');error.id='windows-apps-error';error.textContent='暂时没读到可操作软件列表；';
+  const retry=document.createElement('button');retry.type='button';retry.textContent='重试';retry.onclick=loadWindowsApps;
+  error.append(retry);$('windows-apps-list').before(error);
 }
-async function loadWindowsApps(){try{const r=await api('/api/windows-apps');if(!r.ok)throw r.status;renderWindowsApps(await r.json())}catch(error){windowsAppsNotice()}}
+async function loadWindowsApps(){
+  const seq=++windowsAppsSeq;
+  try{const r=await api('/api/windows-apps');if(!r.ok)throw r.status;const data=await r.json();if(seq===windowsAppsSeq)renderWindowsApps(data)}
+  catch(error){if(seq===windowsAppsSeq)windowsAppsNotice()}
+}
 loadWindowsApps();
 const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
 function applyCustomCSS(value){
@@ -2130,7 +2118,7 @@ function syncDesktopRail(){
   syncText('rail-life-count',$('life-count').textContent);
   const dotClass='rail-dot '+$('activity-work-dot').className.replace('status-dot','').trim();if($('rail-activity-dot').className!==dotClass)$('rail-activity-dot').className=dotClass;
   const approval=[...document.querySelectorAll('.approval:not(.done)')].at(-1);
-  const pending=Array.isArray(pendingApprovalItems)?pendingApprovalItems.filter(x=>x.status==='pending'):[];
+  const pending=approvalList.items.filter(x=>x.status==='pending');
   $('rail-approval').hidden=!approval&&!pending.length;
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
   const setRailText=(el,value)=>{if(el&&el.textContent!==value)el.textContent=value};
@@ -2138,8 +2126,8 @@ function syncDesktopRail(){
   else {setRailText(railB,(characterName()+' 想运行一个操作'));setRailText(railSmall,'回聊天里确认');}
 }
 new MutationObserver(syncDesktopRail).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
-$('rail-approval-open').onclick=()=>{if(pendingApprovalItems.some(x=>x.status==='pending')){window.veilApprovalsNotify.openChat();return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
-loadPendingApprovals(true);
+$('rail-approval-open').onclick=()=>{if(approvalList.items.some(x=>x.status==='pending')){window.veilApprovalsNotify.openChat();return}setPage('chat');[...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})};
+approvalList.load(true);
 syncDesktopRail();
 let railDateTimer;
 function refreshRailDate(){const now=new Date();$('rail-date-label').textContent=`${now.getMonth()+1} 月 ${now.getDate()} 日`;$('rail-weekday').textContent='星期'+'日一二三四五六'[now.getDay()];clearTimeout(railDateTimer);railDateTimer=setTimeout(refreshRailDate,new Date(now.getFullYear(),now.getMonth(),now.getDate()+1).getTime()-now.getTime()+50)}
@@ -2261,7 +2249,7 @@ async function loadMCP(force=false){
     const signature=JSON.stringify(data);
     mcpReady=true;if(force)mcpActionError='';
     if(signature!==mcpSignature){mcpView=data;mcpSignature=signature;renderMCP()}
-    else if(force)$('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
+    else $('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
   }
   catch(error){if(generation===mcpGeneration)$('mcp-status').textContent=(!mcpReady||force)?error.message:'上次刷新失败，显示的是旧状态'}
   finally{mcpLoading=false}

@@ -387,20 +387,26 @@ class ApiRoutes:
             except ValueError:
                 self._send(400, {'error': '分页参数 page 与 limit 必须为整数。'})
                 return
-            self._send(200, recall_turns(
-                self.hub,
-                page=page_num,
-                limit=limit_num,
-                date=(query.get('date') or [''])[0],
-                purpose=(query.get('purpose') or [''])[0],
-                model=(query.get('model') or [''])[0],
-                status=(query.get('status') or [''])[0],
-            ))
+            try:
+                self._send(200, recall_turns(
+                    self.hub,
+                    page=page_num,
+                    limit=limit_num,
+                    date=(query.get('date') or [''])[0],
+                    purpose=(query.get('purpose') or [''])[0],
+                    model=(query.get('model') or [''])[0],
+                    status=(query.get('status') or [''])[0],
+                ))
+            except UserError as exc:
+                self._send(503, {'error': str(exc)})
         elif path == '/api/brain/recall-report':
             if not self._header_guard():
                 return
             from veil.brain.recall.recall_reports import recall_turn_report
-            self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
+            try:
+                self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
+            except UserError as exc:
+                self._send(503, {'error': str(exc)})
         elif path == '/api/brain/consolidation':
             if not self._header_guard():
                 return

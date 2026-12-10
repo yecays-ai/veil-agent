@@ -91,6 +91,17 @@ class HubEventWindowTests(unittest.TestCase):
         self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
                          [('b2', '上一轮回复在生成中被中断，没有完成。')])
 
+    def test_restored_pending_batch_distinguishes_already_delivered_bubbles(self):
+        chat = self.fake_chat()
+        chat.history_events = [
+            {'role': 'user', 'message_id': 'm1', 'request_id': 'r1', 'time': '2026-12-10T22:00:00+00:00', 'content': 'question'},
+            {'role': 'assistant', 'message_id': 'm2', 'request_id': 'r1', 'time': '2026-12-10T22:00:00+00:00', 'content': 'partial answer'},
+        ]
+        self.processing(dict(batch_id='m1', state='pending'))
+        restore_chat_timeline(self.hub, chat)
+        self.assertEqual(self.errors()[0]['request_id'], 'r1')
+        self.assertIn('已发出的消息保留', self.errors()[0]['text'])
+
     def test_small_history_is_untouched(self):
         self.fill(10)
         self.assertEqual([e['id'] for e in self.hub.events_after(0)], list(range(1, 11)))

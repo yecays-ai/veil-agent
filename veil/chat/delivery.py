@@ -59,10 +59,13 @@ class MessageDelivery:
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
-        signature = (label, str(exc))
-        if getattr(self, '_context_read_failure', None) == signature:
+        failures = self.__dict__.setdefault('_context_read_failures', {})
+        if exc is None:
+            failures.pop(label, None)
             return ''
-        self._context_read_failure = signature
+        if failures.get(label) == str(exc):
+            return ''
+        failures[label] = str(exc)
         self.output(ChatOutput(f'{label}读不出来，这一轮先不带这部分信息：{exc}', is_error=True))
         return ''
 

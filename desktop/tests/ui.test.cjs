@@ -215,7 +215,7 @@ test('live context view shows request activity and can be detached read-only', a
   assert.match(main, /url\.pathname === '\/api\/pending-approvals'/);
   assert.match(main, /detachedView === 'peter'/);
   assert.match(html, /id="pending-approvals-block"/);
-  assert.match(js, /loadPendingApprovals/);
+  assert.match(js, /veilApprovalsNotify\.createLoader/);
   assert.match(js, /if\(detachedView\)\{\$\('voice-style-toggle'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
 });
 
@@ -512,24 +512,38 @@ test('pending approvals read failure is shown instead of looking like there are 
   assert.equal(nodes['pending-approvals-block'].hidden, true);
 });
 
-test('windows app list read failure is visible with a retry instead of an empty list', async () => {
+test('windows app refresh preserves old state and discards a stale failure', async () => {
   const vm = require('node:vm');
   const script = await read('chat.js');
-  const start = script.indexOf('function windowsAppsNotice(');
-  const call = script.lastIndexOf('loadWindowsApps();');
-  assert.ok(start > 0 && call > start, 'windows apps loader slice');
-  const makeNode = () => ({ className: '', textContent: '', children: [],
-    appendChild(x) { this.children.push(x); }, append(...xs) { this.children.push(...xs); } });
-  const nodes = { 'windows-apps-list': makeNode(), 'windows-apps-candidates': makeNode() };
-  const ctx = { $: id => nodes[id], document: { createElement: () => makeNode() },
-    api: async () => ({ ok: false, status: 503, json: async () => ({}) }) };
+  const start = script.indexOf('let windowsAppsSeq=');
+  const end = script.indexOf('\nloadWindowsApps();',start);
+  const nodes = {};
+  const makeNode = () => ({ children: [], textContent: '',
+    before(node) { nodes[node.id] = node; }, remove() { delete nodes[this.id]; },
+    append(...xs) { this.children.push(...xs); } });
+  nodes['windows-apps-list'] = makeNode();
+  nodes['windows-apps-candidates'] = makeNode();
+  nodes['windows-apps-list'].textContent = 'previous list';
+  const pending = [];
+  const ctx = { $: id => nodes[id], document: { createElement: makeNode },
+    api: () => new Promise(resolve => pending.push(resolve)) };
   vm.createContext(ctx);
-  vm.runInContext(script.slice(start, call), ctx);
-  await ctx.loadWindowsApps();
-  for (const id of ['windows-apps-list', 'windows-apps-candidates']) {
-    assert.match(String(nodes[id].textContent), /没读到可操作软件列表/);
-    assert.equal(nodes[id].children[0].textContent, '重试');
-  }
+  vm.runInContext(script.slice(start, end), ctx);
+  const fail = { ok: false, status: 503 };
+  const ok = { ok: true, json: async () => ({ apps: [] }) };
+  let readResult = ctx.loadWindowsApps();
+  pending.shift()(fail);
+  await readResult;
+  assert.equal(nodes['windows-apps-list'].textContent, 'previous list');
+  assert.equal(nodes['windows-apps-error'].children[0].textContent, '重试');
+  const stale = ctx.loadWindowsApps();
+  const latest = ctx.loadWindowsApps();
+  const [oldReply, newReply] = pending.splice(0);
+  newReply(ok);
+  await latest;
+  oldReply(fail);
+  await stale;
+  assert.equal(nodes['windows-apps-error'], undefined);
 });
 
 test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, glance status, and life-done', async () => {
