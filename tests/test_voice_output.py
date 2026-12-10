@@ -104,13 +104,17 @@ class VoiceOutputTests(unittest.TestCase):
         disabled_schema = next(s for s in disabled.tool_schemas()
                                if s['function']['name'] == 'send_message')
         self.assertNotIn('voice', disabled_schema['function']['parameters']['properties'])
+        self.assertNotIn('voice', disabled_schema['function']['description'].lower())
+        self.assertEqual(disabled.send_message('{"text":"hello"}', 'text-request', 'text-call')[0], 'Sent.')
         self.assertIn('You have no voice.', self_facts(self.cfg, self.budget)[0])
 
         voice = Mock()
         enabled = Chat(self.cfg, self.store, self.budget, Mock(), voice=voice)
         schema = next(s for s in enabled.tool_schemas() if s['function']['name'] == 'send_message')
+        self.assertTrue(schema['function']['description'].startswith(
+            'When you want the user to actually hear your voice, set voice to true.'))
         self.assertEqual(schema['function']['parameters']['properties']['voice']['description'],
-                         'true sends this message as a voice message in your own voice; the text is also kept.')
+                         'Send audio and keep the text.')
         capabilities = SimpleNamespace(description='Messaging is available.')
         self.assertIn('send_message voice: true', self_facts(
             self.cfg, self.budget, capabilities=capabilities, voice=True)[0])

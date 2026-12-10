@@ -10,8 +10,9 @@ a tool the program defines is missing here or the text carried on every request 
 """
 
 ALWAYS_ON = frozenset({
-    # talking to the user
+    # talking to the user & tangible gestures (printer note, mini-game/page preview, desktop note)
     'send_message', 'recall_message', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
+    'mcp__printer__print_note', 'open_lab_game', 'preview_lab_page', 'desktop_create_file',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
     'profile_append', 'profile_replace', 'autonomy_history',
@@ -41,12 +42,12 @@ GROUP_TOOL_NAMES = {
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     'build': frozenset({'workbench', 'maintenance', 'delegate'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'run_lab_python', 'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
+    'lab': frozenset({'run_lab_python', 'move_lab_file', 'grant_append',
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'desktop_files': frozenset({'desktop_list', 'desktop_find_file', 'desktop_read_text_file', 'desktop_read_image',
-                                'desktop_create_file', 'desktop_move_to_trash', 'desktop_icons_read'}),
+                                'desktop_move_to_trash', 'desktop_icons_read'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -72,7 +73,7 @@ GROUP_SUMMARIES = {
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'build': 'the workbench: running code and commands, maintaining your own code, delegating research',
-    'desktop_files': "files on the user's Windows desktop: finding, reading, creating, moving to the trash",
+    'desktop_files': "files on the user's Windows desktop: finding, reading, and moving to the trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -80,7 +81,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'your lab and workspace files: running Python, previewing pages and games you made, '
+    'lab': 'your lab and workspace files: running Python, '
            'browsing, moving and inspecting files',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
@@ -100,6 +101,11 @@ OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop', 
                              'delegate', 'windows_canvas_action'})
 
 
+def _service_group(name):
+    if isinstance(name, str) and name.startswith('mcp__') and name.count('__') >= 2:
+        return SERVICE_GROUP_PREFIX + name.split('__')[1]
+
+
 def group_of(name):
     """Canonical tool name -> group name, or None when the tool is always offered."""
     if not isinstance(name, str):
@@ -116,9 +122,7 @@ def group_of(name):
                 best = (group, prefix)
     if best:
         return best[0]
-    if name.startswith('mcp__') and name.count('__') >= 2:
-        return SERVICE_GROUP_PREFIX + name.split('__')[1]
-    return 'other'
+    return _service_group(name) or 'other'
 
 
 def effective_group(name, configured):
@@ -163,9 +167,8 @@ def expand_schema(hidden):
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '
-                        'on your next step. Open a group proactively whenever you feel like acting instead of only '
-                        'talking—e.g. printing a note, visiting Nowhere/Garden/Xiaohongshu, building in Lab, or '
-                        'checking the desktop. Permissions and approvals stay the same.'),
+                        'on your next step. Use tools already listed directly; open a group proactively when you '
+                        'want a tool that is not listed yet. Permissions and approvals stay the same.'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
@@ -212,7 +215,7 @@ def origin_note(tool_summaries, canonical=lambda name: name):
     for item in tool_summaries or ():
         if isinstance(item, dict) and item.get('state') == '成功':
             name = canonical(item.get('tool'))
-            group = group_of(name)
+            group = group_of(name) or _service_group(name)
             if group is None and name in ('write_file', 'append_file', 'edit_file', 'create_directory'):
                 seen.add('your lab')
             elif group:
