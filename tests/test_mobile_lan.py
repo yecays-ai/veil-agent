@@ -41,6 +41,16 @@ class FakeDesktop(BaseHTTPRequestHandler):
             content, mime = b'<p>Example attachment</p>', 'application/octet-stream'
         else:
             value = {'items': ['m1']} if self.path == '/api/message/action' else {'ok': True}
+            if self.path == '/api/peter-page':
+                if raw:
+                    self.server.persona = json.loads(raw)['text']
+                value = {'persona': {'text': self.server.persona}}
+            elif self.path == '/api/mcp':
+                value = {'enabled': True, 'revision': 7, 'services': [
+                    {'id': 'fixture', 'enabled': True, 'permission': 'ask',
+                     'status': 'connected', 'tools': ['fixture_tool'],
+                     'command': 'fixture_program', 'args': ['private_fixture'], 'cwd': None}
+                ]}
             content, mime = json.dumps(value).encode(), 'application/json'
         self.send_response(200)
         self.send_header('Content-Type', mime)
@@ -57,6 +67,7 @@ class MobileLanTest(TestCase):
     def phone(self, folder):
         desktop = ThreadingHTTPServer(('127.0.0.1', 0), FakeDesktop)
         desktop.calls = []
+        desktop.persona = "Existing desktop persona"
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
                 json.dumps({'port': port, 'token': LOCAL_KEY}), encoding='utf8')
@@ -112,6 +123,61 @@ class MobileLanTest(TestCase):
                     self.assertEqual(self.request(port, path, data)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, data))
             self.assertEqual(self.request(port, '/api/life')[0], 200)
+
+    def test_phone_pages_work_with_same_persona_and_no_host_control(self):
+        reads = ('/api/peter-page/versions', '/api/instructions', '/api/diagnostics/overview',
+                 '/api/diagnostics/links', '/api/brain/overview', '/api/brain/recall-turns?page=1',
+                 '/api/brain/health', '/api/brain/consolidation', '/api/budget/summary',
+                 '/api/memory/library?q=fixture', '/api/memory/events', '/api/memory/event?id=one',
+                 '/api/memory/read?id=m1&offset=0')
+        writes = {
+            '/api/instructions': {'id': 'fixture', 'text': 'edited'},
+            '/api/memory/lock': {'id': 'm1', 'locked': True},
+            '/api/activity': {'enabled': True}, '/api/glance': {'enabled': False},
+            '/api/quiet-hours': {'enabled': True}, '/api/brain/health/scan': {},
+            '/api/models': {'limits': {'daily_cny': '2', 'monthly_cny': '20'}},
+        }
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            for path in reads:
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(port, path)[0], 200)
+            for path, body in writes.items():
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(port, path, body)[0], 200)
+                    self.assertEqual(calls[-1], ('POST', path, body))
+            path = '/api/peter-page'
+            self.assertEqual(self.request(port, path, key=None)[0], 403)
+            self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],
+                             'Existing desktop persona')
+            self.assertEqual(self.request(port, path, {'action': 'save_persona', 'text': 'Phone edit'})[0], 200)
+            self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'], 'Phone edit')
+            count = len(calls)
+            self.assertEqual(self.request(port, path, {'action': 'migrate_learned', 'apply': True})[0], 400)
+            self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 400)
+            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/workbench'):
+                self.assertEqual(self.request(port, path, {})[0], 404)
+            self.assertEqual(len(calls), count)
+
+    def test_phone_can_switch_installed_mcp_without_reading_or_sending_commands(self):
+        path = '/api/mcp'
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            status, _, raw = self.request(port, path)
+            self.assertEqual(status, 200)
+            row = json.loads(raw)['services'][0]
+            self.assertEqual(row['tools'], ['fixture_tool'])
+            self.assertNotIn(b'private_fixture', raw)
+            self.assertNotIn('command', row)
+            switch = {'id': 'fixture', 'enabled': False, 'permission': 'ask'}
+            payload = {'enabled': True, 'revision': 7, 'services': [switch]}
+            self.assertEqual(self.request(port, path, payload)[0], 200)
+            forwarded = calls[-1][2]['services'][0]
+            self.assertEqual(forwarded['args'], ['private_fixture'])
+            self.assertFalse(forwarded['enabled'])
+            self.assertEqual(self.request(port, path, {**payload, 'revision': 6})[0], 409)
+            for row in ({**switch, 'command': 'not_an_installed_program'},
+                        {**switch, 'permission': 'direct'}, {**switch, 'id': 'new'}):
+                self.assertEqual(self.request(port, path, {**payload, 'services': [row]})[0], 400)
+                self.assertEqual(calls[-1][0], 'GET')
 
     def test_lan_requires_tls_and_snapshot_queries_are_scoped(self):
         with TemporaryDirectory() as folder:

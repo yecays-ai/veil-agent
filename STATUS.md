@@ -1,5 +1,7 @@
 # 当前状态
 
+> 手机与电脑共用页面：为已配对的手机补齐档案、Brain、指令、诊断、账本、自主控制和已安装 MCP 的开关，共用桌面原有数据与保存路径，不改手机布局。Windows 程序安装、供应商接线和本机维护入口仍限桌面。
+
 > 清理 Ombre 与 `.md` vault 遗留分支（本单，待合并、未部署）：移除 `memory_agent.py` 中的 legacy 假后端参数/路由、`mcp_stage`/`safe_error_stage`、`DEGRADED_NOTICE`、`ombre:result-ids` 解析及 `state.jsonl` 旧 `pending_writes` 迁移兼容（并修复 `embedder()` 为 `None` 时 `search_candidates` 先预约再报错记账的问题）；移除 `memory_native.py` 中扫描 `.md` vault 文件系统的死分支、`OMBRE_TOOLS`/`ombre_tool_for_model` 及 `has_write_authority` 分叉；移除 `brain_authority.py` 非权威计费分支、`brain_retrieval.py` 中的 `ID_BLOCK` 与 `backend=ombre` 切换、`recall_relevance.py` 中已废弃的 `embeddings.db` 读取器（`all_vectors`/`decode_vector`），以及 `event_memory.py`/`experience_memory.py` 中的 Ombre 兼容胶水。保持 `hold`/`breath_search`/`trace`/`memory_*` 对外契约与历史账本/诊断键不变；将受影响的记忆与召回测试全部迁移到真实 `BrainAuthority`/SQLite 夹具。净减少 927 行代码（`veil/` -445，`tests/` -482），未触碰正式 `data/peter/memory/`。
 
 > 记忆与 P7 遗留清理（[#578](https://github.com/yecays-ai/veil-agent/pull/578)，已合入 main、未部署）：删除全仓库零调用的 `tag_governance.py`；干净退役 P7 的 `experience_feedback.py` 与 `p7_console.py`，同步移除 HTTP 入口、桌面反馈账本/来源演化交互、巩固反馈批次与状态同步、备份恢复中的反馈净化计划和离线 CLI；旧备份与旧角色目录里的 `experience-feedback.jsonl` 仍作为普通文件原样保留、合并和恢复，但不再有任何运行时读写。删除已失效且只写 `valence`/`arousal`/`meaning_vector` 的 `BrainImport`，导出 vault 不再写全空的 `meaning_embedding`；现有 `brain.db` 的表和列保持原样，不做删表或迁移。召回元数据、Dream 锚点选择和 H-3 体检不再查询冻结的 `relations` 表，召回相关性、经历串联与孤立记录检查由现有事件、来源、引述和 sidecar 关联承担。

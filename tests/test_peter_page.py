@@ -1,11 +1,16 @@
 
+import json
 import tempfile
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
-from veil.server.web_agent import Hub
+from veil.server.mobile_gateway import create_server
+from veil.server.web_agent import Hub, make_handler
+
+import test_mobile_lan as phone_test
 
 
 CONFIG = '''name = "Test"
@@ -61,6 +66,35 @@ class PeterPageTests(unittest.TestCase):
         self.assertEqual(self.hub.chat.cfg.persona, 'New persona')
         saved = Hub.save_peter_page(self.hub, {'action': 'save_user_persona', 'text': 'Lan is a painter.'})
         self.assertEqual(saved['user_persona']['text'], 'Lan is a painter.')
+
+    def test_phone_profile_edit_is_visible_on_desktop_and_can_restore(self):
+        handler = make_handler(self.hub, phone_test.LOCAL_KEY)
+        request = phone_test.MobileLanTest().request
+        with phone_test.serve(ThreadingHTTPServer(('127.0.0.1', 0), handler)) as desktop:
+            data = self.root / 'data'
+            (data / 'web_service.json').write_text(
+                json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')
+            server = create_server('127.0.0.1', 0, '127.0.0.0/24', data, phone_test.KEY, 'test')
+            with phone_test.serve(server) as phone:
+                path = '/api/peter-page'
+                status, _, raw = request(phone, path, {'action': 'load'})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)['persona']['text'], 'Old persona')
+                status, _, raw = request(phone, path, {'action': 'save_persona', 'text': 'Edited on phone'})
+                self.assertEqual(status, 200)
+                self.assertEqual(self.hub.chat.cfg.persona, 'Edited on phone')
+                status, _, raw = request(desktop, path, key=phone_test.LOCAL_KEY)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)['persona']['text'], 'Edited on phone')
+                versions = json.loads(raw)['persona']['versions']
+                version = next(row['name'] for row in versions
+                               if (self.root / 'persona' / 'versions' / row['name']).read_text(
+                                   encoding='utf8').strip() == 'Old persona')
+                status, _, raw = request(phone, path, {
+                    'action': 'restore', 'section': 'persona', 'version': version,
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(self.hub.chat.cfg.persona, 'Old persona')
 
     def test_over_budget_and_empty_persona_are_rejected(self):
         with self.assertRaises(UserError):
