@@ -22,14 +22,6 @@ DEFAULTS = {
     'stopwords_enabled': False,
     # P6-S5: explicit hybrid retrieval candidate count K (also bounds judge's hybrid pool).
     'candidate_k': 8,
-    # P6-S6-1: optional current-activation signal. P6-S4 AB-R5b did not have enough cold-important
-    # samples to prove a net gain, so this stays off until a real-run comparison supports it. When
-    # on, only memories with delivered activation and importance <= 6 (unpinned) are decayed; the
-    # stored activation of importance >= 7 / pinned memories is never reduced.
-    'activation_ranking_enabled': False,
-    'activation_weight': 0.05,
-    'activation_half_life_days': 30,
-    'activation_decay_enabled': True,
 }
 VISIBLE_BUCKETS = ('dynamic', 'permanent')
 HIDDEN_TYPES = ('archived', 'letter', 'plan', 'i', 'feel')
@@ -88,15 +80,6 @@ def load_settings(raw):
     candidate_k = raw.get('candidate_k')
     if type(candidate_k) is int and 1 <= candidate_k <= 32:
         settings['candidate_k'] = candidate_k
-    for key in ('activation_ranking_enabled', 'activation_decay_enabled'):
-        if type(raw.get(key)) is bool:
-            settings[key] = raw[key]
-    weight = raw.get('activation_weight')
-    if type(weight) in (int, float) and not isinstance(weight, bool) and 0 <= float(weight) <= 0.2:
-        settings['activation_weight'] = float(weight)
-    half_life = raw.get('activation_half_life_days')
-    if type(half_life) is int and not isinstance(half_life, bool) and 1 <= half_life <= 3650:
-        settings['activation_half_life_days'] = half_life
     return settings
 
 

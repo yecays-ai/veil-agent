@@ -1576,7 +1576,7 @@ class Hub(ScreenPopMixin):
                 output_change, builtin_change = models.runtime_save_changes(payload)
                 if (self.busy or self.autonomy_busy) and (output_change or builtin_change):
                     raise SettingsError('正在运行模型请求，请结束后再修改输出上限。')
-                models.save(payload)
+                models.save(models.fallback_change(payload) if 'fallback' in payload else payload)
         except SettingsError as exc:
             if '另一个进程' in str(exc):
                 self.refresh_models(reload=True)
@@ -1651,7 +1651,8 @@ class Hub(ScreenPopMixin):
                         self.submissions.popitem(last=False)
                     self.inbox.put((text, media, complete, request_id, persisted))
                     if self.autonomy_busy:
-                        self.autonomy_interrupted.set()
+                        if text.lstrip().startswith('/') or not getattr(self.autonomy, 'active', False):
+                            self.autonomy_interrupted.set()
                     else:
                         self.busy = True
             if stopped:
@@ -1910,7 +1911,7 @@ class Hub(ScreenPopMixin):
             self.cond.notify_all()
             return True
 
-    def is_user_composing(self):
+    def is_user_composing(self, *, include_queued=True):
         """Return True while Lan is typing, recording, transcribing, or composing media/stickers."""
         with self.cond:
             current = time.monotonic()
@@ -1918,7 +1919,7 @@ class Hub(ScreenPopMixin):
             typing = (self.user_typing and self.typed_at is not None
                       and current - self.typed_at < TYPING_ACTIVE_SECONDS)
             return bool(composing or typing or self.transcribing_voice
-                        or self.submission_pending or not self.inbox.empty())
+                        or self.submission_pending or (include_queued and not self.inbox.empty()))
 
     def request_reply(self):
         with self.cond:
@@ -1940,12 +1941,14 @@ class Hub(ScreenPopMixin):
             first = self.inbox.queue[0] if self.inbox.queue else None
         return not self._is_command(first) and self.is_user_composing()
 
-    def claim_steer(self):
+    def claim_steer(self, *, wait=True):
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
         if isinstance(first, ChatAction) or self._is_command(first):
             return None
-        if self.is_user_composing():
+        if not wait and self.is_user_composing(include_queued=False):
+            return None
+        if wait and self.is_user_composing():
             self._wait_for_complete_expression(interruptible=True)
             if self.chat is not None and self.chat.user_stop.is_set():
                 return None
@@ -1959,11 +1962,6 @@ class Hub(ScreenPopMixin):
         return self._chat_batch(first)
 
     def claim_prepared_input(self):
-        # Control actions keep their own place in the queue; only text/media joins the expression.
-        with self.inbox.mutex:
-            first = self.inbox.queue[0] if self.inbox.queue else None
-            if isinstance(first, ChatAction) or self._is_command(first):
-                return None
         return self.claim_steer()
 
     def events_after(self, after):

@@ -198,7 +198,7 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(hub.request_stop(), 'accepted')
         self.assertTrue(hub.chat.user_stop.is_set())
 
-    def test_hub_stop_only_while_replying(self):
+    def test_hub_stop_distinguishes_chat_from_active_wake(self):
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),
@@ -206,7 +206,9 @@ class TurnStopTests(unittest.TestCase):
         self.assertFalse(hub.stop_turn())
         hub.chat = Chat(self.cfg, self.store, self.budget, Mock(), output=[].append)
         hub.busy, hub.autonomy_busy = True, True
-        self.assertFalse(hub.stop_turn())
+        self.assertTrue(hub.stop_turn())
+        self.assertTrue(hub.autonomy_interrupted.is_set())
+        self.assertFalse(hub.chat.user_stop.is_set())
         hub.autonomy_busy = False
         self.assertTrue(hub.stop_turn())
         self.assertTrue(hub.chat.user_stop.is_set())

@@ -442,7 +442,7 @@ class ModelSettings:
                         or any(item not in ('text', 'image') for item in modalities)
                         or len(set(modalities)) != len(modalities)):
                     raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
-            if 'supports_tools' in value and type(value['supports_tools']) is not bool:
+            if value.get('supports_tools') is not None and type(value['supports_tools']) is not bool:
                 raise SettingsError('工具能力标记只能是布尔值。')
             for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
                 merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
@@ -826,6 +826,21 @@ class ModelSettings:
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
     # ---- changes from the settings page -------------------------------
+    def fallback_change(self, payload):
+        """Build a one-model change from the latest list under the caller’s save lock."""
+        item = payload['fallback']
+        if (set(payload) != {'fallback'} or not isinstance(item, dict)
+                or set(item) != {'id', 'enabled'} or not isinstance(item['id'], str)
+                or type(item['enabled']) is not bool):
+            raise SettingsError('备用模型设置无效。')
+        model_id = item['id']
+        selected = list(self.data['authorized_models'])
+        if item['enabled'] and model_id not in selected:
+            selected.append(model_id)
+        elif not item['enabled'] and model_id in selected:
+            selected.remove(model_id)
+        return {'authorized_models': selected}
+
     def runtime_save_changes(self, payload):
         """Compare request-sensitive model edits before saving a busy session."""
         requested_output_limits = self._output_limits(payload.get('output_limits', self.data['output_limits']))
