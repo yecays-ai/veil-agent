@@ -49,6 +49,14 @@ def _payload(cfg):
             payload['url'] = link
     except ValueError:
         pass
+    icon = (values.get('VEIL_BARK_ICON_URL') or '').strip()
+    try:
+        parts = urlsplit(icon)
+        if (parts.scheme == 'https' and parts.hostname and parts.path.startswith('/')
+                and not parts.username and not parts.password and not parts.query and not parts.fragment):
+            payload['icon'] = icon
+    except ValueError:
+        pass
     return payload
 
 

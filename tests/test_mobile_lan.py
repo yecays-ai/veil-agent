@@ -106,6 +106,22 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/health')[0], 200)
             self.assertEqual(calls, [('GET', '/api/health', None)])
 
+    def test_bark_can_fetch_only_the_configured_jpeg_without_the_chat_key(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
+            role = Path(folder) / 'fixture'
+            role.mkdir()
+            name = 'bark-avatar-' + 'a' * 32 + '.jpg'
+            image = b'\xff\xd8\xfffixture\xff\xd9'
+            (role / name).write_bytes(image)
+            (role / 'secret.jpg').write_bytes(image)
+            path = '/mobile/assets/' + name
+            status, headers, body = self.request(port, path, key=None)
+            self.assertEqual((status, headers['Content-Type'], body), (200, 'image/jpeg', image))
+            for bad in (path + '?t=private', '/mobile/assets/secret.jpg',
+                        path.replace('a' * 32, 'b' * 32), '/mobile/assets/../' + name):
+                self.assertEqual(self.request(port, bad, key=None)[0], 404)
+            self.assertEqual(calls, [])
+
     def test_shared_chat_actions_and_life_forward_without_a_second_backend(self):
         examples = {
             '/api/send': {'text': 'Fixture', 'request_id': 'one'},
