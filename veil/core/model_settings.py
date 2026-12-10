@@ -452,14 +452,12 @@ class ModelSettings:
                         or any(item not in ('text', 'image') for item in modalities)
                         or len(set(modalities)) != len(modalities)):
                     raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
-            if value.get('supports_tools') is not None and type(value['supports_tools']) is not bool:
-                raise SettingsError('工具能力标记只能是布尔值。')
             for field in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
                 merged[field] = _decimal(merged[field], field, allow_zero=True, maximum=Decimal(10000))
             if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
                 raise SettingsError('缓存输入价格不能比输入价格高。')
             result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
-                            for key in value}
+                            for key in value if key != 'supports_tools'}
         return result
 
     @staticmethod
@@ -580,10 +578,6 @@ class ModelSettings:
                     or any(value not in ('text', 'image') for value in modalities)):
                 raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             model['input_modalities'] = modalities
-        if 'supports_tools' in item and item['supports_tools'] is not None:
-            if type(item['supports_tools']) is not bool:
-                raise SettingsError('工具能力标记只能是布尔值。')
-            model['supports_tools'] = item['supports_tools']
         return model
 
     @staticmethod
@@ -619,8 +613,6 @@ class ModelSettings:
             provider['reasoning_field'] = model['reasoning_field']
         if model.get('input_modalities'):
             provider['input_modalities'] = model['input_modalities']
-        if 'supports_tools' in model:
-            provider['supports_tools'] = model['supports_tools']
         if model['billing'] == 'call':
             provider['cny_per_call'] = Decimal(model['cny_per_call'])
             for key in ('input_cny_per_million', 'cached_input_cny_per_million', 'output_cny_per_million'):
@@ -806,7 +798,6 @@ class ModelSettings:
                                'max_output_tokens': effective.get('max_output_tokens'),
                                'reasoning_field': effective.get('reasoning_field', ''),
                                'input_modalities': effective.get('input_modalities'),
-                               'supports_tools': effective.get('supports_tools'),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
                                'output_cny_per_million': str(effective['output_cny_per_million']),
@@ -917,9 +908,6 @@ class ModelSettings:
                     if ('input_modalities' not in item and 'input_modalities' in previous
                             and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
                         item = {**item, 'input_modalities': previous['input_modalities']}
-                    if ('supports_tools' not in item and 'supports_tools' in previous
-                            and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
-                        item = {**item, 'supports_tools': previous['supports_tools']}
                     models.append(self._model(item, endpoint_ids))
                 if len({item['id'] for item in models}) != len(models):
                     raise SettingsError('两个模型不能使用相同 ID。')
