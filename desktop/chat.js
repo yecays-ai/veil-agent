@@ -427,11 +427,11 @@ function virtualCardHeading(label,detail,giftIcon){
   const head=document.createElement('header');head.className='virtual-card-head';
   const icon=document.createElement('span');icon.className='virtual-card-icon';icon.setAttribute('aria-hidden','true');
   if(giftIcon)icon.textContent=giftIcon;
-  else icon.innerHTML=window.veilIcon('wallet',20);
+  else{icon.dataset.lucide='wallet';icon.dataset.size='20'}
   const copy=document.createElement('span');copy.className='virtual-card-heading';
   const caption=document.createElement('small');caption.textContent=detail;
   const title=document.createElement('strong');title.textContent=label;
-  copy.append(caption,title);head.append(icon,copy);return head;
+  copy.append(caption,title);head.append(icon,copy);window.veilIconify(head);return head;
 }
 function renderVirtualCard(node,card){
   if(!card||!['transfer','gift'].includes(card.type))return;
