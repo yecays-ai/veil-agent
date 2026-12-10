@@ -135,7 +135,7 @@ class AuthorityTests(unittest.TestCase):
                     'base_url': 'https://example.invalid/v1',
                     'brain': {'write_authority': True, 'shadow': False}}
         cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-        memory = Memory(cfg, store, None, Mock(), Mock())
+        memory = Memory(cfg, store, None, Mock())
         self.addCleanup(memory.__exit__, None, None, None)
         text = memory.call('hold', {'content': 'no budget', 'title': 'B'})
         self.assertTrue(text.startswith('新建→'))

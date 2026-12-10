@@ -37,7 +37,7 @@ class MemoryAuthorityTests(unittest.TestCase):
                     'base_url': 'https://example.invalid/v1',
                     'brain': {'write_authority': True, 'shadow': False}}
         cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock(), Mock())
+        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
 
@@ -52,8 +52,7 @@ class MemoryAuthorityTests(unittest.TestCase):
         self.assertFalse(self.memory.is_hidden(row['memory_id']))
         self.assertTrue(self.memory.refresh_visibility(row['memory_id']))
 
-    def test_brain_search_failure_never_falls_back_to_ombre(self):
-        self.memory.backend = SimpleNamespace(call=lambda name, args: 'OMBRE_FALLBACK')
+    def test_brain_search_failure_returns_empty_and_records_diagnostic(self):
         self.memory.last_recall_debug = {}
         self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 0.65,
                                          'weight_keyword': 0.35}
@@ -86,8 +85,7 @@ class MemoryAuthorityTests(unittest.TestCase):
             connection.close()
         stale = self.store.root / 'fake' / 'memory' / 'archive'
         stale.mkdir(parents=True)
-        (stale / 'old.md').write_text('---\nid: stale\n---\nstale ombre row\n', encoding='utf-8')
-        self.memory.backend = SimpleNamespace()
+        (stale / 'old.md').write_text('---\nid: stale\n---\nstale row\n', encoding='utf-8')
         rows = NativeMemoryTools(self.memory).panel_archived()
         ids = [row['memory_id'] for row in rows]
         self.assertIn(created['memory_id'], ids)

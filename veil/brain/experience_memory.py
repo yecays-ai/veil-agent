@@ -1293,12 +1293,6 @@ class ExperienceMemory:
         document = self.memory.raw_content_for(memory_id)
         if document is None:
             return False
-        from veil.brain.storage.brain_authority import has_write_authority
-        if not has_write_authority(self.memory):
-            # Legacy fake-backend path only; BrainAuthority.trace writes a single versions row.
-            self.store.append(f'{self.cfg.id}/memory-versions.jsonl', {
-                'memory_id': memory_id, 'fields': ['content'], 'operation_reason': '经历整理：按后来的变化重写',
-                'why_remembered': '', 'old_content': document})
         self.memory.call('trace', {'bucket_id': memory_id, 'content': text,
                                    'edit_reason': '经历整理：按后来的变化重写'})
         getattr(self.memory, 'bucket_details_cache', {}).pop(memory_id, None)

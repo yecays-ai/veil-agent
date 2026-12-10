@@ -7,8 +7,8 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.brain.memory_agent import Memory, vault_path
-from test_recall_rotation import FictionalOmbre
+from veil.brain.memory_agent import Memory
+from test_recall_rotation import seed_brain_rows
 from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store
 
 
@@ -24,15 +24,15 @@ class RecallDiagnosticsTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / 'data')
-        vault = vault_path(self.store.root, 'fake')
-        self.backend = FictionalOmbre(vault / 'dynamic', ROWS)
+        seed_brain_rows(self.store.root / 'fake' / 'brain.db', ROWS)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
                       'base_url': 'https://example.invalid/v1',
                       'recall': {'association_enabled': False}}
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock(), self.backend)
+        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
+        self.memory.embedder = lambda: None
         self.memory.rng = random.Random(7)
         self.addCleanup(self.memory.__exit__, None, None, None)
 
@@ -70,10 +70,8 @@ class RecallDiagnosticsTests(unittest.TestCase):
         finally:
             conn.close()
         stale_hits = (
-            '[bucket_id:archived_rose] archived garden roses\n'
-            '[bucket_id:rose] garden roses\n'
-            '=== ombre:result-ids ===\n```json\n'
-            '{"bucket_ids": ["archived_rose", "rose"]}\n```',
+            '[bucket_id:archived_rose] archived garden roses\n\n'
+            '[bucket_id:rose] garden roses',
             {'channel': 'fake', 'candidate_count': 2},
         )
         with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=stale_hits):

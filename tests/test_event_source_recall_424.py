@@ -14,8 +14,8 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.brain.memory_agent import Memory, vault_path
-from test_recall_rotation import FictionalOmbre
+from veil.brain.memory_agent import Memory
+from test_recall_rotation import seed_brain_rows
 from veil.core.veil_agent import Budget, Character, Store
 
 STORY_V1 = ('The kiln fired twice. The first glaze ran, the second one held. V1STORYMARK and the end.')
@@ -54,8 +54,7 @@ class EventSourceRecallTests(unittest.TestCase):
 
     def memory(self, rows=None, events=None, recall=None):
         rows = dict(rows or ROWS)
-        vault = vault_path(self.store.root, 'fake')
-        self.backend = FictionalOmbre(vault / 'dynamic', rows)
+        seed_brain_rows(self.store.root / 'fake' / 'brain.db', rows)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
@@ -63,7 +62,8 @@ class EventSourceRecallTests(unittest.TestCase):
         memory_cfg['recall'] = recall or {'cooldown_turns': 0, 'association_enabled': False}
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
         self.write_events(events if events is not None else [self.event('V1', 'frag')])
-        memory = Memory(cfg, self.store, Budget(self.store), Mock(), self.backend)
+        memory = Memory(cfg, self.store, Budget(self.store), Mock())
+        memory.embedder = lambda: None
         memory.rng = random.Random(7)
         self.addCleanup(memory.__exit__, None, None, None)
         return memory

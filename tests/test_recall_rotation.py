@@ -1,6 +1,6 @@
-"""Ticket 353: automatic recall cooldown, same-event dedup, excerpts, rotation and random recall.
+"""Ticket 353: automatic recall cooldown, same-event dedup, excerpts and rotation.
 
-Deterministic: a fake Ombre backend over fictional memories, a seeded random source, no network.
+Deterministic: real BrainAuthority over fictional SQLite memories, a seeded random source, no network.
 """
 import array
 import json
@@ -12,98 +12,61 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.brain.memory_agent import Memory, vault_path
+from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_rotation import (Cooldown, directory_line, excerpt, experience_chain,
                              front_matter, rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store, memory_ref_fields
 
 
-class FictionalOmbre:
-    """Search returns the rows whose words overlap the query, best first, like Ombre's id block."""
-
-    def __init__(self, vault, rows, drift=()):
-        self.vault, self.rows, self.drift, self.calls = vault, rows, list(drift), []
-        vault.mkdir(parents=True, exist_ok=True)
+def seed_brain_rows(db_path, rows, vectors=None):
+    """Populate a Brain SQLite database with fictional test memories and optional vectors."""
+    from veil.brain.storage import brain_events, brain_writer, veil_brain
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+            conn.executescript(veil_brain.SCHEMA)
+        brain_writer.ensure_schema(conn)
+        brain_events.ensure_schema(conn)
         for key, row in rows.items():
-            links = ''.join(f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
-                            for target, kind in row.get('links', ()))
-            (vault / f'{key}.md').write_text(
-                f'---\nid: {key}\ntitle: {row.get("title", "Fictional " + key)}\n'
-                f"created: '{row.get('created', '2026-10-20T10:00:00')}'\n"
-                f'importance: {row.get("importance", 5)}\n'
-                + (f'relation_links:\n{links}' if links else '')
-                + f'type: {row.get("type", "dynamic")}\n---\n{row["content"]}', encoding='utf-8')
-        self.seed_brain(vault.parent.parent / 'brain.db', rows)
-
-    @staticmethod
-    def seed_brain(db_path, rows, vectors=None):
-        from veil.brain.storage import brain_events, brain_writer, veil_brain
-        conn = sqlite3.connect(str(db_path))
-        try:
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
-                conn.executescript(veil_brain.SCHEMA)
-            brain_writer.ensure_schema(conn)
-            brain_events.ensure_schema(conn)
-            for key, row in rows.items():
-                title = row.get('title', 'Fictional ' + key)
-                body = row['content']
-                mtype = row.get('type', 'dynamic')
-                bucket = 'archive' if mtype == 'archived' else 'dynamic'
-                links_yaml = ''.join(
-                    f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
-                    for target, kind in row.get('links', ()))
-                fm_json = json.dumps({'relation_links': [
-                    {'target_bucket_id': target, 'type': kind, 'status': 'active'}
-                    for target, kind in row.get('links', ())]}) if row.get('links') else '{}'
-                raw = (f'---\nid: {key}\ntitle: {title}\n'
-                       + (f'relation_links:\n{links_yaml}' if links_yaml else '')
-                       + f'type: {mtype}\n---\n{body}')
+            title = row.get('title', 'Fictional ' + key)
+            body = row['content']
+            mtype = row.get('type', 'dynamic')
+            bucket = 'archive' if mtype == 'archived' else 'dynamic'
+            links_yaml = ''.join(
+                f'- target_bucket_id: {target}\n  type: {kind}\n  status: active\n'
+                for target, kind in row.get('links', ()))
+            fm_json = json.dumps({'relation_links': [
+                {'target_bucket_id': target, 'type': kind, 'status': 'active'}
+                for target, kind in row.get('links', ())]}) if row.get('links') else '{}'
+            raw = (f'---\nid: {key}\ntitle: {title}\n'
+                   + (f'relation_links:\n{links_yaml}' if links_yaml else '')
+                   + f'type: {mtype}\n---\n{body}')
+            conn.execute(
+                'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
+                'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
+                'type,is_hidden,is_tombstone,is_deleted,extra_json) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
+                 raw, veil_brain.sha256_text(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
+                 row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
+                 int(bool(row.get('deleted'))), '{}'))
+            for ord_num, (target, kind) in enumerate(row.get('links', ())):
                 conn.execute(
-                    'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
-                    'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
-                    'type,is_hidden,is_tombstone,is_deleted,extra_json) '
-                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
-                     raw, veil_brain.sha256_text(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
-                     row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
-                     int(bool(row.get('deleted'))), '{}'))
-                for ord_num, (target, kind) in enumerate(row.get('links', ())):
-                    conn.execute(
-                        'INSERT OR REPLACE INTO relations(memory_id,ord,target_id,type,status) '
-                        'VALUES(?,?,?,?,?)', (key, ord_num, target, kind, 'active'))
-            if vectors:
-                for key, vector in vectors.items():
-                    blob = array.array('f', vector).tobytes()
-                    conn.execute(
-                        'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
-                        'VALUES(?,?,?,?,?)',
-                        (key, len(vector), blob, veil_brain.sha256_bytes(blob), 'x'))
-            conn.commit()
-        finally:
-            conn.close()
-
-    def render(self, keys):
-        return '\n'.join(f'[bucket_id:{key}]\n{self.rows[key]["content"]}' for key in keys)
-
-    def call(self, name, args):
-        self.calls.append((name, args))
-        if name == 'breath':
-            return self.render(sorted(self.rows, key=lambda k: -self.rows[k].get('importance', 5)))
-        if name == 'feel':
-            return ''
-        if name == 'breath_search':
-            words = set(args['query'].lower().split())
-            scored = sorted(((len(words & set(row['content'].lower().split())), key)
-                             for key, row in self.rows.items()), key=lambda item: (-item[0], item[1]))
-            hits = [key for score, key in scored if score][:args.get('max_results') or 3]
-            text = self.render(hits)
-            drift = [key for key in self.drift if key not in hits]
-            if len(hits) < 3 and drift:
-                text += ('\n=== 忽然想起来（非检索命中） ===\n' + '\n---\n'.join(
-                    f'[联想浮现·非检索命中] [bucket_id:{key}]\n{self.rows[key]["content"]}' for key in drift))
-            return text + '\n=== ombre:result-ids ===\n```json\n' + json.dumps({'bucket_ids': hits}) + '\n```'
-        raise AssertionError(name)
+                    'INSERT OR REPLACE INTO relations(memory_id,ord,target_id,type,status) '
+                    'VALUES(?,?,?,?,?)', (key, ord_num, target, kind, 'active'))
+        if vectors:
+            for key, vector in vectors.items():
+                blob = array.array('f', vector).tobytes()
+                conn.execute(
+                    'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
+                    'VALUES(?,?,?,?,?)',
+                    (key, len(vector), blob, veil_brain.sha256_bytes(blob), 'x'))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 ROWS = {
@@ -126,20 +89,17 @@ class RecallRotationTests(unittest.TestCase):
         self.store = Store(Path(self.temp.name) / 'data')
 
     def memory(self, rows=ROWS, drift=(), recall=None, vectors=None):
-        vault = vault_path(self.store.root, 'fake')
-        self.backend = FictionalOmbre(vault / 'dynamic', rows, drift)
-        if vectors:
-            FictionalOmbre.seed_brain(vault.parent / 'brain.db', {}, vectors)
+        db_path = self.store.root / 'fake' / 'brain.db'
+        seed_brain_rows(db_path, rows, vectors)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1',
-                      'retrieval': {'backend': 'ombre'},
-                      'brain': {'write_authority': True, 'shadow': False}}
+                      'base_url': 'https://example.invalid/v1'}
         if recall is not None:
             memory_cfg['recall'] = recall
         cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        memory = Memory(cfg, self.store, Budget(self.store), Mock(), self.backend)
+        memory = Memory(cfg, self.store, Budget(self.store), Mock())
+        memory.embedder = lambda: None
         memory.rng = random.Random(7)
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
@@ -214,7 +174,7 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(refs, ['long'])
         self.assertIn('memory_read with memory_id "long"', cut)
         self.assertLess(len(cut), len(ROWS['long']['content']) + 300)
-        stored = (vault_path(self.store.root, 'fake') / 'dynamic' / 'long.md').read_text(encoding='utf-8')
+        stored = legacy.content_for('long', refresh=True)
         self.assertIn(ROWS['long']['content'], stored)  # the memory itself is untouched
 
     def test_association_pool_requires_the_model_judge(self):

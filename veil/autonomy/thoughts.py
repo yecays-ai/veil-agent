@@ -128,11 +128,11 @@ class ThoughtIndex:
                 text = ' '.join(text.split())
                 if len(text) > MAX_TEXT_CHARACTERS:
                     return (f'Keep a thought to one line of at most {MAX_TEXT_CHARACTERS} characters; '
-                            'the full story belongs in Ombre.'), '被拒绝', 'thought'
+                            'the full story belongs in memory.'), '被拒绝', 'thought'
             memory_id = args.get('memory_id')
             if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
                                           or len(memory_id) > 80):
-                return 'memory_id must be an Ombre memory ID.', '被拒绝', 'thought'
+                return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
             if action == 'note':
                 if text is None:
                     return 'A new thought needs text.', '被拒绝', 'thought'

@@ -42,18 +42,16 @@ class FrontmatterTests(unittest.TestCase):
 
 
 class MemoryPanelTests(unittest.TestCase):
-    setUp = test_native_memory.OmbreToolGuardTests.setUp
+    setUp = test_native_memory.MemoryToolGuardTests.setUp
 
     def native(self):
         return self.tools.native
 
     def write(self, key, created, title, tags='[]', extra=''):
         raw = f"---\nid: {key}\ncreated: '{created}'\ntitle: {title}\ntags: {tags}\n{extra}---\nbody of {key}\n"
-        (self.vault / f'{key}.md').write_text(raw, encoding='utf-8')
         test_native_memory._seed_brain_md(self.memory, key, raw)
 
-    def test_catalog_reports_a_status_line_instead_of_pulse(self):
-        # Ticket 427: Ombre's pulse is gone; one status line rides along with the catalog instead.
+    def test_catalog_reports_a_status_line(self):
         self.write('stat001', '2026-10-20T10:00:00+08:00', 'First')
         self.write('stat002', '2026-10-21T10:00:00+08:00', 'Second',
                    extra='import_marker: final-import\n')
@@ -67,9 +65,8 @@ class MemoryPanelTests(unittest.TestCase):
     def test_lan_edit_goes_through_archived_trace(self):
         ok, message = self.native().panel_edit('mem001', {'content': 'corrected by Lan'})
         self.assertTrue(ok, message)
-        self.assertEqual(self.backend.calls[-1], ('trace', {'bucket_id': 'mem001', 'content': 'corrected by Lan',
-                                                             'delete': False}))
-        version = self.store.read('fake/memory-versions.jsonl')[-1]
+        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'corrected by Lan')
+        version = self.memory.store.read('fake/memory-versions.jsonl')[-1]
         self.assertIn('old memory body', version['old_content'])
         self.assertIn('用户 edited', version['operation_reason'])
 
@@ -79,13 +76,13 @@ class MemoryPanelTests(unittest.TestCase):
         self.assertFalse(native.panel_edit('mem001', {'content': '  '})[0])
         self.assertFalse(native.panel_edit('mem001', {'content': 'x' * 5000})[0])
         self.assertFalse(native.panel_edit('missing', {'content': 'x'})[0])
-        self.assertEqual(self.backend.calls, [])
+        self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
 
-    def test_lan_delete_hides_and_asks_ombre_to_delete(self):
+    def test_lan_delete_erases_the_memory_from_brain(self):
         ok, message = self.native().panel_delete('mem001')
         self.assertTrue(ok, message)
-        self.assertIn(('trace', {'bucket_id': 'mem001', 'delete': True}), self.backend.calls)
         self.assertTrue(self.memory.is_hidden('mem001'))
+        self.assertIsNone(self.memory.content_for('mem001', refresh=True))
         self.assertFalse(self.native().panel_delete('mem001')[0])
 
 

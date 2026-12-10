@@ -37,8 +37,7 @@ class FakeOmbre:
     def call(self, name, args, *, write_operation=None):
         if name == 'breath_search':
             self.searches.append(args['query'])
-            return ''.join(f'[bucket_id:{key}] {self.items[key]["content"]}\n' for key in self.found) + (
-                '=== ombre:result-ids ===\n```json\n' + json.dumps({'bucket_ids': self.found}) + '\n```')
+            return '\n\n'.join(f'[bucket_id:{key}] {self.items[key]["content"]}' for key in self.found)
         self.calls.append((name, dict(args)))
         if name == 'hold':
             memory_id = f'm{len(self.items) + 1}'
@@ -294,8 +293,9 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(self.ombre.items['m1']['content'], rewritten)
         self.assertEqual(len(self.ombre.items), 1)
-        versions = self.store.read('fake/memory-versions.jsonl')
-        self.assertIn('觉得这想法有点怪', versions[-1]['old_content'])   # the earlier version is archived
+        self.assertEqual(self.ombre.calls[-1][0], 'trace')
+        self.assertEqual(self.ombre.calls[-1][1]['bucket_id'], 'm1')
+        self.assertEqual(self.ombre.calls[-1][1]['content'], rewritten)
 
     def test_lans_edit_made_while_the_model_was_thinking_is_not_overwritten(self):
         self.first_entry()
@@ -879,8 +879,8 @@ class ChatPlacementTests(Fixture):
 
 
 class RealMemoryTests(unittest.TestCase):
-    """The append path against the real memory_agent.Memory (fake Ombre child process)."""
-    setUp = test_native_memory.OmbreToolGuardTests.setUp
+    """The update path against real memory_agent.Memory (BrainAuthority SQLite)."""
+    setUp = test_native_memory.MemoryToolGuardTests.setUp
 
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):
         clock = ['2026-11-20T16:00:00+08:00']
@@ -896,11 +896,9 @@ class RealMemoryTests(unittest.TestCase):
         for item in long_talk('2026-11-20', 14):
             self.store.append('fake/chat.jsonl', item)
         self.assertEqual(feature.run_if_due(), 'written')
-        stored = self.path.read_text(encoding='utf-8')
-        self.assertIn('---\n后来觉得还不错。', stored)
-        self.assertNotIn('old memory body', stored)
-        self.assertIn('old memory body', self.store.read('fake/memory-versions.jsonl')[0]['old_content'])
-        self.assertEqual([name for name, _ in self.backend.calls if name != 'breath_search'], ['trace'])
+        stored = self.memory.content_for('mem001', refresh=True)
+        self.assertEqual('后来觉得还不错。', stored)
+        self.assertIn('old memory body', self.memory.store.read('fake/memory-versions.jsonl')[0]['old_content'])
         self.assertIn('后来觉得还不错', feature.context()['content'])
 
 

@@ -74,15 +74,15 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
         chat, model, memory = self.build(30000)
         chat.opening_pending = False
         from veil.brain.memory_sidecar import Sidecar
-        sidecar = Sidecar(self.store, 'peter', memory.budget.clock)
+        sidecar = Sidecar(memory.store, 'peter', memory.budget.clock)
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
-        self.store.append('peter/events.jsonl', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
+        memory.store.append('peter/events.jsonl', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
                                                  'story': '', 'status': 'open',
                                                  'first_at': '2026-10-01T20:00:00',
                                                  'last_at': '2026-10-20T20:00:00'})
         for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
-            self.store.append('peter/event-stages.jsonl', {
+            memory.store.append('peter/event-stages.jsonl', {
                 'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
                 'text': self.rows[key]['content'], 'state': 'committed'})
         # Only the middle stage is a search hit. The ending must arrive through the tool.
@@ -91,8 +91,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
 
         def search_middle(name, args):
             if name == 'breath_search':
-                return ('[bucket_id:s2]\n' + self.rows['s2']['content']
-                        + '\n=== ombre:result-ids ===\n```json\n{"bucket_ids": ["s2"]}\n```')
+                return '[bucket_id:s2]\n' + self.rows['s2']['content']
             return original_call(name, args)
 
         memory.call = search_middle
@@ -125,8 +124,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
             capability_event=None, capability_event_model=None, capability_record=None,
             consume_capability_event=Mock())
         from unittest.mock import patch
-        only_s2 = ('[bucket_id:s2] The misunderstanding\n' + self.rows['s2']['content']
-                   + '\n=== ombre:result-ids ===\n```json\n{"bucket_ids": ["s2"]}\n```',
+        only_s2 = ('[bucket_id:s2] The misunderstanding\n' + self.rows['s2']['content'],
                    {'channel': 'fake', 'candidate_count': 1})
         with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=only_s2):
             chat.send('I thought she had abandoned the cat', message_id='read-through')
@@ -171,14 +169,15 @@ class RealChatRestartSequenceTests(ChatAssemblyBudgetTests):
         cfg.memory.update({'model': 'fake-embedding', 'input_cny_per_million': '0',
                            'mode': 'native', 'base_url': 'https://example.invalid/v1'})
         from veil.core.veil_agent import Budget
-        from veil.brain.memory_agent import Memory, vault_path
-        from test_recall_rotation import FictionalOmbre
+        from veil.brain.memory_agent import Memory
+        from test_recall_rotation import seed_brain_rows
         store = Store(self.root / 'data')
         budget = Budget(store)
         model2 = Mock(return_value=(SimpleNamespace(content='Fictional reply', tool_calls=[]), 100, 20, 0))
         chat2 = Chat(cfg, store, budget, model2, output=[].append)
-        backend = FictionalOmbre(vault_path(store.root, 'peter') / 'dynamic', self.rows)
-        memory2 = Memory(cfg, store, budget, model2, backend)
+        seed_brain_rows(store.root / 'peter' / 'brain.db', self.rows)
+        memory2 = Memory(cfg, store, budget, model2)
+        memory2.embedder = lambda: None
         chat2.memory = memory2
         chat2.opening_pending = False
         chat2.send('还记得 video night 那次吗', message_id='seq-3')

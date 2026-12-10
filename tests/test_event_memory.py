@@ -12,7 +12,6 @@ from unittest.mock import Mock, patch
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Character, Store
-from test_memory import Backend
 
 
 class StubModel:
@@ -678,7 +677,8 @@ class EventMemoryTests(unittest.TestCase):
              'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200})
-        memory = Memory(cfg, self.store, self.budget, Mock(), Backend())
+        memory = Memory(cfg, self.base_store, self.budget, Mock())
+        memory.embedder = lambda: None
         self.addCleanup(memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='No files. ',
                                 consume_capability_event=lambda: None,

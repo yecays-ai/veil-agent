@@ -150,16 +150,7 @@ def _first_sentence(text, limit=140):
 
 
 def _ids_from_search(text):
-    found = []
-    match = re.search(r'=== ombre:result-ids ===\s*```json\s*(\{.*?\})\s*```', text or '', re.S)
-    if match:
-        try:
-            payload = json.loads(match.group(1))
-            found += [item for item in payload.get('bucket_ids') or [] if isinstance(item, str)]
-        except ValueError:
-            pass
-    found += re.findall(r'\[bucket_id:([\w-]+)\]', text or '')
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys(re.findall(r'\[bucket_id:([\w-]+)\]', text or '')))
 
 
 def _parse_json(text):

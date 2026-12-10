@@ -1,4 +1,4 @@
-"""Brain memory facade: recall, pages, events and the legacy fake-backend test seam."""
+"""Brain memory facade: recall, pages, events and write reconciliation."""
 from decimal import Decimal
 import hashlib
 import hmac
@@ -24,21 +24,20 @@ from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_w
 RECALL_DIAGNOSTICS_KEEP = 200
 
 
-def vault_path(root, character):
+def memory_dir(root, character):
     if not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', character):
         raise ValueError('invalid character')
     root = Path(root).resolve()
-    vault = root / character / 'memory'
-    if vault.resolve() != vault or not vault.is_relative_to(root):
+    directory = root / character / 'memory'
+    if directory.resolve() != directory or not directory.is_relative_to(root):
         raise ValueError('memory directory redirects outside its role')
-    return vault
+    return directory
 
 
 class MemoryToolError(RuntimeError):
     """Safe diagnostic codes, never server text, credentials or memory contents."""
-    def __init__(self, code, *, stage=None):
+    def __init__(self, code):
         self.code = code
-        self.stage = stage if stage is not None else ('mcp_tool' if code == 'tool' else None)
         messages = {
             'connection': 'The memory connection is unavailable; the safe read still failed after reconnect, so try again later.',
             'tool': 'The memory service rejected this tool call; it was not retried.',
@@ -72,10 +71,6 @@ class _QueryVectorCapture:
         return getattr(self._inner, name)
 
 
-# The exact line Ombre appends to a search result when the vector query was unavailable or failed.
-DEGRADED_NOTICE = '[检索降级：语义索引暂不可用'
-
-
 def blocks(text):
     matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', text))
     return [(m.group(1), text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)])
@@ -83,16 +78,10 @@ def blocks(text):
 
 
 def ordinary_hits(text, limit=3):
-    match = re.search(r'=== ombre:result-ids ===\s*```json\s*(.*?)\s*```', text, re.S)
-    if not match:
-        return []  # Exact-ID and random surfacing paths are not automatic hits.
-    allowed = json.loads(match.group(1))['bucket_ids'][:limit]
-    clean = text.split('=== 忽然想起来')[0].split('=== ombre:result-ids ===')[0]
-    found = dict(blocks(clean))
-    return [(key, found[key]) for key in allowed if key in found]
+    return blocks(text)[:limit]
 
 
-# Extra Ombre hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
+# Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
 SEARCH_SPARE_HITS = 5
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
 
@@ -103,44 +92,30 @@ class Memory(RecallDelivery):
     # a real budgeter just because getattr creates an attribute.
     budgets_recall = True
 
-    def __init__(self, cfg, store, budget, model, backend=None, runtime_monitor=None):
-        self.cfg, self.store, self.budget, self.model, self.backend = cfg, store, budget, model, backend
-        brain_settings = (cfg.memory or {}).get('brain') or {}
-        self.brain_authority = None
-        # P3-2: production always uses Brain (no backend is passed). The old config switch is
-        # accepted only so older tests/fixtures can still construct a fake-backend Memory.
-        use_authority = (
-            backend is None
-            or (isinstance(brain_settings, dict) and brain_settings.get('write_authority') is True)
-            or (Path(store.root) / cfg.id / 'brain.db').is_file()
-        )
-        if use_authority:
-            from veil.brain.storage.brain_authority import attach_authority
-            try:
-                self.brain_authority = attach_authority(cfg, store)
-            except Exception as exc:
-                raise UserError('Brain 记忆启动失败：%s' % exc) from exc
-            if backend is None or (isinstance(brain_settings, dict) and brain_settings.get('write_authority') is True):
-                from veil.brain.storage.brain_store import BrainStore
-                self.store = BrainStore(store, cfg.id, self.brain_authority.db_path)
-            from veil.brain.storage.brain_migrate import migrate_role, unhide_legacy_rows
-            try:
-                migrate_role(store, cfg.id)
-            except Exception as exc:
-                raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
-            try:
-                unhide_legacy_rows(store, cfg.id)
-            except Exception as exc:
-                raise UserError('P3-3 可见性迁移失败，已停止：%s' % exc) from exc
+    def __init__(self, cfg, store, budget, model, *, runtime_monitor=None):
+        self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
+        from veil.brain.storage.brain_authority import attach_authority
+        from veil.brain.storage.brain_store import BrainStore
+        from veil.brain.storage.brain_migrate import migrate_role, unhide_legacy_rows
+        try:
+            self.brain_authority = attach_authority(cfg, store)
+        except Exception as exc:
+            raise UserError('Brain 记忆启动失败：%s' % exc) from exc
+        self.store = BrainStore(store, cfg.id, self.brain_authority.db_path)
+        try:
+            migrate_role(store, cfg.id)
+        except Exception as exc:
+            raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
+        try:
+            unhide_legacy_rows(store, cfg.id)
+        except Exception as exc:
+            raise UserError('P3-3 可见性迁移失败，已停止：%s' % exc) from exc
         self.runtime_monitor = runtime_monitor
-        vault_path(store.root, cfg.id)
+        role_dir = memory_dir(store.root, cfg.id)
         self.path = f'{cfg.id}/memory/_agent/state.jsonl'
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
-        # This is an operation ledger, not a copy of memory text.  Ombre's
-        # pinned hold API has no caller-supplied idempotency key or result
-        # lookup, so an unresolved local operation must remain unresolved.
         self.write_reconciliation = f'{cfg.id}/memory/_agent/write-reconciliation.jsonl'
-        self.write_fingerprint_key = vault_path(store.root, cfg.id) / '_agent' / 'write-reconciliation.key'
+        self.write_fingerprint_key = role_dir / '_agent' / 'write-reconciliation.key'
         self._fingerprint_key = self._load_fingerprint_key()
         self.delete_asked = None  # number shown by /delete, waiting for its 确认
         states = store.read(self.path)
@@ -151,24 +126,15 @@ class Memory(RecallDelivery):
             self.state = states[-1]['state'] if states else {'entries': {}, 'sources': {}}
             if not isinstance(self.state, dict):
                 raise ValueError('invalid memory state')
-            legacy_pending_writes = self.state.pop('pending_writes', [])
-            # The retired background extractor (ticket 090) kept a chat cursor here.
             self.state.pop('cursor', None)
             self.state.pop('pending', None)
             if (not isinstance(self.state['entries'], dict)
-                    or not isinstance(self.state['sources'], dict)
-                    or not isinstance(legacy_pending_writes, list)):
+                    or not isinstance(self.state['sources'], dict)):
                 raise ValueError('invalid memory state')
-            for write in legacy_pending_writes:
-                if (not isinstance(write, dict)
-                        or not re.fullmatch(r'[0-9a-f]{32}', str(write.get('operation_id', '')))
-                        or not re.fullmatch(r'[0-9a-f]{64}', str(write.get('fingerprint', '')))
-                        or (write.get('submitted', True) is not True and write.get('submitted') is not False)):
-                    raise ValueError('invalid pending write')
         except (ValueError, TypeError, KeyError) as exc:
             raise UserError('记忆调度记录损坏，已停止；请保留记忆库，不要删记录。') from exc
         self.mutex = threading.RLock()
-        self.pending_writes = legacy_pending_writes
+        self.pending_writes = []
         self._reconcile_pending_writes()
         self.messages = queue.Queue()
         self._turn_notice_local = threading.local()
@@ -178,15 +144,8 @@ class Memory(RecallDelivery):
         # Ticket 353: automatic-recall cooldown and rotation, by memory ID only; survives restarts.
         from veil.brain.recall.recall_rotation import Cooldown, settings as recall_settings
         self.recall_settings = recall_settings(cfg.memory)
-        # P3-2: production (no backend) always uses Brain retrieval; fake-backend tests keep the
-        # old search stub unless they explicitly ask for Brain.
         retrieval_raw = dict(cfg.memory.get('retrieval') or {})
-        if backend is None:
-            # Production is Brain-only; an old character config that still says backend=ombre
-            # must not silently disable semantic recall.
-            retrieval_raw['backend'] = 'brain'
-        elif 'backend' not in retrieval_raw:
-            retrieval_raw['backend'] = 'ombre'
+        retrieval_raw['backend'] = 'brain'
         self.retrieval_settings = retrieval_settings(retrieval_raw)
         self.rotation_path = f'{cfg.id}/memory/_agent/recall-rotation.jsonl'
         try:
@@ -252,7 +211,7 @@ class Memory(RecallDelivery):
         return key
 
     def write_fingerprint(self, args):
-        """Local duplicate guard only; it is never presented as Ombre evidence."""
+        """Local duplicate guard only."""
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
@@ -270,9 +229,7 @@ class Memory(RecallDelivery):
             operation_id = uuid.uuid4().hex
             self.pending_writes.append({'operation_id': operation_id,
                                         'fingerprint': fingerprint, 'submitted': False})
-            # Do not call Ombre until this durable event has been recorded.
-            # If the process dies before it, the false claim is safe to clear
-            # on restart; if it dies after it, fail closed as unconfirmed.
+            # Record this durable claim before writing to Brain.
             self.store.append(self.write_reconciliation, {
                 'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted'})
             self.pending_writes[-1]['submitted'] = True
@@ -308,59 +265,40 @@ class Memory(RecallDelivery):
         self.finish_write(operation_id, status, error=exc)
         return status
 
-    def call(self, name, args, *, write_operation=None, legacy=False):
+    def call(self, name, args, *, write_operation=None):
         authority = getattr(self, 'brain_authority', None)
         budget = getattr(self, 'budget', None)
         cfg = getattr(self, 'cfg', None)
-        brain_cfg = ((getattr(cfg, 'memory', None) or {}).get('brain') or {})
-        authority_path = bool(
-            authority is not None and not legacy
-            and (getattr(self, 'backend', None) is None or brain_cfg.get('write_authority', False)))
         writes_memory = name in {'hold', 'trace'}
         try:
-            (reservation, meter, rate, call_embedder,
-             normal_embedding_amount) = plan_vector_billing(
-                self, name, args, budget=budget, cfg=cfg,
-                authority_path=authority_path, writes_memory=writes_memory)
+            reservation, meter, rate, call_embedder = plan_vector_billing(
+                self, name, args, budget=budget, cfg=cfg, writes_memory=writes_memory)
         except Exception:
             if writes_memory and write_operation is not None and hasattr(self, 'finish_write'):
                 self.finish_write(write_operation, 'not_submitted')
             raise
         try:
-            if authority_path and name in ('hold', 'trace', 'breath', 'breath_search', 'dream'):
-                result = authority.call(name, args, embedder=call_embedder,
-                                        operation_id=write_operation)
-            else:
-                if self.backend is None:
-                    raise MemoryToolError('no memory backend')
-                result = self.backend.call(name, args)
+            if authority is None:
+                raise MemoryToolError('closed')
+            result = authority.call(name, args, embedder=call_embedder,
+                                    operation_id=write_operation)
         except Exception as exc:
-            settle_vector_failure(budget, reservation, meter, rate, authority_path)
+            settle_vector_failure(budget, reservation, meter, rate)
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc, write_operation)
             if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
                 self.write_failure(write_operation, exc)
             raise
         if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'finish_write'):
-            # This is the earliest point at which Ombre's own response is
-            # available.  Do not let a later cache/index failure turn a
-            # confirmed server result back into a replayable pending write.
             try:
                 memory_id = args.get('bucket_id') if name == 'trace' else self.created_id(result)
             except ValueError:
-                # A malformed hold reply does not identify the resulting
-                # memory, so it is not sufficient evidence of this operation.
                 self.finish_write(write_operation, 'unconfirmed')
                 error = MemoryToolError('unknown')
                 self.tool_failure(name, error, write_operation)
                 raise error
             self.finish_write(write_operation, 'confirmed', memory_id=memory_id)
-        settle_vector_billing(budget, reservation, meter, rate, normal_embedding_amount,
-                              authority_path)
-        # Only Ombre's own notice counts, and Ombre always puts it on the first line, ahead of any memory text.
-        if result.lstrip().startswith(DEGRADED_NOTICE):
-            if hasattr(self, '_notice_once'):
-                self._notice_once('degraded-search', f'Memory search is using keyword fallback ({name}); see memory/_agent/server.log for the cause.')
+        settle_vector_billing(budget, reservation, meter, rate)
         return result
 
     def visible(self, candidates):
@@ -398,7 +336,7 @@ class Memory(RecallDelivery):
         return details
 
     def title_for(self, memory_id):
-        """Resolve a result's display title from its Ombre record or local state."""
+        """Resolve a result's display title from Brain or local state."""
         title, _ = self.bucket_details(memory_id)
         if title:
             return title
@@ -445,38 +383,20 @@ class Memory(RecallDelivery):
         The ledger is a long-lived data boundary: `source_memory_ids` is accepted only as a list of
         non-empty strings, other shapes are ignored row-locally so one bad row cannot disable recall.
         A failed read is never cached as an empty ledger — it fails closed for this turn and is retried."""
-        authority = getattr(self, 'brain_authority', None) is not None
-        probe = None
-        if authority:
-            try:
-                probe = self._read_event_rows()
-                signature = ('brain', hashlib.sha256(json.dumps([
-                    (row.get('event_id'), row.get('memory_id'), row.get('source_memory_ids'),
-                     row.get('status'), row.get('closed_reason'))
-                    for row in probe if isinstance(row, dict)], ensure_ascii=False,
-                    sort_keys=True).encode('utf-8')).hexdigest())
-            except Exception:
-                self._event_ledger_cache = None
-                self._event_ledger_signature = object()
-                return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
-        else:
-            try:
-                stat = (self.store.root / f'{self.cfg.id}/events.jsonl').stat()
-                signature = (stat.st_mtime_ns, stat.st_size)
-            except OSError:
-                signature = None
+        try:
+            rows = self._read_event_rows()
+            signature = ('brain', hashlib.sha256(json.dumps([
+                (row.get('event_id'), row.get('memory_id'), row.get('source_memory_ids'),
+                 row.get('status'), row.get('closed_reason'))
+                for row in rows if isinstance(row, dict)], ensure_ascii=False,
+                sort_keys=True).encode('utf-8')).hexdigest())
+        except Exception:
+            self._event_ledger_cache = None
+            self._event_ledger_signature = object()
+            return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
         cached = getattr(self, '_event_ledger_cache', None)
         if cached is not None and getattr(self, '_event_ledger_signature', object()) == signature:
             return cached
-        if authority:
-            rows = probe
-        else:
-            try:
-                rows = self.store.read(f'{self.cfg.id}/events.jsonl')
-            except Exception:
-                self._event_ledger_cache = None
-                self._event_ledger_signature = object()
-                return {'unique': {}, 'owners': {}, 'own': frozenset(), 'cold': frozenset()}
         claims, own, latest = {}, {}, {}
         for row in rows:
             if not isinstance(row, dict):
@@ -534,32 +454,21 @@ class Memory(RecallDelivery):
 
         The complete reviewed story is what automatic recall should prefer over one old fragment;
         an absent or damaged ledger only means no upgrade, never a failed recall."""
-        authority = getattr(self, 'brain_authority', None) is not None
-        probe = None
-        if authority:
-            try:
-                probe = self._read_event_rows()
-                signature = ('brain', hashlib.sha256(json.dumps([
-                    (row.get('event_id'), row.get('story'), row.get('title'),
-                     row.get('story_source'), row.get('first_at'))
-                    for row in probe if isinstance(row, dict)], ensure_ascii=False,
-                    sort_keys=True).encode('utf-8')).hexdigest())
-            except Exception:
-                return {}
-        else:
-            path = self.store.root / f'{self.cfg.id}/events.jsonl'
-            try:
-                stat = path.stat()
-                signature = (stat.st_mtime_ns, stat.st_size)
-            except OSError:
-                return {}
+        try:
+            rows = self._read_event_rows()
+            signature = ('brain', hashlib.sha256(json.dumps([
+                (row.get('event_id'), row.get('story'), row.get('title'),
+                 row.get('story_source'), row.get('first_at'))
+                for row in rows if isinstance(row, dict)], ensure_ascii=False,
+                sort_keys=True).encode('utf-8')).hexdigest())
+        except Exception:
+            return {}
         cached = getattr(self, '_event_stories_cache', None)
         if cached and cached[0] == signature:
             return cached[1]
         stories = {}
         imported = self._imported_story_source()
         try:
-            rows = probe if authority else self.store.read(f'{self.cfg.id}/events.jsonl')
             for row in rows:
                 if not isinstance(row, dict) or not isinstance(row.get('event_id'), str):
                     continue
@@ -620,12 +529,6 @@ class Memory(RecallDelivery):
         code = getattr(exc, 'code', None)
         return code if code in {'connection', 'tool', 'unknown', 'timeout', 'closed'} else None
 
-    @staticmethod
-    def safe_error_stage(exc):
-        stage = getattr(exc, 'stage', None)
-        return stage if stage in {'http_session', 'mcp_session', 'mcp_initialize', 'mcp_tool',
-                                  'mcp_verified', 'recovery'} else None
-
     def tool_failure(self, tool, exc, operation_id=None):
         """Keep autonomous and interactive tool failures query- and body-free."""
         error_code = self.safe_error_code(exc)
@@ -652,7 +555,6 @@ class Memory(RecallDelivery):
         """Record only a stable stage and exception class for automatic recall."""
         error_type = self.safe_error_type(exc)
         error_code = self.safe_error_code(exc)
-        error_stage = self.safe_error_stage(exc)
         try:
             row = {
                 'time': self.budget.clock(), 'code': 'retrieval_failed',
@@ -660,8 +562,6 @@ class Memory(RecallDelivery):
             }
             if error_code:
                 row['error_code'] = error_code
-            if error_stage:
-                row['mcp_stage'] = error_stage
             self.store.append(self.diagnostics, row)
         except Exception:
             pass  # A diagnostic write must never make automatic recall unsafe.
@@ -669,7 +569,6 @@ class Memory(RecallDelivery):
             'retrieval-failed',
             f'Memory retrieval partly failed at {stage} ({error_type}'
             + (f'/{error_code}' if error_code else '') + '); '
-            + (f'Safe failure stage: {error_stage}. ' if error_stage else '')
             + 'unavailable content was not treated as memory. '
             'See memory/_agent/diagnostics.jsonl; it contains no chat content or keys.')
 
@@ -833,8 +732,6 @@ class Memory(RecallDelivery):
         return self._brain_read(_read, default=False)
 
     def is_hidden(self, memory_id):
-        if getattr(self, 'brain_authority', None) is None:
-            return memory_id in self.hidden_ids()
         def _read(reader):
             row = reader.memory(memory_id)
             return bool(not row or row.get('is_tombstone') or row.get('is_deleted')
@@ -871,119 +768,112 @@ class Memory(RecallDelivery):
 
     def search_candidates(self, query, asked, *, mode='automatic', prefetched=None,
                           prefetched_timeout=None):
-        """Ticket 430: same Ombre-shaped search text, from Brain when configured.
+        """Hybrid vector + BM25 search over Brain SQLite, with local BM25 fallback.
 
-        P6-S1 G-A05: when the judge already started the embedding for this exact query, this method
-        reuses that vector, so one turn pays for one embedding call and one budget settlement. A
-        failure here never changes the answer by hiding it: the caller gets the keyword fallback and
-        the diagnostic keeps the reason. The authoritative read/write path is untouched.
+        When the judge already started the embedding for this exact query, this method reuses
+        that vector so one turn pays for one embedding call and one budget settlement.
         """
         if getattr(self, 'last_recall_debug', None) is None:
             self.last_recall_debug = {}
-        settings = dict(getattr(self, 'retrieval_settings', None) or {'backend': 'ombre'})
-        # P6-S6-1: merge the UI-persisted activation settings on use (next-turn effective). The
+        settings = dict(getattr(self, 'retrieval_settings', None) or {'backend': 'brain'})
         brain_db = self.store.root / self.cfg.id / 'brain.db'
         cfg = getattr(self, 'cfg', None)
         model = str(((getattr(cfg, 'memory', None) or {}).get('model')) or '').strip()
-        if settings['backend'] == 'brain' and not brain_db.is_file():
+        if not brain_db.is_file():
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
-                                                   'fallback': 'FileNotFoundError'}
-        if settings['backend'] == 'brain' and brain_db.is_file():
-            reservation = None
-            settled_amount = Decimal(0)
-            usage_tokens = None
-            accounting = 'embedding-estimate'
-            shared_error = ''
-            embedding_wait_ms = None
-            try:
-                if prefetched is not None:
-                    wait = prefetched_timeout if prefetched_timeout and prefetched_timeout > 0 else 30.0
-                    wait_started = time.monotonic()
-                    try:
-                        shared_vector = prefetched.result(timeout=wait)
-                    except Exception as exc:
-                        shared_error = type(exc).__name__
-                        raise RuntimeError('prefetched_embedding_failed') from exc
-                    finally:
-                        embedding_wait_ms = round((time.monotonic() - wait_started) * 1000, 1)
-                    if shared_vector is not None:
-                        # P6-S1 G-A05: this is the judge's embedding for the same query; the budget
-                        # was already reserved and settled by the judge, so no second booking here.
-                        self._turn_query_vector = shared_vector
-                        text, meta = brain_retrieval_search(
-                            brain_db, query, limit=asked, query_vector=shared_vector,
-                            settings=settings, model=model)
-                        self.last_recall_debug['retrieval'] = {
-                            'backend': 'brain', 'embedding': 'shared',
-                            'embedding_wait_ms': embedding_wait_ms, **meta}
-                        return text
-                embedder = self.embedder()
-                # Keep the query vector for other consumers without a second embedding call.
-                capturing = _QueryVectorCapture(
-                    embedder, lambda vector: setattr(self, '_turn_query_vector', vector))
-                tokens = max(512, len(query.encode('utf-8')))
-                rate = Decimal(str(self.cfg.memory['input_cny_per_million']))
-                if getattr(self, 'budget', None) is not None:
-                    reservation = self.budget.estimate(
-                        self.cfg.id, self.cfg.memory['model'], tokens, rate)
-                    settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
+                                                   'failed': 'FileNotFoundError'}
+            return ''
+        reservation = None
+        settled_amount = Decimal(0)
+        usage_tokens = None
+        accounting = 'embedding-estimate'
+        shared_error = ''
+        embedding_wait_ms = None
+        try:
+            if prefetched is not None:
+                wait = prefetched_timeout if prefetched_timeout and prefetched_timeout > 0 else 30.0
+                wait_started = time.monotonic()
                 try:
-                    text, meta = brain_retrieval_search(
-                        brain_db, query, limit=asked, embedder=capturing,
-                        settings=settings, model=model)
-                    reported = getattr(capturing, 'usage_tokens', None)
-                    if type(reported) is int and reported > 0:
-                        amount = Decimal(reported) * rate / Decimal(1_000_000)
-                        if reservation is not None and amount <= reservation[1]:
-                            usage_tokens, settled_amount = reported, amount
-                            accounting = 'embedding-usage'
+                    shared_vector = prefetched.result(timeout=wait)
+                except Exception as exc:
+                    shared_error = type(exc).__name__
+                    raise RuntimeError('prefetched_embedding_failed') from exc
                 finally:
-                    # A real embedding call is charged even when
-                    # the retrieval behind it fails, and a missing key never reserves anything.
-                    if reservation is not None:
-                        self.budget.settle_estimate(
-                            reservation, accounting=accounting,
-                            settled_amount=settled_amount, usage_tokens=usage_tokens)
-                self.last_recall_debug['retrieval'] = {'backend': 'brain', **meta}
-                return text
-            except Exception as exc:
-                self.last_recall_debug['retrieval'] = {'backend': 'brain',
-                                                       'fallback': type(exc).__name__}
-                if shared_error:
-                    self.last_recall_debug['retrieval']['embedding_wait_ms'] = embedding_wait_ms
-                    self.last_recall_debug['retrieval']['embedding_failure'] = shared_error
-                    self.last_recall_debug['retrieval']['shared_embedding'] = 'failed'
-                try:
-                    self.store.append(self.diagnostics, {
-                        'time': self.budget.clock() if getattr(self, 'budget', None) else '',
-                        'code': 'brain_retrieval_fallback',
-                        'error_type': type(exc).__name__})
-                except Exception:
-                    pass
-        if getattr(self, 'brain_authority', None) is not None:
-            # P3-1: never fall back to the Ombre backend. If the vector side is unavailable,
-            # use the local BM25 channel and say so in diagnostics instead of silently returning
-            # nothing or spending a second paid search in another process.
+                    embedding_wait_ms = round((time.monotonic() - wait_started) * 1000, 1)
+                if shared_vector is not None:
+                    # The judge already reserved and settled the embedding for this query.
+                    self._turn_query_vector = shared_vector
+                    text, meta = brain_retrieval_search(
+                        brain_db, query, limit=asked, query_vector=shared_vector,
+                        settings=settings, model=model)
+                    self.last_recall_debug['retrieval'] = {
+                        'backend': 'brain', 'embedding': 'shared',
+                        'embedding_wait_ms': embedding_wait_ms, **meta}
+                    return text
+            embedder = self.embedder()
+            if embedder is None:
+                raise RuntimeError('embedder unavailable')
+            # Keep the query vector for other consumers without a second embedding call.
+            capturing = _QueryVectorCapture(
+                embedder, lambda vector: setattr(self, '_turn_query_vector', vector))
+            tokens = max(512, len(query.encode('utf-8')))
+            rate = Decimal(str(self.cfg.memory['input_cny_per_million']))
+            if getattr(self, 'budget', None) is not None:
+                reservation = self.budget.estimate(
+                    self.cfg.id, self.cfg.memory['model'], tokens, rate)
+                settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
             try:
                 text, meta = brain_retrieval_search(
-                    brain_db, query, limit=asked, embedder=None, settings=settings, model=model)
-                previous = self.last_recall_debug.get('retrieval') or {}
-                self.last_recall_debug['retrieval'] = {
-                    **previous, 'backend': 'brain', 'degraded': 'keyword_only', **meta}
-                return text
-            except Exception as exc:
-                self.last_recall_debug['retrieval'] = {'backend': 'brain',
-                                                       'failed': type(exc).__name__}
-                try:
-                    self.store.append(self.diagnostics, {
-                        'time': self.budget.clock() if getattr(self, 'budget', None) else '',
-                        'code': 'brain_retrieval_unavailable',
-                        'error_type': type(exc).__name__})
-                except Exception:
-                    pass
-                return ''
-        return self.call('breath_search', {
-            'query': query, 'mode': mode, 'with_ids': True, 'max_results': asked})
+                    brain_db, query, limit=asked, embedder=capturing,
+                    settings=settings, model=model)
+                reported = getattr(capturing, 'usage_tokens', None)
+                if type(reported) is int and reported > 0:
+                    amount = Decimal(reported) * rate / Decimal(1_000_000)
+                    if reservation is not None and amount <= reservation[1]:
+                        usage_tokens, settled_amount = reported, amount
+                        accounting = 'embedding-usage'
+            finally:
+                # A real embedding call is charged even when
+                # the retrieval behind it fails, and a missing key never reserves anything.
+                if reservation is not None:
+                    self.budget.settle_estimate(
+                        reservation, accounting=accounting,
+                        settled_amount=settled_amount, usage_tokens=usage_tokens)
+            self.last_recall_debug['retrieval'] = {'backend': 'brain', **meta}
+            return text
+        except Exception as exc:
+            self.last_recall_debug['retrieval'] = {'backend': 'brain',
+                                                   'fallback': type(exc).__name__}
+            if shared_error:
+                self.last_recall_debug['retrieval']['embedding_wait_ms'] = embedding_wait_ms
+                self.last_recall_debug['retrieval']['embedding_failure'] = shared_error
+                self.last_recall_debug['retrieval']['shared_embedding'] = 'failed'
+            try:
+                self.store.append(self.diagnostics, {
+                    'time': self.budget.clock() if getattr(self, 'budget', None) else '',
+                    'code': 'brain_retrieval_fallback',
+                    'error_type': type(exc).__name__})
+            except Exception:
+                pass
+        # Vector side unavailable: fall back to the local BM25 channel and record diagnostics.
+        try:
+            text, meta = brain_retrieval_search(
+                brain_db, query, limit=asked, embedder=None, settings=settings, model=model)
+            previous = self.last_recall_debug.get('retrieval') or {}
+            self.last_recall_debug['retrieval'] = {
+                **previous, 'backend': 'brain', 'degraded': 'keyword_only', **meta}
+            return text
+        except Exception as exc:
+            self.last_recall_debug['retrieval'] = {'backend': 'brain',
+                                                   'failed': type(exc).__name__}
+            try:
+                self.store.append(self.diagnostics, {
+                    'time': self.budget.clock() if getattr(self, 'budget', None) else '',
+                    'code': 'brain_retrieval_unavailable',
+                    'error_type': type(exc).__name__})
+            except Exception:
+                pass
+            return ''
 
     def _merge_embedding_wait(self, debug, judge):
         """Record the shared embedding's real wait time in the turn diagnostics.
@@ -1003,36 +893,26 @@ class Memory(RecallDelivery):
             pass
 
     def _recall_meta(self, keys):
-        """Business metadata of the candidates. Under Brain authority it comes from brain.db
-        columns, so a trace that changes pinned/importance is visible to the next opening."""
-        if getattr(self, 'brain_authority', None) is not None:
-            def _read(reader):
-                metas = {}
-                for key in dict.fromkeys(keys):
-                    row = reader.memory(key)
-                    if row is None:
-                        metas[key] = {}
-                        continue
-                    metas[key] = {
-                        'id': row['id'], 'title': row['title'] or row['name'] or '',
-                        'created': row['created'] or '', 'type': row['type'] or '',
-                        'importance': row['importance'],
-                        'pinned': 'true' if row['pinned'] else '',
-                        'why_remembered': row.get('why_remembered') or '',
-                        'last_active': row.get('last_active') or '',
-                        'effective_importance': row.get('effective_importance'),
-                        'dynamic_importance': row.get('dynamic_importance'),
-                        'body': row['body'] or ''}
-                return metas
-            return self._brain_read(_read, default={})
-        from veil.brain.recall.recall_rotation import front_matter
-        metas = {}
-        for key in dict.fromkeys(keys):
-            try:
-                metas[key] = front_matter(self.raw_content_for(key))
-            except Exception:
-                metas[key] = {'links': []}
-        return metas
+        """Business metadata of the candidates from brain.db columns."""
+        def _read(reader):
+            metas = {}
+            for key in dict.fromkeys(keys):
+                row = reader.memory(key)
+                if row is None:
+                    metas[key] = {}
+                    continue
+                metas[key] = {
+                    'id': row['id'], 'title': row['title'] or row['name'] or '',
+                    'created': row['created'] or '', 'type': row['type'] or '',
+                    'importance': row['importance'],
+                    'pinned': 'true' if row['pinned'] else '',
+                    'why_remembered': row.get('why_remembered') or '',
+                    'last_active': row.get('last_active') or '',
+                    'effective_importance': row.get('effective_importance'),
+                    'dynamic_importance': row.get('dynamic_importance'),
+                    'body': row['body'] or ''}
+            return metas
+        return self._brain_read(_read, default={})
 
     def _recall_vectors(self, keys):
         """Stored content vectors, read-only from Brain."""
@@ -1097,16 +977,13 @@ class Memory(RecallDelivery):
         """Ticket 365: {memory_id: one line} for each recalled memory that is one stage of a longer experience: the
         others' dates and titles, so Peter sees the whole thing instead of one slice. Hidden, archived or deleted
         stages are left out; any failure just means no line for that memory."""
-        from veil.brain.recall.recall_rotation import directory_line, experience_chain, front_matter
+        from veil.brain.recall.recall_rotation import directory_line, experience_chain
         cache = {}
         event_of = event_of or {}
 
         def meta_of(key):
             if key not in metas:
-                try:
-                    metas[key] = front_matter(self.raw_content_for(key))
-                except Exception:
-                    metas[key] = {}
+                metas[key] = self._recall_meta([key]).get(key, {})
             return metas[key]
 
         def neighbours(key):
@@ -1121,10 +998,9 @@ class Memory(RecallDelivery):
                     if member != key:
                         meta = meta_of(member)
                         if 'title' not in meta and 'name' not in meta:
-                            continue  # no such memory file
+                            continue  # no such memory record
                         if member not in cache:
-                            # Ombre's own lifecycle flags, then the local ones (hidden on the memory page,
-                            # folded into another): the same two checks automatic recall itself applies.
+                            # Brain lifecycle flags, then local state: same checks automatic recall applies.
                             cache[member] = bool(self.refresh_visibility(member)
                                                  and self.visible([(member, '')]))
                         if not cache[member]:
@@ -1179,14 +1055,9 @@ class Memory(RecallDelivery):
         opening = []
         normal = []
         pool = []
-        # Ticket 422 review: weak association needs a candidate pool that is not only Ombre's random
-        # "忽然想起来". Ombre's `breath` (its own importance-ordered list, already fetched for the
-        # opening and cached for this conversation) is that pool. No extra model call, no
-        # whole-library scan by us. P6-S1: the random drift section was a dead branch (it only fired
-        # when a vector-backed search returned fewer than three hits, which never happens) and was
-        # removed together with its diagnostics; the importance-ordered pool is unchanged.
-        # P6-S1 G-A05: the same query is embedded (and booked) once per turn, and starting it here
-        # lets the event ledger below be read while that provider request is already in flight.
+        # Weak association uses the bounded importance/opening pool (already fetched and cached
+        # for this conversation) so the judge sees search hits plus important memories.
+        # The same query is embedded once per turn; starting it here overlaps with reading the event ledger.
         judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
                  and query.strip() else None)
         prefetched = None
@@ -1202,11 +1073,8 @@ class Memory(RecallDelivery):
             self.retrieval_failure('association_pool', exc)
             breath_blocks = []
         try:
-            # Ticket 381: Ombre also returns archived memories, and its top three are cut before we look at
-            # visibility, so an archived hit used up a slot and was then dropped. Ask for a few spare hits,
-            # drop what Peter may not see, and only then keep the visible pool.
-            # P6-S5: explicit hybrid candidate_k controls hybrid search & judge's hybrid pool without
-            # inflating vector_candidates or rotation_candidates.
+            # Ask for spare hits so archived or hidden ones can be dropped before capping.
+            # Explicit hybrid candidate_k controls hybrid search & judge's hybrid pool.
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
             raw = self.search_candidates(query, asked, prefetched=prefetched,
@@ -1237,12 +1105,10 @@ class Memory(RecallDelivery):
             # the cap by their count; the model still decides whether any of them are shown.
             association_added = len(association)
             pool = pool + association
-        # Ticket 427: Ombre's feel channel is gone. Every memory Peter writes is already first person and
-        # carries its feeling, so a second emotional index no longer adds anything (and it bypassed the judge).
         if prefetched is not None:
             try:
-                # "None fits" is an answer: nothing is filled back from Ombre. Only a technical failure
-                # (JudgeFailed) keeps today's recall for this turn.
+                # "None fits" is an answer: nothing is filled back. Only a technical failure
+                # (JudgeFailed) keeps the fallback pool for this turn.
                 judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
                                else max(int(ret_cfg.get('candidate_k', 8) or 8),
                                         int(judge.settings.get('ombre_candidates', 8))))
@@ -1714,23 +1580,17 @@ class Memory(RecallDelivery):
         self._purge_rows(f'{self.cfg.id}/experience-memory.jsonl', memory_id, scrub)
 
     def erase(self, memory_id):
-        """Physically remove a deleted memory and VEIL's own copies of its text (ticket 091).
-
-        Only runs after Ombre confirmed the delete: a file still outside archive/
-        means the delete did not land, so nothing is erased."""
-        if getattr(self, 'brain_authority', None) is not None:
-            from veil.brain.storage.brain_lock import write_lock
-            import sqlite3
-            from veil.brain.storage import brain_writer
-            with write_lock(self.store, self.cfg.id):
-                connection = sqlite3.connect(str(self.brain_authority.db_path), timeout=30)
-                try:
-                    brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
-                finally:
-                    connection.close()
-        else:
-            return False
-        # The experience ledger keeps complete drafts of the story; erase them in both modes.
+        """Physically remove a deleted memory and VEIL's own copies of its text."""
+        from veil.brain.storage.brain_lock import write_lock
+        import sqlite3
+        from veil.brain.storage import brain_writer
+        with write_lock(self.store, self.cfg.id):
+            connection = sqlite3.connect(str(self.brain_authority.db_path), timeout=30)
+            try:
+                brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
+            finally:
+                connection.close()
+        # The experience ledger keeps complete drafts of the story; erase them too.
         self._purge_experience_text(memory_id)
         with self.mutex:
             previous = self.state['entries'].get(memory_id, {})
@@ -1783,12 +1643,12 @@ class Memory(RecallDelivery):
                     f'也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。')
         self.delete_asked = None
         entry['hidden'] = entry['deleted'] = entry['delete_pending'] = True
-        self.persist()  # Fail closed: it is already out of recall even if Ombre's answer is lost.
+        self.persist()  # Fail closed: it is already out of recall even if the delete fails.
         try:
             self.call('trace', {'bucket_id': key, 'delete': True})
         except Exception:
-            return (f'这次没能确认 Ombre 的删除；这条已经标记为删除，不会被想起，也不能恢复。'
-                    f'可稍后再输入 /delete {key} 重试，让 Ombre 也记上这次删除。')
+            return (f'这次没能确认记忆库的删除；这条已经标记为删除，不会被想起，也不能恢复。'
+                    f'可稍后再输入 /delete {key} 重试。')
         entry.pop('delete_pending', None)
         self.persist()
         self.erase(key)

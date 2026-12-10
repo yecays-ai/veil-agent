@@ -5,7 +5,6 @@ authoritative read/write path are unchanged.
 """
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 import threading
@@ -31,7 +30,6 @@ DEFAULTS = {
 }
 VISIBLE_BUCKETS = ('dynamic', 'permanent')
 HIDDEN_TYPES = ('archived', 'letter', 'plan', 'i', 'feel')
-ID_BLOCK = '=== ombre:result-ids ==='
 WORD = re.compile(r'[\u4e00-\u9fffA-Za-z0-9_]')
 DATE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
 
@@ -71,9 +69,7 @@ def created_date(value):
 def load_settings(raw):
     raw = raw if isinstance(raw, dict) else {}
     settings = dict(DEFAULTS)
-    backend = raw.get('backend')
-    if backend in ('ombre', 'brain'):
-        settings['backend'] = backend
+    settings['backend'] = 'brain'
     for key in ('weight_vector', 'weight_keyword'):
         value = raw.get(key)
         if type(value) in (int, float) and 0 <= float(value) <= 1:
@@ -262,19 +258,19 @@ class BrainIndex:
         with self.lock:
             all_rows = list(self.rows)
             embedding_model = self.embedding_model
-            if not all_rows:
-                # An empty shadow must not silently turn automatic recall into "nothing found";
-                # the caller falls back to Ombre and the diagnostic records why.
-                raise RuntimeError('brain.db has no visible memories')
             bm25 = self.bm25
-        # BM25 scores are indexed by the full visible list; compute them before any date filter
-        # narrows the rows, then filter the row list without breaking that alignment.
-        keyword_scores = self._keyword_scores(bm25, all_rows, query)
-        rows = all_rows
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update({'model_mismatch': False, 'skipped_dim': 0, 'skipped_created': 0,
                      'date_filtered': 0, 'embedding_model': embedding_model,
                      'keyword_only': False})
+        if not all_rows:
+            diag.update({'count': 0, 'keyword_only': bool(query_vector is None and embedder is None),
+                         'stopwords_enabled': self.stopwords_enabled, 'candidate_k': int(limit)})
+            return []
+        # BM25 scores are indexed by the full visible list; compute them before any date filter
+        # narrows the rows, then filter the row list without breaking that alignment.
+        keyword_scores = self._keyword_scores(bm25, all_rows, query)
+        rows = all_rows
         if start_date or end_date:
             kept = []
             for row in rows:
@@ -404,18 +400,16 @@ def get_index(db_path, settings):
 
 
 def render(results):
-    """Same text contract as Ombre's breath_search output, so ordinary_hits() keeps working."""
+    """Render ranked Brain search results as [bucket_id:...] blocks."""
     lines = []
     for item in results:
         lines.append('[bucket_id:%s] %s\n%s' % (item['id'], item['title'], item['body']))
-    block = {'bucket_ids': [item['id'] for item in results]}
-    return ('\n\n'.join(lines) + '\n' + ID_BLOCK + '\n' + '```json\n'
-            + json.dumps(block, ensure_ascii=False) + '\n```')
+    return '\n\n'.join(lines)
 
 
 def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_vector=None,
                 model='', date_from='', date_to=''):
-    """One call used by Memory: Ombre-shaped text, or an exception for the caller to fall back."""
+    """One call used by Memory: rendered [bucket_id:...] search text and diagnostics."""
     settings = settings or DEFAULTS
     index = get_index(db_path, settings)
     started = time.monotonic()

@@ -1,6 +1,5 @@
-"""Ticket 384: Peter's own memory search, the candidates offered before a save, and the tidying's library lookup
-drop archived memories before keeping three, as automatic recall does since ticket 381."""
-import json
+"""Ticket 384: memory search, related candidates before a save, and tidying library lookup
+skip archived/deleted memories before keeping three."""
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,19 +10,8 @@ from unittest.mock import Mock
 from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
-from test_memory import Backend
+from test_memory import seed_brain_memory
 from veil.core.veil_agent import Budget, Character, Store
-
-
-class OmbreLikeBackend(Backend):
-    """Like real Ombre: breath_search also returns archived (deleted) memories, in rank order."""
-    def call(self, name, args):
-        if name == 'breath_search':
-            self.calls.append((name, args))
-            keys = [k for k, v in self.rows.items() if not v.get('feel')][:args.get('max_results', 3)]
-            return '\n'.join(f'[bucket_id:{k}] {self.rows[k]["content"]}' for k in keys) + (
-                '\n=== ombre:result-ids ===\n```json\n' + json.dumps({'bucket_ids': keys}) + '\n```')
-        return super().call(name, args)
 
 
 class SearchSkipsArchivedTests(unittest.TestCase):
@@ -36,18 +24,20 @@ class SearchSkipsArchivedTests(unittest.TestCase):
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
             {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
             {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 4000})
-        self.backend = OmbreLikeBackend(Path(self.temp.name) / 'data/fake/memory/dynamic')
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock(), self.backend)
+        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='', consume_capability_event=lambda: None,
                                 invoke=lambda n, a, ap: ('not authorized', '被拒绝', n), preview_summary=lambda n, a: n)
         self.native = NativeMemoryTools(self.memory, 4000)
         self.tools = ToolSet(files, self.native)
-        # Two archived old versions rank first, then four current memories.
         for index, archived in enumerate([True, True, False, False, False, False]):
-            self.backend.call('hold', {'title': f'm{index}', 'content': f'garden memory {index}'})
-            if archived:
-                self.backend.call('trace', {'bucket_id': f'{index:012x}', 'delete': True})
+            key = f'{index:012x}'
+            seed_brain_memory(
+                self.memory, key, f'garden memory {index}', title=f'm{index}',
+                bucket='archive' if archived else 'dynamic',
+                mtype='archived' if archived else 'dynamic',
+                importance=10 - index)
         self.archived = {f'{0:012x}', f'{1:012x}'}
         self.current = [f'{index:012x}' for index in (2, 3, 4)]
 
@@ -58,13 +48,12 @@ class SearchSkipsArchivedTests(unittest.TestCase):
         self.assertEqual(shown, self.current)
         self.assertNotIn('garden memory 0', text)
         self.assertNotIn('garden memory 1', text)
-        self.assertGreater(dict(self.backend.calls[-1:])['breath_search']['max_results'], 3)
 
-    def test_archived_memory_found_by_search_cannot_be_rewritten(self):
+    def test_archived_memory_cannot_be_rewritten(self):
         self.tools.invoke('breath_search', {'query': 'garden'})
         result, state, _ = self.tools.invoke('hold', {'target_id': f'{0:012x}', 'content': 'revived'})
         self.assertEqual(state, '被拒绝')
-        self.assertNotEqual(self.backend.rows[f'{0:012x}']['content'], 'revived')
+        self.assertNotEqual(self.memory.content_for(f'{0:012x}', refresh=True), 'revived')
 
     def test_candidates_before_a_new_save_skip_archived(self):
         found = self.native._related('garden', 'garden memory')

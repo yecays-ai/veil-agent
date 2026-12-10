@@ -1,7 +1,6 @@
-"""P2-A: Brain authority adapter for the two write tools used by memory_native.
+"""Brain authority adapter for memory read/write tools.
 
-Only active when [memory.brain] write_authority = true; the shadow worker is then refused. The
-storage layer is transactional (brain_writer); Ombre is never called in this mode.
+Brain SQLite (brain_writer / brain_read) is the sole memory authority.
 """
 from __future__ import annotations
 
@@ -63,9 +62,7 @@ class BrainAuthority:
     def _embed_callable(embedder):
         """The writer takes a plain function; retrieval takes an object with .embed().
 
-        Keep the caller's object intact here and convert only where the callee needs it. Converting
-        once in call() used to hand a bound function to brain_retrieval, which calls embedder.embed()
-        and silently fell back to Ombre (P2-B active recall path).
+        Keep the caller's object intact here and convert only where the callee needs it.
         """
         if embedder is None:
             return None
@@ -78,8 +75,6 @@ class BrainAuthority:
                 return self._write(name, args, embedder, operation_id)
         if name == 'breath':
             return self.breath()
-        if name == 'dream':
-            return ''
         if name == 'breath_search':
             return self.breath_search(args.get('query') or '',
                                       args.get('max_results') or 8, embedder,
@@ -247,7 +242,7 @@ class BrainAuthority:
 
 
     def breath(self):
-        """Opening list: the same pinned/important visible memories, rendered as Ombre blocks."""
+        """Opening list: pinned/important visible memories, rendered as [bucket_id:...] blocks."""
         from veil.brain.storage import brain_read
         with brain_read.BrainRead(self.db_path) as reader:
             query = ('SELECT id,title,name,body,importance,pinned,created FROM memories '
@@ -549,59 +544,47 @@ def _rate(cfg):
     return Decimal(str(cfg.memory['input_cny_per_million']))
 
 
-def plan_vector_billing(memory, name, args, *, budget, cfg, authority_path, writes_memory):
+def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     """Reserve a vector request only when one can really be sent.
 
-    Returns (reservation, meter, rate, call_embedder, normal_embedding_amount).  For the
-    production Brain path the reservation is unsettled if the embedder is unavailable; for the
-    legacy child-process seam the old conservative estimate is kept unchanged.
+    Returns (reservation, meter, rate, call_embedder). The reservation is released
+    when no embedder is available or no embedding request leaves this machine.
     """
-    reservation = meter = rate = normal_embedding_amount = None
+    reservation = meter = rate = None
     wants_vector = (name in {'hold', 'breath_search'}
                     or (name == 'trace' and (args.get('content') not in (None, '')
                         or any(args.get(key) for key in
                                ('old_str', 'new_str', 'meaning_append', 'meaning_replace')))))
     raw_embedder = None
-    if authority_path and wants_vector and callable(getattr(memory, 'embedder', None)):
+    if wants_vector and callable(getattr(memory, 'embedder', None)):
         try:
             raw_embedder = memory.embedder()
         except Exception:
             raw_embedder = None  # No key/provider: save locally and retry the index later.
     call_embedder = None
     try:
-        if budget is not None and cfg is not None:
-            if authority_path and raw_embedder is not None:
-                # A Brain write is local; only a vector request that is really sent costs money.
-                tokens = _normal_tokens(args)
-                rate = _rate(cfg)
-                meter = _EmbeddingMeter(raw_embedder, tokens)
-                try:
-                    reservation = budget.estimate(
-                        cfg.id, cfg.memory['model'], 12 * tokens, rate)
-                except UserError:
-                    # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
-                    # 索引留待有额度时重试（真正发出请求时才会再记账）。
-                    if not writes_memory:
-                        raise
-                    meter = None
-            elif not authority_path and (wants_vector or name == 'dream'):
-                # Legacy fake-backend seam: the child process owns the embedding call, so the
-                # conservative vector estimate stays exactly as before.
-                tokens = _normal_tokens(args)
-                rate = _rate(cfg)
+        if budget is not None and cfg is not None and raw_embedder is not None:
+            # A Brain write is local; only a vector request that is really sent costs money.
+            tokens = _normal_tokens(args)
+            rate = _rate(cfg)
+            meter = _EmbeddingMeter(raw_embedder, tokens)
+            try:
                 reservation = budget.estimate(
                     cfg.id, cfg.memory['model'], 12 * tokens, rate)
-                normal_embedding_amount = Decimal(tokens) * rate / Decimal(1_000_000)
+            except UserError:
+                # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
+                # 索引留待有额度时重试（真正发出请求时才会再记账）。
+                if not writes_memory:
+                    raise
+                meter = None
     except Exception:
-        # If a later preflight rejects, earlier reservations are known not to have reached the
-        # child process and can safely be released.
         if reservation is not None and budget is not None:
             budget.release_estimate(reservation)
         raise
     call_embedder = meter
     if call_embedder is None and raw_embedder is not None and (budget is None or cfg is None):
         call_embedder = raw_embedder
-    return reservation, meter, rate, call_embedder, normal_embedding_amount
+    return reservation, meter, rate, call_embedder
 
 
 def _spent(meter, rate, reservation):
@@ -620,13 +603,9 @@ def _reported_tokens(meter):
     return total if type(total) is int and total > 0 else None
 
 
-def settle_vector_billing(budget, reservation, meter, rate, normal_embedding_amount, authority_path):
+def settle_vector_billing(budget, reservation, meter, rate):
     """Settle a finished call: local-only releases, sent requests keep their cost."""
     if reservation is None or budget is None:
-        return
-    if not authority_path:
-        budget.settle_estimate(reservation, accounting='embedding-estimate',
-                               settled_amount=normal_embedding_amount)
         return
     spent = _spent(meter, rate, reservation)
     if spent is None:
@@ -639,13 +618,9 @@ def settle_vector_billing(budget, reservation, meter, rate, normal_embedding_amo
         usage_tokens=_reported_tokens(meter))
 
 
-def settle_vector_failure(budget, reservation, meter, rate, authority_path):
+def settle_vector_failure(budget, reservation, meter, rate):
     """Settle a failed call: a sent request with unknown usage keeps the conservative charge."""
     if reservation is None or budget is None:
-        return
-    if not authority_path:
-        # A child-process timeout can happen after the provider accepted a request.
-        budget.settle_estimate(reservation, accounting='embedding-estimate')
         return
     spent = _spent(meter, rate, reservation)
     if spent is None:
@@ -657,9 +632,7 @@ def settle_vector_failure(budget, reservation, meter, rate, authority_path):
 
 def reconcile_write_ledger(memory):
     rows = memory.store.read(memory.write_reconciliation)
-    submitted = {row.get('operation_id') for row in rows if row.get('status') == 'submitted'}
-    pending = {row['operation_id']: row for row in memory.pending_writes
-               if row.get('submitted', True) or row['operation_id'] in submitted}
+    pending = {}
     for row in rows:
         operation_id = row.get('operation_id')
         if row.get('status') == 'submitted' and isinstance(row.get('fingerprint'), str):
@@ -679,19 +652,9 @@ def reconcile_write_ledger(memory):
         pending.pop(operation_id, None)
         verified.append(operation_id)
     memory.pending_writes = list(pending.values())
-    # Remove the old embedded guard once.  Future state snapshots stay bounded; the
-    # append-only operation ledger is its sole durable home.
-    if 'pending_writes' in memory.state:
-        memory.state.pop('pending_writes', None)
-        memory.persist()
     if not memory.pending_writes and getattr(memory, 'runtime_monitor', None) is not None:
         # Only a proof for the original claim clears the fault state; another write's later
         # success can never wash an unknown operation away.
         for operation_id in verified:
             memory.runtime_monitor.observe_memory({'code': 'memory_operation_verified',
                                                    'operation_id': operation_id})
-
-
-def has_write_authority(memory):
-    brain_cfg = ((getattr(getattr(memory, 'cfg', None), 'memory', None) or {}).get('brain') or {})
-    return bool(getattr(memory, 'brain_authority', None) is not None and (brain_cfg.get('write_authority', False) or getattr(memory, 'backend', None) is None))

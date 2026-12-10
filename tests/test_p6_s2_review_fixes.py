@@ -71,8 +71,7 @@ def _brain_memory(root: Path, role='fake'):
                 'brain': {'write_authority': True, 'shadow': False},
                 'retrieval': {'backend': 'brain'}}
     cfg = Character(role, 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-    backend = SimpleNamespace(list_tools=lambda: [], call=lambda name, args: '')
-    memory = Memory(cfg, store, Budget(store), Mock(), backend)
+    memory = Memory(cfg, store, Budget(store), Mock())
     memory._embedder = FakeEmbedder()
     return memory
 

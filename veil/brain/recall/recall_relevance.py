@@ -1,41 +1,11 @@
-"""Ticket 187: relevance check for context-assisted recall.
-
-Ombre's search returns memory ids without a relevance score, and Ombre must not be changed.
-For a short message that only makes sense with the last rounds ("try again", "这个呢"), VEIL
-asks Ombre with the recent rounds added, then keeps only the candidates whose stored bge-m3
-vector is close enough to that same text. Stored vectors are read (never written) from Ombre's
-own embeddings.db; only the one query text is embedded with the same provider and model.
-"""
-import array
-import json
+"""Embedding client and vector cosine similarity for Brain recall."""
 import math
-import sqlite3
 import threading
 from threading import local
 
 from veil.core.agent_types import RequestNotSent
 from veil.core.model_settings import (CONNECTION_KEEPALIVE_SECONDS, CONNECTION_WARM_TIMEOUT_SECONDS,
                                      connection_pool)
-from pathlib import Path
-
-
-def decode_vector(raw):
-    """Ombre stores either float32 bytes or a JSON list; anything else is not a vector."""
-    if isinstance(raw, (bytes, bytearray, memoryview)):
-        data = bytes(raw)
-        if not data or len(data) % 4:
-            raise ValueError('bad embedding blob')
-        values = array.array('f')
-        values.frombytes(data)
-        if array.array('H', [1]).tobytes() != b'\x01\x00':  # big-endian host
-            values.byteswap()
-        return list(values)
-    if isinstance(raw, str):
-        parsed = json.loads(raw)
-        if (isinstance(parsed, list) and parsed
-                and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in parsed)):
-            return [float(x) for x in parsed]
-    raise ValueError('bad embedding')
 
 
 def cosine(a, b):
@@ -46,23 +16,6 @@ def cosine(a, b):
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
     return dot / (na * nb) if na and nb else 0.0
-
-
-def all_vectors(db_path):
-    """Every stored content vector, read-only (ticket 382). A missing database is an error."""
-    if not Path(db_path).is_file():
-        raise FileNotFoundError('embeddings.db is missing')
-    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
-    found = {}
-    try:
-        for bucket_id, raw in conn.execute('SELECT bucket_id, embedding FROM embeddings'):
-            try:
-                found[bucket_id] = decode_vector(raw)
-            except (ValueError, TypeError, json.JSONDecodeError):
-                continue
-    finally:
-        conn.close()
-    return found
 
 
 class QueryEmbedder:

@@ -768,13 +768,12 @@ class Budget:
         if not prompt and not unknown:
             return '今天 VEIL 直连模型缓存命中率暂无可核对用量。'
         if not prompt:
-            return (f'今天 VEIL 直连模型缓存命中率暂无：{unknown} 次请求未报告缓存用量、无效或无法核实。'
-                    'Ombre 子进程模型按估算记账，不包含在命中率内。')
+            return f'今天 VEIL 直连模型缓存命中率暂无：{unknown} 次请求未报告缓存用量、无效或无法核实。'
         result = (f'今天 VEIL 直连模型缓存命中 {cached * 100 / prompt:.0f}%'
                   f'（命中 {cached} / 已报告输入 {prompt} tokens；覆盖聊天、自主、瞄一眼和委派）')
         if unknown:
             result += f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实'
-        return result + '。不含无缓存计量的向量、语音及 Ombre 子进程估算请求。'
+        return result + '。不含无缓存计量的向量与语音请求。'
 
     def display(self, stamp=None, character=None):
         day, month, pending = self.totals(stamp)

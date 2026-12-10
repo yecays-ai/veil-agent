@@ -35,12 +35,7 @@ class OpeningSearchTests(unittest.TestCase):
                     'brain': {'write_authority': True, 'shadow': False},
                     'retrieval': {'backend': 'brain'}}
         cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-        class Backend:
-            def list_tools(self):
-                return [tool('trace'), tool('dream')]
-            def call(self, name, args):
-                return ''
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock(), Backend())
+        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
         self.addCleanup(self.memory.__exit__, None, None, None)
 
     def test_opening_and_search_use_brain(self):
@@ -48,7 +43,7 @@ class OpeningSearchTests(unittest.TestCase):
         self.assertIn('[bucket_id:', opening)
         self.assertIn('blue harbour', opening)
         search = self.memory.call('breath_search', {'query': 'blue harbour', 'max_results': 3})
-        self.assertIn('=== ombre:result-ids ===', search)
+        self.assertIn('[bucket_id:', search)
         self.assertIn('blue harbour', search)
 
     def test_context_recall_uses_brain(self):
