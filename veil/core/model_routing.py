@@ -396,7 +396,7 @@ class ModelRouter:
 
     def verify_candidate(self, chat, candidate, *, role, messages, tools, has_images,
                          require_explicit_capabilities, check_key=True, precomputed_tokens=None,
-                         observed_tool_request='', chosen_route=False):
+                         observed_tool_request='', chosen_route=False, automatic=False):
         """Re-verify ledger, authorization, key, cooldown, capabilities, context fit, and budget."""
         # 1. Ledger integrity: never dispatch when ledger cannot be verified.
         chat.budget._require_verified()
@@ -420,7 +420,8 @@ class ModelRouter:
         if tools and not chosen_route:
             if caps['tools'] is False:
                 return False, 'tools_unsupported', None
-            if (require_explicit_capabilities and caps['tools'] is not True
+            if (require_explicit_capabilities and (not automatic or candidate['is_default'])
+                    and caps['tools'] is not True
                     and not (observed_tool_request and getattr(self.turn, 'tools_observed_on', None) == (
                         observed_tool_request, model_id, cand_cfg.provider.get('base_url'),
                         cand_cfg.provider.get('model')))):
@@ -671,7 +672,7 @@ class ModelRouter:
             ok, _, _ = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 has_images=messages_have_images(messages), require_explicit_capabilities=explicit,
-                check_key=self._should_check_key(chat),
+                check_key=self._should_check_key(chat), automatic=True,
             )
             if ok:
                 return True
@@ -700,7 +701,7 @@ class ModelRouter:
             ok, _reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 has_images=has_images, require_explicit_capabilities=require_explicit,
-                check_key=has_real_models,
+                check_key=has_real_models, automatic=True,
             )
             if not ok:
                 continue
@@ -751,7 +752,7 @@ class ModelRouter:
             ok, reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 has_images=has_images and not direct_image, require_explicit_capabilities=require_explicit,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens, chosen_route=chosen_route,
+                check_key=has_real_models, precomputed_tokens=precomputed_tokens, chosen_route=chosen_route, automatic=True,
                 # A successful tool call only proves support for the active route of this turn.
                 observed_tool_request=(request_id if cand_id == active_candidate_id and candidate is ordered[0][0]
                                        and not getattr(self.turn, 'paused_task_id', None) else ''),

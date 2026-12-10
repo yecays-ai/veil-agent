@@ -21,7 +21,7 @@ test('model settings save just the ordered backup list and reflect server state'
     { document, window, characterName: () => "Fixture" });
   let view = { use: {}, endpoints: [], output_limits: { chat: 1024, tools: 128 },
     models: ['a', 'b', 'no-key'].map(id => ({
-      id, model: id, builtin: true, supports_tools: true, key_set: id !== 'no-key',
+      id, model: id, builtin: true, supports_tools: id === 'a' ? null : true, key_set: id !== 'no-key',
     })), authorized_models: ['b'] };
   const api = async (path, body) => {
     assert.equal(path, '/api/models');
@@ -31,6 +31,7 @@ test('model settings save just the ordered backup list and reflect server state'
   };
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
   const rows = () => $('model-fallback-list').children;
+  assert.equal(rows()[0].children[1], 'a');
   assert.equal(rows()[1].children[0].checked, true);
   assert.equal(rows()[2].children[0].disabled, true);
   rows()[0].children[0].checked = true;
