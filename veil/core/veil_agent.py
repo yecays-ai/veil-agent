@@ -114,10 +114,10 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
     schema['function']['description'] = prompts.text('chat.send_message')
     properties = schema['function']['parameters']['properties']
     if voice:
-        properties['voice'] = {
-            'type': 'boolean',
-            'description': 'true sends this message as a voice message in your own voice; the text is also kept.',
-        }
+        schema['function']['description'] = (
+            'When you want the user to actually hear your voice, set voice to true. '
+            + schema['function']['description'])
+        properties['voice'] = {'type': 'boolean', 'description': 'Send audio and keep the text.'}
     properties['transfer'] = {
         'type': 'object', 'description': 'Virtual transfer in chat; no real money.',
         'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}},

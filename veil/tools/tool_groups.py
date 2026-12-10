@@ -73,7 +73,7 @@ GROUP_SUMMARIES = {
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'build': 'the workbench: running code and commands, maintaining your own code, delegating research',
-    'desktop_files': "files on the user's Windows desktop: finding, reading, creating, moving to the trash",
+    'desktop_files': "files on the user's Windows desktop: finding, reading, and moving to the trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -81,7 +81,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'your lab and workspace files: running Python, previewing pages and games you made, '
+    'lab': 'your lab and workspace files: running Python, '
            'browsing, moving and inspecting files',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
@@ -101,6 +101,11 @@ OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop', 
                              'delegate', 'windows_canvas_action'})
 
 
+def _service_group(name):
+    if isinstance(name, str) and name.startswith('mcp__') and name.count('__') >= 2:
+        return SERVICE_GROUP_PREFIX + name.split('__')[1]
+
+
 def group_of(name):
     """Canonical tool name -> group name, or None when the tool is always offered."""
     if not isinstance(name, str):
@@ -117,9 +122,7 @@ def group_of(name):
                 best = (group, prefix)
     if best:
         return best[0]
-    if name.startswith('mcp__') and name.count('__') >= 2:
-        return SERVICE_GROUP_PREFIX + name.split('__')[1]
-    return 'other'
+    return _service_group(name) or 'other'
 
 
 def effective_group(name, configured):
@@ -164,9 +167,8 @@ def expand_schema(hidden):
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '
-                        'on your next step. Open a group proactively whenever you feel like acting instead of only '
-                        'talking—e.g. printing a note, visiting Nowhere/Garden/Xiaohongshu, building in Lab, or '
-                        'checking the desktop. Permissions and approvals stay the same.'),
+                        'on your next step. Use tools already listed directly; open a group proactively when you '
+                        'want a tool that is not listed yet. Permissions and approvals stay the same.'),
         'parameters': {'type': 'object', 'properties': {
             'groups': {'type': 'array', 'items': {'type': 'string', 'enum': list(hidden)}, 'minItems': 1},
             'reason': {'type': 'string', 'description': 'Optional, for yourself.'},
@@ -213,7 +215,7 @@ def origin_note(tool_summaries, canonical=lambda name: name):
     for item in tool_summaries or ():
         if isinstance(item, dict) and item.get('state') == '成功':
             name = canonical(item.get('tool'))
-            group = group_of(name)
+            group = group_of(name) or _service_group(name)
             if group is None and name in ('write_file', 'append_file', 'edit_file', 'create_directory'):
                 seen.add('your lab')
             elif group:

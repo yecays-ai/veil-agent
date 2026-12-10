@@ -96,6 +96,17 @@ tool_groups = ["web", "github"]
                          ['web', 'github'])
         self.assertIn('web (', expand['function']['description'])
 
+    def test_print_note_is_offered_without_opening_the_rest_of_the_printer(self):
+        self.chat.tool_groups = ('other',)
+        printer = [{'type': 'function', 'function': {'name': name, 'description': 'Test printer tool',
+                                                   'parameters': {'type': 'object', 'properties': {}}}}
+                   for name in ('mcp__printer__print_note', 'mcp__printer__preview_image')]
+        with patch.object(self.chat.mcp_services, 'schemas', return_value=printer):
+            schemas = {s['function']['name']: s['function'] for s in self.chat.tool_schemas()}
+        self.assertIn('mcp__printer__print_note', schemas)
+        self.assertNotIn('mcp__printer__preview_image', schemas)
+        self.assertNotIn('printing a note', schemas['expand_capability']['description'])
+
     def test_delegate_guidance_lists_only_tools_offered_after_group_collapsing(self):
         provider = {'model': 'fixture-delegate', 'label': 'Fixture Delegate',
                     'max_input_tokens': 10000, 'cny_per_call': 0.06,

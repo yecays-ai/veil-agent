@@ -32,6 +32,11 @@ class OriginNoteTests(unittest.TestCase):
                  {'tool': 'mcp__newthing__do', 'path': '', 'state': OK}]
         self.assertEqual(origin_note(tools), 'another service, your lab')
 
+    def test_always_on_print_still_leaves_a_service_origin(self):
+        printed = {'tool': 'mcp__printer__print_note', 'state': OK}
+        self.assertEqual(origin_note([printed]), 'another service')
+        self.assertEqual(origin_note([dict(printed, state='\u51fa\u9519')]), '')
+
     def test_alias_is_resolved(self):
         tools = [{'tool': 'alias_reply', 'path': '', 'state': OK}]
         self.assertEqual(origin_note(tools, lambda n: 'mcp__galatea_garden__create_reply'), 'the garden forum')
