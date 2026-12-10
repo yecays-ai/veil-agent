@@ -119,7 +119,8 @@ class MCPServicesTest(unittest.TestCase):
     def test_restart_rejects_mcp_snapshot_from_previous_process(self):
         revision = self.manager.view()['revision']
         self.manager.save(self.config(enabled=False), expected_revision=revision)
-        restarted = MCPServices(self.manager.path)
+        with patch('veil.integrations.mcp_services.time.time_ns', return_value=revision * 1_000):
+            restarted = MCPServices(self.manager.path)
         with self.assertRaises(MCPConflict):
             restarted.save(self.config(enabled=True), expected_revision=revision)
         self.assertFalse(restarted.view()['enabled'])

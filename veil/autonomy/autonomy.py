@@ -17,7 +17,6 @@ from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 
 
-MAX_RUNTIME_SECONDS = 15 * 60
 MAX_CONTEXT_BYTES = 32 * 1024
 MAX_CHAT_CONTEXT_BYTES = 1500
 WAKE_PREVIOUS_TOOL_LIMIT = 10   # last activity's tool list in the next wake prompt; a 60-tool wake must not crowd it out
@@ -417,7 +416,6 @@ class AutonomyController:
         self._read_alarms()
         self._read_rhythm()
         self.active = False
-        self.deadline = None
         self.claimed_wake_reason = None
         self.claimed_wake_kind = None
         self.missed_shown = set()
@@ -1186,8 +1184,7 @@ class AutonomyController:
 
     def should_yield(self):
         return (self.hub.stopped or self.hub.autonomy_interrupted.is_set()
-                or not self.activity.enabled()
-                or (self.deadline is not None and time.monotonic() >= self.deadline))
+                or not self.activity.enabled())
 
     def run(self):
         wake_reason = self.claimed_wake_reason
@@ -1198,7 +1195,6 @@ class AutonomyController:
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
         self.active = True
-        self.deadline = time.monotonic() + MAX_RUNTIME_SECONDS
         before = None
         record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '',
                   'tools': [], 'lab_files_changed': [], 'result': '失败', 'result_reason': '',
@@ -1259,10 +1255,7 @@ class AutonomyController:
             record['note'] = note
             record['decision'] = note[:300]
             record['reason'] = ''
-            if time.monotonic() >= self.deadline:
-                record['result'] = '失败'
-                record['result_reason'] = f'达到每次 {MAX_RUNTIME_SECONDS // 60} 分钟的硬时限。'
-            elif self.chat.autonomy_interrupted:
+            if self.chat.autonomy_interrupted:
                 record['result'] = '被打断'
                 record['result_reason'] = '在当前工具步骤后让位给聊天、暂停或服务退出。'
             elif self.chat.autonomy_budget_limited:
@@ -1341,7 +1334,6 @@ class AutonomyController:
                 self.chat.autonomy_run_budget = old_run_budget
                 self.chat.autonomy_run_spend_start = old_run_start
                 self.chat.autonomy_mode = False
-                self.deadline = None
                 self.active = False
                 self.hub.autonomy_busy = False
                 self.hub.autonomy_interrupted.clear()

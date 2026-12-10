@@ -99,6 +99,8 @@ class MobileLanTest(TestCase):
             self.assertIn(b'src="chat-bubbles.js"', body)
             self.assertIn(b'src="chat.js"', body)
             self.assertIn(b'src="mobile-bridge.js"', body)
+            self.assertIn(b'id="model-fallback-list"', body)
+            self.assertIn(b'src="chat-model-settings.js"', body)
             self.assertIn(b"connect-src 'self'", body)
             self.assertEqual(self.request(port, '/mobile/mobile.css')[0], 200)
             self.assertEqual(self.request(port, '/api/health', key=None)[0], 403)
@@ -166,6 +168,13 @@ class MobileLanTest(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(port, path, body)[0], 200)
                     self.assertEqual(calls[-1], ('POST', path, body))
+            backups = {'fallback': {'id': 'builtin:backup', 'enabled': True}}
+            self.assertEqual(self.request(port, '/api/models', backups)[0], 200)
+            self.assertEqual(calls[-1], ('POST', '/api/models', backups))
+            before = len(calls)
+            self.assertEqual(self.request(port, '/api/models', backups, key=None)[0], 403)
+            self.assertEqual(self.request(port, '/api/models', {**backups, 'endpoints': []})[0], 400)
+            self.assertEqual(len(calls), before)
             path = '/api/peter-page'
             self.assertEqual(self.request(port, path, key=None)[0], 403)
             self.assertEqual(json.loads(self.request(port, path)[2])['persona']['text'],

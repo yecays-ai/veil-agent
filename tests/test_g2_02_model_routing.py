@@ -275,17 +275,39 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-backup'])
 
     def test_3_auth_error_never_blind_retried_and_local_unverified_ledger_stops_dispatch(self):
-        harness = FakeProviderHarness({
-            'fake-primary': lambda _r: httpx.Response(401, json={'error': {'message': 'bad key sk-secret123'}}),
-            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Backup ok.')),
-        })
-        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        def primary(req):
+            if any(msg['role'] == 'tool' for msg in req['messages']):
+                return httpx.Response(401, json={'error': {'message': 'bad key sk-secret123'}})
+            return httpx.Response(200, json=_completion_json(
+                'fake-primary', tool_calls=[_tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'})]))
+
+        def backup(req):
+            self.assertEqual([(msg['tool_call_id'], msg['content']) for msg in req['messages'] if msg['role'] == 'tool'],
+                             [('write', 'Wrote safe.txt')])
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Backup ok.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': backup})
+        tools = FakeTools()
+        cfg, store, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        from veil.server.web_agent import Hub
+        hub = Hub(self.root, 'test')
+        hub.chat = chat
+        original_role = cfg.models.primary_id('autonomy')
+        hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': True}})
+        view = hub.save_models({'fallback': {'id': 'builtin:backup', 'enabled': True}})
+        self.assertEqual(view['authorized_models'], ['builtin:unknown_caps', 'builtin:backup'])
+        view = hub.save_models({'fallback': {'id': 'builtin:unknown_caps', 'enabled': False}})
+        self.assertEqual(view['authorized_models'], ['builtin:backup'])
+        persisted = load_character(self.root, 'test').models
+        self.assertEqual(persisted.primary_id('autonomy'), original_role)
+        self.assertEqual(persisted.public()['authorized_models'], ['builtin:backup'])
 
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            reply = chat.send('Auth failover')
+            reply = chat.send('Auth failover', autonomy=True)
         self.assertEqual(reply, 'Backup ok.')
-        # 401 on primary: called ONCE (no blind retry), then failed over to authorized backup.
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-backup'])
+        # No blind retry of the failing step and no replay of the completed write.
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-primary', 'fake-backup'])
+        self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
 
         # Now mark ledger unverified: must stop before ANY dispatch or failover.
         ledger_recovery.mark_unverified(store.root, 'test_corrupt_ledger', 'test', 'costs.jsonl')

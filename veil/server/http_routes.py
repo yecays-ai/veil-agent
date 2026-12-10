@@ -9,7 +9,6 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from veil.autonomy.autonomy import MAX_RUNTIME_SECONDS
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
@@ -206,7 +205,6 @@ class ApiRoutes:
                 **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
                    for k, v in self.hub.activity.wake_budget(cfg, budget).items()},
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
-                'max_runtime_minutes': MAX_RUNTIME_SECONDS // 60,
                 'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
             },
             'breakdown': breakdown,

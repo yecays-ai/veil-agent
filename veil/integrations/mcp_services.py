@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -403,7 +404,7 @@ class MCPServices:
         self.managed_env = dict(managed_env or {})
         self.card_renderer = None
         self.config = {'enabled': False, 'services': []}
-        self.revision = time.time_ns() // 1_000
+        self.revision = secrets.randbits(52)  # Opaque across restarts; still a safe JS integer after increments.
         config_existed = self.path.exists()
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))

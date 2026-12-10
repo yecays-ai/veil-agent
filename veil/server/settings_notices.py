@@ -560,8 +560,10 @@ def stop_turn(hub):
     with hub.cond:
         if hub.chat is None:
             return False
-        active = hub.busy and not hub.autonomy_busy
-        if active:
+        active = hub.busy or hub.autonomy_busy
+        if hub.autonomy_busy:
+            hub.autonomy_interrupted.set()
+        elif active:
             hub.chat.user_stop.set()
         router = getattr(hub.chat, 'model_router', None)
         try:
