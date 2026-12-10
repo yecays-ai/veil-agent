@@ -38,4 +38,3 @@ test('model settings save just the ordered backup list and reflect server state'
   assert.equal(rows()[0].children[1], '2. a');
   assert.equal(rows()[1].children[1], '1. b');
 });
-

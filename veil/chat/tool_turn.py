@@ -188,10 +188,7 @@ class ToolTurn:
             if self.autonomy:
                 if not chat.reply_later_batch:
                     self.loop_messages.append({'role': 'system', 'content': identity_text(
-                        '{user_name} sent a chat message while you were doing your own thing. '
-                        'Read the new message below. You can reply now with send_message, use reply_later, '
-                        'or stay_silent. None of these ends your autonomous activity; you can keep going.',
-                        chat.cfg)})
+                        prompts.text('autonomy.incoming_chat'), chat.cfg)})
                 chat.reply_later_batch = steered.message_id
                 chat.reply_later_called = False
             incoming = chat.accept_steer(steered, self.request_id)

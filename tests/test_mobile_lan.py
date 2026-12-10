@@ -99,6 +99,8 @@ class MobileLanTest(TestCase):
             self.assertIn(b'src="chat-bubbles.js"', body)
             self.assertIn(b'src="chat.js"', body)
             self.assertIn(b'src="mobile-bridge.js"', body)
+            self.assertIn(b'id="model-fallback-list"', body)
+            self.assertIn(b'src="chat-model-settings.js"', body)
             self.assertIn(b"connect-src 'self'", body)
             self.assertEqual(self.request(port, '/mobile/mobile.css')[0], 200)
             self.assertEqual(self.request(port, '/api/health', key=None)[0], 403)
