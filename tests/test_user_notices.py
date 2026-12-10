@@ -339,6 +339,28 @@ class UserNoticeTests(NoticeFixture):
         self.store.append('test/autonomy.jsonl', rows[0])
         self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
 
+        settings_notices.connect_approval_timeline(self.hub, self.chat)
+        with patch('veil.server.settings_notices.phone_push.notify') as ping:
+            with self.subTest(after='used approval'):
+                self.assertIn('submitted', self.chat._request_approval(args)[0])
+                second = self.chat.pending_approvals.pending_for('extra_wake')
+                self.assertNotEqual(second['id'], item['id'])
+                self.assertIn(second['id'], {row['id'] for row in self.hub.pending_approvals()['items'] if row['status'] == 'pending'})
+                self.chat._request_approval({**args, 'reason': 'A different reason while still pending'})
+                self.assertEqual(self.chat.pending_approvals.pending_for('extra_wake')['id'], second['id'])
+                ping.assert_called_once()
+                self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+                self.hub.decide_pending({'id': second['id'], 'decision': 'denied'})
+            with self.subTest(after='denial'):
+                self.assertIn('submitted', self.chat._request_approval(args)[0])
+                third = self.chat.pending_approvals.pending_for('extra_wake')
+                self.assertNotIn(third['id'], {item['id'], second['id']})
+                self.assertEqual(ping.call_count, 2)
+                self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+                self.hub.decide_pending({'id': third['id'], 'decision': 'approved'})
+        self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 1)
+        self.assertEqual(self.activity.autonomy_settings(self.cfg), before)
+
     def test_last_real_wake_offers_extra_wake_before_first_model_call(self):
         today = self.controller._today()
         self.chat.autonomy_mode = True

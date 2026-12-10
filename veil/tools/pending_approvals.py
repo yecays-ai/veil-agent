@@ -163,7 +163,8 @@ class PendingApprovals:
                                    and dedupe_key.endswith(f':{item.get("amount_cny")}'))
                 if ((dedupe_key and prior_key == dedupe_key and
                      (status == approvals.STATUS_PENDING
-                      or (decided_today and (status == approvals.STATUS_DENIED or active_approved))))
+                      or (kind != 'extra_wake' and decided_today
+                          and (status == approvals.STATUS_DENIED or active_approved))))
                         or (same_budget_gap and status == approvals.STATUS_DENIED)):
                     return item  # The same open gap asks the user only once.
                 if status == approvals.STATUS_PENDING and item.get('prompt') == text:
