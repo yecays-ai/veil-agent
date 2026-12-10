@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from veil.core.budget import Budget
-from veil.server.chat_translation import _has_zero_price, eligible, translate_bubble
+from veil.server.chat_translation import eligible, translate_bubble
 from veil.system.ledger_recovery import Store
 
 
@@ -15,8 +15,7 @@ def _translator(tmp_path):
 
 def test_translation_requires_explicit_configuration(tmp_path):
     _, translate = _translator(tmp_path)
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         assert translate("Good night, love.")[0] == 503
         assert translate("晚安。") == (200, {"translation": ""})
         assert translate("https://example.net") == (200, {"translation": ""})
@@ -31,8 +30,7 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
     response.read.return_value = json.dumps({
         "choices": [{"message": {"content": "这张画午饭前需要一份草稿。打开 `go-ios`。"}, "finish_reason": "stop"}],
     }).encode()
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         conn = connect.return_value
         conn.getresponse.return_value = response
         result = (200, {"translation": "这张画午饭前需要一份草稿。打开 `go-ios`。"})
@@ -60,8 +58,7 @@ def test_stylized_prose_and_literal_url_or_code(tmp_path):
     (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-styled-key\n")
     source = "\U0001d470 \U0001d48e\U0001d48a\U0001d494\U0001d494 you. See https://example.net. Code: \x60go-ios\x60"
     response = Mock(status=200)
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         conn = connect.return_value
         conn.getresponse.return_value = response
 
@@ -84,8 +81,7 @@ def test_stylized_prose_and_literal_url_or_code(tmp_path):
 def test_provider_limit_does_not_return_or_cache_partial_translation(tmp_path):
     _, translate = _translator(tmp_path)
     (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-translation-key\n")
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         conn = connect.return_value
         conn.getresponse.return_value = Mock(status=429)
         for _ in range(2):
@@ -100,37 +96,16 @@ def test_long_bubble_gets_explicit_limit_without_an_api_call(tmp_path):
         connect.assert_not_called()
 
 
-def _price_page(input_price, output_price):
-    obj = {
-        "pricing": [
-            {"specification": "prompt", "unitOfGood": "/ M Tokens", "price": input_price},
-            {"specification": "completion", "unitOfGood": "/ M Tokens", "price": output_price},
-        ],
-        "subType": "chat", "currency": "CNY", "modelInfo": [],
-        "modelName": "tencent/Hunyuan-MT-7B",
-    }
-    # Match the embedded JSON string served by the public website, without copying the page.
-    return json.dumps(json.dumps(obj, separators=(",", ":")))
-
-
-def test_official_price_row_requires_both_exact_zero_rates():
-    page = _price_page("0", "0")
-    assert _has_zero_price(page)
-    assert not _has_zero_price(_price_page("1", "0"))
-    assert not _has_zero_price(_price_page("0", "1"))
-    assert not _has_zero_price(page.replace("tencent/", "another/"))
-    assert not _has_zero_price(page + page)
-
-
-def test_unverified_price_blocks_before_sending(tmp_path):
-    budget, translate = _translator(tmp_path)
-    (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-price-key\n")
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=False), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
-        status, data = translate("If the price is unverified, do not translate.")
-        assert (status, data["code"]) == (429, "translation_price_unverified")
-        connect.assert_not_called()
-        assert budget.store.read_incremental("costs.jsonl") == []
+def test_provider_refusal_is_shown_without_trying_another_service(tmp_path):
+    _, translate = _translator(tmp_path)
+    (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-translation-key\n")
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+        conn = connect.return_value
+        conn.getresponse.return_value = Mock(status=402)
+        assert translate("Try this sentence directly.") == (402, {
+            "code": "translation_provider_refused", "status": 402})
+        connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
+        conn.request.assert_called_once()
 
 
 def test_shared_spend_limit_blocks_before_sending(tmp_path):
@@ -139,8 +114,7 @@ def test_shared_spend_limit_blocks_before_sending(tmp_path):
     reservation = budget.reserve_amount("lab", "ordinary-model", 2, "test-spend")
     budget.settle_estimate(reservation)
     budget.daily = 1
-    with patch("veil.server.chat_translation._price_allows_translation", return_value=True), \
-         patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+    with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
         status, data = translate("If the shared budget is exceeded, do not translate.")
         assert (status, data["code"]) == (429, "translation_budget_blocked")
         connect.assert_not_called()

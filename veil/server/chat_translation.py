@@ -7,9 +7,7 @@ from concurrent.futures import Future, TimeoutError
 from functools import lru_cache
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
-from time import monotonic
 from unicodedata import normalize
-from urllib.request import Request, urlopen
 
 from dotenv import dotenv_values
 
@@ -22,46 +20,16 @@ _ACTIVE = {}
 _MAX_BUBBLE_CHARS = 3000
 _LITERAL = re.compile(r"\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]+\x60|https?://[^\s<>\x60\u3000-\u303f\uff00-\uffef]*[^\s<>\x60\u3000-\u303f\uff00-\uffef.,!?;:)]")
 _MODEL = "tencent/Hunyuan-MT-7B"
-_PRICE_URL = "https://www.siliconflow.cn/pricing"
-_PRICE_FRESHNESS = 300
-_PRICE_ROW = re.compile(
-    r'"pricing":(\[[^\[\]]{1,1024}\]),"subType":"chat",'
-    r'[^{}]{0,512},"modelInfo":\[[^\[\]]{0,2048}\],'
-    r'"modelName":"' + re.escape(_MODEL) + '"'
-)
-
-
-class TranslationPriceUnverified(Exception):
-    """The official price check did not confirm both rates were zero."""
-
-
 class TranslationBusy(Exception):
     """The translation provider cannot take another request right now."""
 
 
+class TranslationProviderRefused(Exception):
+    """The provider rejected this account's request."""
+
+
 class TranslationBudgetBlocked(Exception):
     """An upstream translation is not currently authorized to spend anything."""
-
-
-def _has_zero_price(page):
-    # The official page embeds exact prompt and completion rates; never infer rates from labels.
-    rows = _PRICE_ROW.findall(page.replace(r'\"', '"'))
-    if len(rows) != 1:
-        return False
-    rates = json.loads(rows[0])
-    return (len(rates) == 2
-            and {row["specification"] for row in rates} == {"prompt", "completion"}
-            and all(row["unitOfGood"] == "/ M Tokens" and row["price"] == "0" for row in rates))
-
-
-@lru_cache(maxsize=1)
-def _price_allows_translation(_window):
-    try:
-        request = Request(_PRICE_URL, headers={"Cache-Control": "no-cache"})
-        with urlopen(request, timeout=3) as response:
-            return _has_zero_price(response.read(1_000_000).decode("utf-8"))
-    except (OSError, ValueError, TypeError, KeyError):
-        return False
 
 
 def eligible(text):
@@ -86,9 +54,6 @@ def _normalized_input(text):
 
 @lru_cache(maxsize=256)
 def _translate(text, key, budget, character):
-    with _LOCK:
-        if not _price_allows_translation(int(monotonic() // _PRICE_FRESHNESS)):
-            raise TranslationPriceUnverified
     try:
         reservation = budget.reserve_amount(character, _MODEL, 0, "bubble-translation")
     except (UserError, OSError) as exc:
@@ -111,6 +76,8 @@ def _translate(text, key, budget, character):
         response = connection.getresponse()
         if response.status == 429:
             raise TranslationBusy
+        if response.status in (401, 402, 403):
+            raise TranslationProviderRefused(response.status)
         if response.status != 200:
             raise OSError("Translation provider unavailable")
         payload = json.loads(response.read(160_000))
@@ -166,8 +133,8 @@ def _translate_response(args):
         return 200, {"translation": _translate(*args)}
     except TranslationBudgetBlocked:
         return 429, {"code": "translation_budget_blocked", "error": "translation budget blocked"}
-    except TranslationPriceUnverified:
-        return 429, {"code": "translation_price_unverified"}
+    except TranslationProviderRefused as exc:
+        return exc.args[0], {"code": "translation_provider_refused", "status": exc.args[0]}
     except TranslationBusy:
         return 429, {"code": "translation_busy"}
     except (UserError, OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError):

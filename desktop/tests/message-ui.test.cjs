@@ -115,7 +115,7 @@ test('translation failures and long text are reported under their original bubbl
     document:{getElementById:()=>null,createElement:()=>({})},
     localStorage:{getItem:()=>'on'}, window:{addEventListener(){}},
     scrollIfFollowing:fn=>fn(),
-    api:async()=>{calls++;return {ok:false,status:429,json:async()=>({code:'translation_price_unverified'})}},
+    api:async()=>{calls++;return {ok:false,status:402,json:async()=>({code:'translation_provider_refused',status:402})}},
   };
   const bubbles=fs.readFileSync(path.join(__dirname,'..','chat-bubbles.js'),'utf8');
   vm.runInNewContext(bubbles+'\nthis.translate=translateVisibleBubble;',browser);
@@ -123,7 +123,7 @@ test('translation failures and long text are reported under their original bubbl
                            append(line){this.note=line.textContent}});
   const price=makeNode('Please translate this.');
   await browser.translate(price,price.dataset.messageText);
-  assert.match(price.note,/\u65e0\u6cd5\u786e\u8ba4\u7ffb\u8bd1\u514d\u8d39/);
+  assert.match(price.note,/\u989d\u5ea6\u6216\u4f59\u989d\u4e0d\u8db3/);
   const tooLong=makeNode('x'.repeat(3001));
   await browser.translate(tooLong,tooLong.dataset.messageText);
   assert.match(tooLong.note,/3000/);

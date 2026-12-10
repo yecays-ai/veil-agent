@@ -108,7 +108,7 @@ async function fetchBubbleTranslation(text,job){
     }else{
       const explanation={
         translation_not_configured:'翻译服务还没接通。',
-        translation_price_unverified:'无法确认翻译免费，这条没翻译。',
+        translation_provider_refused:data.status===402?'翻译接口拒绝：账号额度或余额不足。':'翻译接口拒绝：API Key 无效或没有权限。',
         translation_budget_blocked:'预算校验没通过，这条没翻译。',
         translation_busy:'翻译服务正忙，这条没翻译。',
         translation_too_long:'这条太长，未翻译（最多 3000 字）。',
