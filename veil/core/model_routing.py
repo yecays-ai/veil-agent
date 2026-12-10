@@ -184,19 +184,16 @@ def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None, l
                          f'模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
 
 def capabilities_of(provider):
-    """Return explicit capability flags; unknown stays 'unknown' and is never treated as supported."""
+    """Summarize model settings for the inspection tool."""
     if not isinstance(provider, dict):
-        return {'tools': 'unknown', 'image': 'unknown', 'thinking': 'unknown',
+        return {'image': 'unknown', 'thinking': 'unknown',
                 'max_input_tokens': 0, 'max_output_tokens': None}
-    raw_tools = provider.get('supports_tools')
-    tools = raw_tools if type(raw_tools) is bool else 'unknown'
     modalities = provider.get('input_modalities')
     if isinstance(modalities, list) and modalities:
         image = 'image' in modalities
     else:
         image = 'unknown'
     return {
-        'tools': tools,
         'image': image,
         'thinking': provider.get('thinking', 'enabled'),
         'max_input_tokens': int(provider.get('max_input_tokens') or 0),
@@ -391,10 +388,9 @@ class ModelRouter:
             max_output_tokens=out_tokens,
         )
 
-    def verify_candidate(self, chat, candidate, *, role, messages, tools, has_images,
-                         require_explicit_capabilities, check_key=True, precomputed_tokens=None,
-                         observed_tool_request='', chosen_route=False, automatic=False):
-        """Re-verify ledger, authorization, key, cooldown, capabilities, context fit, and budget."""
+    def verify_candidate(self, chat, candidate, *, role, messages, tools, check_key=True,
+                         precomputed_tokens=None):
+        """Re-verify ledger, authorization, key, cooldown, context fit, and budget."""
         # 1. Ledger integrity: never dispatch when ledger cannot be verified.
         chat.budget._require_verified()
         day_room, month_room = chat.budget.headroom()
@@ -411,19 +407,8 @@ class ModelRouter:
         health = self.candidate_health(model_id)
         if health['in_cooldown']:
             return False, f"in_cooldown:{health['cooldown_until']}", None
-        # 5. Capability compatibility (unknown != supported).
+        # 5. Necessary context fit. Send requested tools without using a manually registered flag.
         cand_cfg = self._candidate_cfg(chat, candidate, tools=tools)
-        caps = capabilities_of(cand_cfg.provider)
-        if tools and not chosen_route:
-            if caps['tools'] is False:
-                return False, 'tools_unsupported', None
-            if (require_explicit_capabilities and (not automatic or candidate['is_default'])
-                    and caps['tools'] is not True
-                    and not (observed_tool_request and getattr(self.turn, 'tools_observed_on', None) == (
-                        observed_tool_request, model_id, cand_cfg.provider.get('base_url'),
-                        cand_cfg.provider.get('model')))):
-                return False, 'tools_capability_unknown', None
-        # 6. Necessary context fit.
         if messages is not None:
             if precomputed_tokens is not None and candidate.get('is_default'):
                 est_tokens = precomputed_tokens
@@ -550,7 +535,6 @@ class ModelRouter:
         try:
             ok, reason, _ = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=has_images, require_explicit_capabilities=True,
                 check_key=self._should_check_key(chat, for_select=True),
             )
         except (BudgetExceeded, UserError) as exc:
@@ -575,27 +559,23 @@ class ModelRouter:
         candidates = self._candidates_for_role(chat, role)
         by_id = {c['id']: c for c in candidates}
         ordered = []
-        resuming = bool(getattr(self.turn, 'paused_task_id', None))
         override = getattr(self.turn, 'override', None)
         if isinstance(override, dict) and override.get('id'):
             # Include override id even if revoked so pre-dispatch verification explicitly catches & logs it.
             if override['id'] in by_id:
-                ordered.append((by_id[override['id']], True))
+                ordered.append(by_id[override['id']])
             else:
-                ordered.append(({
+                ordered.append({
                     'id': override['id'], 'name': override.get('channel', ''),
                     'provider': dict(override.get('provider') or {}),
                     'is_default': False, 'authorized': False, 'key_set': False,
-                }, True))
+                })
         if active_candidate_id and active_candidate_id in by_id:
-            if not any(c['id'] == active_candidate_id for c, _ in ordered):
-                item = by_id[active_candidate_id]
-                ordered.append((item, bool(ordered) or resuming or not item['is_default']))
+            if not any(c['id'] == active_candidate_id for c in ordered):
+                ordered.append(by_id[active_candidate_id])
         for item in candidates:
-            if not any(c['id'] == item['id'] for c, _ in ordered):
-                # Legacy capability metadata is optional only for the user's original route.
-                explicit = bool(ordered) or resuming or not item['is_default']
-                ordered.append((item, explicit))
+            if not any(c['id'] == item['id'] for c in ordered):
+                ordered.append(item)
         return ordered
 
     def _same_reservation(self, chat, reservation_id, cand_cfg):
@@ -643,14 +623,13 @@ class ModelRouter:
 
     def has_wider_candidate(self, chat, messages, tools, *, autonomy):
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
-        for candidate, explicit in self._ordered_candidates(chat, role):
+        for candidate in self._ordered_candidates(chat, role):
             if (candidate['is_default'] or candidate['provider'].get('max_input_tokens', 0)
                     <= chat.cfg.provider['max_input_tokens']):
                 continue
             ok, _, _ = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=messages_have_images(messages), require_explicit_capabilities=explicit,
-                check_key=self._should_check_key(chat), automatic=True,
+                check_key=self._should_check_key(chat),
             )
             if ok:
                 return True
@@ -662,24 +641,22 @@ class ModelRouter:
             return chat.budget.reserve(tool_cfg, messages=context.messages, tools=context.tool_schema)[0]
         except BudgetExceeded:
             role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
-            has_images = bool(context.has_user_uploaded_photo or context.valid_transient)
             fallback = self.reserve_initial_candidate(
-                chat, role=role, messages=context.messages, tools=context.tool_schema, has_images=has_images)
+                chat, role=role, messages=context.messages, tools=context.tool_schema)
             if fallback is None:
                 raise
             return fallback
 
-    def reserve_initial_candidate(self, chat, *, role, messages, tools, has_images):
+    def reserve_initial_candidate(self, chat, *, role, messages, tools):
         """When the default model exceeds budget, try reserving the first compatible authorized candidate."""
         chat.budget._require_verified()
         has_real_models = self._should_check_key(chat)
-        for candidate, require_explicit in self._ordered_candidates(chat, role):
+        for candidate in self._ordered_candidates(chat, role):
             if candidate.get('is_default'):
                 continue
             ok, _reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=has_images, require_explicit_capabilities=require_explicit,
-                check_key=has_real_models, automatic=True,
+                check_key=has_real_models,
             )
             if not ok:
                 continue
@@ -716,19 +693,13 @@ class ModelRouter:
                     pass
                 unused_reservation = None
 
-        for candidate, require_explicit in ordered:
+        for candidate in ordered:
             if total_attempts >= MAX_TOTAL_ATTEMPTS:
                 break
             cand_id = candidate['id']
-            chosen_route = (candidate is ordered[0][0] and candidate['is_default']
-                            and not getattr(self.turn, 'paused_task_id', None))
             ok, reason, cand_cfg = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
-                has_images=has_images, require_explicit_capabilities=require_explicit,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens, chosen_route=chosen_route, automatic=True,
-                # A successful tool call only proves support for the active route of this turn.
-                observed_tool_request=(request_id if cand_id == active_candidate_id and candidate is ordered[0][0]
-                                       and not getattr(self.turn, 'paused_task_id', None) else ''),
+                check_key=has_real_models, precomputed_tokens=precomputed_tokens,
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})
@@ -801,15 +772,12 @@ class ModelRouter:
                     break
                 # Before trying another candidate, settle this dispatched failed attempt at upper bound
                 # so its unknown cost stays charged and the next candidate gets an independent reservation.
-                has_more = total_attempts < MAX_TOTAL_ATTEMPTS and candidate is not ordered[-1][0]
+                has_more = total_attempts < MAX_TOTAL_ATTEMPTS and candidate is not ordered[-1]
                 if has_more:
                     chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
                     last_reservation = None
             else:
                 latency = round(time.monotonic() - started, 3)
-                if tools and getattr(response[0], 'tool_calls', None):
-                    self.turn.tools_observed_on = (request_id, cand_id, cand_cfg.provider.get('base_url'),
-                                                   cand_cfg.provider.get('model'))
                 self.record_success(cand_id, latency)
                 chat.last_actual_model = {
                     'id': cand_id, 'channel': cand_cfg.provider_name,
@@ -844,7 +812,7 @@ class ModelRouter:
                 raise TooLong(f'所有授权候选模型均无法容纳当前必要上下文，未发送。（{reasons_text}）')
             err = RequestFailed(f'当前没有可用的授权候选模型，已停止本次派发。（{reasons_text}）')
             if failed_reasons and not _can_auto_resume(failed_reasons):
-                err.chat_message = '当前没有可用的模型。请在模型设置检查授权和工具支持。'
+                err.chat_message = '当前没有可用的模型。请在模型设置检查授权和接口。'
             else:
                 err.chat_message = '当前模型暂时不可用，可以稍后再点「请求回复」。'
         err.failed_candidates = failed_reasons

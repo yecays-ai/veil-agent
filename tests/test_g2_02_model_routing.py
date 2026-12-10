@@ -327,12 +327,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(state_unauth, '被拒绝')
         self.assertIn('not an authorized candidate', res_unauth)
 
-        # Peter tries to select unknown_caps while tools are active -> rejected (unknown != supported).
-        res_unk, state_unk, _ = chat.model_router.invoke_tool(
+        # An authorized model need not be manually labelled to receive tools.
+        _, state_unk, _ = chat.model_router.invoke_tool(
             chat, {'action': 'select', 'model_id': 'builtin:unknown_caps'},
             tools=chat.tool_schemas())
-        self.assertEqual(state_unk, '被拒绝')
-        self.assertIn('tools_capability_unknown', res_unk)
+        self.assertEqual(state_unk, '成功')
+        chat.model_router.invoke_tool(chat, {'action': 'reset'})
 
         # Failover tries the authorized backups in order, never the unselected keyed route.
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -480,9 +480,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
         self.assertEqual(len(harness.calls), calls_before)
 
-        # Simulate process restart + cooldown expiry + provider recovery.
+        # Restart after cooldown with no tool capability registrations.
         state['phase'] = 'recovered'
         self._advance(3600)
+        (self.root / 'characters' / 'test' / 'character.toml').write_text(
+            CHARACTER_TOML.replace('supports_tools = true\n', ''), encoding='utf-8')
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None, tools=tools)
         due = restarted.model_router.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
@@ -657,28 +659,25 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertEqual(chat.send('Write a fixture.'), 'Done.')
         self.assertEqual(tools.invocations, [('write_file', {'path': 'safe.txt', 'content': 'hello'})])
 
-    def test_legacy_default_is_not_an_unverified_automatic_fallback(self):
-        def select_backup(_req):
-            return httpx.Response(200, json=_completion_json(
-                'fake-primary', tool_calls=[_tool_call(
-                    'pick', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup'})]))
+    def test_unlabelled_default_can_take_over_after_a_manual_switch_fails(self):
+        def primary(req):
+            self.assertTrue(req['tools'])
+            if any(msg.get('role') == 'tool' for msg in req['messages']):
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Continued.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call('pick', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup'})]))
 
-        def unavailable(_req):
-            return httpx.Response(503, json={'error': {'message': 'backup unavailable'}})
+        def unavailable(req):
+            self.assertTrue(req['tools'])
+            return httpx.Response(400, json={'error': {'message': 'tools not supported'}})
 
-        harness = FakeProviderHarness({'fake-primary': select_backup, 'fake-backup': unavailable})
-        # A pre-existing default can answer normally; missing metadata is not auto-switch evidence.
+        harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': unavailable})
         (self.root / 'characters' / 'test' / 'character.toml').write_text(
-            CHARACTER_TOML.replace('supports_tools = true\n', '', 1), encoding='utf-8')
+            CHARACTER_TOML.replace('supports_tools = true\n', ''), encoding='utf-8')
         _, _, _, chat, _ = self._make_chat(harness)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            with self.assertRaises(RequestFailed) as result:
-                chat.send('Pick the backup and use the tools in the same turn')
-        models = [x['model'] for x in harness.calls]
-        self.assertEqual(models.count('fake-primary'), 1)
-        self.assertIn('fake-backup', models)
-        self.assertIn({'id': 'builtin:primary', 'reason': 'tools_capability_unknown'},
-                      result.exception.failed_candidates)
+            self.assertEqual(chat.send('Pick the backup and carry on'), 'Continued.')
+        self.assertEqual([x['model'] for x in harness.calls], ['fake-primary', 'fake-backup', 'fake-primary'])
 
     def test_glance_finishes_after_confirmed_bubble_and_screen_delivery(self):
         for explicit_continue, screen_only in ((False, False), (True, False), (False, True)):
@@ -718,11 +717,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         chat.glance_mode = True
         chat.autonomy_run_id = f'glance:test-{explicit_continue}-{screen_only}'
-        order = chat.model_router._ordered_candidates
-        def continuation_requires_proof(*args, **kwargs):
-            candidates = order(*args, **kwargs)
-            return [(candidate, True) for candidate, _ in candidates] if harness.calls and chat.glance_mode else candidates
-        chat.model_router._ordered_candidates = continuation_requires_proof
         chat.autonomy_message_output = lambda *_: None
         with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
             reply = chat.send('Take a brief look.', autonomy=True)
@@ -744,21 +738,6 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertEqual(sum(row.get('content') == 'Back at the desk' for row in store.read(chat.path)),
                              2 if explicit_continue else 1)
 
-    def test_local_capability_rejection_does_not_schedule_paid_retry(self):
-        harness = FakeProviderHarness({})
-        _, _, _, chat, _ = self._make_chat(harness)
-        record = chat.model_router.save_paused_task(
-            chat, role='peter', autonomy=False, request_id='blocked',
-            goal='test', input_text='test', completed_results=[],
-            failure_reason='unknown tool capability',
-            failed_candidates=[{'id': 'builtin:primary', 'reason': 'tools_capability_unknown'}],
-        )
-        self.assertEqual(record['status'], 'exhausted')
-        self._advance(3600)
-        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
-        self.assertEqual(harness.calls, [])
-        self.assertEqual(chat.model_router.paused_task()['resume_attempts'], 0)
-
     def test_new_local_stop_ends_previous_transient_retry(self):
         _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}))
         router = chat.model_router
@@ -778,20 +757,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(out, [])
         self._advance(3600)
         self.assertIsNone(router.claim_due_paused_task(chat))
-
-    def test_only_same_request_can_reuse_observed_tools(self):
-        character = self.root / 'characters' / 'test' / 'character.toml'
-        character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1), encoding='utf-8')
-        _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}), authorized=[])
-        router = chat.model_router
-        candidate = router._candidates_for_role(chat, 'peter')[0]
-        router.turn.tools_observed_on = ('old-turn', 'builtin:primary',
-                                        chat.cfg.provider['base_url'], chat.cfg.provider['model'])
-        options = dict(role='peter', messages=[], tools=chat.tool_schemas(), has_images=False,
-                       require_explicit_capabilities=True)
-        self.assertEqual(router.verify_candidate(chat, candidate, observed_tool_request='new-turn', **options)[1],
-                         'tools_capability_unknown')
-        self.assertTrue(router.verify_candidate(chat, candidate, observed_tool_request='old-turn', **options)[0])
 
     def test_8_peter_inspects_and_autonomously_selects_temporary_model_without_changing_default(self):
         step = {'primary': 0, 'backup': 0}

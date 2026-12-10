@@ -28,7 +28,7 @@ test('model settings save just the ordered backup list and reflect server state'
   const { $, window } = setup();
   let view = { use: {}, endpoints: [], output_limits: { chat: 1024, tools: 128 },
     models: ['a', 'b', 'no-key'].map(id => ({
-      id, model: id, builtin: true, supports_tools: id === 'a' ? null : true, key_set: id !== 'no-key',
+      id, model: id, builtin: true, supports_tools: id === 'a' ? false : undefined, key_set: id !== 'no-key',
     })), authorized_models: ['b'] };
   const api = async (path, body) => {
     assert.equal(path, '/api/models');

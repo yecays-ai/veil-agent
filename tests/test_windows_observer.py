@@ -403,10 +403,8 @@ class WindowsObserverTests(unittest.TestCase):
         self.assertEqual(tools.timeout_seconds, 8)
 
     def test_discovery_timeout_does_not_block_next_window_read(self):
-        import threading
         window_id = 'w-' + '1' * 24
-        backend = FakeBackend(windows=[{'id': window_id, 'app': 'Notepad',
-                                       'process': 'notepad.exe', 'title': 'Note'}], controls=[])
+        backend = FakeBackend()
         original_list = backend.list_windows
         release = threading.Event()
 

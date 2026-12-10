@@ -36,6 +36,49 @@ def memory_ref_fields(chat):
 
 class MessageDelivery:
 
+    def _discard_prepared_message(self, event):
+        if event.get('media'):
+            self.voice.discard(event['media'])
+        if event.get('attachments') and callable(self.attachment_discarder):
+            self.attachment_discarder(event['attachments'][0])
+
+    def _save_prepared_message(self, event, output, *, track=True):
+        with saving():
+            try:
+                self.store.append(self.path, event)
+            except BaseException:
+                self._discard_prepared_message(event)
+                raise
+            if track:
+                self.sent_messages.append(event['content'])
+            if 'autonomy_run_id' in event:
+                self.history, self.rounds = self.recent()
+            output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
+                              event['message_id'], event['request_id'], event.get('memory_refs'),
+                              event.get('attachments')))
+
+    def cancel_autonomy_messages(self):
+        pending = getattr(self, '_held_autonomy_messages', None)
+        if not pending:
+            return False
+        events = tuple(pending.values())
+        pending.clear()
+        for event, _ in events:
+            self._discard_prepared_message(event)
+        return True
+
+    def flush_autonomy_messages(self):
+        """Commit queued messages once on the chat thread, never by replaying their tools."""
+        pending = getattr(self, '_held_autonomy_messages', None)
+        while pending:
+            key = next(iter(pending))
+            event, output = pending.pop(key)
+            try:
+                self._save_prepared_message(event, output, track=False)
+            except (OSError, UserError):
+                self.output(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。',
+                                       request_id=event['request_id'], is_error=True))
+
     def _steer_events(self, item):
         return getattr(item, 'user_events', None) or [
             {'content': str(item), 'message_id': getattr(item, 'message_id', None),
@@ -329,9 +372,6 @@ class MessageDelivery:
             with gate if gate is not None else nullcontext():
                 parts = self._paragraph_bubbles(args)
                 if parts:
-                    if (self.autonomy_mode and callable(self.autonomy_composing_active)
-                            and self.autonomy_composing_active()):
-                        return self._deliver_message(args, arguments, request_id, tool_call_id, None)
                     # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
                     outcome = None
                     for index, part in enumerate(parts):
@@ -340,7 +380,7 @@ class MessageDelivery:
                         outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
                                                     f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
                                                     split=False)
-                        if outcome[1] not in ('成功', '已存在') or self.turn_done:
+                        if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
                             break
                     return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
@@ -392,7 +432,7 @@ class MessageDelivery:
                             '被拒绝', 'send_message')
                 first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
                                           tool_call_id)
-                if first[1] not in ('成功', '已存在'):
+                if first[1] not in ('成功', '已存在', '已暂缓'):
                     return first
                 return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
                                          f'{tool_call_id}:text' if tool_call_id else tool_call_id)
@@ -441,17 +481,13 @@ class MessageDelivery:
             if not print_receipt and autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 self.autonomy_interrupted = True
                 return 'Autonomous activity yielded before sending this message; nothing was sent.', '被拒绝', 'send_message'
-            if not print_receipt and autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
-                thought = text.strip()[:300]
-                if thought:
-                    self.autonomy_deferred_thoughts.append(thought)
-                return (identity_text('{user_name} is composing a message right now, so this message was held instead of interrupting her. '
-                        'Your brief thought was kept in your autonomous record for after she finishes.', self.cfg)), '已暂缓', 'send_message'
             rows = self.store.read(self.path) if autonomy else []
             run_id = self.autonomy_run_id if autonomy else None
             if autonomy and (not isinstance(run_id, str) or not run_id or
                              not isinstance(tool_call_id, str) or not tool_call_id):
                 return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
+            pending = getattr(self, '_held_autonomy_messages', None)
+            key = (run_id, tool_call_id)
             if autonomy:
                 existing = next((row for row in rows
                                  if row.get('autonomy_run_id') == run_id
@@ -459,6 +495,10 @@ class MessageDelivery:
                 if existing:
                     self.history, self.rounds = self.recent()
                     return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
+                queued = ('The message is queued until the user finishes composing; do not send it again.',
+                          '已暂缓', 'send_message')
+                if pending and key in pending:
+                    return queued
             voice_requested = args.get('voice') is True
             attachment_snapshot = None
             if 'file' in args:
@@ -531,27 +571,16 @@ class MessageDelivery:
                 note = origin_note(self.last_tool_summaries, self.canonical_tool_name)
                 if note:
                     event['autonomy_origin'] = note  # ticket 360: shown to the model only
-            committed = False
-            try:
-                if print_receipt:
-                    event['print_receipt'] = True
-                    event['print_proof_id'] = print_receipt
-                with saving():
-                    self.store.append(self.path, event)
-                    committed = True
-                    self.sent_messages.append(displayed_text)
-                    if autonomy:
-                        self.history, self.rounds = self.recent()
-                    output = self.autonomy_message_output if autonomy else None
-                    (output or self.output)(ChatOutput(f'{self.cfg.name}: {displayed_text}', media,
-                                                       message_id, request_id, getattr(self, 'turn_memory_refs', []),
-                                                       [attachment] if attachment else []))
-            except BaseException:
-                if media and not committed:
-                    self.voice.discard(media)
-                if attachment and not committed and callable(self.attachment_discarder):
-                    self.attachment_discarder(attachment)
-                raise
+            output = (self.autonomy_message_output if autonomy else None) or self.output
+            if print_receipt:
+                event.update(print_receipt=True, print_proof_id=print_receipt)
+            elif autonomy and (pending or (callable(self.autonomy_composing_active)
+                                           and self.autonomy_composing_active())):
+                if pending is None:
+                    pending = self._held_autonomy_messages = {}
+                pending[key] = event, output
+                return queued
+            self._save_prepared_message(event, output)
         if voice_failure:
             return (f'Voice generation failed: {voice_failure} The message was sent as text instead.',
                     '成功', 'send_message（语音失败，已发文字）')

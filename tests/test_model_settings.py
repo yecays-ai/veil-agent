@@ -913,6 +913,19 @@ model = "sonnet"
         cfg.models.save({'request_options': {}})
         self.assertEqual(load_character(self.root, 'test').models.public()['request_options'], {})
 
+    def test_legacy_tool_mark_does_not_break_model_settings(self):
+        cfg = load_character(self.root, 'test')
+        cfg.models.save({'builtin_overrides': {'fake': {'model': 'fixture-model'}}})
+        path = self.root / 'data' / 'test' / 'models.json'
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        raw['builtin_overrides']['fake']['supports_tools'] = False
+        path.write_text(json.dumps(raw), encoding='utf-8')
+
+        reopened = load_character(self.root, 'test')
+        view = reopened.models.public()
+        self.assertEqual(view['builtin_overrides']['fake'], {'model': 'fixture-model'})
+        self.assertTrue(all('supports_tools' not in model for model in view['models']))
+
     def test_builtin_model_and_reply_limits_are_editable_and_survive_restart(self):
         cfg = load_character(self.root, 'test')
         before = cfg.models.public()
