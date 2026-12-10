@@ -30,11 +30,9 @@ cfe98342767c feedback:runtime veil/chat/delivery.py:60 You may send at most 10 m
 e6f1b3b18571 feedback:runtime veil/chat/delivery.py:311 You may send at most 10 messages since {user_name} last wrote. A sticker with wo
 dbf73d3cae82 feedback:runtime veil/chat/delivery.py:356 You may send at most 10 messages since {user_name} last wrote. This message was 
 92403f59f44d feedback:runtime veil/chat/delivery.py:389 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
-daae71b821e8 feedback:runtime veil/chat/request_context.py:404 VEIL runtime fact: the selected model rejected visual image input. {character_na
 182c2bc0ba9a feedback:runtime veil/chat/tool_turn.py:456 Your last response hit the output token limit. NONE of the tool calls in that re
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:488 Your reply reached the output limit. Continue from the exact end of your previou
 b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:522 {user_name} pressed Request Reply. This one request must produce actual message 
-b34be3ac1986 feedback:runtime veil/chat/tool_turn.py:1117 Runtime fact: the selected model does not support image input. Earlier photos or
 1f7fadc00a41 feedback:runtime veil/core/veil_agent.py:627 ，实际按用量结算并计入共享预算，超限时请求会被拦截。根据任务所需能力和预计总成本决定是否委派；无需因为单价较低就委派，主聊天模型与工具审批保持不变。
 f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1224 Internal recall candidates for your recall_message tool only. Never show these I
 46f9d438331d feedback:runtime veil/core/veil_agent.py:2459 ; VEIL will commit, push and create/update the PR after your report. Do not run 

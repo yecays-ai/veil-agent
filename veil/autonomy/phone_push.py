@@ -22,11 +22,11 @@ FAILURES = {'http_error': 'Bark 返回 HTTP {}，未确认送达。',
             'setup': '未发出：Bark 配置缺失有效地址，或读取配置、启动推送失败。'}
 
 
-def _record_failure(store, role, kind, reason, status=None):
+def _record_failure(store, character_id, kind, reason, status=None):
     logging.warning('Bark notification %s (%s)', reason, status)
-    if store is not None and role:
+    if store is not None and character_id:
         try:
-            store.append(f'{role}/{FAILURE_LOG}', {
+            store.append(f'{character_id}/{FAILURE_LOG}', {
                 'time': now(), 'kind': kind, 'reason': reason, 'status': status,
             })
         except (OSError, UserError):
@@ -45,23 +45,23 @@ def failure_issues(rows, cutoff, parse_time, issue):
                     extra={'module_label': '手机通知'})
 
 
-def _send(payload, *, store=None, role=None, kind='chat'):
+def _send(payload, *, store=None, character_id=None, kind='chat'):
     connection = HTTPSConnection('api.day.app', timeout=5)
     try:
         connection.request('POST', '/push', json.dumps(payload).encode('utf-8'),
                            {'Content-Type': 'application/json'})
         with connection.getresponse() as response:
             if response.status != 200:
-                _record_failure(store, role, kind, 'http_error', response.status)
+                _record_failure(store, character_id, kind, 'http_error', response.status)
                 return
             result = json.loads(response.read(4096))
             code = result.get('code') if isinstance(result, dict) else None
             if type(code) is not int:
-                _record_failure(store, role, kind, 'unconfirmed')
+                _record_failure(store, character_id, kind, 'unconfirmed')
             elif code != 200:
-                _record_failure(store, role, kind, 'rejected', code)
+                _record_failure(store, character_id, kind, 'rejected', code)
     except (OSError, HTTPException, ValueError):
-        _record_failure(store, role, kind, 'unconfirmed')
+        _record_failure(store, character_id, kind, 'unconfirmed')
     finally:
         connection.close()
 
@@ -100,15 +100,15 @@ def _payload(cfg):
 
 
 def notify(cfg, kind, *, store=None):
-    role = getattr(cfg, 'id', None)
+    character_id = getattr(cfg, 'id', None)
     try:
         payload = _payload(cfg)
         if payload:
             Thread(target=_send, args=({**payload, 'body': KINDS[kind][1]},),
-                   kwargs={'store': store, 'role': role, 'kind': kind},
+                   kwargs={'store': store, 'character_id': character_id, 'kind': kind},
                    daemon=True, name='veil-bark-push').start()
     except (OSError, RuntimeError, ValueError):
-        _record_failure(store, role, kind, 'setup')
+        _record_failure(store, character_id, kind, 'setup')
 
 
 def for_wake(output, cfg, *, store=None):
