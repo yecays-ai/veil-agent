@@ -176,6 +176,23 @@ daily_budget_cny = "2"
         self.assertTrue(controller.rows[-1]['note'])
         self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
+    def test_autonomous_message_without_final_note_does_not_report_tool_limit(self):
+        self.activity.set(True)
+        text = 'One message, no closing note.'
+        chat, model = self.autonomous_message_chat([self.message_call('call-1', text)])
+        first = next(model.side_effect)
+        model.side_effect = [first, (SimpleNamespace(tool_calls=[], content=None), 100, 20, 0)]
+        controller = AutonomyController(chat, self.hub)
+
+        controller.run()
+
+        self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')], [text])
+        row = self.store.read('test/autonomy.jsonl')[-1]
+        self.assertEqual(row['result'], '完成')
+        self.assertEqual(row['note'], '')
+        self.assertEqual(row['decision'], '本次没有留下想法。')
+        self.assertFalse(row.get('program_stop_reason'))
+
     def test_autonomous_wake_allows_more_than_three_messages(self):
         self.activity.set(True)
         calls = [self.message_call(f'call-{i}', f'消息 {i}') for i in range(1, 5)]

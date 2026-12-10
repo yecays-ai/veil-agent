@@ -1277,7 +1277,7 @@ class AutonomyController:
                 record['result'] = '完成' if any(item.get('state') == '成功' for item in record['tools']) else '搁置'
                 record['result_reason'] = f'按 {self.chat.cfg.name} 本次决定结束。'
             if not record['decision']:
-                record['decision'] = '本次没有采取行动。'
+                record['decision'] = '本次没有留下想法。'
         except BudgetExceeded as exc:
             record['result'] = '搁置'
             record['result_reason'] = str(exc)

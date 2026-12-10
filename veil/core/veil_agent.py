@@ -2052,13 +2052,13 @@ class Chat(MessageDelivery):
         with saving():
             if not isinstance(reply, str):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-            if not reply.strip():
-                if (not autonomy and self.tool_mode and not self.force_reply
-                        and (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
-                    self.reply_displayed = True
-                    reply = ''
-                else:
+            if not reply.strip() and not (autonomy and self.tool_mode and (
+                    tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
+                if (autonomy or not self.tool_mode or self.force_reply
+                        or not (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
                     raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                self.reply_displayed = True
+                reply = ''
             self.last_tool_summaries = tool_summaries
             if autonomy and isinstance(reply, str) and reply.strip():
                 self.autonomy_reply_delivered = True
