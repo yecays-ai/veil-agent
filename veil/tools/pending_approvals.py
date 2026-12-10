@@ -364,7 +364,8 @@ class PendingApprovals:
     def timeline_row(self, item, *, decision=False):
         stamp = item.get('decided_at' if decision else 'created_at')
         if decision:
-            label = {'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销'}.get(
+            label = {'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销',
+                     'expired': '已过期'}.get(
                 item.get('status'), '已处理')
         else:
             label = identity_text('{character_name} 申请', self.cfg)
@@ -383,7 +384,7 @@ class PendingApprovals:
             self.timeline_row(item),
             *([self.timeline_row(item, decision=True)]
               if item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                        approvals.STATUS_REVOKED) else ()))
+                                        approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED) else ()))
                 if timeline_time(row['time']) > cutoff]
 
     def wake_offer(self):
@@ -395,7 +396,7 @@ class PendingApprovals:
                        if item.get('status') == approvals.STATUS_PENDING and not item.get('revoked')]
             unseen = [item for item in data['items']
                       if item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                                approvals.STATUS_REVOKED)
+                                                approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED)
                       and not item.get('told_at')]
             if not pending and not unseen:
                 return '', ()
@@ -406,7 +407,8 @@ class PendingApprovals:
                     self.cfg))
             shown = unseen[:5]
             for item in shown:
-                word = {'approved': 'approved', 'denied': 'denied', 'revoked': 'revoked'}[item['status']]
+                word = {'approved': 'approved', 'denied': 'denied', 'revoked': 'revoked',
+                        'expired': 'expired'}[item['status']]
                 lines.append(identity_text(
                     f'- {{user_name}} {word}: {json.dumps(item["prompt"], ensure_ascii=False)}', self.cfg))
             return '\n'.join(lines), tuple(item['id'] for item in shown)
@@ -437,7 +439,7 @@ class PendingApprovals:
             unseen = [item for item in data['items']
                       if item.get('id') in shown_ids
                       and item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                                 approvals.STATUS_REVOKED)
+                                                 approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED)
                       and not item.get('told_at')]
             if not unseen:
                 return

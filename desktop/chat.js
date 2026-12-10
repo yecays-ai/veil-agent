@@ -1655,10 +1655,10 @@ async function finishVoice(){
     savedMedia.transcription_pending=true;
     flushRevealQueue();
     add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
-    try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
+    try{await sendVoice(savedMedia)}catch(error){if(error.media)Object.assign(savedMedia,error.media);if(!savedMedia.delivery_error)savedMedia.delivery_error='语音已存，未发送；刷新会丢失，请点重试';updateVoiceMessage([...col.querySelectorAll('.msg')].find(node=>node.dataset.mediaId===savedMedia.id),savedMedia)}
   }catch(e){
     const id='local-'+newMessageId(),localUrl=URL.createObjectURL(blob);
-    savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，录音还在'};
+    savedMedia={id,filename:'voice.webm',mime,kind:'voice',localUrl,transcription_pending:false,delivery_error:'语音没存上，刷新/关窗会丢失，请点重试'};
     unsentVoiceBlobs.set(id,{blob,mime,duration});add('user','[voice message]',undefined,new Date().toISOString(),savedMedia);
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}

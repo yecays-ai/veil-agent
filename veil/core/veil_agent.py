@@ -839,7 +839,7 @@ class Chat(MessageDelivery):
                 continue
         daily = int((self.cfg.tools or {}).get('reply_later_daily_wakes', 20))
         if len(wakes) >= daily:
-            return None
+            return {'daily_cap': current.date().isoformat()}
         for row in saved.get('pending', []):
             if not isinstance(row, dict) or row.get('state') != 'pending':
                 continue
@@ -855,6 +855,8 @@ class Chat(MessageDelivery):
             if due > current:
                 continue
             row['state'] = 'claimed'
+            batch = 'reply_later:' + str(row.get('id'))
+            self.store.append(f'{self.cfg.id}/message-processing.jsonl', {'batch_id': batch, 'request_id': batch, 'state': 'pending', 'at': now()})
             wakes.append(current.isoformat())
             saved['wake_log'] = wakes[-100:]
             self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
@@ -2895,6 +2897,8 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if action == 'calendar_daily_due':
                 settings_notices.daily_due(chat, raw_text.payload, output)
                 continue
+            if action == 'scheduled_notice':
+                output(raw_text.payload); continue
             if action == 'regenerate':
                 user = raw_text.payload['user']
                 try:

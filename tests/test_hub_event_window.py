@@ -2,9 +2,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from veil.server import web_agent
 from veil.core.veil_agent import ActivityState, Store
+from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub
 
 
@@ -12,8 +14,8 @@ class HubEventWindowTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        store = Store(Path(tmp.name) / 'data')
-        self.hub = Hub('Test', ActivityState(store.root / 'resident-state.json'))
+        self.store = Store(Path(tmp.name) / 'data')
+        self.hub = Hub('Test', ActivityState(self.store.root / 'resident-state.json'))
 
     def fill(self, count):
         return [self.hub.push('assistant', f'fictional {i}') for i in range(count)]
@@ -58,6 +60,36 @@ class HubEventWindowTests(unittest.TestCase):
         self.hub.pending = None
         self.fill(web_agent.EVENT_TRIM_SLACK + 5)
         self.assertNotIn(approval, [e['id'] for e in self.hub.events])
+
+    def fake_chat(self):
+        return SimpleNamespace(store=self.store, cfg=SimpleNamespace(id='test'), history_events=[])
+
+    def processing(self, *rows):
+        for row in rows:
+            self.store.append('test/message-processing.jsonl', row)
+
+    def errors(self):
+        return [event for event in self.hub.events if event['kind'] == 'error']
+
+    def test_consecutive_failed_batches_are_restored_oldest_first(self):
+        self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='第一轮接口失败。'),
+                        dict(batch_id='b2', request_id='r2', state='failed', reason='第二轮接口失败。'))
+        restore_chat_timeline(self.hub, self.fake_chat())
+        self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
+                         [('r1', '第一轮接口失败。'), ('r2', '第二轮接口失败。')])
+
+    def test_failure_already_followed_by_a_reply_is_not_restored(self):
+        self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='旧失败。'),
+                        dict(batch_id='b2', request_id='r2', state='replied'))
+        restore_chat_timeline(self.hub, self.fake_chat())
+        self.assertEqual(self.errors(), [])
+
+    def test_latest_pending_batch_is_reported_once_as_interrupted(self):
+        self.processing(dict(batch_id='b1', request_id='r1', state='replied'),
+                        dict(batch_id='b2', state='pending'))
+        restore_chat_timeline(self.hub, self.fake_chat())
+        self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
+                         [('b2', '上一轮回复在生成中被中断，没有完成。')])
 
     def test_small_history_is_untouched(self):
         self.fill(10)

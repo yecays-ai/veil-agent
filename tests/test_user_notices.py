@@ -459,6 +459,18 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('USER ACTION NOTICES', chats[0])
         self.assertEqual(self.chat.user_notices.pending(), [])
 
+    def test_calendar_read_failure_is_visible_once_a_day(self):
+        self.chat.life_records = Mock()
+        self.chat.life_records.current_due_reminder.side_effect = OSError('disk gone')
+        due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
+                   time='09:00', outcome='due', schedule_revision='v1')
+        shown = []
+        settings_notices.calendar_due(self.chat, due, shown.append)
+        settings_notices.calendar_due(self.chat, due, shown.append)
+        self.assertEqual(len(shown), 1)
+        self.assertIn('日历提醒读取失败', str(shown[0]))
+        self.assertTrue(shown[0].is_error)
+
     def test_interrupted_calendar_wake_is_one_system_receipt_and_title_is_data(self):
         due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
                    time='09:00', outcome='due', schedule_revision='v1', created_by='user',
