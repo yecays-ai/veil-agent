@@ -122,7 +122,6 @@ function setPage(name){
   if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
 }
 function resizeBox(){box.style.height='auto';box.style.height=Math.min(box.scrollHeight,200)+'px'}
-function bubbleDelay(text){const n=Array.from(text).length;return n<=60?1200:n<=200?2400:3600}
 function scrollIfFollowing(action){
   const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
   const result=action();if(stick)log.scrollTop=log.scrollHeight;return result;
@@ -216,18 +215,6 @@ function applyRevealedEvent(e){
 function flushRevealQueue(){
   if(revealTimer!==null){clearTimeout(revealTimer);revealTimer=null}
   while(revealQueue.length)applyRevealedEvent(revealQueue.shift());
-}
-function revealNext(){
-  if(revealTimer!==null||!revealQueue.length)return;
-  const e=revealQueue[0];
-  let delay=0;
-  if(e.kind==='assistant')delay=Math.max(0,bubbleDelay(e.text)-(roundHasReply?0:Math.max(0,Date.now()-roundStartedAt)));
-  const reveal=()=>{
-    revealTimer=null;revealQueue.shift();
-    applyRevealedEvent(e);
-    setBusy(busy);revealNext();
-  };
-  if(delay)revealTimer=setTimeout(reveal,delay);else reveal();
 }
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
