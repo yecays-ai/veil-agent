@@ -147,9 +147,7 @@ def autonomy_message_facts(rows, id_for=None):
             seen_runs.add(run)
             if when:
                 wakes_since.add(run)
-            key = row.get('message_id')
-            if key is None and id_for is not None:
-                key = id_for(row)
+            key = id_for(row) if id_for is not None else row.get('message_id')
             facts[key] = (last_user, len(wakes_since))
     return facts
 

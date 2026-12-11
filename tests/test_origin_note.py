@@ -52,12 +52,14 @@ class HistoryTests(unittest.TestCase):
         self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake')
         self.sent = []
 
-    def chat(self, origin):
+    def chat(self, origin, *, message_id='p0'):
         path = Path(self.store.root) / 'fake' / 'chat.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         rows = [{'time': '2026-11-12T03:10:00+08:00', 'role': 'assistant', 'content': '你看看那个帖子？',
-                 'message_id': 'p0', 'autonomy_run_id': 'run0', 'autonomy_tool_call_id': 'c'},
+                 'autonomy_run_id': 'run0', 'autonomy_tool_call_id': 'c'},
                 {'time': '2026-11-12T03:10:01+08:00', 'role': 'assistant', 'content': '普通回复', 'message_id': 'a1'}]
+        if message_id is not None:
+            rows[0]['message_id'] = message_id
         if origin:
             rows[0]['autonomy_origin'] = origin
         path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
@@ -77,6 +79,15 @@ class HistoryTests(unittest.TestCase):
         stored = [json.loads(l) for l in (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()]
         self.assertEqual(stored[0]['content'], '你看看那个帖子？')
+
+    def test_legacy_wakes_keep_their_note_in_the_model_request(self):
+        for message_id in (None, '', 'old id'):
+            with self.subTest(message_id=message_id):
+                chat = self.chat('', message_id=message_id)
+                chat.send('hi')
+                sent = self.sent[-1]
+                own = next(row['content'] for row in sent if '你看看那个帖子？' in row['content'])
+                self.assertIn('you sent this on your own during an autonomous wake', own)
 
     def test_message_without_origin_still_shows_wake_time(self):
         chat = self.chat('')

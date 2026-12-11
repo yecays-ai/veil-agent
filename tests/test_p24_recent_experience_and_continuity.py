@@ -160,19 +160,6 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
                                        autonomy_facts=autonomy_message_facts(appended))
         self.assertEqual(later[1]['content'], full[1]['content'])
 
-    def test_ps_facts_follow_the_same_message_ids_as_history(self):
-        from veil.chat.request_context import autonomy_message_facts, model_history_messages
-        rows = [
-            {'role': 'user', 'content': 'bye', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
-            {'role': 'assistant', 'content': 'old note', 'time': '2026-12-11T15:46:00+08:00',
-             'autonomy_run_id': 'run1'},
-        ]
-        # Rows written before message_id existed get the chat's deterministic id when projected into
-        # history; the facts must use the same id or that row silently loses its p.s. line.
-        facts = autonomy_message_facts(rows, id_for=lambda row: 'legacy-a1')
-        out = model_history_messages(None, [{**rows[1], 'message_id': 'legacy-a1'}], '[photo]',
-                                     autonomy_facts=facts)
-        self.assertIn('you sent this on your own during an autonomous wake', out[0]['content'])
 
 class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
     setUp = test_chat.ChatTests.setUp
