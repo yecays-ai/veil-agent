@@ -38,7 +38,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server import settings_notices
+from veil.server import chat_timeline, settings_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
@@ -968,7 +968,8 @@ class Chat(MessageDelivery):
         except (OSError, ValueError, UnicodeError, TypeError, KeyError) as exc:
             raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。') from exc
         try:
-            for event in events[start:]:
+            self.session_start = start
+            for event in events[self.session_start:]:
                 role, content = event['role'], event['content']
                 if role not in ('user', 'assistant') or not isinstance(content, str):
                     raise ValueError('invalid chat record')
@@ -2799,11 +2800,8 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if action == 'request_reply':
                 try:
                     pending_later = chat.pending_reply_later_context(cancel=True)
-                    processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
-                    current_request = settings_notices.latest_chat_request(chat.history_events)
-                    failed_batch = (processing[-1] if processing and current_request
-                                    and processing[-1].get('state') == 'failed'
-                                    and processing[-1].get('request_id') == current_request else None)
+                    current_request = chat_timeline.latest_user_request(chat)
+                    failed_batch = chat_timeline.failed_chat_batch(chat, current_request)
                     checkpoint = chat.investigation.read()
                     resume = (chat.investigation.resume_context('continue investigation')
                               if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
@@ -2814,9 +2812,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                         extra_context='\n\n'.join(x for x in (
                             identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
                     chat.emit_reply_bubbles(output, reply)
-                    if failed_batch:
-                        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {
-                            'batch_id': failed_batch['batch_id'], 'state': 'replied', 'at': now()})
+                    chat_timeline.settle_chat_reply(chat, failed_batch)
                 except (TooLong, RequestFailed, UserError) as exc:
                     output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
                 continue

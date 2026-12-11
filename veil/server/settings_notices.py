@@ -6,6 +6,8 @@ from contextlib import nullcontext
 from decimal import Decimal
 
 from veil.autonomy import phone_push
+from veil.chat.delivery import read_reply_later
+from veil.server import chat_timeline
 from veil.core.agent_types import identity_text, user_name, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny, now
 
 
@@ -484,12 +486,6 @@ def daily_due(chat, due, output):
         chat.emit_reply_bubbles(output, reply)
 
 
-def latest_chat_request(history):
-    """Synthetic system receipts never become the active request."""
-    return next((row.get('request_id') for row in reversed(history)
-                 if row.get('role') in ('user', 'assistant')), None)
-
-
 def _interrupted(chat, reply, output, text, event_id):
     if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.reply_row_saved):
         return False
@@ -505,11 +501,7 @@ def _interrupted(chat, reply, output, text, event_id):
 
 
 def claim_due_reply_later(chat):
-    path = chat.store.root / chat.cfg.id / 'reply-later.json'
-    try:
-        saved = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
-        return None
+    saved = read_reply_later(chat)
     current = datetime.now().astimezone()
     wakes = []
     for stamp in saved.get('wake_log', []):
@@ -558,8 +550,8 @@ def _finish_reply_later(chat, due, state, reason=''):
     batch_id = _record_reply_later_processing(chat, due, state, reason)
     path = f'{chat.cfg.id}/reply-later.json'
     try:
-        saved = json.loads((chat.store.root / path).read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
+        saved = read_reply_later(chat)
+    except UserError:
         return batch_id
     for row in saved.get('pending', []):
         if isinstance(row, dict) and row.get('id') == due.get('id'):
@@ -594,31 +586,49 @@ def reply_later_due(chat, due, output):
     else:
         delivered = bool(str(reply or '').strip() or chat.sent_messages)
         silent = not delivered and getattr(chat, 'silent_chosen', False)
-        reason = '' if delivered or silent else '定时回复没有生成消息。'
-        request_id = _finish_reply_later(chat, due, 'replied' if delivered else 'silent' if silent else 'failed', reason)
+        deferred = not delivered and getattr(chat, 'reply_later_called', False)
+        state = 'replied' if delivered else 'reply_later' if deferred else 'silent' if silent else 'failed'
+        reason = '定时回复没有生成消息。' if state == 'failed' else ''
+        request_id = _finish_reply_later(chat, due, state, reason)
         if reason:
             output(ChatOutput(reason, request_id=request_id, is_error=True))
-        else:
+        elif delivered:
             chat.emit_reply_bubbles(output, reply)
 
 
-def _current_calendar_reminder(chat, due):
+def calendar_read_error(chat):
+    day = datetime.now().astimezone().date().isoformat()
+    if getattr(chat, '_calendar_read_error_day', None) != day:
+        chat._calendar_read_error_day = day
+        return ChatOutput('日历提醒读取失败，请检查生活记录文件；系统会自动重试。', is_error=True)
+    return None
+
+
+def claim_calendar_work(chat, idle):
+    try:
+        daily = chat.life_records.claim_daily_reminder() if idle else None
+        due = chat.life_records.claim_due_reminder() if daily is None else None
+    except (OSError, ValueError, TypeError):
+        notice = calendar_read_error(chat)
+        return ('scheduled_notice', notice) if notice else None
+    if daily is not None:
+        return 'calendar_daily_due', daily
+    if due is not None:
+        return 'calendar_reminder_due', due
+    return None
+
+
+def _current_calendar_reminder(chat, due, output):
     try:
         return chat.life_records.current_due_reminder(due)
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, TypeError):
+        if notice := calendar_read_error(chat):
+            output(notice)
         return None
 
 
 def calendar_due(chat, due, output):
-    try:
-        due = chat.life_records.current_due_reminder(due)
-    except (OSError, ValueError, UnicodeError):
-        # Leave the reminder claimed so the existing 5-second poll retries it; only say so once a day.
-        day = datetime.now().astimezone().date().isoformat()
-        if getattr(chat, '_calendar_read_error_day', None) != day:
-            chat._calendar_read_error_day = day
-            output(ChatOutput('日历提醒读取失败，请检查生活记录文件；系统会自动重试。', is_error=True))
-        return
+    due = _current_calendar_reminder(chat, due, output)
     if due is None:
         return
     if due['outcome'] == 'missed':
@@ -631,7 +641,7 @@ def calendar_due(chat, due, output):
                                              f"before; late by {due['late_minutes']} minutes."))
         except (TooLong, RequestFailed, UserError):
             reply = None
-        due = _current_calendar_reminder(chat, due)
+        due = _current_calendar_reminder(chat, due, output)
         if due is None:
             return
         label = f"{due['time']} {due['title']}"
@@ -676,7 +686,14 @@ def stop_turn(hub):
         return True
 
 def claim_due_scheduled_work(chat):
-    due = chat.claim_due_reply_later()
+    try:
+        due = chat.claim_due_reply_later()
+        chat._reply_later_read_error = False
+    except UserError as exc:
+        due = None
+        if not getattr(chat, '_reply_later_read_error', False):
+            chat._reply_later_read_error = True
+            return 'scheduled_notice', ChatOutput(str(exc), is_error=True)
     if isinstance(due, dict) and due.get('daily_cap'):
         day = due['daily_cap']
         if getattr(chat, '_reply_later_cap_day', None) != day:
@@ -757,6 +774,9 @@ def paused_task_due(chat, task, output):
     if chat.user_stop.is_set() or router.is_paused_task_cancelled(task_id):
         router.cancel_paused_task('user_stop', task_id=task_id)
         return
+    if not task.get('autonomy') and not chat_timeline.resume_input_is_current(chat, task):
+        router.cancel_paused_task('input_removed', task_id=task_id)
+        return
     extra = router.resume_context(task)
     try:
         if task.get('autonomy'):
@@ -784,4 +804,5 @@ def paused_task_due(chat, task, output):
     else:
         router.complete_paused_task(task_id)
         if not task.get('autonomy'):
+            chat_timeline.settle_chat_reply(chat, chat_timeline.failed_chat_batch(chat, task.get('request_id')))
             chat.emit_reply_bubbles(output, reply)

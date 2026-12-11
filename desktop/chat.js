@@ -252,11 +252,11 @@ function updateVoiceMessage(node,media){
   textBox.textContent=transcript;
   let status=wrap.querySelector('.voice-status');
   if(!status){status=document.createElement('span');status.className='voice-status';wrap.appendChild(status)}
-  const error=media.delivery_error||media.transcription_error;
+  const error=media.recording_missing?'录音已不存在，请重新录制':media.delivery_error||media.transcription_error;
   status.textContent=error||((media.transcription_pending||!transcript)?'正在转写…':'');
   status.classList.toggle('voice-error',!!error);
   let retry=wrap.querySelector('.voice-retry');
-  if(error){
+  if(error&&!media.recording_missing){
     if(!retry){retry=document.createElement('button');retry.type='button';retry.className='voice-retry';wrap.appendChild(retry)}
     retry.disabled=false;retry.textContent=media.delivery_error?'重试发送':'重试识别';
     retry.onclick=()=>retryVoice(media,retry,wrap);
@@ -1605,8 +1605,7 @@ async function finishVoice(){
 async function sendVoice(media){
   const text='[voice message]',requestId='voice-send-'+media.id;
   const r=await api('/api/send',{text,request_id:requestId,media:{id:media.id}});let result={};try{result=await r.json()}catch(e){}
-  if(result.media)Object.assign(media,result.media);
-  if(!r.ok){const error=new Error(result.error||'send');error.media=media;throw error}
+  if(!r.ok){if(result.error==='invalid media')Object.assign(media,{recording_missing:true,delivery_error:'录音已不存在，请重新录制',transcription_pending:false});const error=new Error(result.error||'send');error.media=Object.assign(media,result.media);throw error}
   media.delivery_error='';
 }
 async function retryVoice(media,button,wrap){
@@ -1619,11 +1618,12 @@ async function retryVoice(media,button,wrap){
       await sendVoice(media);updateVoiceMessage(message,media);return;
     }
     if(media.delivery_error&&media.transcript){await sendVoice(media);updateVoiceMessage(wrap.closest('.msg'),media);return}
-    const r=await api('/api/voice/retry',{media_id:media.id},60000);const result=await r.json();
-    if(!r.ok)throw new Error('retry');
-    Object.assign(media,result.media||{});
-    if(result.transcript){Object.assign(media,result.media||{});media.transcript=result.transcript;media.transcription_pending=false;media.delivery_error='';await sendVoice(media);updateVoiceMessage(wrap.closest('.msg'),media)}
-    else{Object.assign(media,result.media||{});media.transcription_error=result.transcription_error||'没识别出文字，可重试';media.transcription_pending=false;updateVoiceMessage(wrap.closest('.msg'),media);button.disabled=false}
+    const r=await api('/api/voice/retry',{media_id:media.id},60000),result=await r.json(),missing=r.status===404;
+    if(!r.ok&&!missing)throw new Error('retry');
+    Object.assign(media,result.media||{},{transcription_pending:false,recording_missing:missing});
+    if(result.transcript){media.transcript=result.transcript;await sendVoice(media)}
+    else media.transcription_error=result.transcription_error||'没识别出文字，可重试';
+    updateVoiceMessage(wrap.closest('.msg'),media);
   }catch(e){if(e.media)Object.assign(media,e.media);else{media.transcription_error=media.transcript?'结果未确认，录音还在':'重试失败，录音还在';media.transcription_pending=false}updateVoiceMessage(wrap.closest('.msg'),media);button.disabled=false}
 }
 voiceHold.addEventListener('click',()=>{if(voiceRecorder)stopVoice(false);else if(!voicePermissionPending)startVoice()});

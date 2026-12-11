@@ -498,6 +498,14 @@ class G202ModelRoutingTests(unittest.TestCase):
         # Completed write_file from step 0 was NOT re-executed on resume!
         self.assertEqual(len(tools.invocations), 1)
         self.assertTrue(any('Resumed and completed original task.' in str(o) for o in outputs))
+        from veil.core.veil_agent import ActivityState
+        from veil.server.chat_timeline import restore_chat_timeline
+        from veil.server.web_agent import Hub
+        restarted.history, restarted.rounds = restarted.recent()
+        hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
+        restore_chat_timeline(hub, restarted)
+        self.assertTrue(any(event['text'] == 'Resumed and completed original task.' for event in hub.events))
+        self.assertFalse(any(event['kind'] == 'error' for event in hub.events))
 
         # Verify user cancel stops a waiting paused task permanently.
         restarted.model_router.save_paused_task(
@@ -523,6 +531,53 @@ class G202ModelRoutingTests(unittest.TestCase):
         calls_before_cancel = len(harness.calls)
         settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
+
+    def test_recalled_message_is_not_resent_when_model_recovers(self):
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+        marker = 'fixture: retract this'
+        ready = False
+
+        def provider(req):
+            if ready:
+                return httpx.Response(200, json=_completion_json(req['model'], 'Recovered.'))
+            return httpx.Response(503, json={'error': {'message': 'fixture provider down'}})
+
+        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        _, store, _, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+            chat.send(marker, message_id='recall-test')
+        hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
+        hub.chat, hub.busy = chat, False
+        self.assertEqual(hub.message_action('recall', message_id='recall-test'), '消息已撤回。')
+        ready = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        action, due = settings_notices.claim_due_scheduled_work(restarted)
+        self.assertEqual(action, 'paused_task_resume')
+        attempts = len(harness.calls)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            settings_notices.paused_task_due(restarted, due, hub.output)
+        self.assertEqual(len(harness.calls), attempts)
+        self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
+
+    def test_resume_rejects_previous_session_input_even_if_task_was_already_claimed(self):
+        from veil.server.chat_timeline import resume_input_is_current
+
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(503, json={'error': {'message': 'fixture down'}}),
+            'fake-backup': lambda _: httpx.Response(503, json={'error': {'message': 'fixture down'}}),
+        })
+        _, _, _, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+            chat.send('old conversation text', message_id='old-text')
+        self._advance(3600)
+        claimed = chat.model_router.claim_due_paused_task(chat)
+        self.assertTrue(resume_input_is_current(chat, claimed))
+        chat.start_new_conversation()
+        _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
+        self.assertFalse(resume_input_is_current(reopened, claimed))
+        self.assertTrue(any(row['content'] == 'old conversation text' for row in reopened._chat_rows()))
 
     def test_two_paused_tasks_survive_restart_and_stop_during_send(self):
         harness = FakeProviderHarness({})
@@ -741,6 +796,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_new_local_stop_ends_previous_transient_retry(self):
         _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}))
         router = chat.model_router
+        chat.store.append(chat.path, {'role': 'user', 'request_id': 'temporarily-down', 'content': 'test'})
         router.save_paused_task(chat, role='peter', autonomy=False, request_id='temporarily-down',
                                 goal='test', input_text='test', completed_results=[],
                                 failure_reason='timeout',
