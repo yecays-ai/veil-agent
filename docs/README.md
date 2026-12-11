@@ -34,6 +34,7 @@
 
 | 目录 / 文档 | 内容 |
 | --- | --- |
+| [../maintenance/README.md](../maintenance/README.md) | 仓库维护中心：真实体积、模块变化、体检工具取舍、Pages 与自动更新 |
 | [reports/](reports/) | 架构、审计、实验与验收报告 |
 | [reports/p6-4-brain-architecture-integration-20261126.md](reports/p6-4-brain-architecture-integration-20261126.md) | Brain 架构整合与 P6 施工路线 |
 | [reports/p6-s4-decision-table-20261126.md](reports/p6-s4-decision-table-20261126.md) | P6-S4 白话决策表 |
