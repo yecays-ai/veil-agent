@@ -37,6 +37,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
+  const modelFixture={use:{peter:'a',autonomy:'follow-chat',delegate:'',background:'a',glance:'follow-chat'},endpoints:[],
+    models:[{id:'a',label:'Fixture Model',model:'model-one',builtin:true,key_set:true},
+      {id:'b',label:'Fixture Model',model:'model-two',builtin:false,endpoint_name:'Test Channel',key_set:true}],
+    output_limits:{chat:2048,tools:128},authorized_models:[],request_options:{peter:{temperature:0.8,top_p:0.7}}};
   let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], web_hosts: ['github.com'] };
   const activitySwitches = {'/api/activity':false, '/api/glance':false, '/api/quiet-hours':false};
   let mcpRevision = 0;
@@ -70,7 +74,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     if (url.pathname === '/api/events') {
       json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', activity_enabled:activitySwitches['/api/activity'], glance_enabled:activitySwitches['/api/glance'],
         quiet_enabled:activitySwitches['/api/quiet-hours'], quiet_hours:'23:00–07:00', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
-        busy: false, ready: true, stopped: false, stopping: false, pending,
+        busy: false, ready: true, stopped: false, stopping: false, pending, models:modelFixture,
         live_context: { voice_style:voiceStyle, turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
     } else if (url.pathname === '/api/voice-style') {
@@ -249,8 +253,12 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       json(res, { ...previewWorkbench, image_ready: true });
     } else if (url.pathname === '/api/windows-apps') {
       json(res, { apps: [], candidates: [] });
+    } else if (url.pathname === '/api/models/use') {
+      const body=await readBody(req);modelFixture.use[body.role]=body.model;
+      json(res,{models:modelFixture});
     } else if (url.pathname === '/api/models') {
-      json(res, { ok: true, limits: { daily_cny: 30, monthly_cny: 800 }, endpoints: [], models: [] });
+      if(req.method==='POST'){const body=await readBody(req);modelFixture.request_options=body.request_options;}
+      json(res, { ok: true, limits:{daily_cny:30,monthly_cny:800},models:modelFixture });
     } else if (url.pathname === '/api/diagnostics/overview') {
       json(res, {
         schema_version: 1,
@@ -349,7 +357,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   })()`), true, 'voice-message control must sit centered inside the input field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").getBoundingClientRect().width >= 30'), true, 'voice-message control must remain visible');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").parentElement.classList.contains("chat-input-shell")'),true,'voice-message control must stay attached to the text field');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select:not(#model-picker-choice)").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").getAttribute("aria-expanded")==="true" && document.querySelector(".veil-select-menu.open").children.length===2'),true,'custom dropdown must expose all options');
   await chat.webContents.executeJavaScript('document.querySelector(".veil-select-menu.open").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
@@ -664,6 +672,14 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     };
   })()`);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
+  await chat.webContents.executeJavaScript('document.querySelector("#use-peter").nextElementSibling.querySelector("button").click()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#model-picker").open && document.querySelectorAll("#model-picker .model-picker-option").length===2'), 'model chooser did not open with both endpoints');
+  await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker .ts-control input"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelectorAll("#model-picker .model-picker-option").length===1'), 'model picker did not filter by provider');
+  await chat.webContents.executeJavaScript('document.querySelector("#model-picker .model-picker-option").click()');
+  await wait(()=>modelFixture.use.peter==='b', 'model picker saved the wrong same-name model');
+  await chat.webContents.executeJavaScript('document.querySelector(".model-advanced-panel summary").click();document.querySelector("#model-default-top-p").click();document.querySelector("#model-advanced-save").click()');
+  await wait(()=>modelFixture.request_options.peter?.top_p===undefined && modelFixture.request_options.peter?.temperature===.8, 'resetting Top P should omit it without changing temperature');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
   for (const enabled of [true,false]) {
     await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#voice-style-block").hidden && !document.querySelector("#voice-style-toggle").disabled'), 'voice sample switch unavailable');

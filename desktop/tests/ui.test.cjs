@@ -8,7 +8,7 @@ const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
 // Style ownership is the last layer that still defines a rule; historical duplicate layers were
 // removed in the G1 CSS closeout, so cascade-level assertions read the merged load order.
 const CSS_FILES = ['chat.css', 'chat-photo-stack.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
-  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css'];
+  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css', 'vendor-tom-select.css', 'vendor-nouislider.css', 'chat-model-controls.css'];
 const stylesheetLinks = html => [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)]
   .map(([, href]) => href);
 const readCssAll = async () =>

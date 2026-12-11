@@ -20,6 +20,9 @@
   <link rel="stylesheet" href="chat-theme.css">
   <link rel="stylesheet" href="mobile.css">
   <style id="custom-style" nonce="veil-custom-css"></style>
+  <link rel="stylesheet" href="vendor-tom-select.css">
+  <link rel="stylesheet" href="vendor-nouislider.css">
+  <link rel="stylesheet" href="chat-model-controls.css">
 </head>
 <body>
   <div id="window-background" aria-hidden="true"></div>
@@ -33,7 +36,7 @@
     <div class="header-status" aria-label="角色 状态" data-identity-aria-label="{character_name} 状态">
       <span class="header-status-item"><i id="autonomy-indicator" class="status-dot is-pending"></i><span>自主活动：<b id="header-autonomy-status">读取中</b></span></span>
       <span class="header-wake"><span data-lucide="clock" data-size="14"></span><span>下次唤醒</span><b id="header-next-wake">读取中…</b></span>
-      <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select id="model-switch" aria-label="角色 用的模型" disabled data-identity-aria-label="{character_name} 用的模型"><option>读取中…</option></select></label>
+      <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select data-model-picker id="model-switch" aria-label="角色 用的模型" disabled data-identity-aria-label="{character_name} 用的模型"><option>读取中…</option></select></label>
       <div class="theme-pills" role="group" aria-label="主题色板"><button type="button" class="theme-pill-btn t-rose" data-visual-theme-pick="rose" aria-pressed="true" aria-label="烟粉珍珠白" title="烟粉珍珠白"></button><button type="button" class="theme-pill-btn t-gold" data-visual-theme-pick="gold" aria-pressed="false" aria-label="香槟奶油白" title="香槟奶油白"></button><button type="button" class="theme-pill-btn t-blue" data-visual-theme-pick="blue" aria-pressed="false" aria-label="雾蓝银灰" title="雾蓝银灰"></button><button type="button" class="theme-pill-btn t-night" data-visual-theme-pick="night" aria-pressed="false" aria-label="深色夜幕" title="深色夜幕"></button></div>
     </div>
     <div class="top-actions"><button id="favorites-filter" type="button" aria-pressed="false" aria-label="只看收藏的消息" title="只看收藏的消息"><span data-lucide="star"></span></button><button id="rail-toggle" type="button" aria-label="显示今日与 角色 的活动" aria-pressed="false" title="显示今日与 角色 的活动" data-identity-aria-label="显示今日与 {character_name} 的活动" data-identity-title="显示今日与 {character_name} 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
@@ -231,14 +234,14 @@
     <article class="surface models-card" id="models-card"><div class="section-heading"><div><div class="settings-title"><div class="setting-help" id="model-mobile-hint" hidden><button class="setting-help-button" type="button" aria-label="电脑端模型设置的说明" popovertarget="setting-help-6">ⓘ</button><div class="setting-help-panel" popover id="setting-help-6"><p class="setting-hint">接口、密钥和参数预设在电脑管理。</p></div></div><h3>模型</h3></div></div></div>
       <p id="models-error" class="setting-hint models-error" role="alert" hidden></p>
       <p id="models-migration" class="muted" role="status" hidden></p>
-      <div class="setting-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="聊天模型的说明" popovertarget="setting-help-7">ⓘ</button><div class="setting-help-panel" popover id="setting-help-7"><p class="setting-hint">下一句生效</p></div></div><span data-identity-text="{character_name} 本人">角色 本人</span></div><select id="use-peter" aria-label="角色 本人用的模型" data-identity-aria-label="{character_name} 本人用的模型"></select></div>
-      <div class="setting-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自主活动的说明" popovertarget="setting-help-8">ⓘ</button><div class="setting-help-panel" popover id="setting-help-8"><p class="setting-hint">留空跟随聊天模型</p></div></div>自主活动</div><select id="use-autonomy" aria-label="自主活动用的模型"></select></div>
-      <div class="setting-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="委派任务的说明" popovertarget="setting-help-9">ⓘ</button><div class="setting-help-panel" popover id="setting-help-9"><p class="setting-hint">留空关闭</p></div></div>委派任务</div><select id="use-delegate" aria-label="委派任务用的模型"></select></div>
-      <div class="setting-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="瞄一眼的说明" popovertarget="setting-help-10">ⓘ</button><div class="setting-help-panel" popover id="setting-help-10"><p class="setting-hint">只用于瞄一眼</p></div></div>瞄一眼</div><select id="use-glance" aria-label="瞄一眼用的模型"></select></div>
-      <div class="setting-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="记忆后台的说明" popovertarget="setting-help-11">ⓘ</button><div class="setting-help-panel" popover id="setting-help-11"><p class="setting-hint" id="background-hint">重启后生效</p></div></div>记忆后台</div><select id="use-background" aria-label="记忆后台用的模型"></select></div>
+      <div class="model-routing-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="聊天模型的说明" popovertarget="setting-help-7">ⓘ</button><div class="setting-help-panel" popover id="setting-help-7"><p class="setting-hint">下一句生效</p></div></div><span data-identity-text="{character_name} 本人">角色 本人</span></div><select data-model-picker id="use-peter" aria-label="角色 本人用的模型" data-identity-aria-label="{character_name} 本人用的模型"></select></div>
+      <div class="model-routing-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自主活动的说明" popovertarget="setting-help-8">ⓘ</button><div class="setting-help-panel" popover id="setting-help-8"><p class="setting-hint">留空跟随聊天模型</p></div></div>自主活动</div><select data-model-picker id="use-autonomy" aria-label="自主活动用的模型"></select></div>
+      <div class="model-routing-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="委派任务的说明" popovertarget="setting-help-9">ⓘ</button><div class="setting-help-panel" popover id="setting-help-9"><p class="setting-hint">留空关闭</p></div></div>委派任务</div><select data-model-picker id="use-delegate" aria-label="委派任务用的模型"></select></div>
+      <div class="model-routing-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="瞄一眼的说明" popovertarget="setting-help-10">ⓘ</button><div class="setting-help-panel" popover id="setting-help-10"><p class="setting-hint">只用于瞄一眼</p></div></div>瞄一眼</div><select data-model-picker id="use-glance" aria-label="瞄一眼用的模型"></select></div>
+      <div class="model-routing-row"><div class="setting-name"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="记忆后台的说明" popovertarget="setting-help-11">ⓘ</button><div class="setting-help-panel" popover id="setting-help-11"><p class="setting-hint" id="background-hint">重启后生效</p></div></div>记忆后台</div><select data-model-picker id="use-background" aria-label="记忆后台用的模型"></select></div>
       <div class="setting-row"><span>费用上限</span><button id="open-budget-settings" type="button">打开预算管理</button></div>
       <div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自动备用模型的说明" popovertarget="setting-help-12">ⓘ</button><div class="setting-help-panel" popover id="setting-help-12"><p class="setting-hint">聊天、自主活动或瞄一眼遇到接口故障时，按勾选顺序尝试。不填则不自动切换。备用请求照常计费，也受预算限制。</p></div></div><h4>自动备用模型</h4></div>
-      <div id="model-fallback-list" class="model-list"></div>
+      <ol id="model-fallback-list" class="model-backup-list"></ol><div class="tool-row"><button id="model-fallback-add" type="button">添加备用模型</button></div>
       <h4 data-desktop-model-settings>接口</h4><div id="endpoint-list" data-desktop-model-settings class="model-list"><p class="muted">还没有接口</p></div>
       <button id="add-endpoint" data-desktop-model-settings type="button">添加接口</button>
       <form id="endpoint-form" data-desktop-model-settings class="model-form" hidden>
@@ -284,13 +287,20 @@
         <div class="settings-switch-row"><div><div class="setting-help"><button class="setting-help-button" type="button" aria-label="思考模式的说明" popovertarget="setting-help-18">ⓘ</button><div class="setting-help-panel" popover id="setting-help-18"><p>DeepSeek 必开。</p></div></div><label for="model-thinking">思考模式</label></div><label class="mcp-switch"><input id="model-thinking" type="checkbox" role="switch" aria-label="思考模式" checked><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>
-      <div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="高级参数的说明" popovertarget="setting-help-19">ⓘ</button><div class="setting-help-panel" popover id="setting-help-19"><p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p></div></div><h4>按用途设置高级参数</h4></div>
-      <div class="setting-row"><label>用途<select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></label><span id="model-advanced-selected" class="setting-hint"></span></div>
-      <div class="setting-row"><label>Temperature<input id="model-advanced-temperature" type="number" min="0" max="2" step="any" placeholder="使用接口默认值"></label><label>Top P<input id="model-advanced-top-p" type="number" min="0" max="1" step="any" placeholder="使用接口默认值"></label><label>输出上限<input id="model-advanced-max-tokens" type="number" min="1" step="1" placeholder="使用角色上限"></label><label>推理强度<select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label></div>
+      <details class="model-advanced-panel"><summary>高级参数</summary>
+        <div class="model-routing-row"><div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="高级参数的说明" popovertarget="setting-help-19">ⓘ</button><div class="setting-help-panel" popover id="setting-help-19"><p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p></div></div><label for="model-advanced-purpose">用途</label></div><select id="model-advanced-purpose"><option value="peter">聊天</option><option value="background">记忆后台</option><option value="autonomy">自主活动</option><option value="glance">瞄一眼</option><option value="delegate">委派任务</option></select></div>
+        <p id="model-advanced-selected" class="model-advanced-caption"></p>
+        <div class="model-advanced-rows">
+        <div class="model-parameter"><div class="model-parameter-head"><label for="model-advanced-temperature">温度</label><input id="model-advanced-temperature" aria-label="温度" type="number" min="0" max="2" step="any" inputmode="decimal" placeholder="默认"><button type="button" id="model-default-temperature">默认</button></div><div id="model-slider-temperature" class="model-parameter-track"></div></div>
+        <div class="model-parameter"><div class="model-parameter-head"><label for="model-advanced-top-p">Top P</label><input id="model-advanced-top-p" aria-label="Top P" type="number" min="0" max="1" step="any" inputmode="decimal" placeholder="默认"><button type="button" id="model-default-top-p">默认</button></div><div id="model-slider-top-p" class="model-parameter-track"></div></div>
+        <div class="model-parameter model-parameter-head"><label for="model-advanced-max-tokens">输出上限</label><input id="model-advanced-max-tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="默认"></div>
+        <div class="model-parameter model-parameter-head"><label for="model-advanced-reasoning">推理强度</label><select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
+        </div>
       <div class="setting-row" data-desktop-model-settings><div><div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自定义请求的说明" popovertarget="setting-help-20">ⓘ</button><div class="setting-help-panel" popover id="setting-help-20"><p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p></div></div><label for="model-advanced-body">自定义请求体 JSON</label></div><textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></div><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
       <div class="tool-row"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>
       <div class="setting-row" data-desktop-model-settings><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
       <div class="setting-row" data-desktop-model-settings><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
+      </details>
     </article>
     <article class="surface settings-group desktop-settings-group" aria-label="工具与权限"><section class="models-card settings-group-item workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
       <label class="mcp-switch"><input id="workbench-toggle" type="checkbox" role="switch" aria-label="工作台" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
@@ -357,6 +367,7 @@
       </section>
     </div>
   </footer>
+  <dialog id="model-picker" aria-labelledby="model-picker-title"><div class="model-picker-head"><h2 id="model-picker-title">选择模型</h2><form method="dialog"><button type="submit" aria-label="关闭模型选择" autofocus>关闭</button></form></div><select id="model-picker-choice"></select></dialog>
   <dialog id="virtual-card-dialog" class="virtual-card-dialog">
     <form id="virtual-card-form">
       <header><strong id="virtual-card-title"></strong><button type="button" id="virtual-card-close" aria-label="关闭">×</button></header>
@@ -384,6 +395,9 @@
   <script src="icons.js"></script>
   <script src="nowhere-activity.js"></script>
   <script src="chat-inspection.js"></script>
+  <script src="vendor-tom-select.js"></script>
+  <script src="vendor-nouislider.js"></script>
+  <script src="chat-model-controls.js"></script>
   <script src="chat-model-settings.js"></script>
   <script src="chat-photo-stack.js"></script>
   <script src="chat-bubbles.js"></script>
