@@ -380,6 +380,28 @@ class ChatPlacementTests(unittest.TestCase):
         chat.send('然后呢')
         self.assertIn(current, [message['content'] for message in self.sent[-1]])
 
+    def test_batched_phone_rows_keep_their_own_minute_next_turn(self):
+        chat = self.chat('2026-11-12T08:30:00+08:00')
+        for message_id, stamp, content in (
+                ('p1', '2026-11-12T09:00:00+08:00', 'from phone'),
+                ('d1', '2026-11-12T09:30:00+08:00', 'from desktop')):
+            self.store.append('fake/incoming-submissions.jsonl', {
+                'state': 'received', 'time': stamp, 'content': content, 'message_id': message_id})
+        chat.send('ignored', user_events=[
+            {'content': 'from phone', 'message_id': 'p1'},
+            {'content': 'from desktop', 'message_id': 'd1', 'source': 'desktop'}])
+        current = self.sent[-1][-1]['content']
+        self.assertIn('[2026-11-12 09:00]', json.dumps(current, ensure_ascii=False))
+        chat.send('next')
+        history = [message['content'] for message in self.sent[-1]]
+        phone = next(content for content in history if 'from phone' in str(content))
+        desktop = next(content for content in history if 'from desktop' in str(content))
+        # The first row keeps exactly the block start the current turn saw; the second gains its
+        # own row minute now that it is a separate history row.
+        self.assertTrue(str(phone).startswith('— about 30 minutes later'))
+        self.assertIn('[2026-11-12 09:00]', str(phone))
+        self.assertIn('[2026-11-12 09:30]', str(desktop))
+
     def test_time_ledger_keeps_the_facts_on_the_timeline(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')
         chat.send('我回来了')

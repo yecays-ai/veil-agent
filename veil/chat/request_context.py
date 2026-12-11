@@ -104,6 +104,24 @@ def timeline_stamp(previous, current):
     return f'[{label}] '
 
 
+def timeline_lead(previous, current):
+    """The one boundary + minute lead shared by the current message and its next history row."""
+    from veil.life.life_state import time_separator
+    boundary = time_separator(previous, current)
+    stamp = timeline_stamp(previous, current)
+    return (boundary + '\n' if boundary else '') + stamp
+
+
+def with_timeline(content, previous, current):
+    """Put the same timeline arrangement in front of a current message and a history row."""
+    lead = timeline_lead(previous, current)
+    if not lead:
+        return content
+    if isinstance(content, list):
+        return [{'type': 'text', 'text': lead.rstrip()}, *content]
+    return lead + str(content or '')
+
+
 def autonomy_message_facts(rows):
     """For the first row of each autonomous wake: her last message before it and the wakes since.
 
@@ -178,10 +196,8 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts=None)
             content = with_message_source(content, message.get('source'))
         if message.get('recalled'):
             content = '[Message recalled]'
-        stamp = timeline_stamp(previous_time, message.get('time'))
-        if stamp:
-            content = ([{'type': 'text', 'text': stamp.rstrip()}, *content]
-                       if isinstance(content, list) else stamp + content)
+        # Same helper as the current message: a history row keeps the boundary it was shown with.
+        content = with_timeline(content, previous_time, message.get('time'))
         previous_time = message.get('time')
         model_history.append({'role': message['role'], 'content': content})
     return model_history
@@ -873,23 +889,15 @@ class InitialRequest:
         event_time = event_time or stamp
         model_events = (getattr(chat, 'model_history_events', None) or [])[:len(getattr(chat, 'history', None) or [])]
         previous_time = model_events[-1].get('time') if model_events else None
-        from veil.life.life_state import local_time_label, time_separator
-        boundary = time_separator(previous_time, event_time)
-        stamp_prefix = timeline_stamp(previous_time, event_time)
-        lead = (boundary + '\n' if boundary else '') + stamp_prefix
-        if lead:
-            # Ticket 597: the message the model reads carries the same boundary and minute the chat
-            # window shows, and the same `time` the row is stored with, so the next turn renders it
-            # byte-identically as history (the cached prefix stays valid).
-            if isinstance(user_content, list):
-                user_content = [{'type': 'text', 'text': lead.rstrip()}, *user_content]
-            else:
-                user_content = lead + str(user_content or '')
+        # Ticket 597: the current message and its next history row use one timeline helper, so the
+        # boundary and minute the model reads now are exactly what it re-reads next request.
+        user_content = with_timeline(user_content, previous_time, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         if system_event:
             self.labels[id(self.user)] = 'system_notice'
             if urlsplit(chat.cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com':
                 # Mark a fresh generation after historical replies. The event itself stays system.
+                from veil.life.life_state import local_time_label
                 self.runtime_required.append(self.user)
                 self.user = {'role': 'user', 'content':
                              f'[VEIL runtime wake; not a user message.] [{local_time_label(event_time)}]'}
@@ -950,14 +958,6 @@ class InitialRequest:
         for index, message in enumerate(self.history):
             row = model_events[index] if index < len(model_events) else {}
             self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
-        from veil.life.life_state import time_separator
-        for index, row in enumerate(model_events):
-            if index and (separator := time_separator(model_events[index - 1].get('time'), row.get('time'))):
-                content = self.history[index].get('content')
-                if isinstance(content, str):
-                    self.history[index]['content'] = separator + '\n' + content
-                elif isinstance(content, list):
-                    self.history[index]['content'] = [{'type': 'text', 'text': separator}, *content]
         history_with_search = (project_search_history(
             self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})

@@ -90,8 +90,9 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         contents = [row['content'] for row in model_history_messages(None, events, '[photo]')]
         self.assertEqual(contents[:3], [f'[{local_time_label("2026-12-11T09:13:36+08:00")}] 我要睡了', '晚安',
                                         f'[{local_time_label("2026-12-11T09:14:10+08:00")}] 再见'])
-        self.assertEqual(contents[3], f'[{local_time_label("2026-12-11T18:43:21+08:00")}] '
-                                      'System notice: settings saved.')
+        self.assertTrue(contents[3].startswith('— about 9 hours later'))
+        self.assertIn(f'[{local_time_label("2026-12-11T18:43:21+08:00")}] System notice: settings saved.',
+                      contents[3])
         self.assertEqual(contents[4], 'Hey, baby')  # old rows without a stored time stay untouched
 
     def test_photo_history_keeps_the_time_before_the_image(self):
@@ -143,9 +144,12 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
              'message_id': 'w3', 'autonomy_run_id': 'run2'},
         ]
         facts = autonomy_message_facts(rows)
+        def ps_of(content):
+            return [line for line in str(content).splitlines() if line.startswith('[p.s.')]
+
         full = model_history_messages(None, rows, '[photo]', autonomy_facts=facts)
         without_user = model_history_messages(None, rows[1:], '[photo]', autonomy_facts=facts)
-        self.assertEqual(full[1]['content'], without_user[0]['content'])
+        self.assertEqual(ps_of(full[1]['content']), ps_of(without_user[0]['content']))
         without_first_wake = model_history_messages(None, rows[2:], '[photo]', autonomy_facts=facts)
         self.assertNotIn('p.s.', without_first_wake[0]['content'])
         self.assertIn('p.s.', without_first_wake[1]['content'])
