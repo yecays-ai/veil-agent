@@ -402,7 +402,11 @@ def memory_review_action(routes, body=None):
             if item is None:
                 routes._send(409, {'error': '这条草稿已处理，请刷新清单。'})
                 return
-            _discard_experience_draft(worker, item)
+            try:
+                _discard_experience_draft(worker, item)
+            except (UserError, OSError):
+                routes._send(500, {'error': '没能关闭经历草稿，请重试。'})
+                return
         routes._send(200, {'ok': True})
         return
 

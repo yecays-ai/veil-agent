@@ -283,6 +283,7 @@ class RuntimeMonitorTests(unittest.TestCase):
                                         'time': '2026-12-11T11:00:00Z',
                                         'items': [{**pending, 'draft': 'Keep the other draft'}]})
         self.store.append(worker.failures_path, {**pending, 'source_key': 'synthetic-source', 'stage': 'fix'})
+        worker._ensure_recovery_ledger()
         hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
         hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
         server = start_server(hub, 'fictional', 0)
@@ -299,8 +300,8 @@ class RuntimeMonitorTests(unittest.TestCase):
         with self.assertRaises(HTTPError):
             request(token='invalid')
         rows = request()['items']
-        self.assertEqual(len(rows), 2)
-        candidate = rows[0]
+        self.assertEqual(len(rows), 3)
+        candidate = next(row for row in rows if row['source_key'] == 'synthetic-source' and row['ref'] == 'item-1')
         self.assertEqual(candidate['draft'], 'Fictional draft')
         self.assertEqual(candidate['memory_id'], 'fixture-memory')
         action = {'action': 'dismiss', 'ref': candidate['ref'], 'source_key': candidate['source_key']}
@@ -308,7 +309,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual([row['draft'] for row in request()['items']], ['Keep the other draft'])
         restart = ExperienceMemory(cfg, Store(self.store.root), SimpleNamespace(clock=now), None, '', None, {})
         restart._ensure_recovery_ledger()
-        self.assertEqual(restart.recovery_summary()['historical'], 1)
+        self.assertEqual(restart.recovery_summary()['historical'], 2)
         self.assertNotIn('Fictional draft', (self.store.root / worker.path).read_text(encoding='utf-8'))
         self.assertEqual(restart.failures(), [])
         with self.assertRaises(HTTPError) as error:
