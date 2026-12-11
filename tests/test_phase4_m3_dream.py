@@ -674,6 +674,25 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertTrue(any(row['text'] == '旧关系丁：重要的事当面说。' and row['status'] == 'outdated'
                                 for row in items))
 
+            by_id = {row['id']: row for row in items}
+            history = cons.status()['recent_runs'][0]['results']['cognition_updates']
+            links = {}
+            for row in history:
+                self.assertNotIn('text', row)
+                self.assertNotIn('replace_old_text', row)
+                if row['kind'] == 'revision' and row['governance_outcome'] == 'accepted':
+                    ref = row['item_id']
+                    links[by_id[ref]['text']] = {
+                        item['text'] for item in items if item.get('superseded_by') == ref
+                    }
+            self.assertEqual(links, {
+                '修改后的旧关系甲：她喜欢先看一页短摘要。': {'旧关系甲：她喜欢先看短摘要。'},
+                '合并后的关系丙丁：她忙时别连发消息，重要的事当面说。': {
+                    '旧关系丙：她忙的时候不要连发消息。', '旧关系丁：重要的事当面说。',
+                },
+            })
+
+
     def test_parse_consolidation_output_ignores_legacy_experience_candidates(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
 

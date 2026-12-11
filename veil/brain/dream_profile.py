@@ -4,6 +4,9 @@ The payload keeps the entries Peter would see in profile_manifest: ids, exact te
 lock and the original sources. A revision may carry ids to retire, so a merge is one save.
 """
 
+from veil.brain.learned_evidence import SOURCE_REF, _norm_text
+
+
 def parse_updates(raw_updates, max_updates, valid_sections):
     updates = []
     for row in raw_updates[:max_updates]:
@@ -55,3 +58,59 @@ def apply_relationship(profile, update, sources=(), status=None):
     ops = [op, *({'op': 'retire', 'id': ref} for ref in dict.fromkeys(retire_ids))]
     result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': ops})
     return result[0], result[1]
+
+
+def is_novel_text(candidate_text, existing_texts):
+    norm = _norm_text(candidate_text)
+    if not norm:
+        return False
+    for old in existing_texts:
+        if not old:
+            continue
+        if _norm_text(old) == norm:
+            return False
+    return True
+
+def expand_sources(refs, mem_by_id, *, section):
+    """Keep only verifiable source references, never treat autonomy as user chat.
+
+    For `relationship`, keep only user-origin-backed pointers while preserving the full
+    `evidence_refs` in the consolidation log.
+    """
+    s3_sources = []
+    seen = set()
+    ev_has_user = {
+        m['event_id']: bool(m['chat_refs'])
+        for m in mem_by_id.values() if m.get('event_id')
+    }
+
+    def add(ref):
+        if SOURCE_REF.fullmatch(ref) and ref not in seen:
+            s3_sources.append(ref)
+            seen.add(ref)
+
+    for ref in refs:
+        if ref.startswith('autonomy:'):
+            continue
+        if ref.startswith('chat:'):
+            add(ref)
+            continue
+        if ref.startswith('event:'):
+            ev_id = ref.split(':', 1)[1]
+            if section != 'relationship' or ev_has_user.get(ev_id):
+                add(ref)
+            continue
+        if ref.startswith('memory:'):
+            mid = ref.split(':', 1)[1]
+            mem = mem_by_id.get(mid)
+            if mem:
+                has_user = bool(mem['chat_refs'])
+                if section != 'relationship' or has_user:
+                    add(ref)
+                    if mem['event_id']:
+                        add('event:' + mem['event_id'])
+                for cref in mem['chat_refs']:
+                    add(cref)
+            elif section != 'relationship':
+                add(ref)
+    return s3_sources[:8]

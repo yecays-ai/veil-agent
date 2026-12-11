@@ -6,6 +6,20 @@ window.createVeilMemoryEditors = function ({
   let eventsRenderSeq = 0;
   const cognitionDrafts = new WeakMap();
 
+  function dreamHistoryText(update, relationships) {
+    let before = update.replace_old_text || '';
+    let after = update.text || '';
+    if (update.section === 'relationship' && update.item_id) {
+      after ||= relationships.find(item => item.id === update.item_id)?.text || '';
+      before ||= relationships.filter(item =>
+        item.status === 'outdated' && item.superseded_by === update.item_id
+      ).map(item => item.text).filter(Boolean).join('\n');
+    }
+    return before
+      ? `旧：${before}\n新：${after || '已无正文'}`
+      : (after || '这条记录未保留正文。');
+  }
+
   async function renderEventsWorkspace(host, req, focusEventId = null) {
     const renderSeq = ++eventsRenderSeq;
     host.querySelector('.events-load-status')?.remove();
@@ -488,10 +502,10 @@ window.createVeilMemoryEditors = function ({
           );
           for (const u of cogList) {
             const row = el('div', 'flat-entry');
-            const kindLbl = u.kind === 'revision' ? '修订认知' : '新增认知';
+            const kindLbl = ({ revision: '修订认知', rewrite: '改写认知' })[u.kind] || '新增认知';
             row.append(
               el('strong', '', `[${kindLbl} · ${u.section}] ${effLabels[u.effective_status] || u.effective_status || ''}`),
-              el('div', 'reader-prose', u.replace_old_text ? `旧：${u.replace_old_text}\n新：${u.text}` : (u.text || '')),
+              el('div', 'reader-prose', dreamHistoryText(u, relItems)),
               el('small', 'muted', `形成原因：${u.reason || '无'} · 证据来源：${(u.evidence_refs || []).join('、') || '无'}`),
             );
             box.append(row);

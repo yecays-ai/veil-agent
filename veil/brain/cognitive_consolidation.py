@@ -1294,62 +1294,6 @@ class CognitiveConsolidator:
         }
 
     # ------------------------------------------------------------------ step 3: governance & collaboration
-    @staticmethod
-    def _is_novel_text(candidate_text, existing_texts):
-        norm = _norm_text(candidate_text)
-        if not norm:
-            return False
-        for old in existing_texts:
-            if not old:
-                continue
-            if _norm_text(old) == norm:
-                return False
-        return True
-
-    def _expand_s3_sources(self, refs, mem_by_id, *, section='relationship'):
-        """Keep only verifiable S3 SOURCE_REF pointers (chat/event/memory), never forge autonomy as user chat.
-
-        For `relationship`, keep only user-origin-backed pointers while preserving the full
-        `evidence_refs` in the consolidation log.
-        """
-        s3_sources = []
-        seen = set()
-        ev_has_user = {
-            m['event_id']: bool(m['chat_refs'])
-            for m in mem_by_id.values() if m.get('event_id')
-        }
-
-        def add(ref):
-            if SOURCE_REF.fullmatch(ref) and ref not in seen:
-                s3_sources.append(ref)
-                seen.add(ref)
-
-        for ref in refs:
-            if ref.startswith('autonomy:'):
-                continue
-            if ref.startswith('chat:'):
-                add(ref)
-                continue
-            if ref.startswith('event:'):
-                ev_id = ref.split(':', 1)[1]
-                if section != 'relationship' or ev_has_user.get(ev_id):
-                    add(ref)
-                continue
-            if ref.startswith('memory:'):
-                mid = ref.split(':', 1)[1]
-                mem = mem_by_id.get(mid)
-                if mem:
-                    has_user = bool(mem['chat_refs'])
-                    if section != 'relationship' or has_user:
-                        add(ref)
-                        if mem['event_id']:
-                            add('event:' + mem['event_id'])
-                    for cref in mem['chat_refs']:
-                        add(cref)
-                elif section != 'relationship':
-                    add(ref)
-        return s3_sources[:8]
-
     # ------------------------------------------------------------------ P7-S3 L1-L4 evidence & promotion
     def _apply_outputs(self, parsed, batch, state, values, run_id):
         batch_refs = batch['batch_refs']
@@ -1403,14 +1347,14 @@ class CognitiveConsolidator:
             kind = upd['kind']
             text = upd['text']
             replace_old = (batch.get('existing_cognition') or {}).get(section, '') if kind == 'rewrite' else ''
-            if kind == 'new' and not self._is_novel_text(text, batch_seen_texts):
+            if kind == 'new' and not dream_profile.is_novel_text(text, batch_seen_texts):
                 summary['skipped_duplicates'] += 1
                 continue
             if kind == 'revision' and not upd['replace_id']:
                 summary['rejected_ungrounded'] += 1
                 continue
 
-            s3_sources = self._expand_s3_sources(valid_refs, mem_by_id, section=section)
+            s3_sources = dream_profile.expand_sources(valid_refs, mem_by_id, section=section)
             has_non_autonomy = bool(s3_sources)
             req_status = (
                 'confirmed'
