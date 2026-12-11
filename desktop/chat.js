@@ -773,6 +773,7 @@ function refreshMessageSelection(){
 }
 function updateSelectionBar(){
   const bar=$('selection-bar');if(!bar)return;
+  col.classList.toggle('photo-select',multiSelect);
   bar.hidden=!multiSelect;$('selection-count').textContent=`已选 ${selectedMessageIds.size} 条`;
   $('selection-delete').disabled=selectedMessageIds.size===0;
 }
@@ -1363,6 +1364,7 @@ function resetChatTimeline(keepUnsent=false){
   const unsent=keepUnsent?[...col.querySelectorAll('.msg')].filter(node=>unsentVoiceBlobs.has(node.dataset.mediaId)||node.querySelector('.voice-retry')):[];
   if(keepUnsent)unsent.push(...pendingTextBubbles.values());else pendingTextBubbles.clear();
   col.replaceChildren(...unsent);typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
+  for(const group of new Set(unsent.map(node=>node.dataset.photoGroup)))refreshPhotoStack(group);
 }
 async function poll(){
   let pollPhase='fetch';

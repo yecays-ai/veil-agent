@@ -736,7 +736,7 @@ body:not(.detached-window) .topbar .top-actions {
 }
 
 /* Unified Buttons & Controls Across ALL Pages (excluding inline/seg-tabs/switch buttons) */
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
   min-height: 32px;
   padding: 0 14px;
   border-radius: 10px !important;
@@ -748,7 +748,7 @@ body:not(.detached-window) .topbar .top-actions {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   transition: background 140ms ease, border-color 140ms ease, transform 110ms ease;
 }
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
   border-color: var(--veil-accent) !important;
   background: var(--veil-accent-soft) !important;
 }

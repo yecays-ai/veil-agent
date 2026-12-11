@@ -258,17 +258,58 @@ function photoRequestGroup(id){
 function photoBubbles(group){
   return [...col.querySelectorAll('[data-photo-group]')].filter(node=>node.dataset.photoGroup===group);
 }
+
 function refreshPhotoStack(group){
+  if(!group)return;
   const photos=photoBubbles(group);
-  photos.forEach((node,index)=>{
-    node.classList.toggle('photo-stack-layer',photos.length>1);
-    node.classList.toggle('photo-stack-next',photos[index-1]===node.previousElementSibling&&index>0);
-    node.style.setProperty('--photo-offset',4*(photos.length-index-1)+'px');
+  let album=col.querySelector('.chat-photo-album[data-album="'+group+'"]');
+  const images=photos.map(node=>{
+    const img=node.querySelector('.msg-image');
+    return {src:img?.getAttribute('src')||'',alt:img?.alt,width:img?.naturalWidth,height:img?.naturalHeight};
   });
+  const previous=album?.photoStack;
+  if(photos.length<2||images.some(image=>!image.src)||!window.veilCreatePhotoStack){
+    previous?.view.destroy();album?.remove();
+    photos.forEach(node=>node.classList.remove('photo-album-member'));
+    return;
+  }
+  if(!album){
+    album=document.createElement('section');album.className='chat-photo-album';
+    album.dataset.album=group;album.setAttribute('aria-label','图片组');
+    album.append(document.createElement('div'),document.createElement('div'));
+    album.lastElementChild.className='chat-photo-album-caption';
+  }
+  if(album.nextElementSibling!==photos[0])col.insertBefore(album,photos[0]);
+  const stage=album.firstElementChild;
+  if(previous&&previous.photos.length===photos.length&&photos.every((node,i)=>node===previous.photos[i])){
+    images.forEach((image,i)=>{
+      if(previous.images[i].src===image.src)return;
+      Object.assign(previous.images[i],image);
+      const img=stage.querySelector('.cps-photo[data-index="'+i+'"] img');
+      if(img)img.src=image.src;
+    });
+  }else{
+    previous?.view.destroy();
+    const view=window.veilCreatePhotoStack(stage,{images,side:'right',minCount:2,onPhotoClick(index){
+      if(multiSelect){photos[index]?.click();return}
+      const img=photos[index]?.querySelector('.msg-image');
+      if(img)openPhotoGallery(img,photos);
+    }});
+    stage.oncontextmenu=event=>{
+      const button=event.target.closest('.cps-photo[data-index]');
+      const node=button&&photos[Number(button.dataset.index)];
+      if(node?.dataset.messageId)showMessageActions(event,node);
+    };
+    album.photoStack={photos,images,view};
+  }
+  const caption=photos.at(-1).querySelector('.msg-photo-caption');
+  album.lastElementChild.replaceChildren(...(caption?[caption.cloneNode(true)]:[]));
+  photos.forEach(node=>node.classList.add('photo-album-member'));
 }
 function detachPhotoBubble(node){
   const group=node.dataset.photoGroup;
   delete node.dataset.photoGroup;
+  node.classList.remove('photo-album-member');
   if(group)refreshPhotoStack(group);
 }
 function renderChatPhoto(node,media,text,group){
@@ -288,9 +329,9 @@ function renderChatPhoto(node,media,text,group){
     const local=image.src;
     if(local.startsWith('blob:')){
       const remote=new Image();
-      remote.onload=()=>{image.src=url;URL.revokeObjectURL(local)};
+      remote.onload=()=>{image.src=url;refreshPhotoStack(group);URL.revokeObjectURL(local)};
       remote.src=url;
-    }else image.src=url;
+    }else{image.src=url;refreshPhotoStack(group)}
   }).catch(()=>{image.alt='图片读不了'});
   node.querySelector('.msg-photo-caption')?.remove();
   if(text&&text!=='[图片]'){

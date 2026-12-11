@@ -387,24 +387,14 @@ body{isolation:isolate}
 #speech-status[role=status]{display:none}
 
 
-/* One drop of photos: the exposed edges lead into the existing big-picture viewer. */
-#log .msg.user.photo-stack-layer {
-  --photo-tile: clamp(126px, 39vw, 184px);
-  width: var(--photo-tile);
-  margin-inline-end: var(--photo-offset, 0px);
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  position: relative;
-}
-#log .msg.user.photo-stack-next { margin-top: calc(8px - var(--photo-tile)); }
-#log .photo-stack-layer .msg-image-button {
-  width: 100%; border-radius: 12px; overflow: hidden;
-  box-shadow: 0 2px 7px #0003;
-}
-#log .photo-stack-layer .msg-image {
-  width: 100%; height: var(--photo-tile); max-width: 100%; border-radius: inherit; object-fit: cover;
+/* The upstream WeChat-like stack is the visible group; original message nodes retain receipts and actions. */
+#log .col:not(.photo-select) .photo-album-member, .photo-select .chat-photo-album { display: none; }
+.chat-photo-album { align-self: flex-end; margin-inline-end: 14px; }
+.chat-photo-album-caption:not(:empty) {
+  width: fit-content; max-width: 200px; margin: 4px 0 0 auto;
+  border-radius: 12px; padding: 4px 10px;
+  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb) / var(--bubble-alpha)));
+  color: var(--custom-user-bubble-text, var(--veil-ink));
 }
 .msg-photo-caption { margin-top: 5px; }
 .photo-stack-layer .msg-photo-caption {
