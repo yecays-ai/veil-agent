@@ -610,6 +610,11 @@ class Phase4M3DreamTests(unittest.TestCase):
                 _, state, _ = profile.invoke('profile_append', {
                     'section': 'relationship', 'text': text, 'status': 'uncertain'})
                 self.assertEqual('成功', state, text)
+            protected = 'Lan 锁定的关系约定：不要改这一条。'
+            profile.save_relationship(profile.read()['relationship']['items'] + [{
+                'id': 'lan-locked', 'text': protected, 'status': 'confirmed', 'locked': True,
+                'sources': [f'memory:{new_mid}'],
+            }])
 
             def dream_model(messages, **kwargs):
                 payload = None
@@ -620,26 +625,33 @@ class Phase4M3DreamTests(unittest.TestCase):
                             payload = json.loads(content)
                         except ValueError:
                             pass
-                relationship = (payload or {}).get('existing_cognition', {}).get('relationship', [])
+                relationship = payload['existing_cognition']['relationship']
+                ref = payload['new_experiences'][0]['ref']
+                protected_row = next(row for row in relationship if row['text'] == protected)
+                self.assertTrue(protected_row['locked'])
+                self.assertEqual(protected_row['sources'], [ref])
                 by_text = {row['text']: row['id'] for row in relationship}
                 revisable = next(value for text, value in by_text.items() if '旧关系甲' in text)
                 merged = next(value for text, value in by_text.items() if '旧关系丙' in text)
                 retired = next(value for text, value in by_text.items() if '旧关系丁' in text)
                 return json.dumps({
                     'cognition_updates': [
+                        {'kind': 'revision', 'section': 'relationship', 'text': '不应保存的改动。',
+                         'replace_id': protected_row['id'], 'reason': 'Exercise the locked write path.',
+                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
                         {'kind': 'new', 'section': 'relationship',
                          'text': '新的关系认知：她想要短摘要先于长报告。',
                          'reason': 'A later preference changed the old assumption.',
-                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
                         {'kind': 'revision', 'section': 'relationship',
                          'text': '修改后的旧关系甲：她喜欢先看一页短摘要。', 'replace_id': revisable,
                          'reason': 'The same preference was refined.',
-                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
                         {'kind': 'revision', 'section': 'relationship',
                          'text': '合并后的关系丙丁：她忙时别连发消息，重要的事当面说。',
                          'replace_id': merged, 'retire_ids': [retired],
                          'reason': 'Both notes describe the same communication rule.',
-                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
                     ],
                     'event_moves': [], 'event_closures': [],
                 }), 150, 40, 0, 'stop'
@@ -652,6 +664,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             items = profile.read()['relationship']['items']
             current = [row for row in items if row['status'] != 'outdated']
             texts = [row['text'] for row in current]
+            self.assertIn(protected, texts)
+            self.assertNotIn('不应保存的改动。', texts)
             self.assertIn('新的关系认知：她想要短摘要先于长报告。', texts)
             self.assertIn('修改后的旧关系甲：她喜欢先看一页短摘要。', texts)
             self.assertIn('合并后的关系丙丁：她忙时别连发消息，重要的事当面说。', texts)

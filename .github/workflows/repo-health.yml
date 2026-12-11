@@ -1,29 +1,148 @@
-name: Weekly repository file sizes
+name: Repository maintenance
+
 on:
   schedule:
     - cron: '15 1 * * 1' # Monday 09:15 Beijing time
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - scripts/repo_health.py
       - scripts/repo_health_ci.py
+      - scripts/repo_maintenance_scan.py
       - .github/workflows/repo-health.yml
+      - maintenance/**
+
 permissions:
   contents: read
   actions: read
+  pull-requests: read
+
+concurrency:
+  group: repository-maintenance-${{ github.ref }}
+  queue: max
+
 jobs:
-  weekly-file-sizes:
+  build:
+    name: Build maintenance data
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.ref || 'refs/heads/main' }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Compare large files with last week
-        run: python scripts/repo_health.py >> "$GITHUB_STEP_SUMMARY"
-      - name: Summarize recent Windows CI timings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Restore previous published records
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p maintenance/records
+          git fetch --quiet origin maintenance-records
+          git show FETCH_HEAD:records/health.json > "$RUNNER_TEMP/previous-health.json"
+          cp "$RUNNER_TEMP/previous-health.json" maintenance/records/health.json
+          git show FETCH_HEAD:records/activity.json > maintenance/records/activity.json
+      - name: Install deep-scan tools
+        if: github.event_name != 'push'
+        continue-on-error: true
+        run: python -m pip install vulture==2.16 radon==6.0.1
+      - name: Collect size, weekly history and module deltas
+        run: python scripts/repo_health.py --json maintenance/records/repo.json --history-weeks 26 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect CI timings and recent PR activity
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/repo_health_ci.py >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/repo_health_ci.py --json maintenance/records/activity.json --weeks 12 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install CodeQL for the weekly scan
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --max-time 150 -o codeql-bundle.tar.zst 'https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst'
+          echo 'ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b  codeql-bundle.tar.zst' | sha256sum -c -
+          tar --zstd -xf codeql-bundle.tar.zst
+          echo "$RUNNER_TEMP/codeql" >> "$GITHUB_PATH"
+      - name: Run repository scans
+        if: github.event_name != 'push'
+        run: |
+          codeql=()
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            codeql=(--codeql)
+          fi
+          python scripts/repo_maintenance_scan.py \
+            --output maintenance/records/health.json \
+            --previous "$RUNNER_TEMP/previous-health.json" "${codeql[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check dashboard scripts and assets
+        run: |
+          python -m unittest tests.test_repo_health tests.test_repo_maintenance_scan
+          node --check maintenance/app.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maintenance-site
+          path: maintenance
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  deploy:
+    name: Deploy static dashboard
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+      - uses: actions/download-artifact@v4
+        with:
+          name: maintenance-site
+          path: site
+      - name: Reject stale artifacts on a partial rerun
+        if: github.run_attempt > 1
+        run: |
+          if [ "$(jq -r '.revision.hash' site/records/repo.json)" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::The artifact is from an older main commit. Re-run all jobs to refresh it."
+            exit 1
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - name: Persist maintenance records
+        if: github.event_name != 'push'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --quiet origin maintenance-records
+          git switch --detach FETCH_HEAD
+          cp site/records/{health,activity}.json records/
+          git add records
+          if git diff --cached --quiet; then
+            echo 'No maintenance records to persist.'
+          else
+            git commit -m "Update repository maintenance records"
+            git push origin HEAD:maintenance-records
+          fi

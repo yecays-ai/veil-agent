@@ -31,7 +31,7 @@ from veil.brain.learned_evidence import (
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
-from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
+from veil.brain.profile_maintenance import ProfileMaintenance, format_ongoing_history, preserved_lan_text
 from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
@@ -1608,17 +1608,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             data = self._load()
         except UserError as exc:
             return str(exc), '被拒绝', 'ongoing_update'
-        rows = [item for item in data['ongoing']['items'] if status == 'all' or item['status'] == status]
-        if not rows:
-            return f'No {status} ongoing items.', '成功', 'ongoing_update'
-        lines = [f'{len(rows)} {status} ongoing item(s):']
-        for item in rows:
-            stamp = ''
-            when = item.get('completed_at', '')
-            if item['status'] == 'completed' and isinstance(when, str) and when:
-                stamp = ' (completed ' + when[:16].replace('T', ' ') + ')'
-            marks = [text for text, flag in (('written by Lan', item.get('lan_text')),
-                                             ('completed by Lan', item.get('lan_completed'))) if flag]
-            note = ' [' + '; '.join(marks) + ']' if marks else ''
-            lines.append(f'- {item["id"]}{stamp}: {item["text"].strip()}{note}')
-        return '\n'.join(lines), '成功', 'ongoing_update'
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
+        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'

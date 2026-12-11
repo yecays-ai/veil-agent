@@ -3,6 +3,7 @@
 Peter reads the manifest when he decides to tidy; it is never injected into every request.
 The manifest reports facts, permissions, provenance and capacity, never a "mergeable" score.
 """
+from collections import Counter
 import hashlib
 import json
 import re
@@ -70,27 +71,27 @@ def preserved_lan_text(old_text, new_text, old_lan):
     Unchanged paragraphs of Peter's stay his; only paragraphs that are new or changed by Lan
     become hers. One desktop save therefore no longer freezes the whole section.
     """
-    old = _paragraphs(old_text)
-    mine = [part for part in (old_lan or []) if isinstance(part, str)]
-    remaining = {}
-    for part in old:
-        remaining[part] = remaining.get(part, 0) + 1
+    remaining = Counter(_paragraphs(old_text))
+    mine = Counter(part for part in (old_lan or []) if isinstance(part, str))
     result = []
     for part in _paragraphs(new_text):
         if remaining.get(part, 0) > 0:
             remaining[part] -= 1
-            if part in mine:
+            if mine[part]:
                 result.append(part)
+                mine[part] -= 1
         else:
             result.append(part)
     return result
 
 
 def text_entries(section, block):
-    lan = set(part for part in (block.get('lan_text') or []) if isinstance(part, str))
+    lan = Counter(part for part in (block.get('lan_text') or []) if isinstance(part, str))
+    paragraphs = _paragraphs(block.get('text'))
+    totals = Counter(paragraphs)
     rows = []
-    for index, text in enumerate(_paragraphs(block.get('text')), 1):
-        author = 'user' if text in lan else 'character'
+    for index, text in enumerate(paragraphs, 1):
+        author = 'character' if not lan[text] else 'user' if lan[text] >= totals[text] else 'unknown'
         rows.append({
             'id': f'{section}:{index}:{_sha(text)}',
             'text': text,
@@ -100,8 +101,9 @@ def text_entries(section, block):
             'sources': [],
             'bytes': _bytes(text),
             'editable': True,
-            'requires_approval': author == 'user',
-            'reason': 'written by Lan; needs her approval' if author == 'user' else '',
+            'requires_approval': bool(lan[text]),
+            'reason': ('identical paragraphs have mixed authorship; needs approval'
+                       if author == 'unknown' else 'written by Lan; needs her approval' if lan[text] else ''),
         })
     return rows
 
@@ -158,6 +160,34 @@ def manifest_entries(data, section):
     if section == 'relationship':
         return relationship_entries(block.get('items') or [])
     return ongoing_entries(block.get('items') or [])
+
+
+def format_ongoing_history(items, status, offset=0):
+    rows = [item for item in items if status == 'all' or item['status'] == status]
+    if not rows:
+        return f'No {status} ongoing items.'
+    if offset >= len(rows):
+        return f'No {status} ongoing items at offset {offset}.'
+    lines, used = [], 0
+    for item in rows[offset:]:
+        stamp = ''
+        when = item.get('completed_at', '')
+        if item['status'] == 'completed' and isinstance(when, str) and when:
+            stamp = ' (completed ' + when[:16].replace('T', ' ') + ')'
+        marks = [text for text, flag in (('written by Lan', item.get('lan_text')),
+                                         ('completed by Lan', item.get('lan_completed'))) if flag]
+        note = ' [' + '; '.join(marks) + ']' if marks else ''
+        line = f'- {item["id"]}{stamp}: {item["text"].strip()}{note}'
+        size = _bytes(line) + 1
+        if lines and used + size > 3000:
+            break
+        lines.append(line)
+        used += size
+    end = offset + len(lines)
+    header = f'{len(rows)} {status} ongoing item(s); showing {offset + 1}–{end}.'
+    if end < len(rows):
+        header += f' Call ongoing_update with action=list, status={status}, offset={end} to continue.'
+    return '\n'.join([header, *lines])
 
 
 class ProfileMaintenance:
@@ -314,10 +344,10 @@ class ProfileMaintenance:
         present = {entry['text'] for entry in originals}
         before_lan = [part for part in (block.get('lan_text') or [])
                       if isinstance(part, str) and part in present]
-        mine = set(before_lan)
+        remaining_lan = Counter(before_lan)
         for entry in originals:
-            entry['lan'] = entry['text'] in mine
-        removed, replaced, additions, changes = set(), {}, [], []
+            entry['lan'] = bool(remaining_lan[entry['text']])
+        removed, replaced, additions, changes, protected = set(), {}, [], [], []
         for op in ops:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
@@ -347,17 +377,27 @@ class ProfileMaintenance:
                     error = self._automatic_write_error(work, part)
                     if error:
                         return {'error': error + ' Nothing was changed.'}
+                if target['lan'] and _paragraphs(text) != [target['text']]:
+                    protected.append(target['text'])
                 replaced[index] = [{'text': part, 'lan': target['lan']}
                                    for part in _paragraphs(text)]
                 changes.append(f'replace {op["id"]}: {target["text"]} -> {text}')
             else:
+                if target['lan']:
+                    protected.append(target['text'])
                 removed.add(index)
                 changes.append(f'retire {op["id"]}: {target["text"]}')
         entries = []
         for index, original in enumerate(originals):
             if index in removed:
                 continue
-            entries.extend(replaced.get(index, [original]))
+            if index in replaced:
+                entries.extend(replaced[index])
+            else:
+                part = original['text']
+                entries.append({'text': part, 'lan': bool(remaining_lan[part])})
+                if remaining_lan[part]:
+                    remaining_lan[part] -= 1
         entries.extend(additions)
         after_text = '\n\n'.join(entry['text'] for entry in entries)
         after_lan = [entry['text'] for entry in entries if entry['lan']]
@@ -367,9 +407,7 @@ class ProfileMaintenance:
         work[section]['text'] = after_text
         work[section]['lan_text'] = after_lan
         work[section]['updated_at'] = now()
-        present = set(after_lan)
-        protected = [part for part in dict.fromkeys(before_lan) if part not in present]
-        return self._plan_result(work, section, ops, before, after, limit, protected,
+        return self._plan_result(work, section, ops, before, after, limit, list(dict.fromkeys(protected)),
                                  allow_protected, changes=changes)
 
     def _plan_relationship(self, work, ops, allow_protected):

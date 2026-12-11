@@ -67,6 +67,8 @@ ONGOING_TOOL = {'type': 'function', 'function': {
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['add', 'update', 'complete', 'reopen', 'list']},
         'id': {'type': 'string', 'description': 'Required for update/complete/reopen.'},
+        'offset': {'type': 'integer', 'minimum': 0,
+                   'description': 'For list only: use the offset shown by the previous result to continue.'},
         'text': {'type': 'string', 'description': 'Short current state; required for add.'},
         'sources': {'type': 'array', 'items': {'type': 'string'},
                     'description': 'References such as chat:<message_id>, memory:<id>, long_task:<id>.'},

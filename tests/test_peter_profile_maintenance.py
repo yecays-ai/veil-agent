@@ -4,12 +4,14 @@ Every id, exact text, author and byte count used below comes from profile_manife
 receipt; the test never feeds him an id or original text that the product did not show him.
 """
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.learned_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
 
@@ -221,6 +223,43 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('成功', result.state, result.result)
         self.assertIn('她喜欢早上喝热茶。', self.manifest(chat, 'facts')['facts']['entries'][0]['text'])
 
+    def test_identical_old_paragraphs_do_not_guess_author_or_bypass_approval(self):
+        duplicate = '周末喜欢窝在家。'
+        content = f'{duplicate}\n\n早上喝热茶。\n\n{duplicate}'
+        self.seed(facts=content, lan_text=[duplicate])
+        approvals = []
+        chat = self.chat(lambda prompt: approvals.append(prompt) or 'n')
+        chat.profile.save_section('facts', content + '\n\n晚上早点休息。')
+        rows = self.manifest(chat, 'facts')['facts']['entries']
+        matching = [row for row in rows if row['text'] == duplicate]
+        self.assertEqual(['unknown', 'unknown'], [row['author'] for row in matching])
+        self.assertTrue(all(row['requires_approval'] for row in matching))
+        denied = self.run_tool(chat, 'profile_edit', {'section': 'facts',
+                               'ops': [{'op': 'retire', 'id': matching[1]['id']}]})
+        self.assertEqual('被拒绝', denied.state)
+        self.assertEqual(1, len(approvals))
+        self.assertEqual(1, chat.profile.read()['facts']['lan_text'].count(duplicate))
+        self.assertEqual(2, chat.profile.read()['facts']['text'].count(duplicate))
+
+    def test_completed_items_continue_from_the_returned_offset(self):
+        rows = [{'id': f'o{n}', 'text': f'第{n}件完成的事。' + '已经结束。' * 25,
+                 'status': 'completed', 'sources': [], 'completed_at': '2026-12-11T20:00:00',
+                 'created_at': '2026-12-11T20:00:00', 'updated_at': '2026-12-11T20:00:00'}
+                for n in range(1, 30)]
+        self.seed(ongoing=rows)
+        chat = self.chat()
+        args, seen = {'action': 'list', 'status': 'completed'}, []
+        for _ in range(len(rows)):
+            page = self.run_tool(chat, 'ongoing_update', args)
+            self.assertEqual('成功', page.state, page.result)
+            seen.extend(re.findall(r'^- (o\d+) ', page.result, re.M))
+            cursor = re.search(r'offset=(\d+) to continue', page.result.splitlines()[0])
+            if not cursor:
+                break
+            args['offset'] = int(cursor.group(1))
+        self.assertIn('offset', args)
+        self.assertEqual([row['id'] for row in rows], seen)
+
     def test_ongoing_manifest_lists_every_id_and_author(self):
         rows = [{'id': f'o{n}', 'text': f'第{n}件没做完的事。', 'status': 'active', 'sources': [],
                  'created_at': '2026-12-11T20:00:00', 'updated_at': '2026-12-11T20:00:00'}
@@ -416,7 +455,11 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.seed(facts=text, relationship=[
             item('c', text, status='uncertain'), item('keep', '重要的事当面说。')])
         chat = self.chat()
-        chat.profile.save_section('facts', '')
+        shown = chat.profile.read()['relationship']
+        with patch('veil.brain.learned_context._now', return_value='2026-12-12T08:00:00'):
+            chat.profile.save_section('facts', '')
+        with self.assertRaisesRegex(UserError, '请先刷新'):
+            chat.profile.save_relationship(shown['items'], expected_updated_at=shown['updated_at'])
         rows = self.manifest(chat, 'relationship')['relationship']
         self.assertEqual(['重要的事当面说。'], [row['text'] for row in rows['entries']])
         self.assertEqual(len('重要的事当面说。'.encode()), rows['used_bytes'])

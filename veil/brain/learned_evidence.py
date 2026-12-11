@@ -617,12 +617,14 @@ class LearnedEvidence:
 
     def _retire_rebutted_items(self, data, now):
         """Notes Lan vetoed are already hidden from Peter; retire them so they stop holding room he cannot see."""
-        for item in data['relationship']['items']:
+        block = data['relationship']
+        for item in block['items']:
             if (isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain')
                     and item.get('source') != 'user' and not item.get('locked')
                     and self._is_rebutted_by_lan(item.get('text'), data)):
                 item['status'] = 'outdated'
                 item['updated_at'] = now
+                block['updated_at'] = now
 
     def _identity_storage_projection(self, data):
         old = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
