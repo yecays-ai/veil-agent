@@ -154,7 +154,7 @@ body.detached-window[data-current-page="chat"] .voice-record-status{position:abs
 
 /* ---- 235: calm pass — one rounded window, avatar-first sidebar, no explanatory chrome ---- */
 html{background:transparent}
-.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.appearance-card .section-heading p,.models-card .section-heading p{display:none!important}
+.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.appearance-card .section-heading p:not(.setting-help-panel p),.models-card .section-heading p:not(.setting-help-panel p){display:none!important}
 .avatar-btn{flex:none;cursor:pointer;line-height:0}
 .avatar-btn:hover img{box-shadow:0 0 0 3px rgba(125,105,95,.22)}
 .avatar-btn img{transition:box-shadow .15s}

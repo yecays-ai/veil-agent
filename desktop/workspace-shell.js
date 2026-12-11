@@ -69,20 +69,46 @@
     return node;
   }
 
+  let helpCount = 0;
   window.veilSettingHelp = (label, ...lines) => {
-    const details = el('details', 'setting-help');
-    const icon = el('summary', '', 'ⓘ');
-    icon.setAttribute('aria-label', label + '的说明');
-    details.append(icon, ...lines.filter(Boolean).map(line => el('p', '', line)));
-    return details;
+    const wrap = el('div', 'setting-help');
+    const button = el('button', 'setting-help-button', 'ⓘ');
+    const panel = el('div', 'setting-help-panel');
+    panel.id = 'setting-help-live-' + (++helpCount);
+    panel.setAttribute('popover', 'auto');
+    button.type = 'button';
+    button.setAttribute('aria-label', label + '的说明');
+    button.setAttribute('popovertarget', panel.id);
+    panel.append(...lines.filter(Boolean).map(line => el('p', '', line)));
+    wrap.append(button, panel);
+    return wrap;
   };
 
   window.veilSettingTitle = (label, ...notes) => {
     const title = el('div', 'settings-title');
-    title.append(el('strong', '', label));
     if (notes.some(Boolean)) title.append(window.veilSettingHelp(label, ...notes));
+    title.append(el('strong', '', label));
     return title;
   };
+
+  document.addEventListener('beforetoggle', event => {
+    const panel = event.target;
+    if (event.newState !== 'open' || !panel.matches?.('.setting-help-panel')) return;
+    const icon = panel.previousElementSibling.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const below = height - icon.bottom - 10;
+    const above = icon.top - 10;
+    const flip = below < 150 && above > below;
+    panel.style.left = Math.max(12, Math.min(icon.left, width - Math.min(270, width - 24) - 12)) + 'px';
+    panel.style.top = flip ? 'auto' : (icon.bottom + 4) + 'px';
+    panel.style.bottom = flip ? (height - icon.top + 4) + 'px' : 'auto';
+    panel.style.maxHeight = (flip ? above : below) + 'px';
+  }, true);
+  document.addEventListener('scroll', event => {
+    const panel = document.querySelector('.setting-help-panel:popover-open');
+    if (panel && event.target !== panel) panel.hidePopover();
+  }, true);
 
   function applyVisualThemeState(visualTheme, broadcastToMain = false) {
     const themeId = ['rose', 'gold', 'blue', 'night'].includes(visualTheme) ? visualTheme : 'rose';

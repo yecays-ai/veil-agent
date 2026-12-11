@@ -565,7 +565,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Stage 3 P4/P5 Brain, Themes, Detached Pin & Custom CSS E2E checks
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelectorAll("#subnav-track .subnav-tab").length === 4'), 'brain-home or Nocturne 4-tab subnav did not render');
-  assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help summary"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
+  assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help-button"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-health]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-events]").click()');
@@ -645,13 +645,17 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
   await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
+  await chat.webContents.executeJavaScript('document.querySelector(\'[aria-label="自动翻译的说明"]\').scrollIntoView({block:"center"}); void 0');
+  await new Promise(resolve=>setTimeout(resolve,240));
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
   const settings = await chat.webContents.executeJavaScript(`(() => {
     const info = document.querySelector('[aria-label="自动翻译的说明"]');
     const toggle = document.querySelector('#chat-auto-translate');
     const seen = () => !!info.nextElementSibling.getClientRects().length;
     const start = toggle.checked, closed = !seen();
     info.click();
-    const opened = seen() && toggle.checked === start;
+    const opened = info.nextElementSibling.matches(':popover-open') && toggle.checked === start;
+    if (!opened) console.error('popover fixture: '+JSON.stringify({inDOM:!!info.isConnected,target:info.popoverTargetElement?.id,panel:info.nextElementSibling.id,display:getComputedStyle(info).display,rect:info.getBoundingClientRect().toJSON(),shown:seen(),toggle:toggle.checked,start}));
     info.click();
     return {
       closed, opened, closedAgain: !seen(),
