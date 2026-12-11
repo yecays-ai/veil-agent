@@ -229,7 +229,7 @@
       statusLine.textContent = st === 'completed'
         ? '本次巩固已完成，结果已写入治理链路。'
         : `已跳过或未执行：${rsn || st || '暂无新增可巩固素材'}`;
-      if (typeof renderBrainHome === 'function') renderBrainHome(host, req);
+      renderBrainHome(host, req);
     });
     viewBtn.addEventListener('click', () => window.veilWorkspace?.go('brain-cognition'));
     budgetBtn.addEventListener('click', () => window.veilWorkspace?.go('workspace-budget'));
@@ -256,13 +256,14 @@
     const hSum = data.health_summary;
     healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
 
+    const lastGrowthUpdate = gData?.summary?.last_updated_at;
     // 1. Top KPI row
     const kpiGrid = el('div', 'kpi-grid');
     const kpiDefs = [
       { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
       { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
       { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
-      { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: `最后更新 ${formatTime((gData && gData.summary && gData.summary.last_updated_at) || new Date().toISOString())}` },
+      { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
     ];
     for (const k of kpiDefs) {
       const card = el('article', 'veil-card kpi-card');
@@ -398,9 +399,8 @@
       { key: '30d', label: '近 30 天' },
       { key: 'custom', label: '自定义' },
     ];
-    let currentRange = '7d';
     let currentView = 'added_updated';
-    let currentGrowth = gData || { summary: {}, days: [] };
+    let currentGrowth = gOk ? gData : null;
     let selectedChartDate = '';
 
     const customWrap = el('div', 'inline-controls');
@@ -483,12 +483,16 @@
     };
 
     const drawGrowthChart = () => {
-      const days = currentGrowth.days || [];
-      const sum = currentGrowth.summary || {};
       legendBox.replaceChildren();
       axisY.replaceChildren();
       plotArea.replaceChildren();
       axisX.replaceChildren();
+      if (!currentGrowth) {
+        plotArea.append(el('p', 'muted', '无法读取记忆增长数据'));
+        return;
+      }
+      const days = currentGrowth.days || [];
+      const sum = currentGrowth.summary || {};
 
       if (currentView === 'types') {
         const byType = sum.by_type || {};
@@ -668,7 +672,6 @@
     let growthSeq = 0;
     const reloadGrowth = async (rangeKey, fDate = '', tDate = '') => {
       const seq = ++growthSeq;
-      currentRange = rangeKey;
       for (const b of rangeSeg.children) {
         b.setAttribute('aria-pressed', String(b.dataset.range === rangeKey));
       }
@@ -678,20 +681,17 @@
       if (tDate) qs.set('to_date', tDate);
       const res = await reqJson(req, `/api/brain/growth?${qs.toString()}`);
       if (seq !== growthSeq) return;
-      if (res.ok && res.data) {
-        currentGrowth = res.data;
-        drawGrowthChart();
-      }
+      currentGrowth = res.ok ? res.data : null;
+      drawGrowthChart();
     };
 
     for (const rb of rangeBtns) {
       const b = el('button', '', rb.label);
       b.type = 'button';
       b.dataset.range = rb.key;
-      b.setAttribute('aria-pressed', String(rb.key === currentRange));
+      b.setAttribute('aria-pressed', String(rb.key === '7d'));
       b.addEventListener('click', () => {
         if (rb.key === 'custom') {
-          currentRange = 'custom';
           customWrap.hidden = false;
           for (const ch of rangeSeg.children) ch.setAttribute('aria-pressed', String(ch.dataset.range === 'custom'));
         } else {
@@ -737,7 +737,7 @@
     let lastReportMarkdown = '';
 
     const fetchAndCopyReport = async (fmt, download = false) => {
-      const s = currentGrowth.summary || {};
+      const s = currentGrowth?.summary || {};
       const qs = new URLSearchParams({
         from_date: s.from_date || '',
         to_date: s.to_date || '',

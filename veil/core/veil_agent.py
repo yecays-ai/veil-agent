@@ -41,7 +41,7 @@ from contextlib import nullcontext
 from veil.server import chat_timeline, settings_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
-                         TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
+                         TooLong, UserError, _ToolExecution, now, timeline_time)
 from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
     safe_tool_activity_detail,

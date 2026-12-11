@@ -694,7 +694,6 @@ class FilesystemTools:
             return self._move_lab_file(args)
         if name == 'lab_file_digest':
             return self._lab_file_digest(args)
-        own = None
         try:
             resolved = {}
             for key, index, value in _path_arguments(name, args):
@@ -710,18 +709,17 @@ class FilesystemTools:
             paths = [_summary(self.workspace, path) for path in resolved.values()]
             summary = ', '.join(paths)
             if name == 'grant_append':
-                own = self._checked_own_path(args['path'])
-                return self._invoke_append(name, own, summary, args, approval, should_stop=should_stop)
+                target = self._checked_own_path(args['path'])
+                return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
             if name in ('write_file', 'append_file', 'create_directory', 'edit_file', 'delete_file'):
-                own = self._checked_own_path(args['path'])  # relative, no '..', no links
-                if not self._is_journal(own):
+                target = self._checked_own_path(args['path'])  # relative, no '..', no links
+                if not self._is_journal(target):
                     return self._invoke_own(name, args['path'], args, summary)
                 if name != 'write_file' and name != 'append_file':
-                    return 'The growth journal can only be appended to (with its own grant).', '被拒绝', summary
-            if name in ('append_file', 'grant_append'):
-                return self._invoke_append(name, own or next(iter(resolved.values())), summary, args, approval, should_stop=should_stop)
-            if policy == 'ask':
-                target = own or next(iter(resolved.values()))
+                    return 'The growth journal can only be appended to (with its target grant).', '被拒绝', summary
+            if name == 'append_file':
+                return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
+            if name == 'write_file':
                 if target.exists():
                     return 'The target already exists and overwriting is not allowed. Choose a new filename or use an authorized append operation.', '被拒绝', summary
                 denied_msg = '{user_name} did not approve this write, so the file was not changed. Ask for approval if it is still needed.'
@@ -1069,9 +1067,11 @@ class FilesystemTools:
             return f'Appended {len(data)} bytes and verified them with SHA-256; existing content was preserved.', '成功', summary
         except FileExistsError:
             return 'The target already exists and overwriting is not allowed. No content was written; choose a new filename.', '被拒绝', summary
+        except UnicodeEncodeError:
+            return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
         except ValueError:
             return 'The lab path is invalid, too long, or redirected through a link. No content was written; choose a valid short path inside the lab.', '被拒绝', summary
-        except (OSError, UnicodeError):
+        except OSError:
             return 'The lab operation or its post-write verification failed, so a complete save cannot be confirmed. Read the file before deciding whether to retry.', '出错', summary
 
     def _delete_own_file(self, raw, target, summary):

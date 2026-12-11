@@ -6,6 +6,8 @@
 
 > 记忆维护闭环（本单，待合并、未部署）：新增按需 `profile_manifest` 和一次保存多条 `profile_edit`，关系、事实、成长聊天共用 manifest；Dream 关系写入走同一路径，事实/成长全段重写保留原路径。按 id 合并/退条一次提交；整理旧条目时继承原 `sources`，新增事实仍需自己的证据；回执给出前后字节与真实 freed 字节。Lan 桌面保存只把实际改动的段落记为她写的，不再冻结整段；关系、事实、成长、未完成事项里她写的内容先弹一次现有审批，等待期间不持写锁，批准后按内容指纹复核；有聊天证据的笔记作者仍是 Peter，不额外审批。未完成事项的 manifest 给当前全部 id/作者，已完成用 `ongoing_update` 的 list 读取；Dream payload 带 sources、不再截 16/10，新增/修改/合并都走实际写入，受保护条目跳过并继续。模型入口移除 `profile_append`/`profile_replace`。关闭经历草稿后不留正文；自主删除被拒后不复制记忆；跨栏重复的被否决段落不再占容量；正常记忆的历史不再被旧隐藏标志拦住。Peter 视角闭环测试见 `tests/test_peter_profile_maintenance.py`。
 
+> CodeQL 周检收尾（未合并、未部署）：记忆增长读取失败不再显示当前时间或空图，Lab 文件编码失败回执不再误指路径；清理核实无引用的规则和导入。未改扫描口径、权限或运行数据。
+
 > 仓库维护中心（#597 已合并，正式网页和首次 CodeQL 周检已验证）：独立静态页 [yecays-ai.github.io/veil-agent](https://yecays-ai.github.io/veil-agent/)，GitHub Actions 官方 Pages 发布，复用现有体积与 CI 统计，展示生产/测试/文档口径、模块变化、搬运提示、巨无霸文件、历史周报和体检结果。Vulture（6 条生产发现，按上一次成功结果比较）与 Radon（D–F 函数，只排行和数量，不判断修复）；CodeQL 只接周检与手动运行，双语言待核实线索；Pyright、jscpd、pydeps、Bandit、Semgrep 不接入。普通 main push 只刷新体积，CI 历史与深扫每周/手动更新；数据只保存在 `maintenance-records`，不进入 Peter 运行时，不访问正式数据。
 
 > 手机与桌面聊天外观（#595 已合并、已部署）：照片发出立即显示，多图成组，刷新可恢复，失败可重试；共用选模搜索、备用队列和参数滑杆，设置去掉多余说明。照片交互独立于聊天展示，无新配置、API 或数据迁移。
