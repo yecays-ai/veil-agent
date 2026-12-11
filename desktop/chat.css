@@ -414,7 +414,8 @@ body{isolation:isolate}
 
 /* Native disclosure, shared by the desktop and phone settings. */
 .settings-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px}
-.settings-title{display:flex;align-items:baseline;gap:3px}
+.settings-title{display:flex;align-items:center;gap:3px}
+#more-view .settings-title>:is(h3,h4){margin:0}
 .setting-name{flex:0 1 110px;font-size:12px}
 .setting-help{display:inline-flex;vertical-align:middle;flex:none}
 .page .setting-help-button{display:inline-grid;place-items:center;width:28px;height:30px;min-height:0;padding:0;border:0;background:transparent;color:var(--muted);line-height:1;box-shadow:none}
