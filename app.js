@@ -679,7 +679,7 @@
   async function init() {
     bind();
     const results = await Promise.allSettled([
-      getJson('./data/repo.json'), getJson('./data/activity.json'), getJson('./data/health.json'),
+      getJson('./records/repo.json'), getJson('./records/activity.json'), getJson('./records/health.json'),
     ]);
     if (results[0].status === 'fulfilled') state.repo = results[0].value;
     if (results[1].status === 'fulfilled') state.activity = results[1].value;

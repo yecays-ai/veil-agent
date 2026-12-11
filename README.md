@@ -4,7 +4,7 @@
 
 - 页面：`https://yecays-ai.github.io/veil-agent/`（Lan 已确认启用 GitHub Pages；源为 `gh-pages` 分支根目录）
 - 构建：GitHub Actions `Repository maintenance`（`.github/workflows/repo-health.yml`）
-- 数据：全部在 `maintenance/data/*.json`，没有数据库和常驻后端。
+- 数据：全部在 `maintenance/records/*.json`，没有数据库和常驻后端。
 
 ## 页面包含什么
 
@@ -44,9 +44,9 @@
 
 ```powershell
 python -m pip install vulture==2.16 radon==6.0.1
-python scripts/repo_health.py --json maintenance/data/repo.json --history-weeks 26
-python scripts/repo_health_ci.py --json maintenance/data/activity.json --weeks 12
-python scripts/repo_maintenance_scan.py --output maintenance/data/health.json
+python scripts/repo_health.py --json maintenance/records/repo.json --history-weeks 26
+python scripts/repo_health_ci.py --json maintenance/records/activity.json --weeks 12
+python scripts/repo_maintenance_scan.py --output maintenance/records/health.json
 python -m http.server 8765 --bind 127.0.0.1 --directory maintenance
 ```
 
@@ -58,7 +58,7 @@ python -m http.server 8765 --bind 127.0.0.1 --directory maintenance
 - 手动 `workflow_dispatch`：同一套流程，可随时重跑。
 - 每次 push 到 `main`：刷新体积与活动数据并部署；不重跑深度扫描，沿用上次结果。
 - PR 只有改动维护脚本、工作流或 `maintenance/` 时才运行一次构建校验，不进入日常产品 PR 的等待路径。
-- 部署方式：构建产物推到 `gh-pages` 分支；Pages 源设置为该分支根目录。历史扫描摘要累计在该分支的 `data/health.json` 中。
+- 部署方式：构建产物推到 `gh-pages` 分支；Pages 源设置为该分支根目录。历史扫描摘要累计在该分支的 `records/health.json` 中。
 - 成本：公开仓库的 Actions 分钟免费；不引入付费模型、数据库或常驻服务器。普通 push 约 1–2 分钟，周检约 2 分钟，主要耗时在 GitHub API 读取 CI 详情。
 
 ## Pages 设置
