@@ -411,6 +411,16 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.seed(relationship=[item('a', '她忙的时候不要连发消息。')])
         self.assertNotIn('note', self.manifest(self.chat(), 'relationship')['relationship'])
 
+    def test_note_lan_vetoed_is_retired_not_left_hidden_and_counted(self):
+        text = '她不喜欢被追问行程。'
+        self.seed(facts=text, relationship=[
+            item('c', text, status='uncertain'), item('keep', '重要的事当面说。')])
+        chat = self.chat()
+        chat.profile.save_section('facts', '')
+        rows = self.manifest(chat, 'relationship')['relationship']
+        self.assertEqual(['重要的事当面说。'], [row['text'] for row in rows['entries']])
+        self.assertEqual(len('重要的事当面说。'.encode()), rows['used_bytes'])
+
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')
         chat = self.chat()

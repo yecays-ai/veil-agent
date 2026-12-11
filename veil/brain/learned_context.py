@@ -778,6 +778,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 block['lan_text'] = preserved_lan_text(block['text'], text, block.get('lan_text'))
             block['text'] = text
             block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, section, before_bytes=before_bytes)
             self._commit_with_version(f'save_{section}', before, data)
             return data
@@ -816,6 +817,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     item.pop('lan_completed', None)
             block['items'] = list(revised.values())
             block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
             self._commit_with_version('save_ongoing', before, data)
             return data
@@ -912,6 +914,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             self._validate_relationship_items(cleaned)
             rel_block['items'] = cleaned
             rel_block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, 'relationship', before_bytes=before_bytes)
             self._commit_with_version('save_relationship', before, data)
             return data
