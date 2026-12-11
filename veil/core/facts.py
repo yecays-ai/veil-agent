@@ -122,7 +122,7 @@ def short_activity_text(value, limit=180):
 
 
 def tool_failed(item):
-    return item.get('state') not in ('成功', '已降级') or item.get('result_state') == '结果过长'
+    return item.get('state') not in ('成功', '已降级', '已停止') or item.get('result_state') == '结果过长'
 
 
 def tool_state(item):

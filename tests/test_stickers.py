@@ -134,6 +134,35 @@ class StickerToolTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('bubble_up sticker:', text)
 
+    def test_a_wrong_name_or_pack_lists_what_can_be_copied(self):
+        self.library.add_pack('空包')
+        text, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('丑猫/打人', text)
+        self.assertNotIn('Names:  ', text)
+        text, state = run_tool(self.library, {'pack': '不存在的包'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('丑猫 (1)', text)
+        self.assertIn('空包 (0)', text)
+
+    def test_large_pack_lists_names_beyond_the_first_page(self):
+        from unittest.mock import patch
+        from veil.chat.stickers import MAX_NAMES_LISTED
+        names = [f'贴纸{i}' for i in range(MAX_NAMES_LISTED + 1)]
+        with patch.object(self.library, 'names', return_value=('丑猫', names)):
+            hint, state = run_tool(self.library, {'pack': '丑猫', 'look': '没有'})
+            self.assertEqual(state, '被拒绝')
+            self.assertIn(f'offset: {MAX_NAMES_LISTED}', hint)
+            text, state = run_tool(self.library, {'pack': '丑猫', 'offset': MAX_NAMES_LISTED})
+            self.assertEqual(state, '成功')
+            self.assertTrue(text.endswith(names[-1]))
+
+    def test_empty_library_is_not_a_read_error(self):
+        library = StickerLibrary(self.library.root / 'empty-library')
+        text, state = run_tool(library, {'pack': '不存在'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('no sticker packs yet', text)
+
     def test_peter_looks_only_when_he_asks(self):
         text, state = run_tool(self.library, {'pack': '丑猫', 'look': '打人'})
         self.assertEqual(state, '成功')

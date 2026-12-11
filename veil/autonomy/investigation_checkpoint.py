@@ -320,7 +320,7 @@ class InvestigationCheckpoint:
                 confirmed.append(self._work_row(item))
             elif state == '结果未知':
                 unconfirmed.append(self._work_row(item))
-            elif state in ('被拒绝', '出错', '已停止') and item.get('read_only') is False:
+            elif state in ('被拒绝', '出错') and item.get('read_only') is False:
                 failed.append(self._work_row(item))
         return confirmed, unconfirmed, failed
 

@@ -203,7 +203,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("time.monotonic", side_effect=[0.0, 0.1, 5.0, 5.1]):
             res, state, summary = sandbox.invoke({"path": "good.py", "timeout": 2})
 
-        self.assertEqual(state, "已停止")
+        self.assertEqual(state, "出错")
         self.assertIn("Timed Out", res)
         self.assertTrue(any("docker" in k and "kill" in k for k in killed))
 
@@ -359,7 +359,7 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("time.monotonic", side_effect=[0.0, 0.1, 5.0, 5.1]):
             res, state, summary = sandbox.invoke({"path": "good.py", "timeout": 2})
 
-        self.assertEqual(state, "已停止")
+        self.assertEqual(state, "出错")
         self.assertIn("Timed Out", res)
         self.assertFalse((self.lab / "corrupt.json").exists())
 
@@ -393,8 +393,9 @@ class LabSandboxExecutionTests(unittest.TestCase):
              patch("veil.life.lab_sandbox.MAX_WORKSPACE_DISK_BYTES", 512):
             res, state, summary = sandbox.invoke({"path": "good.py"})
 
-        self.assertEqual(state, "已停止")
+        self.assertEqual(state, "出错")
         self.assertIn("Workspace disk limit", res)
+        self.assertFalse((self.lab / "huge.dat").exists())
         self.assertTrue(any("docker" in k and "kill" in k for k in killed))
 
     def test_large_output_stream_drains_without_pipe_deadlock(self):
