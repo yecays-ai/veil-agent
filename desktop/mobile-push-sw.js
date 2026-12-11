@@ -1,3 +1,6 @@
+self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+
 self.addEventListener('push', event => {
   const data = event.data.json();
   event.waitUntil(self.registration.showNotification(data.title, {
@@ -16,12 +19,15 @@ self.addEventListener('notificationclick', event => {
     if (url.origin !== self.location.origin || url.pathname !== '/mobile/') return;
     const { approval, approvalId } = event.notification.data || {};
     const target = /^(?:[a-f0-9]{12}|live-\d+)$/.test(approvalId) ? '=' + approvalId : '';
-    url.hash = approval ? 'push-approval' + target : 'push-chat';
+    const route = approval ? 'approval' + target : 'chat';
+    url.searchParams.set('from_push', route);
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const page = pages.find(client => new URL(client.url).pathname === '/mobile/');
     if (page) {
-      const opened = await page.navigate(url.href);
-      if (opened) return opened.focus();
+      // An existing iOS home-screen window can be refocused without applying a fragment navigation.
+      page.postMessage({ type: 'veil-push-open', route });
+      const opened = await page.navigate(url.href).catch(() => null);
+      return (opened || page).focus();
     }
     return self.clients.openWindow(url.href);
   })());

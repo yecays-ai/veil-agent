@@ -371,15 +371,26 @@ if (document.documentElement.classList.contains('mobile')) {
   const toggle = document.querySelector('#phone-push-toggle');
   const test = document.querySelector('#phone-push-test');
   const status = document.querySelector('#phone-push-status');
-  const openFromNotification = () => {
-    const approval = location.hash.match(/^#push-approval(?:=([a-f0-9]{12}|live-\d+))?$/);
+  const openPushRoute = route => {
+    if (typeof route !== 'string') return;
+    const approval = route.match(/^approval(?:=([a-f0-9]{12}|live-\d+))?$/);
     if (approval) window.veilApprovalsNotify?.openChat(approval[1]);
-    else if (location.hash === '#push-chat') window.setPage?.('chat');
-    else return;
-    history.replaceState(null, '', location.pathname + location.search);
+    else if (route === 'chat') (window.veilSetPage || window.setPage)?.('chat');
+  };
+  const openFromNotification = () => {
+    const url = new URL(location.href);
+    const route = url.searchParams.get('from_push') || url.hash.replace(/^#push-/, '');
+    if (!route) return;
+    openPushRoute(route);
+    url.searchParams.delete('from_push');
+    if (url.hash.startsWith('#push-')) url.hash = '';
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
   };
   addEventListener('DOMContentLoaded', openFromNotification, { once: true });
   addEventListener('hashchange', openFromNotification);
+  navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data?.type === 'veil-push-open') openPushRoute(event.data.route);
+  });
   if (panel) {
     panel.hidden = false;
     toggle.disabled = true;

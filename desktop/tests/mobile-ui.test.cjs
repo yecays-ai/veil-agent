@@ -160,14 +160,15 @@ test('phone push opens the existing app on approval and opens chat from cold sta
   assert.equal(notices.length, 3);
   assert.ok(notices.every(([, opts]) => !opts.tag));
   await run('notificationclick', {notification: {close() {}, data: notices[0][1].data}});
-  assert.equal(opened[0], 'https://phone.example/mobile/?t=local#push-chat');
+  assert.equal(opened[0], 'https://phone.example/mobile/?t=local&from_push=chat');
   const existing = [];
   context.self.clients.matchAll = async () => [{
     url: 'https://phone.example/mobile/?t=local',
+    postMessage: ({route}) => existing.push(route),
     navigate: async url => { existing.push(url); return {focus: async () => existing.push('focused')}; },
   }];
   await run('notificationclick', {notification: {close() {}, data: notices[2][1].data}});
-  assert.deepEqual(existing, ['https://phone.example/mobile/?t=local#push-approval=aaaaaaaaaaaa', 'focused']);
+  assert.deepEqual(existing, ['approval=aaaaaaaaaaaa', 'https://phone.example/mobile/?t=local&from_push=approval%3Daaaaaaaaaaaa', 'focused']);
   assert.equal(opened.length, 1);
 });
 
@@ -188,8 +189,8 @@ test('first enable requests iPhone permission and removing a stale subscription 
   const context = {
     URL, URLSearchParams, Uint8Array, Notification, atob, Response,
     addEventListener() {}, isSecureContext: true, matchMedia: () => ({matches: true}),
-    location: {origin: 'https://phone.example', search: '?t=local'},
-    navigator: {serviceWorker: {register: async () => {}, ready: Promise.resolve(registration)}},
+    location: {origin: 'https://phone.example', search: '?t=local', href: 'https://phone.example/mobile/?t=local'},
+    navigator: {serviceWorker: {addEventListener() {}, register: async () => {}, ready: Promise.resolve(registration)}},
     caches: {open: async () => ({put: async () => calls.push('cache')}), delete: async () => calls.push('clear')},
     document: {documentElement: {classList: {contains: () => true}}, querySelector: id => elements[id]},
     window: {PushManager: true, veilDesktop: {request: async (_, body) => {
