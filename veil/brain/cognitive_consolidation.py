@@ -821,25 +821,10 @@ class CognitiveConsolidator:
             'remaining_bytes': int(rel.get('remaining_bytes') or 0),
             'degraded': bool(rel.get('degraded')),
         }
-        snap['relationship_items'] = [
-            {
-                'id': str(it.get('id') or ''),
-                'text': str(it.get('text') or ''),
-                'status': str(it.get('status') or ''),
-                'source': str(it.get('source') or ''),
-                'locked': bool(it.get('locked')),
-                'sources': list(it.get('sources') or []),
-            }
-            for it in (rel.get('items') or [])
-            if isinstance(it, dict) and it.get('status') != 'outdated'
-        ]
+        snap['relationship_items'] = relationship_entries(rel.get('items') or [])
         snap['vetoed_count'] = len(rel.get('vetoed') or [])
         ongoing = (status.get('ongoing') or {}).get('items') or []
-        snap['ongoing_items'] = [
-            {'id': str(it.get('id') or ''), 'text': str(it.get('text') or ''), 'status': str(it.get('status') or '')}
-            for it in ongoing
-            if isinstance(it, dict) and it.get('status') in ('active', 'uncertain')
-        ]
+        snap['ongoing_items'] = ongoing_entries(ongoing)
         return snap
 
     def select_batch(self, state, values):
@@ -1022,8 +1007,8 @@ class CognitiveConsolidator:
                 'growth': existing['growth'],
                 'section_capacity': existing.get('section_capacity') or {},
                 'lan_text': existing.get('lan_text') or {},
-                'relationship': relationship_entries(existing['relationship_items']),
-                'ongoing': ongoing_entries(existing['ongoing_items']),
+                'relationship': existing['relationship_items'],
+                'ongoing': existing['ongoing_items'],
             },
             'new_experiences': [pack_mem(m) for m in new_slice],
             'related_past_anchors': [pack_mem(m) for m in anchor_slice],

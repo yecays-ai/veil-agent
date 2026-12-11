@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.tools.learned_tools import PROFILE_EDIT, PROFILE_MANIFEST
+from veil.tools.learned_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
 
 
 CONFIG = '''name = "Test"
@@ -87,7 +87,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
             name=name, arguments=json.dumps(args, ensure_ascii=False)))
 
     def run_tool(self, chat, name, args):
-        offered = [PROFILE_EDIT] if name == 'profile_edit' else [PROFILE_MANIFEST]
+        offered = {'profile_edit': [PROFILE_EDIT], 'profile_manifest': [PROFILE_MANIFEST],
+                   'ongoing_update': [ONGOING_TOOL]}[name]
         return chat._execute_tool_call(self.call(name, args), 'req-1', 'call-1', False, offered)
 
     def manifest(self, chat, section=None):
@@ -329,6 +330,44 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         chat.profile.restore_relationship_item('b')
         current = [row for row in chat.profile.read()['relationship']['items'] if row['status'] != 'outdated']
         self.assertEqual(['重要的事当面说。'], [row['text'] for row in current])
+
+    def test_completed_items_are_readable_through_the_ongoing_tool(self):
+        self.seed(ongoing=[{'id': 'o1', 'text': '还没做完的事。', 'status': 'active', 'sources': [],
+                            'created_at': '2026-12-11T20:00:00', 'updated_at': '2026-12-11T20:00:00'}])
+        chat = self.chat()
+        done = self.run_tool(chat, 'ongoing_update', {'action': 'complete', 'id': 'o1'})
+        self.assertEqual('成功', done.state, done.result)
+        listed = self.run_tool(chat, 'ongoing_update', {'action': 'list', 'status': 'all'})
+        self.assertEqual('成功', listed.state, listed.result)
+        self.assertIn('- o1', listed.result)
+        self.assertIn('还没做完的事。', listed.result)
+
+    def test_chat_evidence_note_is_authored_by_peter_not_lan(self):
+        self.seed()
+        chat = self.chat()
+        chat.send('我喜欢先看短摘要。', message_id='src-1')
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'relationship',
+            'ops': [{'op': 'add', 'text': '她喜欢先看短摘要。', 'status': 'confirmed',
+                     'sources': ['chat:src-1']}]})
+        self.assertEqual('成功', result.state, result.result)
+        row = self.entry(chat, 'relationship', '她喜欢先看短摘要')
+        self.assertEqual('character', row['author'])
+        self.assertEqual('evidence', row['source'])
+        self.assertFalse(row['requires_approval'])
+
+    def test_approval_shows_full_long_before_and_after(self):
+        old = '她说过：' + ('这是一段很长的旧关系约定，需要完整看到，' * 8) + '结尾旧。'
+        new = '她说过：' + ('这是一段很长的新的关系约定，需要完整看到，' * 8) + '结尾新。'
+        self.seed(relationship=[item('long', old, source='user')])
+        seen = []
+        chat = self.chat(lambda prompt: (seen.append(prompt), 'y')[1])
+        row = self.entry(chat, 'relationship', '这是一段很长的旧关系')
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'relationship', 'ops': [{'op': 'replace', 'id': row['id'], 'text': new}]})
+        self.assertEqual('成功', result.state, result.result)
+        self.assertIn(old, seen[0])
+        self.assertIn(new, seen[0])
 
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')

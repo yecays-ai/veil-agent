@@ -15,13 +15,14 @@ EDIT_SECTIONS = ('facts', 'growth', 'relationship')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 
 
-def _lc():
-    from veil.brain import learned_context
-    return learned_context
-
-
 def _now():
-    return _lc()._now()
+    from veil.brain.learned_context import _now as now
+    return now()
+
+
+def _tight():
+    from veil.brain.learned_context import TIGHT_REMAINING_BYTES
+    return TIGHT_REMAINING_BYTES
 
 
 def _paragraphs(text):
@@ -170,12 +171,9 @@ class ProfileMaintenance:
                 'max_bytes': limit,
                 'remaining_bytes': max(0, limit - used),
                 'updated_at': block.get('updated_at', ''),
-                'entries': self._manifest_entries(data, name),
+                'entries': manifest_entries(data, name),
             }
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
-
-    def _manifest_entries(self, data, section):
-        return manifest_entries(data, section)
 
     # ---------------------------------------------------------------- write
 
@@ -275,7 +273,7 @@ class ProfileMaintenance:
                     if error:
                         return {'error': error + ' Nothing was changed.'}
                 additions.extend({'text': part, 'lan': False} for part in _paragraphs(text))
-                changes.append('add: ' + text[:140])
+                changes.append('add: ' + text)
                 continue
             index, error = self._locate_section(section, op.get('id'), originals)
             if error:
@@ -293,10 +291,10 @@ class ProfileMaintenance:
                         return {'error': error + ' Nothing was changed.'}
                 replaced[index] = [{'text': part, 'lan': target['lan']}
                                    for part in _paragraphs(text)]
-                changes.append(f'replace {op["id"]}: {target["text"][:80]} -> {text[:100]}')
+                changes.append(f'replace {op["id"]}: {target["text"]} -> {text}')
             else:
                 removed.add(index)
-                changes.append(f'retire {op["id"]}: {target["text"][:100]}')
+                changes.append(f'retire {op["id"]}: {target["text"]}')
         entries = []
         for index, original in enumerate(originals):
             if index in removed:
@@ -318,7 +316,7 @@ class ProfileMaintenance:
 
     def _plan_relationship(self, work, ops, allow_protected):
         block = work.get('relationship') or {}
-        items = block.get('items') or []
+        items = block.setdefault('items', [])
         current = {str(item.get('id')): item for item in items
                    if isinstance(item, dict) and item.get('status') != 'outdated'}
         before = self._section_bytes(work, 'relationship')
@@ -349,7 +347,7 @@ class ProfileMaintenance:
                 item = self._new_relationship_item(text, provenance, notes)
                 items.append(item)
                 current[item['id']] = item
-                changes.append('add: ' + text[:140])
+                changes.append('add: ' + text)
                 continue
             item_id = op.get('id')
             target = current.get(item_id)
@@ -360,7 +358,7 @@ class ProfileMaintenance:
             if kind == 'retire':
                 if target.get('source') == 'user':
                     protected.append(target.get('text', ''))
-                changes.append(f'retire {item_id}: {target.get("text", "")[:100]}')
+                changes.append(f'retire {item_id}: {target.get("text", "")}')
                 target['status'] = 'outdated'
                 target['updated_at'] = _now()
                 current.pop(item_id, None)
@@ -388,7 +386,7 @@ class ProfileMaintenance:
                 return {'error': replacement['error'] + ' Nothing was changed.'}
             items.append(replacement['item'])
             current[replacement['item']['id']] = replacement['item']
-            changes.append(f'replace {item_id}: {target.get("text", "")[:80]} -> {text[:100]}')
+            changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
             superseding.append((replacement['item']['id'], [ref for ref in inherit_ids if ref != item_id]))
             target['status'] = 'outdated'
             target['updated_at'] = _now()
@@ -553,6 +551,6 @@ class ProfileMaintenance:
         left = max(0, limit - used)
         tool = 'ongoing_update' if section == 'ongoing' else 'profile_manifest'
         hint = (f' Only {left} UTF-8 bytes remain in {section}; use {tool} to see what can be '
-                f'shortened or retired before writing more.') if left <= _lc().TIGHT_REMAINING_BYTES else ''
+                f'shortened or retired before writing more.') if left <= _tight() else ''
         message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
         return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.' + hint, *result[1:])
