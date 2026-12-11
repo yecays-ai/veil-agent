@@ -1,3 +1,4 @@
+"""Peter's profile tools: one on-demand manifest, one atomic editor, and ongoing items."""
 
 SECTION_PARAM = {'type': 'string', 'enum': ['facts', 'growth', 'relationship'],
                  'description': ('facts = stable facts and preferences about the user; '
@@ -12,31 +13,45 @@ RELATIONSHIP_SOURCES = {'type': 'array', 'items': {'type': 'string'},
                         'description': ('relationship only: evidence refs pointing to the user\'s words, '
                                         'like chat:<message_id>, event:<id>, memory:<id>. '
                                         'Without verifiable user evidence it stays uncertain.')}
-PROFILE_APPEND = {'type': 'function', 'function': {
-    'name': 'profile_append',
-    'description': ('Add a passage to the user\'s profile (each section has its own UTF-8 byte budget; '
-                    'the result reports bytes used and warns when a section is nearly full). '
-                    'facts = about the user; growth = your own lessons; relationship = shared agreements '
-                    'and boundaries. Use profile_replace to revise a passage. When the user sets a lasting '
-                    'ritual or boundary, consider a relationship entry without being asked. Cite the '
-                    'user\'s saved words with search_chat_history; request confirmed only with evidence. '
-                    'Direct use.'),
+
+PROFILE_MANIFEST = {'type': 'function', 'function': {
+    'name': 'profile_manifest',
+    'description': ('Read the editable profile on demand: each section\'s used/limit bytes and every '
+                    'current entry\'s id, exact text, author, lock, sources, byte size and whether it '
+                    'needs the user\'s approval. Use it before merging, shortening or retiring anything; '
+                    'do not guess ids or old text. Not carried on every turn.'),
     'parameters': {'type': 'object', 'properties': {
-        'text': {'type': 'string', 'minLength': 1}, 'section': SECTION_PARAM,
-        'status': RELATIONSHIP_STATUS, 'sources': RELATIONSHIP_SOURCES},
-        'required': ['text'], 'additionalProperties': False},
+        'section': {'type': 'string', 'enum': ['facts', 'growth', 'relationship', 'ongoing'],
+                    'description': 'Omit to read all four sections.'}},
+        'additionalProperties': False},
 }}
-PROFILE_REPLACE = {'type': 'function', 'function': {
-    'name': 'profile_replace',
-    'description': ('Revise or retire a passage in their profile (empty new_text retires it). '
-                    'old_text must match once in its section. Use it also to merge or shorten a section '
-                    'that reports nearly full: the replacement must free bytes. In relationship, old notes '
-                    'stay as outdated history; user-locked items cannot change. Direct use.'),
+
+PROFILE_EDIT = {'type': 'function', 'function': {
+    'name': 'profile_edit',
+    'description': ('Change the profile in one atomic save. section is required. Each op is add '
+                    '(text, optional status/sources), replace (id, text, optional inherit_from/status/'
+                    'sources) or retire (id). To merge, replace one entry and put the other ids in '
+                    'inherit_from, then retire them in the same call; their evidence is carried over. '
+                    'Omit sources when reorganizing existing notes so the old evidence is kept; a new '
+                    'claim needs its own sources. The receipt reports bytes freed or used. Entries the '
+                    'user wrote need her approval; locked entries cannot change. Read profile_manifest first.'),
     'parameters': {'type': 'object', 'properties': {
-        'old_text': {'type': 'string', 'minLength': 1}, 'new_text': {'type': 'string'},
-        'section': SECTION_PARAM, 'status': RELATIONSHIP_STATUS, 'sources': RELATIONSHIP_SOURCES},
-        'required': ['old_text', 'new_text'], 'additionalProperties': False},
+        'section': SECTION_PARAM,
+        'ops': {'type': 'array', 'minItems': 1, 'maxItems': 20, 'items': {
+            'type': 'object',
+            'properties': {
+                'op': {'type': 'string', 'enum': ['add', 'replace', 'retire']},
+                'id': {'type': 'string', 'description': 'Manifest id; required for replace/retire.'},
+                'text': {'type': 'string', 'description': 'Entry text; required for add/replace.'},
+                'status': RELATIONSHIP_STATUS,
+                'sources': RELATIONSHIP_SOURCES,
+                'inherit_from': {'type': 'array', 'items': {'type': 'string'},
+                                 'description': 'Other entry ids whose evidence this replacement carries.'},
+            },
+            'required': ['op'], 'additionalProperties': False}},
+    }, 'required': ['section', 'ops'], 'additionalProperties': False},
 }}
+
 ONGOING_TOOL = {'type': 'function', 'function': {
     'name': 'ongoing_update',
     'description': ('Track something not finished: a promise, a shared plan, an unresolved argument, or '
@@ -46,12 +61,14 @@ ONGOING_TOOL = {'type': 'function', 'function': {
                     'the actual history; keep source ids; if evidence is insufficient use status uncertain. '
                     'When you complete something, say in sources what showed it was over (the user\'s tone '
                     'counts as evidence). Finished items are no longer sent to you: you only see how many '
-                    'there are, and action list returns them with the completion time. Archive was removed; '
-                    'use complete. This section has a small byte budget; when it reports nearly full, '
-                    'complete or shorten old items instead of adding more.'),
+                    'there are; call ongoing_update with action=list to read them, including who completed each one. '
+                    'This section has a small byte budget; when it reports nearly full, complete or shorten '
+                    'old items instead of adding more.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['add', 'update', 'complete', 'reopen', 'list']},
         'id': {'type': 'string', 'description': 'Required for update/complete/reopen.'},
+        'offset': {'type': 'integer', 'minimum': 0,
+                   'description': 'For list only: use the offset shown by the previous result to continue.'},
         'text': {'type': 'string', 'description': 'Short current state; required for add.'},
         'sources': {'type': 'array', 'items': {'type': 'string'},
                     'description': 'References such as chat:<message_id>, memory:<id>, long_task:<id>.'},

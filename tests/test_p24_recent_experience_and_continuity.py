@@ -464,7 +464,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         )
         chat.send('Remember we always have tea at 4pm.', message_id='u-rel-1')
         chat_joined = '\n'.join(str(m.get('content')) for m in captured[-1])
-        self.assertIn('Use profile_append (section relationship)', chat_joined)
+        self.assertIn('Use profile_manifest with section "relationship"', chat_joined)
         self.assertIn('status "confirmed"', chat_joined)
         self.assertIn('chat:u-rel-1', chat_joined)
         self.assertNotIn('Before replying', chat_joined)

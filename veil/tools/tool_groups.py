@@ -15,7 +15,7 @@ ALWAYS_ON = frozenset({
     'mcp__printer__print_note', 'open_lab_game', 'preview_lab_page', 'desktop_create_file',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
-    'profile_append', 'profile_replace', 'autonomy_history',
+    'profile_manifest', 'profile_edit', 'autonomy_history',
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',

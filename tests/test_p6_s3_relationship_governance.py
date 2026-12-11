@@ -216,7 +216,7 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertEqual(path.read_bytes(), before)
         self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
-        self.assertIn('profile_replace', message)
+        self.assertIn('profile_edit', message)
         # Dream keys its rejected_budget retry accounting on this token; keep it in refusals.
         self.assertIn('limit is', message)
         # Merging in place frees room instead of fighting the same ceiling.
@@ -246,7 +246,7 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         self.assertIn('Only 5 UTF-8 bytes remain', repeated)
         self.assertEqual(self.lc.path.read_bytes(), before)
         self.assertIn('relationship is full', message)
-        self.assertIn('profile_replace', message)
+        self.assertIn('profile_edit', message)
         locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')
         self.assertTrue(locked['locked'])
         self.assertEqual(locked['text'], 'L' * 300)

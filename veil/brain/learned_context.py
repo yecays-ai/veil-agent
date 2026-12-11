@@ -31,6 +31,8 @@ from veil.brain.learned_evidence import (
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
+from veil.brain.profile_maintenance import ProfileMaintenance, format_ongoing_history, preserved_lan_text
+from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
 from veil.core.character_config import identity_fields
@@ -47,7 +49,7 @@ SECTION_BUDGETS = {
 TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
 
 
-def _full_section(section, before_bytes, after_bytes, limit, tool='profile_replace'):
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
     return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
             f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
@@ -110,7 +112,7 @@ def _resolve_section_budgets(settings):
     return budgets
 
 
-class LearnedContext(LearnedEvidence):
+class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
@@ -319,16 +321,6 @@ class LearnedContext(LearnedEvidence):
             return sum(_text_bytes(item.get('text', '')) for item in items
                        if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
         return 0
-
-    def _capacity_receipt(self, data, section, result):
-        used, limit = self._section_bytes(data, section), self.section_budgets[section]
-        left = max(0, limit - used)
-        tool = 'ongoing_update' if section == 'ongoing' else 'profile_replace'
-        hint = f' Only {left} UTF-8 bytes remain in {section}; make room with {tool} before writing more.'
-        # Old persisted receipts used to include a now-stale byte count.
-        message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
-        return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.'
-                + (hint if left <= TIGHT_REMAINING_BYTES else ''), *result[1:])
 
     def section_budget_status(self, data=None):
         if data is None:
@@ -783,9 +775,10 @@ class LearnedContext(LearnedEvidence):
             for unit in sorted(new_units - old_units):
                 _lift_exact_veto(block, unit)
             if text != block['text']:
-                block['lan_text'] = [part.strip() for part in re.split(r'\n[ \t]*\n', text) if part.strip()]
+                block['lan_text'] = preserved_lan_text(block['text'], text, block.get('lan_text'))
             block['text'] = text
             block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, section, before_bytes=before_bytes)
             self._commit_with_version(f'save_{section}', before, data)
             return data
@@ -824,6 +817,7 @@ class LearnedContext(LearnedEvidence):
                     item.pop('lan_completed', None)
             block['items'] = list(revised.values())
             block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
             self._commit_with_version('save_ongoing', before, data)
             return data
@@ -920,6 +914,7 @@ class LearnedContext(LearnedEvidence):
             self._validate_relationship_items(cleaned)
             rel_block['items'] = cleaned
             rel_block['updated_at'] = now
+            self._retire_rebutted_items(data, now)
             self._check_section_budget(data, 'relationship', before_bytes=before_bytes)
             self._commit_with_version('save_relationship', before, data)
             return data
@@ -1238,14 +1233,18 @@ class LearnedContext(LearnedEvidence):
 
     # ---------- Peter's tools ----------
 
-    def invoke(self, name, args, operation_id=None):
+    def invoke(self, name, args, operation_id=None, **kwargs):
         if not isinstance(args, dict):
             return 'arguments must be an object.', '被拒绝', name
         try:
+            if name == 'profile_manifest':
+                return self.profile_manifest(args)
+            if name == 'profile_edit':
+                return self.profile_edit(args)
             if name in ('profile_append', 'profile_replace'):
                 return self._invoke_profile(name, args, operation_id)
             if name == 'ongoing_update':
-                return self._invoke_ongoing(args, operation_id)
+                return self._invoke_ongoing(args, operation_id, **kwargs)
             return 'Unknown profile tool.', '被拒绝', name
         except UserError as exc:
             self._log_error(name, exc)
@@ -1505,7 +1504,8 @@ class LearnedContext(LearnedEvidence):
             self._commit_with_version(name, before, data)
             return self._capacity_receipt(data, 'relationship', result)
 
-    def _invoke_ongoing(self, args, operation_id=None):
+    def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
+                        expected_updated_at=None, expected_fingerprint=None):
         action = args.get('action')
         text = args.get('text')
         item_id = args.get('id')
@@ -1523,6 +1523,11 @@ class LearnedContext(LearnedEvidence):
                 return str(exc), '被拒绝', 'ongoing_update'
             if replayed is not None:
                 return self._capacity_receipt(data, 'ongoing', replayed)
+            if (expected_updated_at is not None or expected_fingerprint is not None) and (
+                    data['ongoing'].get('updated_at') != expected_updated_at
+                    or _section_fingerprint(data, 'ongoing') != expected_fingerprint):
+                return ('The section changed after you read it. Nothing was changed; '
+                        'read profile_manifest again and retry.'), '被拒绝', 'ongoing_update'
             before = json.loads(json.dumps(data, ensure_ascii=False))
             before_bytes = self._section_bytes(data, 'ongoing')
             items = data['ongoing']['items']
@@ -1548,7 +1553,7 @@ class LearnedContext(LearnedEvidence):
                     return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
                 if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
                     error = self._automatic_write_error(data, item['text'])
-                    if item.get('lan_completed') or error:
+                    if (item.get('lan_completed') and not allow_protected) or error:
                         return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                 if action == 'update':
                     if text is not None:
@@ -1556,7 +1561,7 @@ class LearnedContext(LearnedEvidence):
                             return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
                         if text.strip() != item['text']:
                             error = self._automatic_write_error(data, text.strip())
-                            if item.get('lan_text') or error:
+                            if (item.get('lan_text') and not allow_protected) or error:
                                 return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                             item['text'] = text.strip()
                     if sources:
@@ -1594,7 +1599,7 @@ class LearnedContext(LearnedEvidence):
             self._commit_with_version(f'ongoing_{action}', before, data)
             return self._capacity_receipt(data, 'ongoing', result)
 
-    def _list_ongoing(self, args, limit=20):
+    def _list_ongoing(self, args):
         """Ticket 413: finished items are not injected, so he reads them on request, with the time."""
         status = args.get('status') or 'completed'
         if status not in ('completed', 'active', 'uncertain', 'all'):
@@ -1603,19 +1608,7 @@ class LearnedContext(LearnedEvidence):
             data = self._load()
         except UserError as exc:
             return str(exc), '被拒绝', 'ongoing_update'
-        rows = [
-            item for item in data['ongoing']['items']
-            if status == 'all' or item['status'] == status
-        ]
-        if not rows:
-            return f'No {status} ongoing items.', '成功', 'ongoing_update'
-        lines = [f'{len(rows)} {status} ongoing item(s):']
-        for item in rows[:limit]:
-            stamp = ''
-            when = item.get('completed_at', '')
-            if item['status'] == 'completed' and isinstance(when, str) and when:
-                stamp = ' (completed ' + when[:16].replace('T', ' ') + ')'
-            lines.append(f'- {item["id"]}{stamp}: {item["text"].strip()}')
-        if len(rows) > limit:
-            lines.append(f'... {len(rows) - limit} more not shown.')
-        return '\n'.join(lines), '成功', 'ongoing_update'
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
+        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'
