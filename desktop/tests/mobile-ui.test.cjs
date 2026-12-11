@@ -217,4 +217,30 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await toggle.onclick();
   assert.deepEqual(calls.slice(-2), ['remove', 'clear']);
   assert.equal(calls.filter(call => call === 'permission').length, 1);
+
+  settings.subscribed = false; // Apple invalidated the endpoint; only the browser still has it.
+  Notification.permission = 'granted';
+  registration.pushManager.getSubscription = async () => ({
+    options: {applicationServerKey: Uint8Array.of(4,1)},
+    unsubscribe: async () => calls.push('drop-expired'),
+    toJSON() { throw Error('expired subscription must not be re-used'); },
+  });
+  vm.runInNewContext(bridge, context);
+  await new Promise(resolve => setImmediate(resolve));
+  await toggle.onclick();
+  assert.deepEqual(calls.slice(-4), ['drop-expired', 'subscribe', 'cache', 'register']);
+  assert.equal(status.textContent, '网页通知已开启。');
+
+  settings.subscribed = true;
+  registration.pushManager.getSubscription = async () => ({
+    options: {applicationServerKey: null},
+    unsubscribe: async () => calls.push('drop-keyless'),
+  });
+  vm.runInNewContext(bridge, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'drop-keyless');
+  assert.equal(toggle.disabled, false);
+  await toggle.onclick();
+  await toggle.onclick();
+  assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });

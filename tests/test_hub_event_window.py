@@ -61,8 +61,10 @@ class HubEventWindowTests(unittest.TestCase):
         self.fill(web_agent.EVENT_TRIM_SLACK + 5)
         self.assertNotIn(approval, [e['id'] for e in self.hub.events])
 
-    def fake_chat(self):
-        return SimpleNamespace(store=self.store, cfg=SimpleNamespace(id='test'), history_events=[])
+    def fake_chat(self, *messages):
+        return SimpleNamespace(store=self.store, cfg=SimpleNamespace(id='test'), history_events=[
+            {'role': 'user', 'message_id': key, 'request_id': request, 'content': key,
+             'time': '2026-12-10T22:00:00+00:00'} for key, request in messages])
 
     def processing(self, *rows):
         for row in rows:
@@ -71,23 +73,23 @@ class HubEventWindowTests(unittest.TestCase):
     def errors(self):
         return [event for event in self.hub.events if event['kind'] == 'error']
 
-    def test_consecutive_failed_batches_are_restored_oldest_first(self):
+    def test_only_latest_user_failure_returns_to_chat(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='第一轮接口失败。'),
                         dict(batch_id='b2', request_id='r2', state='failed', reason='第二轮接口失败。'))
-        restore_chat_timeline(self.hub, self.fake_chat())
+        restore_chat_timeline(self.hub, self.fake_chat(('b1', 'r1'), ('b2', 'r2')))
         self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
-                         [('r1', '第一轮接口失败。'), ('r2', '第二轮接口失败。')])
+                         [('r2', '第二轮接口失败。')])
 
     def test_failure_already_followed_by_a_reply_is_not_restored(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='旧失败。'),
                         dict(batch_id='b2', request_id='r2', state='replied'))
-        restore_chat_timeline(self.hub, self.fake_chat())
+        restore_chat_timeline(self.hub, self.fake_chat(('b1', 'r1'), ('b2', 'r2')))
         self.assertEqual(self.errors(), [])
 
     def test_latest_pending_batch_is_reported_once_as_interrupted(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='replied'),
                         dict(batch_id='b2', state='pending'))
-        restore_chat_timeline(self.hub, self.fake_chat())
+        restore_chat_timeline(self.hub, self.fake_chat(('b1', 'r1'), ('b2', None)))
         self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
                          [('b2', '上一轮回复在生成中被中断，没有完成。')])
 
@@ -101,6 +103,14 @@ class HubEventWindowTests(unittest.TestCase):
         restore_chat_timeline(self.hub, chat)
         self.assertEqual(self.errors()[0]['request_id'], 'r1')
         self.assertIn('已发出的消息保留', self.errors()[0]['text'])
+
+    def test_scheduled_success_and_recovery_do_not_hide_or_add_chat_errors(self):
+        self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='聊天接口失败'),
+                        dict(batch_id='reply_later:1', state='replied'),
+                        dict(batch_id='reply_later:2', state='failed', reason='进程中断，未完成投递'))
+        restore_chat_timeline(self.hub, self.fake_chat(('b1', 'r1')))
+        self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
+                         [('r1', '聊天接口失败')])
 
     def test_small_history_is_untouched(self):
         self.fill(10)

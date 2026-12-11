@@ -1344,6 +1344,8 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'error'
                                                   for e in self.call('/api/events')[1]['events'])))
             self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
+            from veil.server.settings_notices import _record_reply_later_processing
+            _record_reply_later_processing(self.hub.chat, {'id': 'unrelated'}, 'replied')
             result['retry'] = self.call('/api/request-reply', {})[0]
             self.assertTrue(self.wait(lambda: any(e['text'] == 'Recovered reply'
                                                   for e in self.call('/api/events')[1]['events'])))
@@ -1351,7 +1353,8 @@ output_cny_per_million = "8"
         self.assertEqual(self.run_loop(scenario)['retry'], 202)
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl') if m['role'] == 'user'], ['first'])
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+        original = [row for row in self.store.read('test/message-processing.jsonl') if row['batch_id'] == 'first']
+        self.assertEqual([row['state'] for row in original], ['pending', 'failed', 'replied'])
 
     def test_empty_plain_reply_is_recoverable_after_restart(self):
         from veil.core.agent_types import EmptyReplyError
@@ -1377,6 +1380,77 @@ output_cny_per_million = "8"
         self.assertEqual([(row['role'], row['content']) for row in self.store.read('test/chat.jsonl')],
                          [('user', 'first'), ('assistant', 'A fictional reply')])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+
+    def _restart_after_chat_change(self, action):
+        from veil.server.chat_timeline import restore_chat_timeline
+        self.model.side_effect = RuntimeError('fixture provider unavailable')
+
+        def scenario(_result):
+            self.assertTrue(self.wait(lambda: not self.call('/api/events')[1]['busy']))
+            self.assertEqual(self.call('/api/send', {'text': 'fixture prior text', 'request_id': 'prior'})[0], 200)
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error'
+                                                  for e in self.call('/api/events')[1]['events'])))
+            self.assertTrue(self.wait(lambda: not self.call('/api/events')[1]['busy']))
+            if action == 'recall':
+                self.assertEqual(self.call('/api/message/action', {'action': 'recall', 'message_id': 'prior'})[0], 200)
+            else:
+                self.assertEqual(self.call('/api/send', {'text': '/new', 'request_id': 'next'})[0], 200)
+                self.assertTrue(self.wait(lambda: any(e['kind'] == 'reset'
+                                                      for e in self.call('/api/events')[1]['events'])))
+
+        self.run_loop(scenario)
+        reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        fresh = Hub('Test', ActivityState(self.store.root / 'test/restart-state.json'),
+                    media_root=self.hub.media_root)
+        restore_chat_timeline(fresh, reopened)
+        self.assertNotIn('fixture prior text', [event['text'] for event in fresh.events])
+        self.assertFalse(any(event['kind'] == 'error' for event in fresh.events))
+
+    def test_recall_removes_failed_receipt_on_restart(self):
+        self._restart_after_chat_change('recall')
+
+    def test_new_conversation_does_not_recover_previous_conversation_error(self):
+        self._restart_after_chat_change('new')
+
+    def test_bulk_expiry_stays_in_approval_history_not_connected_chat(self):
+        from datetime import timedelta
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        pending = self.hub.chat.pending_approvals
+        requests = [pending.add(f'fixture request {i}') for i in range(22)]
+        future = datetime.now().astimezone() + timedelta(days=30)
+        with patch('veil.tools.pending_approvals._now', return_value=future):
+            for _ in range(2):
+                status, items = self.call('/api/pending-approvals')
+                self.assertEqual(status, 200)
+                self.assertEqual(len(items['items']), 20)  # UI window stays unchanged.
+                self.assertEqual(items['items'][0]['status'], 'expired')
+                self.assertNotIn('expiry_receipts', items)
+        self.assertEqual(len(requests), 22)
+        self.assertEqual(pending.timeline(''), [])
+        self.assertEqual(pending.context(), '')
+        self.assertFalse(any('已过期' in row['text'] for row in self.hub.events))
+
+    def test_due_calendar_read_error_surfaces_and_recovers_on_next_poll(self):
+        from datetime import timedelta
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat = chat
+        current = datetime.now().astimezone()
+        at = current - timedelta(minutes=10)
+        with patch('veil.life.life_records.now', return_value=(current - timedelta(hours=2)).isoformat()):
+            event = chat.life_records.write({'kind': 'event', 'title': 'fixture appointment', 'remind': True,
+                                             'date': at.date().isoformat(), 'time': at.strftime('%H:%M')}, 'Lan')
+        path = chat.life_records.path
+        intact = path.read_bytes()
+        path.write_text('{', encoding='utf-8')
+        action = self.hub._input_fn()
+        self.assertEqual(action.action, 'scheduled_notice')
+        self.hub.output(action.payload)
+        self.assertIn('日历提醒读取失败', self.hub.events[-1]['text'])
+        path.write_bytes(intact)
+        self.hub.next_calendar_poll = 0
+        action = self.hub._input_fn()
+        self.assertEqual(action.action, 'calendar_reminder_due')
+        self.assertEqual(action.payload['id'], event['id'])
 
     def test_concurrent_distinct_sends_have_one_atomic_winner(self):
         gate = threading.Event()
