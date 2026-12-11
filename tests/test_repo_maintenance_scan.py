@@ -77,9 +77,18 @@ class FindingDiffTests(unittest.TestCase):
         self.assertEqual(diff['resolved'], [])
         self.assertIn('radon', diff['not_compared'])
 
+    def test_first_success_after_failure_establishes_the_baseline(self):
+        failed = {'tools': [{'id': 'vulture', 'status': 'error', 'findings': []}]}
+        current = [self.make(message='preexisting')]
+        diff = scan.diff_findings(current, failed, self.tools())
+        self.assertEqual(diff['status'], 'baseline')
+        self.assertEqual(diff['new'], [])
+        self.assertEqual(diff['persisting'], [current[0]['id']])
+
     def test_new_persisting_and_resolved(self):
         old = {
             'schema': 1,
+            'revision': 'earlier-scan',
             'tools': [{'id': 'vulture', 'status': 'ok',
                        'findings': [self.make(message='old'), self.make(message='stays')]}],
         }
@@ -88,7 +97,8 @@ class FindingDiffTests(unittest.TestCase):
         self.assertEqual(diff['status'], 'compared')
         self.assertEqual([item['message'] for item in diff['new']], ['new'])
         self.assertEqual(len(diff['persisting']), 1)
-        self.assertEqual([item['message'] for item in diff['resolved']], ['old'])
+        self.assertEqual(diff['resolved'], [old['tools'][0]['findings'][0]])
+        self.assertEqual(diff['previous_revision'], 'earlier-scan')
 
     def test_failed_vulture_does_not_resolve_previous_findings(self):
         old = {

@@ -1,5 +1,5 @@
 # 当前状态
-> 仓库维护中心（本单，待合并；Pages 预览已部署）：独立静态页 [yecays-ai.github.io/veil-agent](https://yecays-ai.github.io/veil-agent/)，GitHub Actions 官方 Pages 发布，复用现有体积与 CI 统计，展示生产/测试/文档口径、模块变化、搬运提示、巨无霸文件、历史周报和体检结果。Vulture（6 条生产发现，按上一次成功结果比较）与 Radon（D–F 函数，只排行和数量，不判断修复）；Pyright、jscpd、pydeps、Bandit 经试跑淘汰，CodeQL/Semgrep 未接入。普通 main push 只刷新体积，CI 历史与深扫每周/手动更新；数据只保存在 `maintenance-records`，不进入 Peter 运行时，不访问正式数据。
+> 仓库维护中心（本单，待合并；旧预览可打开，新版待首次发布）：独立静态页 [yecays-ai.github.io/veil-agent](https://yecays-ai.github.io/veil-agent/)，GitHub Actions 官方 Pages 发布，复用现有体积与 CI 统计，展示生产/测试/文档口径、模块变化、搬运提示、巨无霸文件、历史周报和体检结果。Vulture（6 条生产发现，按上一次成功结果比较）与 Radon（D–F 函数，只排行和数量，不判断修复）；Pyright、jscpd、pydeps、Bandit 经试跑淘汰，CodeQL/Semgrep 未接入。普通 main push 只刷新体积，CI 历史与深扫每周/手动更新；数据只保存在 `maintenance-records`，不进入 Peter 运行时，不访问正式数据。
 
 > 手机与桌面聊天外观（本单，待合并、未部署）：照片发出立即显示，多图成组，刷新可恢复，失败可重试；共用选模搜索、备用队列和参数滑杆，设置去掉多余说明。照片交互独立于聊天展示，无新配置、API 或数据迁移。
 

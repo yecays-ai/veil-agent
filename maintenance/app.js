@@ -190,14 +190,14 @@
     if (!activity || !data) {
       stateEl.className = 'status-pill neutral'; stateEl.textContent = '不可用'; body.innerHTML = empty('没有读取到 GitHub 活动数据。'); return;
     }
-    const runs = data.latest_tests ? [data.latest_tests] : [];
-    const latest = runs[0];
+    const latest = data.latest_tests;
     stateEl.className = 'status-pill ' + (latest?.conclusion === 'success' ? '' : (latest?.conclusion ? 'bad' : 'neutral'));
     stateEl.textContent = latest?.conclusion === 'success' ? '产品测试通过' : (latest?.conclusion ? '产品测试未通过' : '状态未知');
     const merged = data.recent_merged || [];
     const open = data.open_prs || [];
     const errors = data.errors || [];
     body.innerHTML = `
+      <p class="fineprint">采集于 ${h(stamp(activity.generated_at))} · 非实时</p>
       ${latest ? `<div class="activity-top"><span class="status-pill ${latest.conclusion === 'success' ? '' : 'bad'}">${h(latest.conclusion || latest.status || '未知')}</span><strong>产品测试 · ${h(latest.name || 'Tests')}</strong><span class="muted">${h(shortDate(latest.created_at))}</span></div>` : `<div class="activity-top"><span class="status-pill neutral">未读取</span><strong>产品测试</strong></div>`}
       ${errors.length ? `<div class="notice inline">${errors.map((e) => h(e)).join(' · ')}</div>` : ''}
       <div><span class="section-kicker">待合并 PR · ${open.length}</span>
@@ -422,15 +422,24 @@
   }
 
   function changeItem(item, revision) {
-    const path = item.path || '';
-    const line = item.line || 1;
-    return `<a class="change-item path" href="${h(sourceUrl(revision, path, line))}" target="_blank" rel="noreferrer">${h(path)}:${h(line)}</a>`;
+    const label = `${h(item.path)}:${h(item.line)}`;
+    return revision
+      ? `<a class="change-item path" href="${h(sourceUrl(revision, item.path, item.line))}" target="_blank" rel="noreferrer">${label}</a>`
+      : `<span class="change-item path">${label}</span>`;
   }
 
   function renderChanges() {
     const changes = state.health.changes || {};
     const summary = $('#change-summary');
     const banner = $('#change-banner');
+    if ((changes.not_compared || []).includes('vulture')) {
+      summary.textContent = 'Vulture 未完成';
+      banner.hidden = false;
+      banner.className = 'notice inline';
+      banner.textContent = '本次不判断新增、仍存在或已消失。';
+      $('#change-grid').innerHTML = '';
+      return;
+    }
     if (changes.status === 'baseline') {
       summary.textContent = '首次 Vulture 基线';
       banner.hidden = false;
@@ -442,20 +451,14 @@
         <div class="change-col"><h3>已消失 <strong>—</strong></h3>${empty('首次基线，不计算消失。')}</div>`;
       return;
     }
-    const revision = state.health.revision;
-    const vultureMissing = (changes.not_compared || []).includes('vulture');
     summary.textContent = '对比上一次成功扫描 · Vulture';
-    banner.hidden = !vultureMissing;
-    if (vultureMissing) {
-      banner.className = 'notice inline';
-      banner.textContent = 'Vulture 未完成或未安装：上次发现不参与新增/消失判断。';
-    }
+    banner.hidden = true;
     const newItems = (changes.new || []).slice(0, 8);
     const resolved = (changes.resolved || []).slice(0, 8);
     $('#change-grid').innerHTML = `
-      <div class="change-col"><h3>新增 <strong>${num(changes.new?.length)}</strong></h3>${newItems.length ? newItems.map((item) => changeItem(item, revision)).join('') : empty('没有新增。')}</div>
+      <div class="change-col"><h3>新增 <strong>${num(changes.new?.length)}</strong></h3>${newItems.length ? newItems.map((item) => changeItem(item, state.health.revision)).join('') : empty('没有新增。')}</div>
       <div class="change-col"><h3>仍存在 <strong>${num(changes.persisting?.length)}</strong></h3>${empty('仍存在项已包含在下方明细中。')}</div>
-      <div class="change-col"><h3>已消失 <strong>${num(changes.resolved?.length)}</strong></h3>${resolved.length ? resolved.map((item) => changeItem(item, revision)).join('') : empty(vultureMissing ? 'Vulture 未完成，不判断消失。' : '没有消失。')}</div>`;
+      <div class="change-col"><h3>已消失 <strong>${num(changes.resolved?.length)}</strong></h3>${resolved.length ? resolved.map((item) => changeItem(item, changes.previous_revision)).join('') : empty('没有消失。')}</div>`;
   }
 
   function allFindings() {

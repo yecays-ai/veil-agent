@@ -28,7 +28,7 @@ CATEGORY_INFO = {
     'tests': ('测试代码', 'tests/ 与 desktop/tests/ 中的测试源码。'),
     'docs': ('现行文档', 'docs/ 与根目录的 Markdown，不含历史工单与报告。'),
     'archive': ('历史文档', 'docs/tickets/、docs/reports/ 与归档 Markdown；只计文档，不计生产代码。'),
-    'automation': ('维护脚本', 'scripts/、CI 工作流、根目录启动与更新脚本；不属于 Peter 运行时。'),
+    'automation': ('维护代码', '维护面板、scripts/、CI 工作流和启动与更新脚本；不属于 Peter 运行时。'),
 }
 MODULE_LABELS = {
     'veil/brain': '记忆与认知',
@@ -100,7 +100,7 @@ def category_of(path):
         return 'production', False
     if path in ROOT_PRODUCTION and suffix in SOURCE_SUFFIXES:
         return 'production', False
-    if path.startswith('scripts/') or path.startswith('.github/workflows/'):
+    if path.startswith(('scripts/', '.github/workflows/', 'maintenance/')):
         return ('automation', False) if suffix in SOURCE_SUFFIXES or suffix in {'.yml', '.yaml'} else ('other', False)
     if path.startswith('docker/') or re.fullmatch(r'[^/]+\.(ps1|cmd|bat|vbs|sh)', path):
         return 'automation', False
@@ -408,14 +408,14 @@ def growth_rows(current, old7, old28):
 
 def shrink_watch(current, old7):
     rows = []
-    for path, item in current['files'].items():
+    for path, item in old7.get('files', {}).items():
         if item['category'] != 'production':
             continue
-        delta = item['lines'] - old7.get('files', {}).get(path, {}).get('lines', 0)
+        delta = current['files'].get(path, {}).get('lines', 0) - item['lines']
         module = item.get('module')
         if delta > -100 or not module:
             continue
-        module_now = current['modules'][module]['lines']
+        module_now = current['modules'].get(module, {}).get('lines', 0)
         module_before = old7.get('modules', {}).get(module, {}).get('lines', 0)
         module_delta = module_now - module_before
         if module_delta >= 0:
@@ -469,7 +469,7 @@ def build_report(history_weeks=26, compare_base=None):
         'revision': info,
         'methodology': {
             'line_unit': '按 Git 跟踪文本文件的物理行统计，包含空行与注释，不按字节或 token。',
-            'code': '生产代码 + 测试代码 + 维护脚本。',
+            'code': '生产代码 + 测试代码 + 维护代码。',
             'excludes': 'desktop/emoji-data.js（生成文件）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。',
             'archive': 'docs/tickets/ 与 docs/reports/ 单列为历史文档，绝不并入生产代码。',
             'history': '按 UTC 自然周，从第一父提交重建；没有提交的周不生成。',

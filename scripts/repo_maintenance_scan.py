@@ -196,7 +196,10 @@ def diff_findings(current, previous, tools, last_success=None):
                     if tool['id'] == 'vulture' and tool['status'] == 'ok'}
     current = [item for item in current if item['tool'] in change_tools]
     current_ids = {item['id'] for item in current}
-    if not previous:
+    if last_success is None:
+        last_success = previous_success(previous)
+    baseline = last_success.get('vulture')
+    if baseline is None:
         return {
             'status': 'baseline',
             'new': [],
@@ -205,9 +208,7 @@ def diff_findings(current, previous, tools, last_success=None):
             'not_compared': sorted({item['id'] for item in tools if item['id'] not in change_tools}),
             'message': '首次采集，只建立 Vulture 基线；Radon 只展示排行和数量，不判断修复状态。',
         }
-    if last_success is None:
-        last_success = previous_success(previous)
-    old = (last_success.get('vulture') or {}).get('findings', [])
+    old = baseline.get('findings', [])
     old = [item for item in old if item['tool'] in change_tools]
     old_ids = {item['id'] for item in old}
     return {
@@ -215,6 +216,7 @@ def diff_findings(current, previous, tools, last_success=None):
         'new': [item for item in current if item['id'] not in old_ids],
         'persisting': [item['id'] for item in current if item['id'] in old_ids],
         'resolved': [item for item in old if item['id'] not in current_ids],
+        'previous_revision': baseline.get('revision'),
         'not_compared': sorted({item['id'] for item in tools if item['id'] not in change_tools}),
         'message': '只比较 Vulture 上一次成功结果；Radon 只保留排行和数量趋势，不判断修复状态。',
     }
@@ -309,13 +311,13 @@ def main():
             state = '完成' if tool['status'] == 'ok' else ('未安装' if tool['status'] == 'unavailable' else '失败')
             print(f"- {tool['name']}：{state}，{tool['duration_seconds']} 秒，"
                   f"{len(tool['findings'])} 条展示 / {tool['raw_count']} 条采集。")
-        if changes['status'] == 'baseline':
+        if 'vulture' in summary['failed_tools']:
+            print('- Vulture 未完成：不判断新增或消失。')
+        elif changes['status'] == 'baseline':
             print(f"- Vulture 首次基线：{len(changes['persisting'])} 条；Radon 只展示排行和数量。")
         else:
             print(f"- Vulture 新增 {len(changes['new'])} 条，仍存在 {len(changes['persisting'])} 条，"
                   f"已消失 {len(changes['resolved'])} 条。")
-        if 'vulture' in summary['failed_tools']:
-            print('- Vulture 未完成：上次发现不参与新增/消失判断。')
         if summary['failed_tools']:
             print(f"- 未完成工具：{', '.join(summary['failed_tools'])}；页面不会显示成 0 问题。")
 

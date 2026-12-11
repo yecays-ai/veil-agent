@@ -46,6 +46,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertGreater(report['totals']['test_lines'], 0)
         self.assertEqual(report['totals']['production_lines'],
                          report['categories'][0]['lines'])
+        self.assertGreater(report['totals']['automation_lines'], 0)
+        snapshot = repo_health.snapshot(report['revision']['hash'])
+        for name in ('app.js', 'index.html', 'styles.css'):
+            item = snapshot['files'][f'maintenance/{name}']
+            self.assertEqual(item['category'], 'automation')
+            self.assertGreater(item['lines'], 0)
         self.assertTrue(report['large_files'])
         self.assertTrue(all(row['category'] in {'production', 'tests'} for row in report['large_files']))
         self.assertIn('recent_commits', report)
@@ -75,6 +81,12 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['path'], 'veil/brain/a.py')
         self.assertEqual(rows[0]['module_delta_7d'], 0)
+        # Moving the whole file into its sibling must still show the same warning.
+        del current['files']['veil/brain/a.py']
+        current['files']['veil/brain/b.py']['lines'] = 1000
+        rows = repo_health.shrink_watch(current, previous)
+        self.assertEqual([(row['path'], row['delta_7d']) for row in rows],
+                         [('veil/brain/a.py', -800)])
 
 
 if __name__ == '__main__':
