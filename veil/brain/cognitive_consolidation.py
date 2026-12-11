@@ -1405,12 +1405,11 @@ class CognitiveConsolidator:
             section = upd['section']
             kind = upd['kind']
             text = upd['text']
-            replace_old = (upd['replace_old_text'] if kind == 'revision' else
-                           (batch.get('existing_cognition') or {}).get(section, '') if kind == 'rewrite' else '')
+            replace_old = (batch.get('existing_cognition') or {}).get(section, '') if kind == 'rewrite' else ''
             if kind == 'new' and not self._is_novel_text(text, batch_seen_texts):
                 summary['skipped_duplicates'] += 1
                 continue
-            if kind == 'revision' and not (replace_old or upd.get('replace_id')):
+            if kind == 'revision' and not upd['replace_id']:
                 summary['rejected_ungrounded'] += 1
                 continue
 
@@ -1454,7 +1453,7 @@ class CognitiveConsolidator:
                 idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
                 msg, st_label, _ = self.profile.submit_candidate(
                     section, text, status=req_status, sources=s3_sources,
-                    replace_old_text=replace_old if kind == 'rewrite' else replace_old or None,
+                    replace_old_text=replace_old if kind == 'rewrite' else None,
                     **({'rewrite_section': True} if kind == 'rewrite' else {}),
                     origin='consolidation', idempotency_key=idem_key,
                 )

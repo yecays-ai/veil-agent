@@ -74,7 +74,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertEqual(lc.path.read_bytes(), before)
             self.assertEqual(st, '被拒绝')
             self.assertIn('1800 UTF-8 bytes', msg)
-            self.assertIn('profile_replace', msg)
+            self.assertIn('profile_edit', msg)
 
             # Replacing Lan-authored text is still blocked.
             msg_lan, st_lan, _ = lc.invoke('profile_replace', {

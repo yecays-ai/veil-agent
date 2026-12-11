@@ -403,6 +403,14 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('被拒绝', result.state, result.result)
         self.assertEqual('她写的旧事项。', chat.profile.read()['ongoing']['items'][0]['text'])
 
+    def test_manifest_says_once_when_nothing_can_be_changed(self):
+        self.seed(relationship=[item('locked', '每周三晚上一起看一部电影。', source='user', locked=True)])
+        chat = self.chat()
+        section = self.manifest(chat, 'relationship')['relationship']
+        self.assertIn('nothing to merge', section['note'])
+        self.seed(relationship=[item('a', '她忙的时候不要连发消息。')])
+        self.assertNotIn('note', self.manifest(self.chat(), 'relationship')['relationship'])
+
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')
         chat = self.chat()

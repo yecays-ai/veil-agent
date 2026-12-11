@@ -49,7 +49,7 @@ SECTION_BUDGETS = {
 TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
 
 
-def _full_section(section, before_bytes, after_bytes, limit, tool='profile_replace'):
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
     return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
             f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 

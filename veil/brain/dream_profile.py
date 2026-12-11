@@ -23,7 +23,6 @@ def parse_updates(raw_updates, max_updates, valid_sections):
         claim_status = str(row.get('claim_status') or 'uncertain').strip()
         if claim_status not in ('evidence_backed', 'uncertain'):
             claim_status = 'uncertain'
-        replace_old = str(row.get('replace_old_text') or '').strip()
         replace_id = str(row.get('replace_id') or '').strip()
         raw_retire = row.get('retire_ids') or []
         retire_ids = ([str(ref).strip() for ref in raw_retire[:8] if isinstance(ref, str) and ref.strip()]
@@ -32,7 +31,6 @@ def parse_updates(raw_updates, max_updates, valid_sections):
             'kind': kind,
             'section': section,
             'text': body if kind == 'rewrite' else body[:600],
-            'replace_old_text': replace_old if kind == 'revision' else '',
             'replace_id': replace_id if kind == 'revision' else '',
             'retire_ids': retire_ids if kind == 'revision' else [],
             'reason': reason[:400],
@@ -54,16 +52,7 @@ def add_relationship(profile, update, sources=(), status=None):
 
 def apply_relationship(profile, update, sources=(), status=None):
     """One revision; when retire_ids is present, the whole merge is one atomic save."""
-    replace_id = str(update.get('replace_id') or '').strip()
-    if not replace_id:
-        old = str(update.get('replace_old_text') or '').strip()
-        if old:
-            data = profile.read()
-            replace_id = next((str(row.get('id')) for row in data['relationship']['items']
-                               if row.get('status') != 'outdated'
-                               and str(row.get('text') or '').strip() == old), '')
-    if not replace_id:
-        return 'No current relationship note matched the revision. Nothing was changed.', '被拒绝'
+    replace_id = update['replace_id']
     retire_ids = [ref for ref in (update.get('retire_ids') or []) if ref and ref != replace_id]
     replace = {'op': 'replace', 'id': replace_id, 'text': update['text'],
                'inherit_from': retire_ids}

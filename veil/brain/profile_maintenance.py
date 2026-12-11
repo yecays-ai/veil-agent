@@ -177,13 +177,16 @@ class ProfileMaintenance:
             block = data.get(name) or {}
             limit = self.section_budgets[name]
             used = self._section_bytes(data, name)
+            entries = manifest_entries(data, name)
             sections[name] = {
                 'used_bytes': used,
                 'max_bytes': limit,
                 'remaining_bytes': max(0, limit - used),
                 'updated_at': block.get('updated_at', ''),
-                'entries': manifest_entries(data, name),
+                'entries': entries,
             }
+            if not any(row['editable'] for row in entries):
+                sections[name]['note'] = 'No entry here can be changed by you right now; there is nothing to merge or shorten.'
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
 
     # ---------------------------------------------------------------- write
