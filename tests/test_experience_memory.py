@@ -729,9 +729,10 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'skipped')
         self.assertEqual(self.kwargs[2]['thinking'], 'disabled')
         self.assertEqual(self.kwargs[3]['thinking'], 'disabled')   # once cut off, the rest of the run skips thinking
-        unfixed = [r for r in self.failure_rows() if r['what'] == 'unfixed_draft']
-        self.assertEqual((unfixed[0]['title'], unfixed[0]['draft']), ('照抄', quoted))
-        self.assertIn('secret', unfixed[0]['problem'])
+        unfixed, = self.feature.recovery_items()
+        self.assertEqual((unfixed['title'], unfixed['draft']), ('照抄', quoted))
+        self.assertIn('secret', unfixed['problem'])
+        self.assertFalse(any(r['what'] == 'unfixed_draft' for r in self.failure_rows()))
         self.assertEqual(self.feature.status()['last']['unfixed'], 1)
 
     def test_only_the_newest_failures_are_kept(self):

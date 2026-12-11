@@ -346,6 +346,41 @@ def publish_maintenance(hub):
             logging.getLogger(__name__).exception('Maintenance observation failed: %s', publish.__name__)
 
 
+def _discard_experience_draft(worker, item):
+    source, ref = item['source_key'], item['ref']
+    matches, refs = [], {ref}
+    for index, row in enumerate(worker.store.read(worker.failures_path)):
+        if (row.get('source_key') or '') != source or not row.get('draft'):
+            continue
+        legacy_ref = worker.legacy_failure_ref(row)
+        if ref in (row.get('ref'), legacy_ref):
+            matches.append(index)
+            refs.update((legacy_ref, row.get('ref') or legacy_ref))
+    if matches:
+        worker.store.remove_records(worker.failures_path, matches)
+
+    stamp = worker.budget.clock()
+    for index, row in enumerate(worker.store.read(worker.path)):
+        if (row.get('source_key') or '') != source:
+            continue
+        if row.get('kind') == 'manual-review':
+            items = list(row.get('items') or [])
+            changed = False
+            for i, entry in enumerate(items):
+                if not isinstance(entry, dict):
+                    continue
+                key = entry.get('ref') or f"{row.get('time') or ''}:{i}"
+                if key in refs:
+                    items[i] = {'ref': key, 'kind': entry.get('kind'), 'id': entry.get('id'),
+                                'failure_time': entry.get('failure_time'), 'dismissed_at': stamp}
+                    changed = True
+            if changed:
+                worker.store.update_record(worker.path, index, {'items': items})
+        elif row.get('kind') == 'update-pending-review':
+            if (row.get('ref') or f"update:{row.get('memory_id') or ''}") in refs:
+                worker.store.update_record(worker.path, index, {'draft': None, 'seen': None, 'dismissed_at': stamp})
+
+
 def memory_review_action(routes, body=None):
     """List or close drafts in the original recovery ledger, never in diagnostics exports."""
     from veil.brain.experience_memory import SECRET
@@ -367,8 +402,7 @@ def memory_review_action(routes, body=None):
             if item is None:
                 routes._send(409, {'error': '这条草稿已处理，请刷新清单。'})
                 return
-            worker._set_recovery_state(item, 'historical', attempts=item['attempts'],
-                                       last_error='user declined this draft')
+            _discard_experience_draft(worker, item)
         routes._send(200, {'ok': True})
         return
 

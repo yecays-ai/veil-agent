@@ -100,6 +100,27 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('成功', result.state, result.result)
         return json.loads(result.result)['sections']
 
+    def test_lan_veto_releases_bytes_in_the_other_section(self):
+        rejected = 'The balcony stays open all night.'
+        mine = 'Water the plants before breakfast.'
+        self.seed(facts=rejected, growth=f'{rejected}\n\n{mine}')
+        chat = self.chat()
+        self.assertEqual(self.manifest(chat, 'growth')['growth']['used_bytes'],
+                         len(f'{rejected}\n\n{mine}'.encode()))
+        from veil.core.budget import ActivityState
+        from veil.server.web_agent import Hub
+        hub = Hub('Fixture', ActivityState(self.root / 'activity.json'), media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = chat
+        hub.save_peter_page({'action': 'save_learned', 'section': 'facts',
+                             'text': 'The balcony stays closed at night.'})
+        growth = self.manifest(chat, 'growth')['growth']
+        self.assertEqual(growth['used_bytes'], len(mine.encode()))
+        self.assertEqual([entry['text'] for entry in growth['entries']], [mine])
+        chat.send('What did we change?')
+        context = '\n'.join(msg['content'] for msg in self.requests[-1] if isinstance(msg.get('content'), str))
+        self.assertIn(mine, context)
+        self.assertNotIn(rejected, context)
+
     def entry(self, chat, section, contains):
         rows = self.manifest(chat, section)[section]['entries']
         matches = [row for row in rows if contains in row['text']]

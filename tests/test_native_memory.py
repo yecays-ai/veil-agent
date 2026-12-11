@@ -447,9 +447,15 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
 
         _seed_brain_md(self.memory, 'mem001', self.raw)
+        self.memory.state['entries'].setdefault('mem001', {})['hidden'] = True
         restored, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '成功')
         self.assertIn('FICTIONAL_HIDDEN_HISTORY', restored)
+
+        self.memory.state['entries']['mem001']['delete_pending'] = True
+        hidden, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
+        self.assertEqual(state, '被拒绝')
+        self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
 
     def test_trace_archive_can_be_restored_through_the_same_tool(self):
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'archive': True,
@@ -529,9 +535,13 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'pending')
         self.tools.set_autonomy(False)
-        notes = self.tools.native.process_pending_deletions(lambda _: 'n')
-        self.assertTrue(notes)
+        with patch.object(self.memory, 'raw_content_for', side_effect=AssertionError('denied, no snapshot')):
+            notes = self.tools.native.process_pending_deletions(lambda _: 'n')
+        self.assertIn('pending marker was removed', notes[0])
         self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'rejected')
+        self.assertEqual(self.memory.store.read('fake/memory-versions.jsonl'), [])
+        self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
+        self.assertEqual(self.tools.native.process_pending_deletions(lambda _: self.fail('asked again')), [])
 
     def test_autonomous_delete_recognizes_manual_deletion(self):
         self.tools.set_autonomy(True)
