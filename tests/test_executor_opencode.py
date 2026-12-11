@@ -579,7 +579,25 @@ class RunTests(unittest.TestCase):
         flag = threading.Event()
         flag.set()
         result, api, _c, _k = run([([assistant()], [], True)] * 5, stopped=flag.is_set)
-        self.assertEqual(result.state, '出错')
+        self.assertEqual(result.state, '已停止')
+        self.assertEqual(result.reason, 'user_stopped')
+
+    def test_system_interruption_keeps_its_reason_and_is_a_failure(self):
+        from veil.core.facts import tool_failed
+        early, *_ = run([], stopped=lambda: 'maintenance_read_failed')
+        self.assertEqual(early.reason, 'maintenance_read_failed')
+        self.assertTrue(tool_failed({'state': early.state}))
+        signals = iter([False] * 5 + ['autonomy_interrupted'])
+        during, *_ = run([([assistant()], [], True)] * 5,
+                         stopped=lambda: next(signals, 'autonomy_interrupted'))
+        self.assertEqual(during.reason, 'autonomy_interrupted')
+        self.assertTrue(tool_failed({'state': during.state}))
+
+    def test_a_user_stop_is_not_counted_as_a_tool_failure(self):
+        from veil.core.facts import tool_failed
+        self.assertFalse(tool_failed({'state': '已停止'}))
+        self.assertTrue(tool_failed({'state': '出错'}))
+        self.assertTrue(tool_failed({'state': '成功', 'result_state': '结果过长'}))
 
     def test_stop_during_approval_never_releases_the_pending_command(self):
         flag = threading.Event()
@@ -1073,7 +1091,11 @@ max_steps = 4
             self.assertIn('metadata is intentionally hidden', task)
             self.assertFalse(kwargs['stopped']())
             manager.store.load.return_value = {'stage': 'stopped'}
-            self.assertTrue(kwargs['stopped']())
+            self.assertEqual(kwargs['stopped'](), 'user_stopped')
+            manager.store.load.return_value = None
+            self.assertEqual(kwargs['stopped'](), 'maintenance_missing')
+            manager.store.load.side_effect = OSError('unreadable')
+            self.assertEqual(kwargs['stopped'](), 'maintenance_read_failed')
             return ex.ExecutorResult('stopped', '出错', Decimal(0), 1, 'user_stopped')
         with patch('veil.core.veil_agent.ROOT', self.root), patch('veil.tools.executor_opencode.run', side_effect=fake_run):
             result = chat._run_workbench('do it', 'req', False, task_id='fixture')

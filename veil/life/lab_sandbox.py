@@ -478,10 +478,10 @@ class LabPythonSandbox:
         if cancelled:
             status_desc, state = "Cancelled (interrupted by user or system)", "已停止"
         elif timed_out:
-            status_desc, state = f"Timed Out (exceeded {timeout}s limit)", "已停止"
+            status_desc, state = f"Timed Out (exceeded {timeout}s limit)", "出错"
         elif disk_exceeded:
             status_desc = f"Failed (Workspace disk limit {MAX_WORKSPACE_DISK_BYTES // (1024*1024)}MB exceeded)"
-            state = "已停止"
+            state = "出错"
         elif proc.returncode is None:
             status_desc, state = "Unconfirmed (no exit code was recorded)", "结果未知"
         elif proc.returncode == 0:
@@ -491,7 +491,7 @@ class LabPythonSandbox:
 
         # 6. Only write back outputs once the container's exit is confirmed.
         generated_files, write_back_errors = [], []
-        if state in ("成功", "出错"):
+        if state in ("成功", "出错") and not (timed_out or disk_exceeded):
             generated_files, write_back_errors = self._sync_output_files(temp_path, initial_hashes)
             if state == "成功" and write_back_errors:
                 status_desc, state = ("Partial (Exit Code: 0; file save warnings)", "部分完成") if generated_files else (

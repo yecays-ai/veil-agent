@@ -33,8 +33,8 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals as unified_approvals
-from veil.tools.workbench_scope import safe_permission_display as _safe_display
-from typing import NamedTuple
+from veil.tools.workbench_scope import (ExecutorResult, stop_reason as _stop_reason,
+                                        stopped_result as _stopped_result, safe_permission_display as _safe_display)
 from veil.windows.windows_process import hidden_subprocess_kwargs
 from veil import prompts
 
@@ -85,19 +85,6 @@ def error_text(exc):
         exc, seen = exc.exceptions[0], seen + 1
     text = str(exc) or type(exc).__name__
     return text if text.startswith(type(exc).__name__) else f'{type(exc).__name__}: {text}'
-
-
-class ExecutorResult(NamedTuple):
-    text: str
-    state: str
-    cost: Decimal = Decimal(0)
-    steps: int = 0
-    reason: str = ''
-
-
-
-
-
 
 
 def _command_name(token):
@@ -1119,8 +1106,8 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
         return no_cost_result('The workbench cannot protect the growth journal without Docker isolation.', '被拒绝')
     workdir.mkdir(parents=True, exist_ok=True)
     home.mkdir(parents=True, exist_ok=True)
-    if stopped():
-        return no_cost_result('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+    if reason := _stop_reason(stopped()):
+        return no_cost_result(*_stopped_result(reason)[:2], reason=reason)
     try:
         protected_dirs = secret_directories(workdir) if container else []
         protected_files = secret_files(workdir) if container else []
@@ -1262,32 +1249,31 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                 api.call('GET', '/session/status')
                 break
             except Exception:
-                if stopped():
-                    return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错',
-                                          reason='user_stopped')
+                if reason := _stop_reason(stopped()):
+                    return _stopped_result(reason)
                 if proc.poll() is not None or clock() - started > 60:
                     return ExecutorResult('The workbench could not start (OpenCode did not answer).', '出错')
                 sleep(1)
-        if stopped():
-            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+        if reason := _stop_reason(stopped()):
+            return _stopped_result(reason)
         session = api.call('POST', '/session', {'title': 'workbench'})['id']
         list_failures, last_list_error = 0, ''
         # Listening starts before the prompt, so a request raised at once is not missed.
         events = (events_factory or (PermissionEvents if api_factory is None else (lambda *_: None)))(
             f'http://127.0.0.1:{port}', password)
-        if stopped():
-            return ExecutorResult('[workbench=stopped; reason=user_stopped]', '出错', reason='user_stopped')
+        if reason := _stop_reason(stopped()):
+            return _stopped_result(reason)
         text = ((prompts.text('workbench.container') + '\n\n' if container else '')
                 + prompts.text('workbench.scope') + '\n\n'
                 + (prompts.text('workbench.maintenance') + '\n\n' if maintenance else '') + task)
         api.call('POST', f'/session/{session}/prompt_async', {
             'parts': [{'type': 'text', 'text': text}], 'model': {'providerID': 'relay', 'modelID': provider['model']}})
         started, idle, answered, approvals = clock(), 0, [], []
-        approval_stop = ''
+        approval_stop = interruption = ''
         while True:
             sleep(1)
-            if stopped():
-                stop = identity_text('stopped by {user_name}', None)
+            if interruption := _stop_reason(stopped()):
+                stop = identity_text('stopped by {user_name}', None) if interruption == 'user_stopped' else interruption
                 if gateway is not None:
                     gateway.stop()
             try:
@@ -1313,8 +1299,8 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                                         approvals=approvals, task_scope=task_scope,
                                         allow_network=allow_network, isolated_tests=bool(container),
                                         reveal=reveal if container else None, defer_approval=defer_approval, should_stop=stopped)
-                    if stopped():
-                        stop = identity_text('stopped by {user_name}', None)
+                    if interruption := _stop_reason(stopped()):
+                        stop = identity_text('stopped by {user_name}', None) if interruption == 'user_stopped' else interruption
                         break
                     if diagnostic is not None:
                         try:
@@ -1427,10 +1413,8 @@ def run(task, *, command, workdir, home, provider, key, limits, autonomy, ask, s
                         for m in reversed(messages) if m.get('info', {}).get('role') == 'assistant' or
                         m.get('info', {}).get('type') == 'assistant'), '')
         status = (approval_note + '\n' if approval_note else '') + '[workbench=stopped]\n'
-        reason = ('user_stopped' if stop == identity_text('stopped by {user_name}', None) else
-                  'repeated_call' if stop.startswith('the same call was repeated') else 'limit_or_failure')
-        return ExecutorResult(status + f'The workbench was stopped: {stop}. {diagnose(messages)}\nPartial report:\n{partial[:RESULT_CHARS]}\n{note}',
-                              '出错', cost, steps, reason)
+        reason = interruption or ('repeated_call' if stop.startswith('the same call was repeated') else 'limit_or_failure')
+        return _stopped_result(reason, status + f'The workbench was stopped: {stop}. {diagnose(messages)}\nPartial report:\n{partial[:RESULT_CHARS]}\n{note}', cost, steps)
     if not calls:
         why = diagnose(messages)
         status = (approval_note + '\n' if approval_note else '') + '[workbench=failed]\n'
