@@ -45,7 +45,8 @@ def resume_input_is_current(chat, task):
     request_id = task.get('request_id')
     if not request_id:
         return True
-    rows = {row['message_id']: row for row in chat._chat_rows()
+    history = chat._chat_rows()
+    rows = {row['message_id']: row for row in history[chat.session_start:]
             if row.get('role') == 'user' and row.get('request_id') == request_id}
     if any(row.get('recalled') for row in rows.values()):
         return False
@@ -53,7 +54,8 @@ def resume_input_is_current(chat, task):
     batch = next((row.get('batch_id') for row in reversed(processing)
                   if row.get('request_id') == request_id and row.get('state') == 'failed'), None)
     if not batch:
-        return True  # Scheduled turns have no matching ordinary message batch.
+        return bool(rows) or not any(row.get('request_id') == request_id and row.get('role') == 'user'
+                                     for row in history[:chat.session_start])
     original_ids = next((row['message_ids'] for row in processing
                          if row.get('batch_id') == batch and row.get('message_ids')), ())
     return bool(rows) and {key for key in original_ids if key} <= rows.keys()

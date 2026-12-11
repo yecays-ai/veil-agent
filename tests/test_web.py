@@ -1353,7 +1353,8 @@ output_cny_per_million = "8"
         self.assertEqual(self.run_loop(scenario)['retry'], 202)
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl') if m['role'] == 'user'], ['first'])
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
+        original = [row for row in self.store.read('test/message-processing.jsonl') if row['batch_id'] == 'first']
+        self.assertEqual([row['state'] for row in original], ['pending', 'failed', 'replied'])
 
     def test_empty_plain_reply_is_recoverable_after_restart(self):
         from veil.core.agent_types import EmptyReplyError
@@ -1415,16 +1416,18 @@ output_cny_per_million = "8"
         from datetime import timedelta
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         pending = self.hub.chat.pending_approvals
-        request = pending.add('fixture request')
+        requests = [pending.add(f'fixture request {i}') for i in range(22)]
         future = datetime.now().astimezone() + timedelta(days=30)
         with patch('veil.tools.pending_approvals._now', return_value=future):
             for _ in range(2):
                 status, items = self.call('/api/pending-approvals')
                 self.assertEqual(status, 200)
+                self.assertEqual(len(items['items']), 20)  # UI window stays unchanged.
                 self.assertEqual(items['items'][0]['status'], 'expired')
-        decision = f"approval:{request['id']}:decision"
-        self.assertEqual([row['text'] for row in self.hub.events if row.get('message_id') == decision],
-                         ['已过期：fixture request'])
+                self.assertNotIn('expiry_receipts', items)
+        decisions = [f"approval:{row['id']}:decision" for row in requests]
+        self.assertEqual([row['message_id'] for row in self.hub.events if row.get('message_id') in decisions],
+                         decisions)
 
     def test_due_calendar_read_error_surfaces_and_recovers_on_next_poll(self):
         from datetime import timedelta

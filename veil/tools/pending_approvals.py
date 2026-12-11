@@ -354,7 +354,7 @@ class PendingApprovals:
             return None
         return amount
 
-    def list(self, include_decided=True):
+    def list(self, include_decided=True, *, expired_after=None):
         with self.lock:
             data = self._read_current()
             pending = [item for item in data['items']
@@ -364,7 +364,12 @@ class PendingApprovals:
             items = list(reversed(decided[-20:])) + list(reversed(pending))
             if not include_decided:
                 items = list(reversed(pending))
-            return {'items': items, 'pending': len(pending)}
+            result = {'items': items, 'pending': len(pending)}
+            if expired_after is not None:
+                result['expiry_receipts'] = [self.timeline_row(row, decision=True) for row in decided
+                                             if row.get('status') == approvals.STATUS_EXPIRED
+                                             and timeline_time(row.get('decided_at')) >= expired_after]
+            return result
 
     def timeline_row(self, item, *, decision=False):
         stamp = item.get('decided_at' if decision else 'created_at')

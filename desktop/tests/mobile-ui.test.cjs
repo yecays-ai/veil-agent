@@ -230,4 +230,17 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await toggle.onclick();
   assert.deepEqual(calls.slice(-4), ['drop-expired', 'subscribe', 'cache', 'register']);
   assert.equal(status.textContent, '网页通知已开启。');
+
+  settings.subscribed = true;
+  registration.pushManager.getSubscription = async () => ({
+    options: {applicationServerKey: null},
+    unsubscribe: async () => calls.push('drop-keyless'),
+  });
+  vm.runInNewContext(bridge, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'drop-keyless');
+  assert.equal(toggle.disabled, false);
+  await toggle.onclick();
+  await toggle.onclick();
+  assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });

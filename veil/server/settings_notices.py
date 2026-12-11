@@ -8,7 +8,7 @@ from decimal import Decimal
 from veil.autonomy import phone_push
 from veil.chat.delivery import read_reply_later
 from veil.server import chat_timeline
-from veil.core.agent_types import identity_text, user_name, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny, now, timeline_time
+from veil.core.agent_types import identity_text, user_name, ChatOutput, LifeNotice, RequestFailed, TooLong, UserError, format_cny, now
 
 
 def notify_user_action(hub, text):
@@ -175,13 +175,11 @@ def publish_approval_request(hub, row=None):
 def visible_approvals(hub):
     pending = hub.chat.pending_approvals
     with hub.cond:
-        result = pending.list()
+        result = pending.list(expired_after=int(hub.started_at))
         existing = {event.get('message_id') for event in hub.events}
-        for item in result['items']:
-            if item['status'] == 'expired' and timeline_time(item['decided_at']) >= getattr(hub, 'started_at', 0):
-                row = pending.timeline_row(item, decision=True)
-                if row['message_id'] not in existing:
-                    _push_receipt(hub, row)
+        for row in result.pop('expiry_receipts'):
+            if row['message_id'] not in existing:
+                _push_receipt(hub, row)
         return result
 
 
@@ -631,13 +629,17 @@ def claim_calendar_work(chat, idle):
     return None
 
 
-def calendar_due(chat, due, output):
+def _current_calendar_reminder(chat, due, output):
     try:
-        due = chat.life_records.current_due_reminder(due)
+        return chat.life_records.current_due_reminder(due)
     except (OSError, ValueError, TypeError):
         if notice := calendar_read_error(chat):
             output(notice)
-        return
+        return None
+
+
+def calendar_due(chat, due, output):
+    due = _current_calendar_reminder(chat, due, output)
     if due is None:
         return
     if due['outcome'] == 'missed':
@@ -650,12 +652,7 @@ def calendar_due(chat, due, output):
                                              f"before; late by {due['late_minutes']} minutes."))
         except (TooLong, RequestFailed, UserError):
             reply = None
-        try:
-            due = chat.life_records.current_due_reminder(due)
-        except (OSError, ValueError, TypeError):
-            if notice := calendar_read_error(chat):
-                output(notice)
-            return
+        due = _current_calendar_reminder(chat, due, output)
         if due is None:
             return
         label = f"{due['time']} {due['title']}"

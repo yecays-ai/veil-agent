@@ -968,7 +968,8 @@ class Chat(MessageDelivery):
         except (OSError, ValueError, UnicodeError, TypeError, KeyError) as exc:
             raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。') from exc
         try:
-            for event in events[start:]:
+            self.session_start = start
+            for event in events[self.session_start:]:
                 role, content = event['role'], event['content']
                 if role not in ('user', 'assistant') or not isinstance(content, str):
                     raise ValueError('invalid chat record')
