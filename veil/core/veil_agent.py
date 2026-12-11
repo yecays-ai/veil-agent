@@ -2335,6 +2335,7 @@ class Chat(MessageDelivery):
     def _run_workbench(self, task, request_id, autonomy, project='', task_id='', budget_cny=None):
         from dotenv import dotenv_values
         from veil.tools import executor_opencode as ex
+        from veil.tools.workbench_scope import maintenance_stop_reason
         settings = self.cfg.executor
         container = {'image': settings['container_image']} if settings.get('container_image') else None
         command = 'docker' if container else ex.find_command(settings.get('command', ''))
@@ -2418,7 +2419,7 @@ class Chat(MessageDelivery):
             if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
                 return 'autonomy_interrupted'
             if maintenance and self.maintenance is not None:
-                return ex.maintenance_stop_reason(self.maintenance.store, task_id)
+                return maintenance_stop_reason(self.maintenance.store, task_id)
             return False
         try:
             journal = (self.cfg.tools or {}).get('persistent_append_file')

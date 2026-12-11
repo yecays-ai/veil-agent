@@ -33,7 +33,7 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals as unified_approvals
-from veil.tools.workbench_scope import (ExecutorResult, maintenance_stop_reason, stop_reason as _stop_reason,
+from veil.tools.workbench_scope import (ExecutorResult, stop_reason as _stop_reason,
                                         stopped_result as _stopped_result, safe_permission_display as _safe_display)
 from veil.windows.windows_process import hidden_subprocess_kwargs
 from veil import prompts
