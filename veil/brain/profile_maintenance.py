@@ -98,14 +98,6 @@ class ProfileMaintenance:
                 'updated_at': block.get('updated_at', ''),
                 'entries': self._manifest_entries(data, name),
             }
-            if name == 'relationship':
-                sections[name]['history_count'] = sum(
-                    1 for row in block.get('items') or []
-                    if isinstance(row, dict) and row.get('status') == 'outdated')
-            if name == 'ongoing':
-                sections[name]['completed_count'] = sum(
-                    1 for row in block.get('items') or []
-                    if isinstance(row, dict) and row.get('status') == 'completed')
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
 
     def _manifest_entries(self, data, section):
@@ -171,27 +163,11 @@ class ProfileMaintenance:
 
     # ---------------------------------------------------------------- write
 
-    def replayed_edit(self, args, operation_id=None):
-        """A retried tool call returns its first result before asking for approval again."""
-        if not isinstance(args, dict):
-            return None
-        try:
-            with self.lock:
-                data = self._load()
-                key, fingerprint = self._operation_identity('profile_edit', args, operation_id)
-                return self._idempotent_result(data, key, fingerprint)
-        except UserError:
-            return None
-
-    def profile_edit(self, args, operation_id=None, allow_protected=False):
-        replayed = self.replayed_edit(args, operation_id)
-        if replayed is not None:
-            return replayed
+    def profile_edit(self, args, allow_protected=False):
         preview = self.preview_edit(args)
         if not preview.get('ok'):
             return preview.get('message', 'Nothing was changed.'), '被拒绝', 'profile_edit'
-        return self.apply_edit(args, preview['base'], allow_protected=allow_protected,
-                               operation_id=operation_id)
+        return self.apply_edit(args, preview['base'], allow_protected=allow_protected)
 
     def preview_edit(self, args):
         if not isinstance(args, dict):
@@ -222,7 +198,7 @@ class ProfileMaintenance:
             'approval_message': plan['approval_message'],
         }
 
-    def apply_edit(self, args, base, allow_protected=False, operation_id=None):
+    def apply_edit(self, args, base, allow_protected=False):
         if not isinstance(args, dict) or not isinstance(base, dict):
             return 'arguments must be an object.', '被拒绝', 'profile_edit'
         section = args.get('section')
@@ -233,13 +209,6 @@ class ProfileMaintenance:
                 data = self._load()
             except UserError as exc:
                 return str(exc), '被拒绝', 'profile_edit'
-            try:
-                key, fingerprint = self._operation_identity('profile_edit', args, operation_id)
-                replayed = self._idempotent_result(data, key, fingerprint)
-            except UserError as exc:
-                return str(exc), '被拒绝', 'profile_edit'
-            if replayed is not None:
-                return replayed
             block = data.get(section) or {}
             if (block.get('updated_at', '') != base.get('updated_at')
                     or _fingerprint(data, section) != base.get('fingerprint')):
@@ -252,8 +221,6 @@ class ProfileMaintenance:
                 return plan['approval_message'], '被拒绝', 'profile_edit'
             before = json.loads(json.dumps(data, ensure_ascii=False))
             result = self._edit_receipt(plan, allow_protected)
-            if key is not None:
-                self._remember_idempotent(plan['data'], key, fingerprint, result)
             self._commit_with_version('profile_edit', before, plan['data'])
             return result
 

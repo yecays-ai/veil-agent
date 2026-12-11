@@ -259,17 +259,6 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual(1, len([row for row in entries if row['id'] == 'u' and row['text'] == '她不喜欢被追问行程。']))
         self.assertTrue(any('安静的店' in row['text'] for row in entries))
 
-    def test_retry_returns_the_first_result_without_writing_twice(self):
-        self.seed(facts='兰喜欢在早上喝热茶。')
-        chat = self.chat()
-        args = {'section': 'facts', 'ops': [{'op': 'add', 'text': '她讨厌别人替她做决定。'}]}
-        first = self.run_tool(chat, 'profile_edit', args)
-        second = self.run_tool(chat, 'profile_edit', args)
-        self.assertEqual('成功', first.state, first.result)
-        self.assertEqual(first.result, second.result)
-        rows = self.manifest(chat, 'facts')['facts']['entries']
-        self.assertEqual(1, len([row for row in rows if '替她做决定' in row['text']]))
-
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')
         chat = self.chat()

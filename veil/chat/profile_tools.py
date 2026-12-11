@@ -20,13 +20,10 @@ def execute(chat, call, *, autonomy, request_id, tool_call_id):
         return 'arguments must be an object.', '被拒绝', name
     if name == 'ongoing_update':
         return chat.profile.invoke('ongoing_update', args, operation_id=operation_id)
-    return _edit(chat, args, autonomy, operation_id)
+    return _edit(chat, args, autonomy)
 
 
-def _edit(chat, args, autonomy, operation_id):
-    replayed = chat.profile.replayed_edit(args, operation_id)
-    if replayed is not None:
-        return replayed
+def _edit(chat, args, autonomy):
     preview = chat.profile.preview_edit(args)
     if not preview.get('ok'):
         return preview.get('message', 'Nothing was changed.'), '被拒绝', 'profile_edit'
@@ -52,5 +49,4 @@ def _edit(chat, args, autonomy, operation_id):
         except UserError as exc:
             return str(exc), '被拒绝', 'profile_edit'
         approved = True
-    return chat.profile.apply_edit(args, preview.get('base') or {}, allow_protected=approved,
-                                   operation_id=operation_id)
+    return chat.profile.apply_edit(args, preview.get('base') or {}, allow_protected=approved)

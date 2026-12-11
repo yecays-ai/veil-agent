@@ -1424,7 +1424,7 @@ class CognitiveConsolidator:
             if kind == 'new' and not self._is_novel_text(text, batch_seen_texts):
                 summary['skipped_duplicates'] += 1
                 continue
-            if kind == 'revision' and not replace_old:
+            if kind == 'revision' and not (replace_old or upd.get('replace_id')):
                 summary['rejected_ungrounded'] += 1
                 continue
 
@@ -1450,17 +1450,22 @@ class CognitiveConsolidator:
                 'message': '',
                 'item_id': '',
             }
-            # Content-deterministic idempotency key survives partial crashes & batch shifts.
-            idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
             msg, st_label = '', '被拒绝'
             if self.profile is None:
                 retryable_refs.update(valid_refs)
+            elif section == 'relationship' and kind == 'new':
+                msg, st_label = dream_profile.add_relationship(
+                    self.profile, upd,
+                    sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
+                    status=req_status)
             elif section == 'relationship':
                 msg, st_label = dream_profile.apply_relationship(
-                    self.profile, upd, idem_key,
+                    self.profile, upd,
                     sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
                     status=req_status)
             else:
+                # Content-deterministic idempotency key survives partial crashes & batch shifts.
+                idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
                 msg, st_label, _ = self.profile.submit_candidate(
                     section, text, status=req_status, sources=s3_sources,
                     replace_old_text=replace_old if kind == 'rewrite' else replace_old or None,

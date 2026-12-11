@@ -75,7 +75,17 @@ def parse_updates(raw_updates, max_updates, valid_sections):
     return updates
 
 
-def apply_relationship(profile, update, idem_key, sources=(), status=None):
+def add_relationship(profile, update, sources=(), status=None):
+    op = {'op': 'add', 'text': update['text']}
+    if sources:
+        op['sources'] = list(sources)
+    if status in ('confirmed', 'uncertain'):
+        op['status'] = status
+    result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': [op]})
+    return result[0], result[1]
+
+
+def apply_relationship(profile, update, sources=(), status=None):
     """One revision; when retire_ids is present, the whole merge is one atomic save."""
     replace_id = str(update.get('replace_id') or '').strip()
     if not replace_id:
@@ -96,7 +106,5 @@ def apply_relationship(profile, update, idem_key, sources=(), status=None):
             replace['status'] = status
     ops = [replace]
     ops.extend({'op': 'retire', 'id': ref} for ref in dict.fromkeys(retire_ids))
-    result = profile.invoke('profile_edit', {
-        'section': 'relationship', 'ops': ops, 'idempotency_key': idem_key,
-    })
+    result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': ops})
     return result[0], result[1]

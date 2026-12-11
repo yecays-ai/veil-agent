@@ -1236,7 +1236,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if name == 'profile_manifest':
                 return self.profile_manifest(args)
             if name == 'profile_edit':
-                return self.profile_edit(args, operation_id)
+                return self.profile_edit(args)
             if name in ('profile_append', 'profile_replace'):
                 return self._invoke_profile(name, args, operation_id)
             if name == 'ongoing_update':
