@@ -1201,10 +1201,10 @@ class Chat(MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def persist_incoming(self, text, message_id, media=None):
+    def persist_incoming(self, text, message_id, media=None, source=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
-                 'time': now(), 'state': 'received'}
+                 'time': now(), 'state': 'received', 'source': source}
         if isinstance(media, dict):
             event['media'] = self._compact_media(media)
         # HTTP admission runs on a request thread; Store.append is already synchronized and fsynced.
@@ -1416,23 +1416,23 @@ class Chat(MessageDelivery):
         entries of the same batch are not split into separate turns or numbered placeholders.
         """
         events = [row for row in (user_events or []) if isinstance(row, dict)]
-        if not events:
-            return self._photo_content(text, media)
+        if not events: return self._photo_content(text, media)
         parts = []
         for row in events:
             content = row.get('content')
             content = content if isinstance(content, str) else ''
-            row_media = row.get('media')
+            row_media, source = row.get('media'), row.get('source')
+            prefix = f'[from {source}] ' if source in ('phone', 'desktop') else ''
             if isinstance(row_media, dict) and row_media.get('kind') != 'voice':
-                photo = self._photo_content(content or '[图片]', row_media)
+                photo = self._photo_content(prefix + (content or '[图片]'), row_media)
                 if isinstance(photo, list):
                     parts.extend(photo)
                 elif photo:
                     parts.append({'type': 'text', 'text': photo})
             elif isinstance(row_media, dict) and row_media.get('kind') == 'voice':
-                parts.append({'type': 'text', 'text': self._format_voice_text(content, row_media)})
+                parts.append({'type': 'text', 'text': prefix + self._format_voice_text(content, row_media)})
             elif content:
-                parts.append({'type': 'text', 'text': content})
+                parts.append({'type': 'text', 'text': prefix + content})
         if not parts:
             return text
         if len(parts) == 1 and parts[0].get('type') == 'text':
@@ -1960,7 +1960,7 @@ class Chat(MessageDelivery):
                 in_history = {row.get('message_id') for row in self.history_events}
                 for row in rows:
                     event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                             'message_id': row.get('message_id') or uuid.uuid4().hex}
+                             'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
                     if event['message_id'] in incoming_times:
                         event['time'] = incoming_times[event['message_id']]
                     row_media = row.get('media')

@@ -140,14 +140,14 @@ def valid_media_row(row):
 
 class ChatInput(str):
     def __new__(cls, text, media, complete=None, message_id=None, user_events=None, force_reply=False,
-                persisted=False):
+                persisted=False, source=None):
         value = super().__new__(cls, text)
         value.media = media
         value.complete = complete or (lambda _committed: None)
         value.message_id = message_id
         value.user_events = user_events
         value.force_reply = force_reply
-        value.persisted = persisted
+        value.persisted, value.source = persisted, source
         return value
 
 
@@ -1116,7 +1116,7 @@ class Hub(ScreenPopMixin):
             with self.cond:
                 self.defer_outputs = True
                 self.deferred_outputs = []
-        return ChatInput(text, media, complete, message_id, persisted=persisted)
+        return ChatInput(text, media, complete, message_id, persisted=persisted, source=queued[5] if len(queued) > 5 else None)
 
     @staticmethod
     def _is_command(item):
@@ -1174,7 +1174,7 @@ class Hub(ScreenPopMixin):
         if not converted:
             return None
         events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
-                   'persisted': row.persisted} for row in converted]
+                   'persisted': row.persisted, 'source': row.source} for row in converted]
         def complete(committed):
             # Every row of one expression commits in order; his reply is published once, after the last one.
             with self.cond:
@@ -1594,7 +1594,7 @@ class Hub(ScreenPopMixin):
             raise
         return self.refresh_models()
 
-    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True):
+    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None):
         digest_input = text.encode('utf-8') + b'\0' + (media_id.encode() if isinstance(media_id, str) else b'')
         text_digest = hashlib.sha256(digest_input).digest()
         if media_id is not None and (
@@ -1628,7 +1628,7 @@ class Hub(ScreenPopMixin):
             if (self.chat is not None and not text.lstrip().startswith('/')
                     and not (isinstance(media, dict) and media.get('kind') == 'voice')):
                 try:
-                    self.chat.persist_incoming(text, request_id, media)
+                    self.chat.persist_incoming(text, request_id, media, source)
                     persisted = True
                 except (OSError, ValueError, UserError) as exc:
                     # The real reason (for example a damaged ledger) must reach Lan; it is not a media fault.
@@ -1649,7 +1649,7 @@ class Hub(ScreenPopMixin):
                     self.submissions[request_id] = text_digest
                     if len(self.submissions) > MAX_SUBMISSIONS:
                         self.submissions.popitem(last=False)
-                    self.inbox.put((text, media, complete, request_id, persisted))
+                    self.inbox.put((text, media, complete, request_id, persisted, source))
                     if self.autonomy_busy:
                         if text.lstrip().startswith('/'):
                             self.autonomy_interrupted.set()
@@ -2092,7 +2092,7 @@ def serve_chat(chat, hub, acceptance=False):
                 hub.push('user', text, request_id=req_id, message_id=mid)
             digest_input = text.encode('utf-8') + b'\0' + (media['id'].encode() if isinstance(media, dict) and isinstance(media.get('id'), str) else b'')
             hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
-            hub.inbox.put((text, media, complete, req_id, True))
+            hub.inbox.put((text, media, complete, req_id, True, row.get('source')))
             hub.busy = True
     if acceptance:
         hub.autonomy = hub.glance = None

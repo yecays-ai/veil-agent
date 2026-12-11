@@ -31,6 +31,37 @@ def record_wall_time(value):
     return None
 
 
+def library_events(connection):
+    """Event links for the memory library plus the first real reason saved on each event's stage.
+
+    A card generated from an event keeps the story but may have no why_remembered of its own. The
+    earliest committed stage reason is a read-only fallback there; the tidy pipeline's flow label is
+    not a reason, and the card's own hand-written why always wins in the caller.
+    """
+    try:
+        stages = connection.execute(
+            "SELECT event_id, payload_json FROM event_stages WHERE state='committed' "
+            'ORDER BY ord, stage_id').fetchall()
+    except sqlite3.OperationalError:
+        stages = ()
+    reasons = {}
+    for event_id, payload in stages:
+        if not event_id or event_id in reasons:
+            continue
+        try:
+            why = json.loads(payload or '{}').get('why')
+        except (ValueError, TypeError):
+            continue
+        why = why.strip() if isinstance(why, str) else ''
+        if why and not why.startswith('经历整理'):
+            reasons[event_id] = why
+    index = {}
+    for event_id, title, memory_id in connection.execute(
+            'SELECT event_id, title, memory_id FROM events WHERE memory_id IS NOT NULL'):
+        index[memory_id] = {'event_id': event_id, 'title': title or event_id}
+    return index, reasons
+
+
 class BrainRead:
     def __init__(self, db_path):
         self.db_path = Path(db_path)

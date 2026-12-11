@@ -144,14 +144,18 @@ def _last_user_source(chat_rows, stamp):
         if source not in ('phone', 'desktop'):
             return ''
         when_text = ''
+        ago_text = ''
         raw_time = row.get('time')
         if isinstance(raw_time, str) and raw_time:
             try:
                 dt = datetime.fromisoformat(raw_time).astimezone(stamp.tzinfo)
                 when_text = dt.strftime('%H:%M') if dt.date() == stamp.date() else dt.strftime('%Y-%m-%d %H:%M')
+                seconds_ago = (stamp - dt).total_seconds()
+                if seconds_ago >= 0:
+                    ago_text = ' ' + _format_duration(seconds_ago)
             except ValueError:
                 when_text = ''
-        return f'last chat message from {source}' + (f' at {when_text}' if when_text else '')
+        return f'last chat message from {source}{ago_text}' + (f' at {when_text}' if when_text else '')
     return ''
 
 
@@ -173,7 +177,7 @@ def presence_text(controller, chat_rows, stamp):
     if lock_label:
         parts.append(lock_label)
     msg_source = _last_user_source(chat_rows, stamp)
-    if msg_source and (parts or 'from phone' in msg_source):
+    if msg_source:
         parts.append(msg_source)
     if not parts:
         return ''

@@ -97,6 +97,42 @@ class NativeHoldAuthorityTests(unittest.TestCase):
             connection.close()
         self.assertEqual(quote, ('user', 'Lan said the ferry bell sounded blue.'))
 
+    def _library_item(self, memory_id):
+        from veil.brain.brain_p4_api import library
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store,
+                                                    memory=self.memory))
+        return next(item for item in library(hub, {})['items']
+                    if item['memory_id'] == memory_id)
+
+    def test_event_card_shows_the_reason_saved_on_its_stage_without_migration(self):
+        events = EventMemory(self.memory, settings={'enabled': True})
+        reason = '她那天提起港口的钟声，我想记住这件事。'
+        saved = events.record('we walked to the old harbour', 'Old harbour', why=reason)
+        connection = sqlite3.connect(str(self.db))
+        try:
+            card_why = connection.execute('SELECT why_remembered FROM memories WHERE id=?',
+                                          (saved['memory_id'],)).fetchone()[0]
+        finally:
+            connection.close()
+        # The card row itself keeps no reason (no backfill); the existing stage holds the original words.
+        self.assertEqual(card_why, '')
+        self.assertEqual(self._library_item(saved['memory_id'])['why'], reason)
+        # Lan's own why on the card always wins over the stage fallback.
+        ok, message = self.tools.panel_edit(saved['memory_id'], {'why_remembered': 'Lan 手写的理由'})
+        self.assertTrue(ok, message)
+        self.assertEqual(self._library_item(saved['memory_id'])['why'], 'Lan 手写的理由')
+
+    def test_event_cards_without_a_real_reason_stay_blank_and_are_not_joined(self):
+        events = EventMemory(self.memory, settings={'enabled': True})
+        blanks = [events.record('no reason', 'Blank', why='')['memory_id'],
+                  events.record('tidy flow', 'Tidy', why='经历整理')['memory_id'],
+                  events.record('tidy rewrite', 'Tidy rewrite', why='经历整理：按后来的变化重写')['memory_id']]
+        self.assertEqual([self._library_item(mid)['why'] for mid in blanks], ['', '', ''])
+        first = events.record('part one', 'Two reasons', why='第一个理由')
+        events.record('part two', 'Two reasons', why='第二个理由', event_id=first['event_id'])
+        # One event's stages must not be concatenated into one made-up original sentence.
+        self.assertEqual(self._library_item(first['memory_id'])['why'], '第一个理由')
+
     def test_panel_lock_edit_and_delete_work_against_brain(self):
         self.assertIn(self.target, self.tools._visible_records())
         ok, _ = self.tools.panel_lock(self.target, True)

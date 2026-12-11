@@ -828,7 +828,7 @@ output_cny_per_million = "8"
         self.assertEqual(saved['content'], '[voice message] hello Peter')
         self.assertEqual(saved['media']['kind'], 'voice')
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
-        self.assertEqual(sent['content'], '[voice message] hello Peter')
+        self.assertEqual(sent['content'], '[from desktop] [voice message] hello Peter')
 
     def test_voice_upload_keeps_the_existing_synchronous_web_response_by_default(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
@@ -1304,7 +1304,8 @@ output_cny_per_million = "8"
         self.assertEqual((result['first'], result['duplicate'], result['conflict'], result['second'],
                           result['late_duplicate'], result['retry']), (200, 200, 409, 200, 200, 200))
         self.assertEqual(self.model.call_count, 2)
-        self.assertEqual([p['text'] for p in self.model.call_args.args[0][-1]['content']], ['one', 'two'])
+        self.assertEqual([p['text'] for p in self.model.call_args.args[0][-1]['content']],
+                         ['[from desktop] one', '[from desktop] two'])
         self.assertEqual([(m['role'], m['content']) for m in self.store.read('test/chat.jsonl')],
                          [('user', 'one'), ('user', 'two'), ('assistant', 'answer to both')])
         self.assertEqual([e['text'] for e in self.hub.events if e['kind'] == 'assistant'], ['answer to both'])
@@ -1550,6 +1551,106 @@ output_cny_per_million = "8"
         self.assertIn('crash-id', hub.submissions)
         self.assertTrue(any(e.get('text') == 'saved before crash' for e in hub.events))
 
+
+    def _phone_gateway(self, folder, token):
+        from veil.server.mobile_gateway import create_server
+        (Path(folder) / 'web_service.json').write_text(
+            json.dumps({'port': self.port, 'token': TOKEN}), encoding='utf-8')
+        server = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, token, 'test')
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def _phone_send(self, port, token, text, request_id, *, device=None):
+        from http.client import HTTPConnection
+        headers = {'X-Token': token, 'Content-Type': 'application/json'}
+        if device is not None:
+            headers['X-Veil-Device'] = device
+        connection = HTTPConnection('127.0.0.1', port, timeout=5)
+        try:
+            connection.request('POST', '/api/send',
+                               json.dumps({'text': text, 'request_id': request_id}), headers)
+            with connection.getresponse() as response:
+                return response.status
+        finally:
+            connection.close()
+
+    def test_phone_and_computer_sources_reach_the_model_and_the_next_wake(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.autonomy.wake_context import presence_text
+        cfg = replace(self.cfg, autonomy={'interval_minutes': 1, 'daily_max_runs': 2,
+                                          'daily_budget_cny': '2', 'threads': False})
+        chat = Chat(cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat = chat
+        self.assertEqual(self.call('/api/send', {'text': 'from the computer',
+                                                 'request_id': 'desktop-1'})[0], 200)
+        phone_token = 'phone-' * 5
+        with tempfile.TemporaryDirectory() as folder:
+            phone_port = self._phone_gateway(folder, phone_token)
+            # The client header is ignored: only the gateway's own trusted entry marks the phone.
+            self.assertEqual(self._phone_send(phone_port, phone_token, 'from the phone', 'phone-1',
+                                              device='desktop'), 200)
+        # Interleaved arrivals become one turn, and each message keeps its own entry.
+        batch = self.hub._chat_batch(self.hub.inbox.get_nowait())
+        self.assertEqual([(row['content'], row['source']) for row in batch.user_events],
+                         [('from the computer', 'desktop'), ('from the phone', 'phone')])
+        chat.send(str(batch), user_events=batch.user_events)
+        messages = self.model.call_args.args[0]
+        sent = next(str(message['content']) for message in messages if message['role'] == 'user')
+        self.assertIn('[from desktop] from the computer', sent)
+        self.assertIn('[from phone] from the phone', sent)
+        rows = [row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
+        # The marker is for the model only; the saved message keeps Lan's own words.
+        self.assertEqual([(row['content'], row.get('source')) for row in rows],
+                         [('from the computer', 'desktop'), ('from the phone', 'phone')])
+        # A restart reads the same records back with their sources.
+        reopened = Chat(cfg, self.store, Budget(self.store), self.model)
+        self.assertEqual([(row['content'], row.get('source')) for row in reopened.history_events
+                          if row.get('role') == 'user'],
+                         [('from the computer', 'desktop'), ('from the phone', 'phone')])
+        # The next autonomous wake reuses that same record plus the computer facts.
+        clock = SimpleNamespace(observed_idle_seconds=lambda: 47 * 60.0)
+        controller = AutonomyController(reopened, self.hub)
+        controller.glance = SimpleNamespace(_input_clock=clock)
+        controller._desktop_lock_probe = lambda: 'desktop unlocked'
+        wake = controller._context()
+        self.assertIn('last chat message from phone', wake)
+        self.assertIn('last computer keyboard/mouse input', wake)
+        self.assertIn('desktop unlocked', wake)
+        # A recalled last message is not Lan's last message for the wake fact.
+        index = next(i for i, row in enumerate(self.store.read('test/chat.jsonl'))
+                     if row.get('message_id') == rows[-1]['message_id'])
+        self.store.update_record('test/chat.jsonl', index,
+                                 {'content': '[Message recalled]', 'recalled': True})
+        presence = presence_text(controller, self.store.read('test/chat.jsonl'),
+                                 datetime.now().astimezone())
+        self.assertIn('last chat message from desktop', presence)
+
+    def test_restart_keeps_the_source_of_a_phone_message_not_yet_processed(self):
+        from veil.autonomy.wake_context import presence_text
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.hub.chat = chat
+        phone_token = 'phone-' * 5
+        with tempfile.TemporaryDirectory() as folder:
+            phone_port = self._phone_gateway(folder, phone_token)
+            self.assertEqual(self._phone_send(phone_port, phone_token, 'still queued',
+                                              'phone-restart'), 200)
+        # Not drained yet: the message is only a received incoming record.
+        self.assertEqual([(row['content'], row.get('source'))
+                          for row in self.store.read('test/incoming-submissions.jsonl')
+                          if row.get('state') == 'received'], [('still queued', 'phone')])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.assertEqual([(row['content'], row.get('source'))
+                          for row in reopened.recover_uncommitted_incoming()],
+                         [('still queued', 'phone')])
+        # An older record without a known entry must stay empty, not default to the computer.
+        raw = {'role': 'user', 'content': 'an old message', 'time': datetime.now().astimezone().isoformat()}
+        presence = presence_text(SimpleNamespace(glance=None, _desktop_lock_probe=lambda: ''),
+                                 [raw], datetime.now().astimezone())
+        self.assertNotIn('last chat message from', presence)
 
 class StartupErrorTests(unittest.TestCase):
     def test_service_environment_refreshes_stale_windows_path(self):

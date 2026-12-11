@@ -215,12 +215,29 @@ class InvestigationCheckpointTests(unittest.TestCase):
         line = presence_text(controller, rows, stamp)
         self.assertIn('20:38 (1h 42m ago)', line)
         self.assertIn('desktop unlocked', line)
-        self.assertIn('last chat message from phone at 22:15', line)
+        self.assertIn('last chat message from phone 5m ago at 22:15', line)
 
         bare = SimpleNamespace(glance=None)
         self.assertEqual(presence_text(bare, [], stamp), '')
-        self.assertNotIn('last chat message from desktop', presence_text(
+        # An unknown or missing entry source stays empty instead of being guessed as the computer.
+        self.assertNotIn('last chat message from', presence_text(
             controller, [{'role': 'user', 'time': rows[0]['time']}], stamp))
+        self.assertNotIn('last chat message from', presence_text(
+            controller, [{'role': 'user', 'time': rows[0]['time'], 'source': 'guess'}], stamp))
+        desktop = presence_text(controller, [
+            {'role': 'user', 'time': rows[0]['time'], 'content': 'hi', 'source': 'desktop'},
+            {'role': 'assistant', 'time': '2026-12-09T22:17:00+08:00', 'content': 'hey'},
+        ], stamp)
+        self.assertIn('last chat message from desktop 5m ago at 22:15', desktop)
+        # Peter's reply, a system notice and a recalled message are not Lan's last message.
+        recalled = presence_text(controller, [
+            {'role': 'user', 'time': rows[0]['time'], 'content': 'hi', 'source': 'phone'},
+            {'role': 'user', 'time': '2026-12-09T22:16:00+08:00', 'content': '[Message recalled]',
+             'source': 'desktop', 'recalled': True},
+            {'role': 'assistant', 'time': '2026-12-09T22:17:00+08:00', 'content': 'hey'},
+            {'role': 'system', 'time': '2026-12-09T22:18:00+08:00', 'content': 'notice'},
+        ], stamp)
+        self.assertIn('last chat message from phone', recalled)
 
     def test_idle_clock_never_reports_program_start_as_recent_human_input(self):
         from veil.windows.desktop_access import IdleClock
