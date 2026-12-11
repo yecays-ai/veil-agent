@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from tests.timeline_support import without_time
+from tests.timeline_support import timeline_payload, without_time
 from veil.tools import tools_agent
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
@@ -1143,7 +1143,7 @@ max_result_bytes = 200
         self.assertEqual(activity['result_state'], '已截断')
         self.assertIn('中文片段 English data', activity['detail'])
         self.assertNotIn('结果已截断', activity['detail'])
-        self.assertTrue(any((m.get('content') or '').startswith('old ') for m in model.call_args_list[1].args[0]))
+        self.assertTrue(any(timeline_payload(m.get('content')).startswith('old ') for m in model.call_args_list[1].args[0]))
 
     def test_truncated_preview_does_not_claim_omitted_screenshot_was_seen(self):
         from veil.life.lab_preview import LabPreviewResult
@@ -1387,8 +1387,8 @@ max_result_bytes = 200
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read test.txt'), 'The file has test data.')
         first_request, second_request = requests
-        self.assertTrue(any((m.get('content') or '').startswith('old ') for m in first_request))
-        self.assertFalse(any((m.get('content') or '').startswith('old ') for m in second_request))
+        self.assertTrue(any(timeline_payload(m.get('content')).startswith('old ') for m in first_request))
+        self.assertFalse(any(timeline_payload(m.get('content')).startswith('old ') for m in second_request))
         self.assertEqual(second_request[-1]['content'], 'test data ' * 80)
         self.assertIsNotNone(chat.trim_note)
 

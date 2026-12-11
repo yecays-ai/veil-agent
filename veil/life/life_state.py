@@ -71,7 +71,8 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
         elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
             sent = _time(row.get('time'))
             if sent is not None:
-                proactive[row['autonomy_run_id']] = sent
+                run = row['autonomy_run_id']
+                proactive[run] = max(sent, proactive.get(run, sent))
     if last_lan is None:
         return ''
     minutes = (current - last_lan).total_seconds() / 60

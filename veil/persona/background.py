@@ -248,16 +248,11 @@ def message_text(content):
     return ''
 
 
-def _background_input(content):
-    # Old chat records carry this prefix; it is metadata, not a recall cue.
-    return content.removeprefix('[Lan sent this on QQ; she is away from the computer.]\n')
-
-
 def recent_text(history):
     """The last two rounds (user and assistant messages), like 小手机's recent turns."""
     users = [index for index, message in enumerate(history) if message.get('role') == 'user']
     start = users[-2] if len(users) >= 2 else users[0] if users else len(history)
-    return '\n'.join(_background_input(message_text(message.get('content')))
+    return '\n'.join(message_text(message.get('content'))
                      for message in history[start:] if message.get('role') in ('user', 'assistant'))
 
 

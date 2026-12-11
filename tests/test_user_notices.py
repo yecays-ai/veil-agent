@@ -113,12 +113,15 @@ class UserNoticeTests(NoticeFixture):
 
     def test_system_event_is_a_timed_timeline_row(self):
         from veil.life.life_state import local_time_label
-        earlier = (datetime.now().astimezone() - timedelta(minutes=30)).isoformat()
+        notice_time = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+        earlier = (notice_time - timedelta(minutes=30)).isoformat()
         self.store.append(self.chat.path, {'role': 'user', 'content': 'earlier', 'message_id': 'u1',
                                            'time': earlier})
         self.chat.history, self.chat.rounds = self.chat.recent()
-        self.add_notice()
-        self.wake_once()
+        with patch('veil.tools.user_notices._now', return_value=notice_time - timedelta(minutes=1)):
+            self.chat.user_notices.add('Saved a setting.')
+        with patch('veil.tools.user_notices._now', return_value=notice_time):
+            self.wake_once()
         messages = self.model.call_args.args[0]
         entry = self.chat.user_notices._read()['items'][-1]['timeline']
         prefix = f'[{local_time_label(entry["time"])}]'

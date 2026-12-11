@@ -105,9 +105,10 @@ class GapTextTests(unittest.TestCase):
 
     def test_proactive_count_is_distinct_wakes_not_messages(self):
         rows = chat_rows('2026-11-12T03:00:00+08:00', ['2026-11-12T04:00:00+08:00'])
-        rows.append({'time': '2026-11-12T04:00:05+08:00', 'role': 'assistant', 'content': '又一条',
+        rows.append({'time': '2026-11-12T04:10:00+08:00', 'role': 'assistant', 'content': '又一条',
                      'message_id': 'p1b', 'autonomy_run_id': 'run0'})
-        self.assertIn('on your own 1 time(s)', gap_text(rows, NOW))
+        self.assertIn('on your own 1 time(s), the latest at 2026-11-12 04:10',
+                      gap_text(rows, NOW))
 
     def test_history_boundary_uses_actual_gap(self):
         self.assertIn('about 3 hours later', time_separator('2026-11-12T06:00:00+08:00', NOW))

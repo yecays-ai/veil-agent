@@ -164,6 +164,9 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
     previous_time = None
     for message in events:
         content = message['content']
+        if message['role'] == 'user' and isinstance(content, str):
+            # Strip the retired channel tag from the model view before formatting the timeline.
+            content = content.removeprefix('[Lan sent this on QQ; she is away from the computer.]\n')
         if (message.get('origin') in ('approval_receipt', 'tool_receipt')
                 or message.get('notice_kind') == 'interrupted_wake'):
             original = message.get('private_original')
