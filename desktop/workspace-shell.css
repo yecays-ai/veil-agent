@@ -589,12 +589,11 @@ body:not(.detached-window) .topbar {
 #activity-view .workspace-activity-metric strong{overflow-wrap:anywhere}
 .workspace-feed-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(225px,1fr);gap:14px;align-items:start}
 .workspace-activity-aside{display:grid;gap:12px;min-width:0}
-#activity-view .workspace-feed,#activity-view .workspace-activity-service{padding:17px;min-width:0}
+#activity-view .workspace-feed{padding:17px;min-width:0}
 #activity-view .workspace-feed .activity-filters{display:flex;flex-wrap:wrap;gap:4px;margin:10px 0 16px}
 #activity-view .workspace-feed .activity-timeline{position:relative;margin-left:6px}
 #activity-view .workspace-feed .activity-timeline>:not(p){position:relative}
 #activity-view .workspace-feed .activity-timeline>:not(p)::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--veil-accent,var(--accent));position:absolute;left:-21px;top:16px;pointer-events:none}
-#activity-view .workspace-activity-service .activity-overview{border:0;box-shadow:none;padding:10px 0;background:none}
 /* Global Accessible Toggle Switch */
 .workspace-switch {
   position: relative;

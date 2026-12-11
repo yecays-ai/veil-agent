@@ -101,8 +101,8 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
 test('live send paths connect confirmed messages to the shared motion renderer', () => {
   const chat = fs.readFileSync(path.join(__dirname, '../chat.js'),'utf8');
   assert.match(chat,/fromBox[^\n]+rememberBubbleOrigin\(requestId\)/);
-  const bubbles = fs.readFileSync(path.join(__dirname, '../chat-bubbles.js'),'utf8');
-  assert.match(bubbles,/rememberBubbleOrigin\(id,image\.cancel\?\.previousElementSibling\|\|box\)/);
+  const photos = fs.readFileSync(path.join(__dirname, '../chat-photos.js'),'utf8');
+  assert.match(photos,/rememberBubbleOrigin\(id,image\.cancel\?\.previousElementSibling\|\|box\)/);
   assert.match(chat,/const firstReply=e\.kind==='assistant'&&!roundHasReply/);
   assert.match(chat,/showEvent\(e,firstReply\?'first-reply':true\)/);
   assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
@@ -229,9 +229,9 @@ test('first enable requests iPhone permission and removing a stale subscription 
   });
   vm.runInNewContext(bridge, context);
   await new Promise(resolve => setImmediate(resolve));
-  await toggle.onclick();
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-4), ['drop-expired', 'subscribe', 'cache', 'register']);
-  assert.equal(status.textContent, '网页通知已开启。');
+  assert.equal(toggle.checked, true);
 
   settings.subscribed = true;
   registration.pushManager.getSubscription = async () => ({
@@ -242,7 +242,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1), 'drop-keyless');
   assert.equal(toggle.disabled, false);
-  await toggle.onclick();
-  await toggle.onclick();
+  await toggle.onchange();
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });

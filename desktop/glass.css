@@ -73,20 +73,6 @@ body:not(.detached-window) .composer #box{background:transparent}
 /* 玻璃在纯色背景上等于一块半透明板：没选背景图时浏览器本来也模糊不出东西，
    这里不额外加开关，免得引入前端还不认识的 class。 */
 
-/* 勾选框：不再显示系统自带勾号，做成开关（语义仍是 checkbox，读屏不变） */
-.check-row input[type="checkbox"]{
-  appearance:none;-webkit-appearance:none;
-  width:44px;height:24px;border-radius:12px;position:relative;flex:none;cursor:pointer;
-  background:rgba(63,60,55,.22);transition:background .18s;margin:0 6px 0 0;vertical-align:middle;
-}
-.check-row input[type="checkbox"]:after{
-  content:"";position:absolute;left:2px;top:2px;width:20px;height:20px;border-radius:50%;
-  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .18s;
-}
-.check-row input[type="checkbox"]:checked{background:var(--veil-accent)}
-.check-row input[type="checkbox"]:checked:after{left:22px}
-.check-row input[type="checkbox"]:focus-visible{outline:2px solid color-mix(in srgb,var(--veil-accent) 45%,transparent);outline-offset:2px}
-
 /* 设置页分组：可收起，默认只开第一组（分组由 chat.js 套上 details） */
 details.settings-section{border:0;border-bottom:1px solid var(--veil-rule);padding:0}
 details.settings-section:last-child{border-bottom:0}
