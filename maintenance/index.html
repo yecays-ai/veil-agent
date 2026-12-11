@@ -176,7 +176,7 @@
 
       <div class="grid-3 health-summary">
         <article class="card summary-card"><span class="section-kicker">实际错误</span><strong id="count-error">—</strong><p>错误类判定由现有测试、CI 与运行诊断负责；本站不把未覆盖写成 0。</p></article>
-        <article class="card summary-card"><span class="section-kicker">潜在问题</span><strong id="count-potential">—</strong><p>本期保留的 Vulture / Radon 没有单独的潜在问题分类；未覆盖就不写 0。</p></article>
+        <article class="card summary-card"><span class="section-kicker">潜在问题</span><strong id="count-potential">—</strong><p>CodeQL 待核实线索。未运行或失败时不写 0。</p></article>
         <article class="card summary-card"><span class="section-kicker">维护建议</span><strong id="count-advice">—</strong><p>死代码、未使用形参和高复杂度函数，不增加合并门槛。</p></article>
       </div>
 
@@ -190,7 +190,7 @@
         <div class="card-head"><div><span class="section-kicker">发现明细</span><h2>可以定位到源码</h2></div><span class="hint">点击行打开 GitHub</span></div>
         <div class="table-tools">
           <input id="finding-search" class="search" type="search" placeholder="搜索文件、规则或说明…" aria-label="搜索体检发现">
-          <div class="filter-pills" id="finding-filters"><button class="is-active" data-finding-tool="all">全部工具</button><button data-finding-tool="vulture">Vulture</button><button data-finding-tool="radon">Radon</button></div>
+          <div class="filter-pills" id="finding-filters"><button class="is-active" data-finding-tool="all">全部工具</button><button data-finding-tool="vulture">Vulture</button><button data-finding-tool="radon">Radon</button><button data-finding-tool="codeql">CodeQL</button></div>
         </div>
         <div class="table-wrap"><table class="data-table" id="finding-table"><thead><tr><th>类型</th><th>工具</th><th>文件</th><th class="num">行</th><th>说明</th></tr></thead><tbody></tbody></table></div>
         <p class="fineprint" id="finding-note">未执行或失败的扫描不会显示为 0 条。</p>

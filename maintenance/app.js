@@ -179,7 +179,7 @@
       <div><strong class="not-covered">${counts.error == null ? '未覆盖' : num(counts.error)}</strong><span>实际错误</span></div>
       <div><strong class="${counts.potential == null ? 'not-covered' : ''}">${counts.potential == null ? '未覆盖' : num(counts.potential)}</strong><span>潜在问题</span></div>
       <div><strong>${counts.advice == null ? '—' : num(counts.advice)}</strong><span>维护建议</span></div>
-      <p class="fineprint" style="grid-column:1/-1">${failed.length ? `未完成工具：${h(failed.join('、'))}` : `Vulture + Radon · ${h(stamp(health.generated_at))}`}</p>`;
+      <p class="fineprint" style="grid-column:1/-1">${failed.length ? `未完成工具：${h(failed.join('、'))}` : `${h(stamp(health.generated_at))}`}</p>`;
   }
 
   function renderActivity() {
@@ -406,7 +406,7 @@
     toolGrid.innerHTML = tools.map((tool) => `
       <article class="tool-card ${tool.status === 'ok' ? '' : 'error'}">
         <div class="tool-card-head"><h3>${h(tool.name)}</h3><span class="status-pill ${statusClass(tool)}">${h(statusLabel(tool))}</span></div>
-        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${tool.status === 'ok' ? num(tool.raw_count) + ' 条' : '—'}</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
+        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${tool.status === 'ok' ? num(tool.id === 'codeql' ? tool.findings.length : tool.raw_count) + ' 条' : '—'}</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
         <p>${h(tool.note || '')}</p>
       </article>`).join('');
     const counts = health.summary?.by_kind || {};
@@ -495,7 +495,7 @@
       ['实际错误', coverage.errors || '错误类判定仍由既有测试与 CI 负责。'],
       ['安全', coverage.security || '沿用现有密钥扫描与依赖审计，不新增门禁。'],
       ['未完成工具', failed.length ? failed.join('、') : '本次没有工具失败或未安装。'],
-      ['误报边界', 'Vulture 会把框架回调签名当成未使用形参；Radon 只衡量控制流复杂度，不证明有 Bug。'],
+      ['误报边界', 'CodeQL 的线索需复核；Vulture 和 Radon 只供维护参考。'],
     ];
     $('#coverage-notes').innerHTML = rows.map(([title, text]) =>
       `<div class="note-row"><strong>${h(title)}</strong><span>${h(text)}</span></div>`).join('');
@@ -508,7 +508,7 @@
     box.innerHTML = [...history].reverse().slice(0, 8).map((item) => {
       const tools = item.tool_counts || {};
       return `<div class="timeline-item"><strong>${h(item.week || '—')} · ${num(item.finding_total)} 条</strong>
-      <span>${h(stamp(item.generated_at))} · Vulture ${tools.vulture == null ? '—' : num(tools.vulture)} · Radon ${tools.radon == null ? '—' : num(tools.radon)} 个 D–F · ${(item.failed_tools || []).length ? `未完成 ${h(item.failed_tools.join('、'))}` : '工具均完成'}</span></div>`;
+      <span>${h(stamp(item.generated_at))} · Vulture ${tools.vulture == null ? '—' : num(tools.vulture)} · Radon ${tools.radon == null ? '—' : num(tools.radon)} 个 D–F · CodeQL ${item.counts?.potential == null ? '—' : num(item.counts.potential)} 条待核实 · ${(item.failed_tools || []).length ? `未完成 ${h(item.failed_tools.join('、'))}` : '工具均完成'}</span></div>`;
     }).join('');
   }
 

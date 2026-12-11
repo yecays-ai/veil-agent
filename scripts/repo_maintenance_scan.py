@@ -5,12 +5,14 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 VULTURE_RE = re.compile(
@@ -18,6 +20,9 @@ VULTURE_RE = re.compile(
     r'(?: \((?P<confidence>\d+)% confidence(?:, (?P<size>\d+) lines?)?\))?$'
 )
 SOURCE_LINK = 'https://github.com/yecays-ai/veil-agent/blob/'
+CODEQL_TARGETS = {'python': 'veil', 'javascript': 'desktop'}
+# Most of the pilot results came from these two broad style/cleanup rules.
+CODEQL_NOISE = {'py/empty-except', 'js/automatic-semicolon-insertion'}
 
 
 def run(cmd, timeout=300):
@@ -38,8 +43,8 @@ def version(executable):
     text = proc.stdout.decode('utf-8', 'replace').strip()
     if not text:
         return None
-    match = re.search(r'\d+\.\d+(?:\.\d+)?', text.splitlines()[-1])
-    return match.group(0) if match else text.splitlines()[-1]
+    match = re.search(r'\d+\.\d+(?:\.\d+)?', text)
+    return match.group(0) if match else text.splitlines()[0]
 
 
 def finding_id(tool, path, key):
@@ -167,6 +172,72 @@ def run_radon(exe):
     }
 
 
+def codeql_findings(sarif, source_dir):
+    findings = []
+    skipped = 0
+    for batch in sarif['runs']:
+        # Do not publish data-flow traces, snippets or raw tool messages.
+        rules = {rule['id']: rule['shortDescription']['text']
+                 for rule in batch['tool']['driver'].get('rules', [])
+                 if rule.get('shortDescription', {}).get('text')}
+        for result in batch['results']:
+            rule = result['ruleId']
+            if rule in CODEQL_NOISE:
+                skipped += 1
+                continue
+            loc = result['locations'][0]['physicalLocation']
+            path = PurePosixPath(unquote(loc['artifactLocation']['uri']))
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError('unexpected CodeQL source path')
+            path = (PurePosixPath(source_dir) / path).as_posix()
+            line = loc['region']['startLine']
+            findings.append({
+                'id': finding_id('codeql', path, f'{rule}:{line}'),
+                'tool': 'codeql', 'tool_name': 'CodeQL', 'kind': 'potential',
+                'rule': rule, 'path': path, 'line': line,
+                'message': rules.get(rule, rule),
+            })
+    return findings, skipped
+
+
+def run_codeql(exe):
+    if exe is None:
+        return tool_error('codeql', 'CodeQL', None, 0, b'', b'')
+    findings, skipped = [], 0
+    started = time.monotonic()
+    with TemporaryDirectory(prefix='veil-codeql-') as work:
+        for language, folder in CODEQL_TARGETS.items():
+            database = str(Path(work) / language)
+            sarif = Path(work) / f'{language}.sarif'
+            suite = f'codeql/{language}-queries:codeql-suites/{language}-security-and-quality.qls'
+            for command, limit in (
+                (['create', database, f'--source-root={ROOT / folder}', f'--language={language}',
+                  '--build-mode=none', '--threads=2'], 100),
+                (['analyze', database, suite, '--format=sarif-latest', f'--output={sarif}',
+                  '--threads=2', '--ram=3000'], 210),
+            ):
+                proc, _ = run([exe, 'database', *command], timeout=limit)
+                if proc is None or proc.returncode:
+                    tool = tool_error('codeql', 'CodeQL', exe, time.monotonic() - started, b'', b'')
+                    tool['note'] = f'{language} {command[0]} 未完成，不发布部分结果。'
+                    print(f"CodeQL {tool['note']}", file=sys.stderr)
+                    return tool
+            try:
+                rows, ignored = codeql_findings(json.loads(sarif.read_text(encoding='utf-8')), folder)
+            except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+                tool = tool_error('codeql', 'CodeQL', exe, time.monotonic() - started, b'', b'')
+                tool['note'] = f'{language} 报告无法读取（{type(exc).__name__}），不发布部分结果。'
+                return tool
+            findings.extend(rows)
+            skipped += ignored
+    return {
+        'id': 'codeql', 'name': 'CodeQL', 'status': 'ok', 'version': version(exe),
+        'findings': findings, 'raw_count': len(findings) + skipped,
+        'duration_seconds': round(time.monotonic() - started, 2),
+        'note': f'Python 和桌面 JavaScript：{len(findings)} 条待核实，另有 {skipped} 条未展示（空异常块、自动分号）。',
+    }
+
+
 def load_previous(path):
     if not path:
         return None
@@ -244,9 +315,12 @@ def diff_findings(current, previous, tools, last_success=None):
 def summary_for(tools):
     counts = {'error': None, 'potential': None, 'advice': None}
     successful = [tool for tool in tools if tool['status'] == 'ok']
-    if successful:
+    if any(tool['id'] != 'codeql' for tool in successful):
         counts['advice'] = 0
     for tool in successful:
+        if tool['id'] == 'codeql':
+            counts['potential'] = len(tool['findings'])
+            continue
         if tool['id'] == 'radon':
             counts['advice'] += tool['raw_count']
             continue
@@ -269,6 +343,7 @@ def main():
     parser.add_argument('--output', required=True, help='write structured scan JSON here')
     parser.add_argument('--previous', help='previous scan JSON for new/fixed comparison')
     parser.add_argument('--no-markdown', action='store_true')
+    parser.add_argument('--codeql', action='store_true', help='include the CodeQL weekly scan')
     args = parser.parse_args()
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
@@ -279,6 +354,8 @@ def main():
         run_vulture(shutil.which('vulture')),
         run_radon(shutil.which('radon')),
     ]
+    if args.codeql:
+        tools.append(run_codeql(shutil.which('codeql')))
     findings = [finding for tool in tools for finding in tool['findings']]
     for finding in findings:
         finding['source_url'] = (f'{SOURCE_LINK}{revision}/'
@@ -306,8 +383,8 @@ def main():
         'changes': changes,
         'last_success': last_success,
         'coverage': {
-            'errors': '错误类判定仍由现有测试、CI 与运行诊断负责；本页不把“没扫”显示成 0 个错误。',
-            'security': '现有 gitleaks、pip-audit 与 npm audit 继续在 PR/周检运行；本次没有新增安全扫描门禁。',
+            'errors': 'CodeQL 只列待核实的线索；确认 Bug 仍需复核或复现。',
+            'security': 'CodeQL 每周及手动运行，不上传 GitHub Code Scanning，不新增门禁。',
         },
         'history': history_for(previous),
     }

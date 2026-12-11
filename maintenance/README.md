@@ -12,7 +12,7 @@
 |---|---|
 | 总览 | `scripts/repo_health.py` 的真实 Git 行数、周变化、commit；`repo_health_ci.py` 的 CI 与 PR 状态 |
 | 架构与体积 | 模块聚合、7/28 天变化、大文件排行、搬运检查；Radon 高复杂度函数 |
-| 代码体检 | Vulture 死代码、Radon 复杂度、工具状态、与上次扫描的差异 |
+| 代码体检 | Vulture 疑似死代码、Radon 复杂度、CodeQL 待核实线索、工具状态、Vulture 与上次扫描的差异 |
 | 历史周报 | 从 Git 第一父提交重建的周快照；GitHub Actions 的 Windows 回归样本；体检历史 |
 
 ### 统计口径
@@ -35,7 +35,7 @@
 | jscpd 5.4.3 | 不保留 | 全仓 16 处重复；生产代码仅 2 处、重复率 0.26%；约 22 秒，维护收益低。 |
 | pydeps 3.0.9 | 不保留 | `--show-cycles` 未发现循环；与现有 PR 架构检查重叠，没有新增发现。 |
 | Bandit 1.9.4 | 不保留 | 247 条；12 条 HIGH 全为非安全用途的 SHA1/MD5，MEDIUM 多为容器/内部 URL/动态表名，噪声大于信号。 |
-| CodeQL | 未接入 | 本机下载已因网络失败；GitHub Actions 最简方式是用 `github/codeql-action` 的临时 job（init + analyze），需要 `security-events: write` 或开启 code scanning。两者都超出本轮“不新增检查路径/平台设置”的边界，因此没有落库，也没有实际结果。 |
+| CodeQL CLI 2.27.6 | 周检与手动运行 | 隔离实跑 147 个 Python、54 个 JS/TS 文件，确认一处 Lab 错误分类；空异常块和自动分号不进入候选列表。无需开启 Code Scanning，不上传原始报告。 |
 | Semgrep | 未接入 | 安装持续超时；不把未完成试跑写成“零问题”。 |
 
 安全与密钥仍由现有 gitleaks、`pip-audit`、`npm audit` 和 PR 审查负责；本次没有新增安全门禁。
@@ -57,7 +57,7 @@ python -m http.server 8765 --bind 127.0.0.1 --directory maintenance
 - 每周一 09:15（北京时间）运行：体积、CI 历史、深度扫描，并部署。
 - 手动 `workflow_dispatch`：同一套流程，可随时重跑。
 - 每次 push 到 `main`：只刷新体积数据并部署；CI 历史、扫描结果沿用上次发布值，不重复抓取。
-- CI 历史和深度扫描只在周检、手动触发和维护相关 PR 中更新。
+- CI 历史与 CodeQL 只在周检、手动触发时更新。维护相关 PR 可验证其他扫描逻辑，不运行 CodeQL。
 - PR 只有改动维护脚本、工作流或 `maintenance/` 时才运行构建校验，不读取 CI API、不发布。正式任务串行排队，开跑时取最新 main；只有周检和手动扫描写回历史。
 - 部署方式：使用 GitHub 官方 Pages 流程（`actions/configure-pages`、`actions/upload-pages-artifact`、`actions/deploy-pages`）；不再通过推送 `gh-pages` 触发网站发布。`maintenance-records` 只存 `records/health.json` 与 `records/activity.json` 作为下一次运行的历史输入。`maintenance/records/` 是本地生成目录，已在 `.gitignore` 中排除。
 - 成本：公开仓库的 Actions 分钟免费；不引入付费模型、数据库或常驻服务器。普通 push 约 1 分钟，周检约 2 分钟，主要耗时在 GitHub API 读取 CI 详情。

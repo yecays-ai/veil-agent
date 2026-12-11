@@ -55,6 +55,34 @@ class RadonParsingTests(unittest.TestCase):
             scan.radon_findings('{', limit=2)
 
 
+class CodeQLTests(unittest.TestCase):
+    def test_report_keeps_candidate_locations_but_not_raw_tool_messages(self):
+        driver = {'tool': {'driver': {'rules': [
+            {'id': 'py/unreachable-except', 'shortDescription': {'text': 'Unreachable except'}},
+        ]}}}
+        hit = {
+            'ruleId': 'py/unreachable-except',
+            'message': {'text': 'Private scan detail should not be published'},
+            'locations': [{'physicalLocation': {
+                'artifactLocation': {'uri': 'tools/writer.py'}, 'region': {'startLine': 25},
+            }}],
+        }
+        noise = {'ruleId': 'py/empty-except'}
+        rows, skipped = scan.codeql_findings(
+            {'runs': [{**driver, 'results': [hit, noise]}]}, 'veil')
+        self.assertEqual(skipped, 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]['path'], rows[0]['line'], rows[0]['kind']),
+                         ('veil/tools/writer.py', 25, 'potential'))
+        self.assertEqual(rows[0]['message'], 'Unreachable except')
+        successful = {'status': 'ok', 'id': 'codeql', 'findings': rows}
+        self.assertEqual(scan.summary_for([successful])['by_kind']['potential'], 1)
+        self.assertEqual(scan.summary_for([{**successful, 'findings': []}])['by_kind']['potential'], 0)
+        self.assertIsNone(scan.summary_for([scan.run_codeql(None)])['by_kind']['potential'])
+        self.assertIsNone(scan.summary_for([successful])['by_kind']['error'])
+        self.assertIsNone(scan.summary_for([successful])['by_kind']['advice'])
+
+
 class FindingDiffTests(unittest.TestCase):
     def test_damaged_history_does_not_become_an_empty_baseline(self):
         with TemporaryDirectory() as directory:

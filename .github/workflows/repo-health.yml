@@ -62,13 +62,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/repo_health_ci.py --json maintenance/records/activity.json --weeks 12 | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Run reviewed deep scans
+      - name: Install CodeQL for the weekly scan
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --max-time 150 -o codeql-bundle.tar.zst 'https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst'
+          echo 'ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b  codeql-bundle.tar.zst' | sha256sum -c -
+          tar --zstd -xf codeql-bundle.tar.zst
+          echo "$RUNNER_TEMP/codeql" >> "$GITHUB_PATH"
+      - name: Run repository scans
         if: github.event_name != 'push'
-        run: >-
-          python scripts/repo_maintenance_scan.py
-          --output maintenance/records/health.json
-          --previous "$RUNNER_TEMP/previous-health.json"
-          | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          codeql=()
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            codeql=(--codeql)
+          fi
+          python scripts/repo_maintenance_scan.py \
+            --output maintenance/records/health.json \
+            --previous "$RUNNER_TEMP/previous-health.json" "${codeql[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check dashboard scripts and assets
         run: |
           python -m unittest tests.test_repo_health tests.test_repo_maintenance_scan
