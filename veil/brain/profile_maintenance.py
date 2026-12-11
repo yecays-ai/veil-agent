@@ -238,11 +238,7 @@ class ProfileMaintenance:
         if after_bytes > limit and after_bytes > before_bytes:
             return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
         result = ('Saved. It takes effect from the next request.', '成功', name)
-        if name == 'profile_append':
-            guard = {'kind': 'section_append', 'section': section,
-                     'paragraph': _norm_text(candidate)}
-        else:
-            guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
+        guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
         if key is not None:
             self._remember_idempotent(data, key, fingerprint, result, guard=guard)
         self._commit_with_version(name, old_data, data)

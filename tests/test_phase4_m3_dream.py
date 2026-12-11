@@ -21,6 +21,7 @@ from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.storage.brain_events import append_ledger
 from veil.core.veil_agent import Budget, Character, Chat, RequestNotSent, Store
+from tests.test_learned_context import add_note
 
 
 def _make_env(tmp_dir, *, now_ref=None):
@@ -357,7 +358,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             lan_line = 'Never guess Lan preferences without asking.'
             peter_old = 'I thought Lan always wanted long detailed reports upfront.'
             profile.save_section('growth', lan_line)
-            self.assertEqual(profile.invoke('profile_append', {'section': 'growth', 'text': peter_old})[1], '成功')
+            self.assertEqual(add_note(profile, 'growth', peter_old)[1], '成功')
 
             def dream_model(messages, **kwargs):
                 return json.dumps({
@@ -607,8 +608,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             new_mid = native.events.events()[new_event]['memory_id']
             for text in ('旧关系甲：她喜欢先看短摘要。', '旧关系乙：她不喜欢被追问行程。',
                          '旧关系丙：她忙的时候不要连发消息。', '旧关系丁：重要的事当面说。'):
-                _, state, _ = profile.invoke('profile_append', {
-                    'section': 'relationship', 'text': text, 'status': 'uncertain'})
+                _, state, _ = add_note(profile, 'relationship', text, status='uncertain')
                 self.assertEqual('成功', state, text)
             protected = 'Lan 锁定的关系约定：不要改这一条。'
             profile.save_relationship(profile.read()['relationship']['items'] + [{

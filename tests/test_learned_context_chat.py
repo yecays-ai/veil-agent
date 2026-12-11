@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.learned_tools import ONGOING_TOOL
+from tests.test_learned_context import add_note
 
 
 CONFIG = '''name = "Test"
@@ -56,7 +57,7 @@ class LearnedContextChatTests(unittest.TestCase):
 
     def test_user_persona_and_learned_context_are_injected(self):
         chat = self.chat()
-        chat.profile.invoke('profile_append', {'text': 'Anger needs repair, not a report.', 'section': 'growth'})
+        add_note(chat.profile, 'growth', 'Anger needs repair, not a report.')
         chat.profile.invoke('ongoing_update', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
         chat.send('hello')
         messages = self.prompts[0][0]
@@ -74,8 +75,7 @@ class LearnedContextChatTests(unittest.TestCase):
         chat = self.chat()
         agreement = '以后别猜我的心情，直接问。'
         chat.send(agreement, message_id='source1')
-        chat.profile.invoke('profile_append', {'section': 'relationship', 'status': 'confirmed',
-                                               'text': agreement, 'sources': ['chat:source1']})
+        add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:source1'])
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
 
         chat.delete_messages(['source1'])

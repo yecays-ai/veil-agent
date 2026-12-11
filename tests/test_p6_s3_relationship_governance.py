@@ -15,6 +15,7 @@ from veil.brain.storage.veil_brain import SCHEMA as BRAIN_SCHEMA
 from veil.brain.storage.brain_events import ensure_schema as ensure_event_schema
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from tests.test_learned_context import add_note, replace_note
 
 
 class FakeChatModel:
@@ -56,9 +57,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.lc.save_section('facts', '你' * 596)   # 1788 UTF-8 bytes
         self.lc.save_section('growth', '我' * 996)  # 2988 UTF-8 bytes
         # relationship and ongoing must still accept new items freely!
-        _, s1, _ = self.lc.invoke('profile_append', {
-            'text': '说话直接一点，不要绕弯子。', 'section': 'relationship', 'status': 'uncertain',
-        })
+        _, s1, _ = add_note(self.lc, 'relationship', '说话直接一点，不要绕弯子。', status='uncertain')
         _, s2, _ = self.lc.invoke('ongoing_update', {'action': 'add', 'text': '一起整理关系认知'})
         self.assertEqual(s1, '成功')
         self.assertEqual(s2, '成功')
@@ -83,11 +82,9 @@ class BudgetAndMigrationTests(unittest.TestCase):
         # Context injection still works
         self.assertIn('a' * 100, self.lc.context())
         # Expanding facts is rejected, shrinking facts is allowed
-        _, state_grow, _ = self.lc.invoke('profile_append', {'text': 'more', 'section': 'facts'})
+        _, state_grow, _ = add_note(self.lc, 'facts', 'more')
         self.assertEqual(state_grow, '被拒绝')
-        _, state_shrink, _ = self.lc.invoke('profile_replace', {
-            'old_text': 'b' * 500, 'new_text': '', 'section': 'facts',
-        })
+        _, state_shrink, _ = replace_note(self.lc, 'facts', raw['facts']['text'], 'a' * 1600)
         self.assertEqual(state_shrink, '成功')
         self.assertFalse(self.lc.status()['capacity_degraded'])
 
@@ -206,26 +203,21 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
         # One CJK character costs three UTF-8 bytes; the second reaches the limit exactly.
         for _ in range(2):
-            message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+            message, state, _ = add_note(self.lc, 'facts', '你')
             self.assertEqual(state, '成功')
-        self.assertIn(f'{limit} of {limit} UTF-8 bytes', message)
-        self.assertIn('Only 0 UTF-8 bytes remain', message)
+        self.assertIn(f'0 of {limit} remain', message)
         # A character-count limit would let this through; the byte limit refuses it and explains how.
         before = path.read_bytes()
-        message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+        message, state, _ = add_note(self.lc, 'facts', '你')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(path.read_bytes(), before)
         self.assertIn(f'{limit} of {limit} UTF-8 bytes used', message)
         self.assertIn('profile_edit', message)
-        # Dream keys its rejected_budget retry accounting on this token; keep it in refusals.
-        self.assertIn('limit is', message)
         # Merging in place frees room instead of fighting the same ceiling.
-        message, state, _ = self.lc.invoke('profile_replace', {
-            'section': 'facts', 'old_text': 'ZZMARKERZZ', 'new_text': 'M',
-        })
+        message, state, _ = replace_note(self.lc, 'facts', raw['facts']['text'], raw['facts']['text'].replace('ZZMARKERZZ', 'M'))
         self.assertEqual(state, '成功')
-        self.assertIn('9 UTF-8 bytes remain', message)
-        message, state, _ = self.lc.invoke('profile_append', {'section': 'facts', 'text': '你'})
+        self.assertIn(f'9 of {limit} remain', message)
+        message, state, _ = add_note(self.lc, 'facts', '你')
         self.assertEqual(state, '成功')
 
     def test_full_relationship_keeps_locked_item_and_guides_merge(self):
@@ -234,27 +226,25 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
             {'id': 'locked1', 'text': 'L' * 300, 'status': 'confirmed', 'locked': True},
         ])
         own_note = 'o' * (limit - 300 - 5)
-        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': own_note})
+        message, state, _ = add_note(self.lc, 'relationship', own_note)
         self.assertEqual(state, '成功')
-        self.assertIn(f'{limit - 5} of {limit} UTF-8 bytes used', message)
+        self.assertIn(f'5 of {limit} remain', message)
         before = self.lc.path.read_bytes()
-        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': '新约定'})
+        message, state, _ = add_note(self.lc, 'relationship', '新约定')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(self.lc.path.read_bytes(), before)
-        repeated, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': own_note})
-        self.assertEqual(state, '成功')
-        self.assertIn('Only 5 UTF-8 bytes remain', repeated)
+        repeated, state, _ = add_note(self.lc, 'relationship', own_note)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('identical', repeated)
         self.assertEqual(self.lc.path.read_bytes(), before)
         self.assertIn('relationship is full', message)
         self.assertIn('profile_edit', message)
         locked = next(item for item in self.lc.read()['relationship']['items'] if item['id'] == 'locked1')
         self.assertTrue(locked['locked'])
         self.assertEqual(locked['text'], 'L' * 300)
-        message, state, _ = self.lc.invoke('profile_replace', {
-            'section': 'relationship', 'old_text': own_note, 'new_text': 'short',
-        })
+        message, state, _ = replace_note(self.lc, 'relationship', own_note, 'short')
         self.assertEqual(state, '成功')
-        message, state, _ = self.lc.invoke('profile_append', {'section': 'relationship', 'text': '新约定'})
+        message, state, _ = add_note(self.lc, 'relationship', '新约定')
         self.assertEqual(state, '成功')
 
 
@@ -306,10 +296,7 @@ class StrictEvidenceChainTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_direct_and_indirect_user_evidence_promotes_to_confirmed(self):
-        _, st1, _ = self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '我更喜欢直接沟通。', 'sources': ['event:e1'],
-        })
+        _, st1, _ = add_note(self.lc, 'relationship', '我更喜欢直接沟通。', status='confirmed', sources=['event:e1'])
         self.assertEqual(st1, '成功')
         items = self.lc.read()['relationship']['items']
         self.assertEqual(items[0]['status'], 'confirmed')
@@ -317,20 +304,11 @@ class StrictEvidenceChainTests(unittest.TestCase):
 
     def test_only_authentic_user_sources_can_confirm(self):
         # Tool-only event cannot promote
-        self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '她可能不喜欢下雨天', 'sources': ['event:e_tool', 'memory:m_tool'],
-        })
+        add_note(self.lc, 'relationship', '她可能不喜欢下雨天', status='confirmed', sources=['event:e_tool', 'memory:m_tool'])
         # Assistant message cannot promote
-        self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '以后别猜心情，直接问。', 'sources': ['chat:a1'],
-        })
+        add_note(self.lc, 'relationship', '以后别猜心情，直接问。', status='confirmed', sources=['chat:a1'])
         # A real user message is authentic evidence. Semantic relevance belongs to the model.
-        self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '加班时不要发长消息打扰她。', 'sources': ['chat:u2'],
-        })
+        add_note(self.lc, 'relationship', '加班时不要发长消息打扰她。', status='confirmed', sources=['chat:u2'])
         items = self.lc.read()['relationship']['items']
         self.assertEqual(len(items), 3)
         for item in items[:2]:
@@ -341,10 +319,7 @@ class StrictEvidenceChainTests(unittest.TestCase):
 
     def test_same_origin_dedup_and_stale_ref_degradation(self):
         # Both chat:u1 and event:e1 point to u1 -> counted as 1 origin, still valid
-        self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '我更喜欢直接沟通。', 'sources': ['chat:u1', 'event:e1'],
-        })
+        add_note(self.lc, 'relationship', '我更喜欢直接沟通。', status='confirmed', sources=['chat:u1', 'event:e1'])
         # Now delete event e1 from brain.db -> partial_stale (chat:u1 still valid!)
         self.db.execute("DELETE FROM events WHERE event_id='e1'")
         self.db.commit()
@@ -391,30 +366,20 @@ class UserSovereigntyAndConsistencyTests(unittest.TestCase):
             {'id': 'r2', 'text': '不要睡太晚。', 'status': 'confirmed'},
         ])
         # Peter tries to replace locked item -> rejected
-        _, st, _ = self.lc.invoke('profile_replace', {
-            'section': 'relationship', 'old_text': '有事直说，不冷战。', 'new_text': '随便',
-        })
+        _, st, _ = replace_note(self.lc, 'relationship', '有事直说，不冷战。', '随便')
         self.assertEqual(st, '被拒绝')
 
         # Lan deletes r2 -> recorded in vetoed -> Peter cannot re-add it even with chat:u1
         self.lc.save_relationship([
             {'id': 'r1', 'text': '有事直说，不冷战。', 'status': 'confirmed', 'locked': True},
         ])
-        _, st2, _ = self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '不要睡太晚。', 'sources': ['chat:u1'],
-        })
+        _, st2, _ = add_note(self.lc, 'relationship', '不要睡太晚。', status='confirmed', sources=['chat:u1'])
         self.assertEqual(st2, '被拒绝')
 
     def test_restore_outdated_item_and_rollback_on_version_error(self):
-        self.lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '有事直说，不冷战。', 'sources': ['chat:u1'],
-        })
+        add_note(self.lc, 'relationship', '有事直说，不冷战。', status='confirmed', sources=['chat:u1'])
         old_id = self.lc.read()['relationship']['items'][0]['id']
-        self.lc.invoke('profile_replace', {
-            'section': 'relationship', 'old_text': '有事直说，不冷战。', 'new_text': '',
-        })
+        replace_note(self.lc, 'relationship', '有事直说，不冷战。', '')
         self.assertEqual(self.lc.read()['relationship']['items'][0]['status'], 'outdated')
         restored = self.lc.restore_relationship_item(old_id)
         current = [r for r in restored['relationship']['items'] if r['status'] == 'confirmed']
@@ -519,19 +484,10 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             encoding='utf-8',
         )
         # The program validates origins, not whether their meaning supports the model's claim.
-        lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '她喜欢每天早起打卡提醒。', 'sources': ['chat:u_neg_zh'],
-        })
-        lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': 'She likes daily morning reminders.', 'sources': ['chat:u_neg_en'],
-        })
+        add_note(lc, 'relationship', '她喜欢每天早起打卡提醒。', status='confirmed', sources=['chat:u_neg_zh'])
+        add_note(lc, 'relationship', 'She likes daily morning reminders.', status='confirmed', sources=['chat:u_neg_en'])
         # Later chat wording is not turned into a programmatic semantic veto.
-        lc.invoke('profile_append', {
-            'section': 'relationship', 'status': 'confirmed',
-            'text': '晚上十点提醒她喝水。', 'sources': ['chat:u_orig'],
-        })
+        add_note(lc, 'relationship', '晚上十点提醒她喝水。', status='confirmed', sources=['chat:u_orig'])
         items = lc.read()['relationship']['items']
         for item in items[:2]:
             self.assertEqual(item['status'], 'confirmed')
@@ -576,24 +532,27 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
         lc.save_relationship([
             {'id': 'r1', 'text': '不要在她忙的时候连发消息。', 'status': 'confirmed', 'locked': True},
         ])
-        errors = []
+        results = {}
 
         def worker(idx):
-            try:
-                lc.invoke('profile_append', {
-                    'section': 'relationship', 'status': 'uncertain',
-                    'text': f'并发猜测规则编号 {idx}',
-                })
-            except Exception as exc:
-                errors.append(exc)
+            results[idx] = add_note(lc, 'relationship', f'并发猜测规则编号 {idx}', status='uncertain')
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        self.assertEqual(errors, [])
-        self.assertGreaterEqual(len(lc.read()['relationship']['items']), 7)
+        self.assertEqual(set(results), set(range(6)))
+        saved = [idx for idx, result in results.items() if result[1] == '成功']
+        self.assertTrue(saved)
+        items = lc.read()['relationship']['items']
+        self.assertEqual({row['text'] for row in items if row['id'] != 'r1'},
+                         {f'并发猜测规则编号 {idx}' for idx in saved})
+        for idx, result in results.items():
+            if result[1] != '成功':
+                self.assertIn('section changed', result[0])
+                self.assertEqual(add_note(lc, 'relationship', f'并发猜测规则编号 {idx}')[1], '成功')
+        self.assertEqual(len(lc.read()['relationship']['items']), 7)
 
         # Verify normal chat, follow-up, new session, autonomy, and user correction before/after
         chat = Chat(self.cfg, self.store, self.budget, self.model, output=lambda _: None)

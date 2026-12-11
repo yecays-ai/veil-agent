@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.learned_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
+from tests.test_learned_context import add_note
 
 
 CONFIG = '''name = "Test"
@@ -189,8 +190,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
 
         # The section changes while she is deciding; the old preview must not overwrite it.
         self.seed(relationship=[item('u', '她不喜欢被追问行程。', source='user')])
-        chat = self.chat(lambda prompt: (chat.profile.invoke(
-            'profile_append', {'section': 'relationship', 'text': '她周末一般不出门。', 'status': 'uncertain'}), 'y')[1])
+        chat = self.chat(lambda prompt: (add_note(chat.profile, 'relationship', '她周末一般不出门。', status='uncertain'), 'y')[1])
         target = self.entry(chat, 'relationship', '追问行程')
         result = self.run_tool(chat, 'profile_edit', {
             'section': 'relationship', 'ops': [{'op': 'replace', 'id': target['id'], 'text': '她不想被追问行程。'}]})
