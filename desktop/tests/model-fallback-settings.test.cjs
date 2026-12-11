@@ -61,7 +61,6 @@ test('phone advanced form saves and resets only basic parameters', async () => {
   $('model-advanced-purpose').value = 'autonomy';
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
   assert.equal(desktopPanel.hidden, true);
-  assert.equal($('model-mobile-hint').hidden, false);
   $('model-advanced-temperature').value = '0';
   $('model-advanced-top-p').value = '0.7';
   $('model-advanced-max-tokens').value = '42';

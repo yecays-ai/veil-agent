@@ -282,7 +282,7 @@
       const item = el('div', 'layer-item');
       const top = el('div', 'layer-item-top');
       const explainsLayer = layer.id === 'core' || layer.id === 'vector';
-      top.append(window.veilSettingTitle(layer.name, explainsLayer && layer.detail, layer.protected_reason));
+      top.append(window.veilSettingTitle(layer.name, layer.id === 'vector' && layer.protected_reason));
       if (layer.toggle_key && !layer.protected) {
         const sw = el('button', 'workspace-switch');
         sw.type = 'button';

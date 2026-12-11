@@ -187,7 +187,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         schema_version: 1, source: 'brain.db',
         counts: { active: 128, pinned: 14, archived: 9, tombstones: 2, pending_vector: 0, events_total: 18, events_pending_story: 1, events_pending_review: 0, week_added: 6, week_updated: 4 },
         trends: { '7d': [{ label: 'Mon', added: 1, updated: 0 }, { label: '今天', added: 2, updated: 1 }], '30d': [{ label: '第1周', added: 4, updated: 2 }] },
-        layers: [{ id: 'core', name: 'Brain 核心存储', status_text: '已启用 · 就绪 · 运行中', tone: 'good', detail: 'brain.db 唯一读写权威' }],
+        layers: [{ id: 'core', name: 'Brain 核心存储', status_text: '已启用 · 就绪 · 运行中', tone: 'good' }, { id:'vector', name:'向量索引', status_text:'受保护 · 就绪', tone:'good', protected_reason:'异常时使用关键词检索' }],
         activities: [{ time: new Date().toISOString(), kind: 'write', title: '整理回忆 · 书店约定', detail: '示例活动轨迹', memory_id: 'fictional-mem-1' }],
         health_summary: { status: 'good', status_label: '系统健康，零异常', good_count: 9, warn_count: 0, error_count: 0 },
         health_scanned_at: new Date().toISOString(),
@@ -672,6 +672,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     };
   })()`);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".appearance-card .setting-help-button").length'),0,'appearance labels should not get redundant help');
   await chat.webContents.executeJavaScript('document.querySelector("#use-peter").nextElementSibling.querySelector("button").click()');
   await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#model-picker").open && document.querySelectorAll("#model-picker .model-picker-option").length===2'), 'model chooser did not open with both endpoints');
   await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker .ts-control input"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');

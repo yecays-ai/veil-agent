@@ -5,7 +5,6 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   const fetchedModelsByEndpoint={};
   const mobile=Boolean(window.veilMobile);
   if(mobile)for(const panel of document.querySelectorAll('[data-desktop-model-settings]'))panel.hidden=true;
-  if(mobile)$('model-mobile-hint').hidden=false;
   function modelName(m){return (m.label||m.model)+(m.builtin?'':' · '+m.endpoint_name)}
   function modelPrice(m){
     if(m.builtin)return `输入 ¥${m.input_cny_per_million} / 输出 ¥${m.output_cny_per_million}（每百万 tokens）`;
@@ -212,7 +211,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   function openEndpointForm(e){
     editingEndpoint=e||null;$('endpoint-form').hidden=false;$('add-endpoint').hidden=true;
     $('endpoint-name').value=e?e.name:'';$('endpoint-url').value=e?e.base_url:'';$('endpoint-key').value='';
-    $('endpoint-key-hint').hidden=!e;$('endpoint-fetch-status').hidden=true;$('endpoint-fetch-status').textContent='';
+    $('endpoint-key').placeholder=e?'留空保留原 Key':'sk-…';$('endpoint-fetch-status').hidden=true;$('endpoint-fetch-status').textContent='';
     $('endpoint-name').focus();
   }
   function closeEndpointForm(){showModelsError('');$('endpoint-form').hidden=true;$('add-endpoint').hidden=false;$('endpoint-key').value='';$('endpoint-fetch-status').hidden=true;editingEndpoint=null}
