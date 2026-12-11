@@ -32,7 +32,7 @@ from veil.brain.learned_evidence import (
     _veto_text,
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, format_ongoing_history, preserved_lan_text
-from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint
+from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint, _full_section
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
 from veil.core.character_config import identity_fields
@@ -48,10 +48,6 @@ SECTION_BUDGETS = {
 }
 TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
 
-
-def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
-    return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
-            f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
 
 # Ticket 422: the stable relationship base. Each item is one thing Peter currently understands about
 # the two of them. `confirmed` and `uncertain` reach the model (the uncertain ones labelled as his
@@ -350,11 +346,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             'degraded_sections': degraded,
             'capacity_degraded': bool(degraded),
         }
-
-    def _content_bytes(self, data=None):
-        if data is None:
-            data = self._load()
-        return sum(self._section_bytes(data, sec) for sec in ALL_SECTIONS)
 
     def _check_section_budget(self, data, section, before_bytes=None):
         after = self._section_bytes(data, section)
@@ -1265,28 +1256,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
                 candidate = '\n\n'.join(sorted(new_parts - old_parts))
             return self._save_profile_text(data, section, name, before_bytes, after, candidate, key, fingerprint)
-
-    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint):
-        error = self._automatic_write_error(data, candidate)
-        if error:
-            return error, '被拒绝', name
-        old_data = json.loads(json.dumps(data, ensure_ascii=False))
-        data[section]['text'] = after
-        data[section]['updated_at'] = _now()
-        after_bytes = self._section_bytes(data, section)
-        limit = self.section_budgets[section]
-        if after_bytes > limit and after_bytes > before_bytes:
-            return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
-        result = ('Saved. It takes effect from the next request.', '成功', name)
-        if name == 'profile_append':
-            guard = {'kind': 'section_append', 'section': section,
-                     'paragraph': _norm_text(candidate)}
-        else:
-            guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
-        if key is not None:
-            self._remember_idempotent(data, key, fingerprint, result, guard=guard)
-        self._commit_with_version(name, old_data, data)
-        return self._capacity_receipt(data, section, result)
 
     def _invoke_relationship(self, name, args, operation_id=None):
         """Ticket 422 / P6-S3: Peter updates the stable relationship base through unified governance."""
