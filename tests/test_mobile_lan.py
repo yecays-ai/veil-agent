@@ -12,6 +12,7 @@ from veil.server.mobile_gateway import create_server
 
 KEY = 'demo-' * 5
 LOCAL_KEY = 'local-' * 5
+GATEWAY_KEY = 'gateway-' * 5
 
 
 @contextmanager
@@ -36,8 +37,8 @@ class FakeDesktop(BaseHTTPRequestHandler):
     def reply(self):
         raw = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         assert self.headers.get('X-Token') == LOCAL_KEY
-        # The phone entry marks every forwarded message itself; a phone request cannot set this.
-        assert self.headers.get('X-Veil-Device') == 'phone'
+        assert self.headers.get('X-Veil-Gateway') == (
+            GATEWAY_KEY if self.path == '/api/send' else None)
         self.server.calls.append((self.command, self.path, json.loads(raw) if raw else None))
         if self.path.startswith('/media/'):
             content, mime = b'<p>Example attachment</p>', 'application/octet-stream'
@@ -82,14 +83,14 @@ class MobileLanTest(TestCase):
         desktop.persona = "Existing desktop persona"
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
-                json.dumps({'port': port, 'token': LOCAL_KEY}), encoding='utf8')
+                json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY}), encoding='utf8')
             with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)) as phone:
                 yield phone, desktop.calls
 
     def request(self, port, path, data=None, *, key=KEY, device=None):
         headers = {'X-Token': key} if key else {}
         if device is not None:
-            headers['X-Veil-Device'] = device
+            headers['X-Veil-Gateway'] = device
         if data is not None:
             headers['Content-Type'] = 'application/json'
         connection = HTTPConnection('127.0.0.1', port, timeout=4)

@@ -195,7 +195,7 @@ def library(hub, query_params):
             for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
                 pending_del.add(dr['memory_id'])
 
-        event_by_mem, stage_reasons = library_events(conn) if 'events' in tables else ({}, {})
+        event_by_mem, stage_reasons = library_events(conn, tables) if 'events' in tables else ({}, {})
 
         titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in rows}
         continued_by = {}

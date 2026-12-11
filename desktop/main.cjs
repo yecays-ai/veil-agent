@@ -620,7 +620,7 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
     const token = new URL(agentEndpoint.url).searchParams.get('t');
     const response = await fetch(`${agentEndpoint.origin}${pathname}`, {
       method: body ? 'POST' : 'GET', redirect: 'error',
-      headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json', ...(pathname === '/api/send' ? { Origin: agentEndpoint.origin } : {}) } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(Math.max(1000, Math.min(120000, Number(timeoutMs) || 30000)))
     });

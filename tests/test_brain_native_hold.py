@@ -1,5 +1,6 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -128,10 +129,26 @@ class NativeHoldAuthorityTests(unittest.TestCase):
                   events.record('tidy flow', 'Tidy', why='经历整理')['memory_id'],
                   events.record('tidy rewrite', 'Tidy rewrite', why='经历整理：按后来的变化重写')['memory_id']]
         self.assertEqual([self._library_item(mid)['why'] for mid in blanks], ['', '', ''])
-        first = events.record('part one', 'Two reasons', why='第一个理由')
+        first = events.record('part one', 'Two reasons', why='经历整理让我想起第一个理由')
         events.record('part two', 'Two reasons', why='第二个理由', event_id=first['event_id'])
         # One event's stages must not be concatenated into one made-up original sentence.
-        self.assertEqual(self._library_item(first['memory_id'])['why'], '第一个理由')
+        self.assertEqual(self._library_item(first['memory_id'])['why'], '经历整理让我想起第一个理由')
+
+    def test_card_reason_uses_latest_active_event_and_skips_non_object_stage(self):
+        events = EventMemory(self.memory, settings={'enabled': True})
+        active = events.record('active', 'Active', why='正确的理由')
+        older = events.record('older', 'Older', why='较旧的理由')
+        merged = events.record('merged', 'Merged', why='错误的理由')
+        with closing(sqlite3.connect(str(self.db))) as conn, conn:
+            conn.execute("UPDATE events SET last_at='2026-12-11T01:00:00Z' WHERE event_id=?",
+                         (active['event_id'],))
+            conn.execute("UPDATE events SET memory_id=?, last_at='2000' WHERE event_id=?",
+                         (active['memory_id'], older['event_id']))
+            conn.execute("UPDATE events SET memory_id=?, last_at='2999', status='merged' WHERE event_id=?",
+                         (active['memory_id'], merged['event_id']))
+            conn.execute("INSERT INTO event_stages (stage_id,event_id,at,state,ord,payload_json) "
+                         "VALUES ('fixture-shape',?,'2000','committed',-1,'[]')", (active['event_id'],))
+        self.assertEqual(self._library_item(active['memory_id'])['why'], '正确的理由')
 
     def test_panel_lock_edit_and_delete_work_against_brain(self):
         self.assertIn(self.target, self.tools._visible_records())

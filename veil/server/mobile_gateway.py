@@ -278,9 +278,9 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         conn = None
         try:
             endpoint = json.loads((self.server.data_dir / 'web_service.json').read_text(encoding='utf-8'))
-            # Fixed by this trusted entry, never taken from the phone request: the desktop server
-            # tells a forwarded phone message from its own local HTTP entry with this header.
-            headers = {'X-Token': endpoint['token'], 'X-Veil-Device': 'phone'}
+            headers = {'X-Token': endpoint['token']}
+            if path == '/api/send' and endpoint.get('gateway_token'):
+                headers['X-Veil-Gateway'] = endpoint['gateway_token']
             query.pop('t', None)
             if file_request:
                 query['t'] = [endpoint['token']]

@@ -637,17 +637,13 @@ class ApiRoutes:
             self._send(400, {'error': 'request_id'})
         else:
             text = text.strip()
-            # The local desktop page has no such header; the paired-phone gateway always adds it.
-            # An unexpected value stays unknown instead of being guessed as the computer.
-            device = self.headers.get('X-Veil-Device')
-            source = device if device in ('phone', 'desktop') else ('desktop' if device is None else '')
             supplied_media = body.get('media') if 'media' in body else None
             if (supplied_media is not None and
                     (not isinstance(supplied_media, dict) or supplied_media.get('id') is None)):
                 result = 'media'
             else:
                 media_id = supplied_media.get('id') if supplied_media is not None else None
-                result = self.hub.submit(text, request_id, media_id, source=source)
+                result = self.hub.submit(text, request_id, media_id, source=self.chat_device())
             if result in ('accepted', 'duplicate'):
                 if result == 'accepted' and text == '/quit':
                     self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
