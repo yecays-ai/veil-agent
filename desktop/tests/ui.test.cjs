@@ -216,7 +216,7 @@ test('live context view shows request activity and can be detached read-only', a
   assert.match(main, /detachedView === 'peter'/);
   assert.match(html, /id="pending-approvals-block"/);
   assert.match(js, /veilApprovalsNotify\.createLoader/);
-  assert.match(js, /if\(detachedView\)\{\$\('voice-style-toggle'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
+  assert.match(js, /if\(detachedView\)\{\$\('voice-style-control'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
 });
 
 test('pending decisions can be approved directly above the composer', async () => {

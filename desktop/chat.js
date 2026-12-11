@@ -1210,8 +1210,8 @@ function renderVoiceStyle(v){
   if(!v||v.available!==true){block.hidden=true;return}
   block.hidden=false;voiceStyleEnabled=v.enabled===true;
   $('voice-style-summary').textContent=(voiceStyleEnabled?'开着':'已关闭')+` · ${v.samples||0} 段样例 · ${v.characters||0} / ${v.limit||0} 字`;
-  $('voice-style-toggle').textContent=voiceStyleEnabled?'关闭':'开启';
-  if(detachedView){$('voice-style-toggle').hidden=$('voice-style-save').hidden=true;$('voice-style-text').readOnly=true} // a detached context window only reads
+  $('voice-style-toggle').checked=voiceStyleEnabled;
+  if(detachedView){$('voice-style-control').hidden=$('voice-style-save').hidden=true;$('voice-style-text').readOnly=true} // a detached context window only reads
   const box=$('voice-style-text'),text=typeof v.text==='string'?v.text:'';
   if(voiceStyleSaved===null||box.value===voiceStyleSaved)box.value=text;
   voiceStyleSaved=text;
@@ -1225,7 +1225,11 @@ async function postVoiceStyle(body,done){
   catch(e){note.textContent=e.message||'没保存成功'}
 }
 if($('voice-style-toggle')){
-  $('voice-style-toggle').onclick=()=>postVoiceStyle({enabled:!voiceStyleEnabled},voiceStyleEnabled?'已关，下一句不再带':'已开启。');
+  $('voice-style-toggle').onchange=async event=>{
+    const toggle=event.currentTarget;toggle.disabled=true;
+    try{await postVoiceStyle({enabled:toggle.checked},toggle.checked?'已开启':'已关闭')}
+    finally{toggle.checked=voiceStyleEnabled;toggle.disabled=false}
+  };
   $('voice-style-save').onclick=()=>postVoiceStyle({text:$('voice-style-text').value},'已保存，旧版本留在 persona/versions 里。');
 }
 let workCheckpointClosing=false;

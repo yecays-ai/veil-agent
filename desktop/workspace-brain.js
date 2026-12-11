@@ -273,7 +273,7 @@
       kpiGrid.append(card);
     }
 
-    // 2. Six-Layer Memory System (Compact 3x2 grid & real toggles)
+    // 2. Memory layers and live controls
     const layerCard = el('article', 'veil-card');
     const layerHead = el('div', 'veil-card-head');
     layerHead.append(el('h3', '', '六层记忆系统'), el('span', 'muted', '运行状态与控制'));
@@ -281,7 +281,8 @@
     for (const layer of data.layers || []) {
       const item = el('div', 'layer-item');
       const top = el('div', 'layer-item-top');
-      top.append(el('strong', '', layer.name));
+      const explainsLayer = layer.id === 'core' || layer.id === 'vector';
+      top.append(window.veilSettingTitle(layer.name, explainsLayer && layer.detail, layer.protected_reason));
       if (layer.toggle_key && !layer.protected) {
         const sw = el('button', 'workspace-switch');
         sw.type = 'button';
@@ -314,10 +315,7 @@
       if (layer.toggle_key && !layer.protected && layer.status_text) {
         item.append(pill(layer.status_text, layer.tone || ''));
       }
-      item.append(el('small', '', layer.detail || ''));
-      if (layer.protected && layer.protected_reason) {
-        item.append(el('small', 'muted', layer.protected_reason));
-      }
+      if (!explainsLayer && layer.detail) item.append(el('small', '', layer.detail));
       if (layer.id === 'cognition' && typeof layer.budget_max === 'number') {
         const meter = el('div', 'budget-meter');
         const fill = el('div');
@@ -349,7 +347,7 @@
       for (const ctrl of assoc.controls) {
         const item = el('div', 'layer-item');
         const top = el('div', 'layer-item-top');
-        top.append(el('strong', '', ctrl.name));
+        top.append(window.veilSettingTitle(ctrl.name, ctrl.detail));
         const sw = el('button', 'workspace-switch');
         sw.type = 'button';
         sw.setAttribute('role', 'switch');
@@ -378,7 +376,6 @@
         if (ctrl.status_text) {
           item.append(pill(ctrl.status_text, ctrl.tone || ''));
         }
-        item.append(el('small', '', ctrl.detail || ''));
         assocGrid.append(item);
       }
       assocSub.append(assocHead, assocGrid);

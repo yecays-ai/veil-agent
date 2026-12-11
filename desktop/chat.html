@@ -134,7 +134,7 @@
     <div id="context-snapshots"></div>
     <section class="surface context-block" id="work-checkpoint-block" hidden><h3>工作断点 <small id="work-checkpoint-summary" class="muted"></small></h3><div id="work-checkpoint" class="context-list" aria-live="polite"></div><button id="work-checkpoint-close" class="menu_button" hidden>结束这个断点</button></section>
     <section class="surface context-block"><h3>聊天时活动 <small class="muted">最近 10 次请求</small></h3><div id="context-turns" class="context-list" aria-live="polite"><p class="muted">还没有记录。</p></div></section>
-    <section class="surface context-block" id="voice-style-block" hidden><h3>他平时怎么说话 <small id="voice-style-summary" class="muted"></small></h3><p class="muted">「&gt;」是你，其余每行一个气泡，空行分段。改完保存，下一句生效。</p><textarea id="voice-style-text" class="voice-style-text" spellcheck="false" rows="14"></textarea><div class="memory-footer"><span id="voice-style-note" class="muted"></span><div><button id="voice-style-toggle" type="button"></button> <button id="voice-style-save" type="button">保存</button></div></div></section>
+    <section class="surface context-block" id="voice-style-block" hidden><div class="settings-switch-row"><div><div class="settings-title"><h3>说话样例</h3><details class="setting-help"><summary aria-label="说话样例的说明">ⓘ</summary><p>「&gt;」是你，其余每行一个气泡，空行分段。保存后下一句生效。</p></details></div><small id="voice-style-summary" class="muted"></small></div><label class="mcp-switch" id="voice-style-control"><input id="voice-style-toggle" type="checkbox" role="switch" aria-label="说话样例"><span class="mcp-switch-track" aria-hidden="true"></span></label></div><textarea id="voice-style-text" class="voice-style-text" spellcheck="false" rows="14"></textarea><div class="memory-footer"><span id="voice-style-note" class="muted"></span><div><button id="voice-style-save" type="button">保存</button></div></div></section>
     <section class="surface context-block"><h3>工具清单 <small id="context-tools-summary" class="muted"></small></h3><div id="context-tools" class="context-list" aria-live="polite"><p class="muted">还没有记录。</p></div></section>
   </section>
   <section id="instructions-view" class="page" data-page-view="instructions" hidden>
@@ -145,13 +145,12 @@
     </div>
     <p id="instructions-maintenance" class="instructions-intro" hidden></p>
     <div id="instructions-pane-list">
-    <p class="instructions-intro"><span data-identity-text="他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 {character_name} 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。">他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 角色 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。</span></p>
+    <details class="setting-help"><summary aria-label="指令清单的说明">ⓘ</summary><p class="instructions-intro"><span data-identity-text="他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 {character_name} 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。">他每次请求里由程序拼进去的指令原文都在这里，点开一条可以直接改。人设、背景、说话样例、他记的你、你的设置仍在 角色 页和「上下文」页改，这里不重复列，避免两个地方各存一份、不知道哪份在生效。</span></p></details>
     <div class="instructions-tools"><input id="instructions-search" type="search" placeholder="搜名称或原文，例如「醒来」「记住」「发消息」" aria-label="搜索指令"></div>
     <div id="instructions-list" class="instructions-list" aria-live="polite"><p class="muted">读取中…</p></div>
     </div>
     <div id="instructions-pane-snapshots" hidden>
-      <button id="snapshots-refresh" type="button">刷新最近请求</button>
-      <p class="instructions-intro">这是程序真记下来的请求：哪一轮、带了哪些指令、记忆和运行时内容，顺序和真正发出去的一致。点开一条看全文。</p>
+      <div class="settings-title"><button id="snapshots-refresh" type="button">刷新最近请求</button><details class="setting-help"><summary aria-label="请求快照的说明">ⓘ</summary><p>按实际发送顺序展示每轮的指令、记忆和运行信息。点请求看全文。</p></details></div>
       <div id="snapshot-list" class="snapshot-list" aria-live="polite"><p class="muted">读取中…</p></div>
       <div id="snapshot-detail" hidden></div>
     </div>
@@ -179,7 +178,7 @@
 
   <section id="diagnostics-view" class="page" data-page-view="diagnostics" hidden>
     <div class="page-heading">
-      <div><h2>系统诊断与维护</h2><p class="muted">先看运行总览与待处理项，常用入口前置；系统细节与长日志可按需展开</p></div>
+      <div><h2>系统诊断与维护</h2></div>
       <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="diag-copy veil-btn primary sm">复制诊断报告</button></div>
     </div>
     <div class="diag-shell">
@@ -188,7 +187,7 @@
         <div id="diag-memory-review-list" class="context-list"></div>
       </dialog>
       <section class="surface context-block diag-block diag-quick-card">
-        <div class="diag-block-head"><h3>常用维护入口</h3><small class="muted">直达预算修改、Brain 巡检、模型配置与维护面板</small></div>
+        <div class="diag-block-head"><h3>常用维护入口</h3></div>
         <div id="diag-links" class="diag-links-bar"></div>
       </section>
       <section class="surface context-block diag-block">

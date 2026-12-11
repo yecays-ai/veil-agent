@@ -69,6 +69,21 @@
     return node;
   }
 
+  window.veilSettingHelp = (label, ...lines) => {
+    const details = el('details', 'setting-help');
+    const icon = el('summary', '', 'ⓘ');
+    icon.setAttribute('aria-label', label + '的说明');
+    details.append(icon, ...lines.filter(Boolean).map(line => el('p', '', line)));
+    return details;
+  };
+
+  window.veilSettingTitle = (label, ...notes) => {
+    const title = el('div', 'settings-title');
+    title.append(el('strong', '', label));
+    if (notes.some(Boolean)) title.append(window.veilSettingHelp(label, ...notes));
+    return title;
+  };
+
   function applyVisualThemeState(visualTheme, broadcastToMain = false) {
     const themeId = ['rose', 'gold', 'blue', 'night'].includes(visualTheme) ? visualTheme : 'rose';
     const root = document.documentElement;

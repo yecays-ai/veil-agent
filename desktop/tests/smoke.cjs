@@ -40,6 +40,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], web_hosts: ['github.com'] };
   const activitySwitches = {'/api/activity':false, '/api/glance':false, '/api/quiet-hours':false};
   let mcpRevision = 0;
+  let voiceStyle = {available:true, enabled:false, text:'Fictional example.', samples:1, characters:18, limit:100};
   const media = new Map();
   const voiceFixture=wavFixture();
   const day=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -70,8 +71,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', activity_enabled:activitySwitches['/api/activity'], glance_enabled:activitySwitches['/api/glance'],
         quiet_enabled:activitySwitches['/api/quiet-hours'], quiet_hours:'23:00–07:00', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
         busy: false, ready: true, stopped: false, stopping: false, pending,
-        live_context: { turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
+        live_context: { voice_style:voiceStyle, turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
+    } else if (url.pathname === '/api/voice-style') {
+      voiceStyle = {...voiceStyle, ...(await readBody(req))};json(res,{voice_style:voiceStyle});
     } else if (url.pathname === '/api/request-snapshots') {
       if(contextMode==='error'){json(res,{error:'Fictional snapshot read failure'},500);return;}
       json(res,{items:contextMode==='empty'?[]:Array.from({length:10},(_,index)=>({request_id:'context-'+index,kind:'chat',model:'fake',steps:1}))});
@@ -562,6 +565,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Stage 3 P4/P5 Brain, Themes, Detached Pin & Custom CSS E2E checks
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelectorAll("#subnav-track .subnav-tab").length === 4'), 'brain-home or Nocturne 4-tab subnav did not render');
+  assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help summary"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-health]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-events]").click()');
@@ -656,6 +660,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     };
   })()`);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
+  for (const enabled of [true,false]) {
+    await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#voice-style-block").hidden && !document.querySelector("#voice-style-toggle").disabled'), 'voice sample switch unavailable');
+    await chat.webContents.executeJavaScript('document.querySelector("#voice-style-toggle").click()');
+    await wait(()=>voiceStyle.enabled===enabled, 'voice sample switch did not save '+enabled);
+  }
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
   const wb = () => chat.webContents.executeJavaScript('document.querySelector("#workbench-toggle").click()');
   await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch not ready');
   await wb();

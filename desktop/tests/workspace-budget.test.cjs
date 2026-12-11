@@ -37,7 +37,12 @@ function setup(payload) {
     }
     return { ok: true, json: async () => payload };
   };
-  const window = { renderWorkspaceBudget: null };
+  const window = { veilSettingHelp: (label, ...lines) => {
+    const details = new Element('details');
+    const summary = new Element('summary'); summary.textContent = label;
+    details.append(summary, ...lines.map(line => { const p = new Element('p'); p.textContent = line; return p; }));
+    return details;
+  } };
   vm.runInNewContext(script, { window, document });
   const descendants = (node, tag) => [...(node.tag === tag ? [node] : []), ...node.children.flatMap(child => descendants(child, tag))];
   return { host, requests, bodies, window, render: () => window.renderWorkspaceBudget(host, request), descendants: tag => descendants(host, tag) };
@@ -157,7 +162,12 @@ test('formats 0E-8 and scientific notation cleanly and saves limits in the budge
     }
     return { ok: true, json: async () => payload };
   };
-  const window = { renderWorkspaceBudget: null };
+  const window = { veilSettingHelp: (label, ...lines) => {
+    const details = new Element('details');
+    const summary = new Element('summary'); summary.textContent = label;
+    details.append(summary, ...lines.map(line => { const p = new Element('p'); p.textContent = line; return p; }));
+    return details;
+  } };
   vm.runInNewContext(script, { window, document });
   await window.renderWorkspaceBudget(host, request);
 
