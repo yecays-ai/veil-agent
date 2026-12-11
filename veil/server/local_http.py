@@ -54,6 +54,25 @@ def _get_desktop_icons_manager(hub):
     return mgr
 
 
+def save_endpoint(path, port, token, gateway_token=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    endpoint = {'port': port, 'token': token}
+    if gateway_token:
+        endpoint['gateway_token'] = gateway_token
+    tmp.write_text(json.dumps(endpoint), encoding='utf-8')
+    tmp.replace(path)
+
+
+def clear_endpoint(path, token):
+    try:
+        current = json.loads(path.read_text(encoding='utf-8'))
+        if hmac.compare_digest(str(current.get('token', '')).encode(), token.encode()):
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError, UnicodeError, AttributeError):
+        pass
+
+
 class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
     """Local HTTP transport and adapters for media and device operations."""
 
@@ -105,6 +124,17 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(403, {'error': 'token'})
             return False
         return True
+
+    gateway_token = None
+
+    def chat_device(self):
+        proof = self.headers.get('X-Veil-Gateway', '')
+        if self.gateway_token and hmac.compare_digest(proof.encode(), self.gateway_token.encode()):
+            return 'phone'
+        origin = self.headers.get('Origin')
+        if origin in {f'http://127.0.0.1:{self.server.server_port}', f'http://localhost:{self.server.server_port}'}:
+            return 'desktop'
+        return None
 
     def _game_origin_guard(self, *, post=False):
         port = self.server.server_address[1]

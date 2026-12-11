@@ -58,6 +58,37 @@ def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previou
     return 'reported'
 
 
+def with_message_source(content, source):
+    if source not in ('phone', 'desktop'):
+        return content
+    prefix = f'[from {source}]'
+    if isinstance(content, list):
+        return [{**content[0], 'text': f"{prefix} {content[0]['text']}"}, *content[1:]]
+    return f'{prefix} {content}' if content else prefix
+
+
+def user_message_content(chat, text, media, user_events=None):
+    """Keep lines, photos and voice in the order the user sent them."""
+    events = [row for row in (user_events or []) if isinstance(row, dict)]
+    if not events:
+        return chat._photo_content(text, media)
+    parts = []
+    for row in events:
+        content = row.get('content')
+        content = content if isinstance(content, str) else ''
+        row_media = row.get('media')
+        if isinstance(row_media, dict):
+            content = chat._photo_content(content or ('[图片]' if row_media.get('kind') != 'voice' else ''), row_media)
+        if content:
+            marked = with_message_source(content, row.get('source'))
+            parts.extend(marked if isinstance(marked, list) else [{'type': 'text', 'text': marked}])
+    if not parts:
+        return text
+    if len(parts) == 1 and parts[0]['type'] == 'text':
+        return parts[0]['text']
+    return parts
+
+
 def model_history_messages(chat, events, photo_placeholder):
     """Format each visible row for the model; keep private print originals off the UI."""
     from veil.life.life_state import local_time_label
@@ -74,11 +105,6 @@ def model_history_messages(chat, events, photo_placeholder):
                 and message['media'].get('mime') == 'audio/mpeg'):
             content = '[voice message] ' + content
         if message['role'] == 'user' and isinstance(message.get('media'), dict):
-            if message['media'].get('kind') == 'voice':
-                voice_content = ('[Message recalled]' if message.get('recalled')
-                                 else chat._format_voice_text(content, message['media']))
-                model_history.append({'role': message['role'], 'content': voice_content})
-                continue
             fallback = photo_placeholder + (('\n' + content) if content != '[图片]' else '')
             try:
                 content = chat._photo_content(content, message['media'])
@@ -99,6 +125,8 @@ def model_history_messages(chat, events, photo_placeholder):
             place = f', after: {origin}' if isinstance(origin, str) and origin else ''
             sent_at = local_time_label(message.get('time'))
             content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
+        if message['role'] == 'user' and not message.get('recalled'):
+            content = with_message_source(content, message.get('source'))
         model_history.append({'role': message['role'], 'content':
                               '[Message recalled]' if message.get('recalled') else content})
     return model_history

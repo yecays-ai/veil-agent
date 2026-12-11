@@ -45,5 +45,4 @@
 
 | 文档 | 说明 |
 | --- | --- |
-| [acceptance-pending-2026-11-03.md](acceptance-pending-2026-11-03.md) | 2026-11-03 的旧待验收清单，内容已并入 [ACCEPTANCE.md](ACCEPTANCE.md)，仅作历史 |
 | [ombre-005-compatibility.md](ombre-005-compatibility.md) | Ombre 时期的历史兼容说明，P3 已卸载 Ombre，仅作归档 |

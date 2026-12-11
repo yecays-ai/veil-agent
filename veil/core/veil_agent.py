@@ -24,7 +24,7 @@ from veil.chat.request_context import (
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
     model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
-    request_byte_size, schema_top, usage_status_for, wrap_untrusted_tool_data,
+    request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
 from veil.persona import persona_versions
@@ -1201,10 +1201,10 @@ class Chat(MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def persist_incoming(self, text, message_id, media=None):
+    def persist_incoming(self, text, message_id, media=None, source=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
-                 'time': now(), 'state': 'received'}
+                 'time': now(), 'state': 'received', 'source': source}
         if isinstance(media, dict):
             event['media'] = self._compact_media(media)
         # HTTP admission runs on a request thread; Store.append is already synchronized and fsynced.
@@ -1288,7 +1288,7 @@ class Chat(MessageDelivery):
                 defn = definitions.get(mid)
                 if defn:
                     media = defn.get('media')
-                    if isinstance(media, dict) and media.get('kind') != 'voice':
+                    if isinstance(media, dict):
                         filename = media.get('filename')
                         if filename:
                             media_path = self.store.root / self.cfg.id / 'media' / filename
@@ -1409,35 +1409,7 @@ class Chat(MessageDelivery):
             }},
         ]
 
-    def _user_content(self, text, media, user_events=None):
-        """P2-1: one expression keeps every line, photo and sticker in the order Lan sent them.
-
-        The content parts of a single user message hold several images and the text between them; older
-        entries of the same batch are not split into separate turns or numbered placeholders.
-        """
-        events = [row for row in (user_events or []) if isinstance(row, dict)]
-        if not events:
-            return self._photo_content(text, media)
-        parts = []
-        for row in events:
-            content = row.get('content')
-            content = content if isinstance(content, str) else ''
-            row_media = row.get('media')
-            if isinstance(row_media, dict) and row_media.get('kind') != 'voice':
-                photo = self._photo_content(content or '[图片]', row_media)
-                if isinstance(photo, list):
-                    parts.extend(photo)
-                elif photo:
-                    parts.append({'type': 'text', 'text': photo})
-            elif isinstance(row_media, dict) and row_media.get('kind') == 'voice':
-                parts.append({'type': 'text', 'text': self._format_voice_text(content, row_media)})
-            elif content:
-                parts.append({'type': 'text', 'text': content})
-        if not parts:
-            return text
-        if len(parts) == 1 and parts[0].get('type') == 'text':
-            return parts[0]['text']
-        return parts
+    _user_content = user_message_content
 
     def _log_context(self, text, autonomy, request_id, head, profile_context, stable, history, recalled,
                      background_details, runtime_context, tool_schema, user, estimate,
@@ -1960,7 +1932,7 @@ class Chat(MessageDelivery):
                 in_history = {row.get('message_id') for row in self.history_events}
                 for row in rows:
                     event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                             'message_id': row.get('message_id') or uuid.uuid4().hex}
+                             'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
                     if event['message_id'] in incoming_times:
                         event['time'] = incoming_times[event['message_id']]
                     row_media = row.get('media')

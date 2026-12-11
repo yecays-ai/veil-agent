@@ -45,7 +45,7 @@ from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.server.http_routes import MEDIA_ID_PATTERN
 from veil.server.local_http import (
     LocalRequestHandler, MAX_GENERATED_VOICE_BYTES, MAX_MEDIA_BYTES,
-    MAX_VOICE_UPLOAD_BYTES, VOICE_MIME, VOICE_TYPES, _get_desktop_icons_manager,
+    MAX_VOICE_UPLOAD_BYTES, VOICE_MIME, VOICE_TYPES, _get_desktop_icons_manager, clear_endpoint, save_endpoint,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
 
@@ -140,14 +140,14 @@ def valid_media_row(row):
 
 class ChatInput(str):
     def __new__(cls, text, media, complete=None, message_id=None, user_events=None, force_reply=False,
-                persisted=False):
+                persisted=False, source=None):
         value = super().__new__(cls, text)
         value.media = media
         value.complete = complete or (lambda _committed: None)
         value.message_id = message_id
         value.user_events = user_events
         value.force_reply = force_reply
-        value.persisted = persisted
+        value.persisted, value.source = persisted, source
         return value
 
 
@@ -1116,7 +1116,7 @@ class Hub(ScreenPopMixin):
             with self.cond:
                 self.defer_outputs = True
                 self.deferred_outputs = []
-        return ChatInput(text, media, complete, message_id, persisted=persisted)
+        return ChatInput(text, media, complete, message_id, persisted=persisted, source=queued[5] if len(queued) > 5 else None)
 
     @staticmethod
     def _is_command(item):
@@ -1174,7 +1174,7 @@ class Hub(ScreenPopMixin):
         if not converted:
             return None
         events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
-                   'persisted': row.persisted} for row in converted]
+                   'persisted': row.persisted, 'source': row.source} for row in converted]
         def complete(committed):
             # Every row of one expression commits in order; his reply is published once, after the last one.
             with self.cond:
@@ -1594,7 +1594,7 @@ class Hub(ScreenPopMixin):
             raise
         return self.refresh_models()
 
-    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True):
+    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None):
         digest_input = text.encode('utf-8') + b'\0' + (media_id.encode() if isinstance(media_id, str) else b'')
         text_digest = hashlib.sha256(digest_input).digest()
         if media_id is not None and (
@@ -1625,10 +1625,9 @@ class Hub(ScreenPopMixin):
             if media_id is not None and not media:
                 return 'media'
             persisted = False
-            if (self.chat is not None and not text.lstrip().startswith('/')
-                    and not (isinstance(media, dict) and media.get('kind') == 'voice')):
+            if self.chat is not None and not text.lstrip().startswith('/'):
                 try:
-                    self.chat.persist_incoming(text, request_id, media)
+                    self.chat.persist_incoming(text, request_id, media, source)
                     persisted = True
                 except (OSError, ValueError, UserError) as exc:
                     # The real reason (for example a damaged ledger) must reach Lan; it is not a media fault.
@@ -1637,6 +1636,7 @@ class Hub(ScreenPopMixin):
                             str(exc) if isinstance(exc, UserError) else '消息没能写入本机记录。')
                         while len(self.submit_errors) > 50:
                             self.submit_errors.pop(next(iter(self.submit_errors)))
+                    self.mark_voice_unsent(media)
                     return 'media_storage' if media else 'storage'
             with self.cond:
                 stopped = self.stopping or self.stopped
@@ -1649,7 +1649,7 @@ class Hub(ScreenPopMixin):
                     self.submissions[request_id] = text_digest
                     if len(self.submissions) > MAX_SUBMISSIONS:
                         self.submissions.popitem(last=False)
-                    self.inbox.put((text, media, complete, request_id, persisted))
+                    self.inbox.put((text, media, complete, request_id, persisted, source))
                     if self.autonomy_busy:
                         if text.lstrip().startswith('/'):
                             self.autonomy_interrupted.set()
@@ -2010,7 +2010,7 @@ def make_handler(hub, token):
         project_root = ROOT
 
     Handler.hub = hub
-    Handler.token = token
+    Handler.token, Handler.gateway_token = token, secrets.token_urlsafe(24)
     return Handler
 
 
@@ -2076,24 +2076,25 @@ def serve_chat(chat, hub, acceptance=False):
         if isinstance(message.get('media'), dict) and message['media'].get('kind') == 'voice'
     }
     hub.discard_unsent_voice(completed_voice_ids)
+    incoming = chat.recover_uncommitted_incoming() if hasattr(chat, 'recover_uncommitted_incoming') else ()
+    tracked_voice_ids = completed_voice_ids | {row['media']['id'] for row in incoming if row.get('media')}
     for media in hub.media_index.values():
-        if (media.get('kind') == 'voice' and media['id'] not in completed_voice_ids
+        if (media.get('kind') == 'voice' and media['id'] not in tracked_voice_ids
                 and media.get('delivery_pending')):
             hub.push('user', media.get('transcript') or '', time=now(), history=True, media=dict(media))
-    if hasattr(chat, 'recover_uncommitted_incoming'):
-        for row in chat.recover_uncommitted_incoming():
-            mid = row.get('message_id')
-            req_id = row.get('request_id') or mid
-            text = row.get('content') or ''
-            media = row.get('media')
-            def complete(committed, r_text=text, r_media=media, r_id=req_id):
-                hub.finish_media_submission(committed, r_text, r_media, r_id)
-            if not media:
-                hub.push('user', text, request_id=req_id, message_id=mid)
-            digest_input = text.encode('utf-8') + b'\0' + (media['id'].encode() if isinstance(media, dict) and isinstance(media.get('id'), str) else b'')
-            hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
-            hub.inbox.put((text, media, complete, req_id, True))
-            hub.busy = True
+    for row in incoming:
+        mid = row.get('message_id')
+        req_id = row.get('request_id') or mid
+        text = row.get('content') or ''
+        media = row.get('media')
+        def complete(committed, r_text=text, r_media=media, r_id=req_id):
+            hub.finish_media_submission(committed, r_text, r_media, r_id)
+        if not media:
+            hub.push('user', text, request_id=req_id, message_id=mid)
+        digest_input = text.encode('utf-8') + b'\0' + (media['id'].encode() if isinstance(media, dict) and isinstance(media.get('id'), str) else b'')
+        hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
+        hub.inbox.put((text, media, complete, req_id, True, row.get('source')))
+        hub.busy = True
     if acceptance:
         hub.autonomy = hub.glance = None
     else:
@@ -2113,22 +2114,6 @@ def serve_chat(chat, hub, acceptance=False):
                  start_notes=not acceptance)
     finally:
         hub.request_stop()
-
-
-def save_endpoint(path, port, token):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps({'port': port, 'token': token}), encoding='utf-8')
-    tmp.replace(path)
-
-
-def clear_endpoint(path, token):
-    try:
-        current = json.loads(path.read_text(encoding='utf-8'))
-        if hmac.compare_digest(str(current.get('token', '')).encode(), token.encode()):
-            path.unlink(missing_ok=True)
-    except (OSError, ValueError, UnicodeError, AttributeError):
-        pass
 
 
 def save_startup_error(path, message):
@@ -2217,7 +2202,7 @@ def main(argv=None):
             except OSError:
                 raise UserError('网页服务未能启动；请稍后重试。')
             port = server.server_address[1]
-            save_endpoint(endpoint_path, port, token)
+            save_endpoint(endpoint_path, port, token, server.RequestHandlerClass.gateway_token)
             failed = False
             try:
                 with client, background_client:

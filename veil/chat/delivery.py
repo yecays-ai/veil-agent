@@ -94,7 +94,7 @@ class MessageDelivery:
     def _steer_events(self, item):
         return getattr(item, 'user_events', None) or [
             {'content': str(item), 'message_id': getattr(item, 'message_id', None),
-             'media': getattr(item, 'media', None)}]
+             'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}]
 
     def accept_steer(self, item, request_id, *, commit=True):
         events = self._steer_events(item)
@@ -117,7 +117,7 @@ class MessageDelivery:
                         if row.get('state') == 'received'}
             for row in events:
                 event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                         'message_id': row.get('message_id') or uuid.uuid4().hex}
+                         'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
                 if received.get(event['message_id']):
                     event['time'] = received[event['message_id']]
                 row_media = row.get('media')

@@ -13,7 +13,8 @@ from pathlib import Path
 
 from veil.brain.brain_health import load_latest_report, load_snapshots
 from veil.brain.storage.brain_writer import memory_edit_revision
-from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
+from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, library_events,
+                                           record_wall_time as _parse_dt)
 
 
 def _json_load(text, default):
@@ -194,10 +195,7 @@ def library(hub, query_params):
             for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
                 pending_del.add(dr['memory_id'])
 
-        event_by_mem = {}
-        if 'events' in tables:
-            for er in conn.execute('SELECT event_id, title, memory_id FROM events WHERE memory_id IS NOT NULL'):
-                event_by_mem[er['memory_id']] = {'event_id': er['event_id'], 'title': er['title'] or er['event_id']}
+        event_by_mem, stage_reasons = library_events(conn, tables) if 'events' in tables else ({}, {})
 
         titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in rows}
         continued_by = {}
@@ -223,7 +221,8 @@ def library(hub, query_params):
             pinned = bool(r['pinned'])
             raw_body = r['body'] or ''
             body = raw_body.strip()
-            why = (r['why_remembered'] or '').strip()
+            why = (r['why_remembered'] or '').strip() or stage_reasons.get(
+                (event_by_mem.get(mid) or {}).get('event_id'), '')
             sources = _json_load(r['sources_json'], [])
             if not isinstance(sources, list):
                 sources = []

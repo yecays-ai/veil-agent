@@ -643,7 +643,7 @@ class ApiRoutes:
                 result = 'media'
             else:
                 media_id = supplied_media.get('id') if supplied_media is not None else None
-                result = self.hub.submit(text, request_id, media_id)
+                result = self.hub.submit(text, request_id, media_id, source=self.chat_device())
             if result in ('accepted', 'duplicate'):
                 if result == 'accepted' and text == '/quit':
                     self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
