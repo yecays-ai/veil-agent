@@ -18,6 +18,7 @@ from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.tools_agent import FilesystemTools
+from tests.test_learned_context import add_note
 
 ROLE = "peter"
 
@@ -354,8 +355,8 @@ class TightGrowthBudgetTests(P7S5GrowthLoopTestBase):
         filler_old = "Old repeated note: " + ("word " * 560) + "end."
         filler_tail = "Keep tail: " + ("item " * 20) + "ok."
         chat, _store, _worker = self.build_chat(model=_ReplyModel("ok"))
-        chat.profile.invoke("profile_append", {"section": "growth", "text": filler_old})
-        chat.profile.invoke("profile_append", {"section": "growth", "text": filler_tail})
+        add_note(chat.profile, 'growth', filler_old)
+        add_note(chat.profile, 'growth', filler_tail)
         new_note = "New lesson: " + ("step " * 25) + "done."
         compact_old = "Condensed old note: run checks before shipping."
         payload = {

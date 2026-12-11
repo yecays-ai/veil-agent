@@ -157,7 +157,7 @@ class A05RecoveryTests(Fixture):
         summary = self.feature.recovery_summary()
         self.assertEqual(summary['needs-review'], 1)
         self.assertEqual(summary['items'][0]['kind'], 'entry')
-        self.assertIn('secret-like', self.store.read('fake/experience-memory-failures.jsonl')[-1]['problem'])
+        self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
 
     def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
         secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'

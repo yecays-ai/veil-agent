@@ -441,7 +441,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         # 1. Ordinary chat with profile + tool_mode enabled: concise relationship capture, absolute p.s. time, full recent experiences.
         captured = []
         fake_tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='profile_append', description='p',
+            tools=[SimpleNamespace(name='profile_edit', description='p',
                                    inputSchema={'type': 'object', 'properties': {}})],
             capability_event=None,
             begin_request=lambda: None,

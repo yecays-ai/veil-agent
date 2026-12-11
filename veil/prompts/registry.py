@@ -154,8 +154,6 @@ ENTRIES = (
           '请求第 4 段内', max_bytes=800),
     _text('memory.learned.facts', 'memory', '「重要事实」小标题',
           '请求第 4 段内', max_bytes=800),
-    _text('memory.relationship.no_source', 'memory', '关系条目没有可查来源时的说明',
-          '工具结果：confirmed 被降级成他自己的理解时', max_bytes=800),
     _text('memory.relationship.capture', 'memory', '持久关系认知的对话内提取指引',
           '仅在有可引用的当前用户消息且认知工具可用时，放在普通聊天本轮正文之前', max_bytes=1200),
     _text('memory.consolidation.prompt', 'memory', '后台认知巩固与经验提炼提示词',

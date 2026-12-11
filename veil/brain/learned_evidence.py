@@ -617,6 +617,17 @@ class LearnedEvidence:
 
     def _retire_rebutted_items(self, data, now):
         """Notes Lan vetoed are already hidden from Peter; retire them so they stop holding room he cannot see."""
+        # Remove only whole copies Lan vetoed, never a longer paragraph or her own writing.
+        vetoed = {row['norm_text'] for section in ALL_SECTIONS for row in data[section].get('vetoed', [])
+                  if isinstance(row, dict) and row.get('norm_text')}
+        for section in SECTIONS:
+            block = data[section]
+            mine = block.get('lan_text') or []
+            parts = re.split(r'\n[ \t]*\n', block['text'].strip())
+            kept = [part for part in parts if part.strip() in mine or _norm_text(part) not in vetoed]
+            if kept != parts:
+                block.update(text='\n\n'.join(kept), updated_at=now)
+
         block = data['relationship']
         for item in block['items']:
             if (isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain')

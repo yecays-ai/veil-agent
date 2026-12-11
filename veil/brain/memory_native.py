@@ -264,23 +264,25 @@ class NativeMemoryTools:
         except Exception:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
 
-    def _visible_records(self, include_hidden=False):
+    def _visible_records(self):
         from veil.brain.storage.brain_read import BrainRead
         try:
             with BrainRead(self.memory.brain_authority.db_path) as reader:
                 entries = reader.panel_entries(limit=10000)
                 records = {}
                 for entry in entries:
-                    if entry.get('delete_pending') or (entry.get('is_hidden') and not include_hidden):
-                        continue
-                    if entry['bucket'] not in ('dynamic', 'permanent'):
-                        continue
-                    if (entry.get('type') or entry['bucket']).casefold() not in ('dynamic', 'permanent', 'feel'):
-                        continue
-                    records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
+                    if self._public_memory(entry):
+                        records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
                 return records
         except Exception:
             return {}
+
+    @staticmethod
+    def _public_memory(row):
+        return (row and not row.get('is_hidden') and not row.get('delete_pending')
+                and not row.get('is_deleted') and not row.get('is_tombstone')
+                and row['bucket'] in ('dynamic', 'permanent')
+                and (row.get('type') or row['bucket']).casefold() in ('dynamic', 'permanent', 'feel'))
 
     def _visible_id(self, memory_id):
         """Existence by ID, never by a bounded list; same bucket/delete rules as the page."""
@@ -560,14 +562,13 @@ class NativeMemoryTools:
         memory_id = args.get('memory_id')
         # Do not authorize historical text from an older cached visibility result.
         # The current record is the authority, the same as automatic recall.
-        if (not isinstance(memory_id, str)
-                or self.memory.state['entries'].get(memory_id, {}).get('hidden')
-                or memory_id in self.memory.state['sources'].values()
-                or not self.memory.refresh_visibility(memory_id)):
-            return 'This memory does not exist or is hidden.', '被拒绝', str(memory_id or 'memory_history')
-        summary = self.memory.title_for(memory_id)
-        if not summary:
-            return 'This memory does not exist, is archived, or is unavailable.', '被拒绝', memory_id
+        if (not isinstance(memory_id, str) or not self.memory.refresh_visibility(memory_id)
+                or not self.memory.visible([(memory_id, '')])):
+            return 'This memory is archived, deleted, or unavailable.', '被拒绝', str(memory_id or 'memory_history')
+        entry = self.memory._brain_read(lambda reader: reader.memory(memory_id))
+        if not self._public_memory(entry):
+            return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
+        summary = entry.get('title') or entry.get('name') or memory_id
         rows = [row for row in self.memory.store.read(f'{self.memory.cfg.id}/memory-versions.jsonl')
                 if row.get('memory_id') == memory_id]
         if not rows:
@@ -623,6 +624,8 @@ class NativeMemoryTools:
         reason = args.get('delete_reason', '')
         if delete and (not isinstance(reason, str) or not reason.strip() or len(reason) > WHY_LIMIT):
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
+        if delete and self.autonomy_mode:
+            return self._queue_delete(memory_id, summary, reason)
         old = self.memory.raw_content_for(memory_id)
         if old is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
@@ -647,8 +650,6 @@ class NativeMemoryTools:
             if memory_id not in already and len(already) >= PINNED_LIMIT:
                 return (f'{PINNED_LIMIT} memories are already pinned. Unpin one first '
                         '(trace pinned=0 with importance 1-10) before pinning another.'), '被拒绝', summary
-        if delete and self.autonomy_mode:
-            return self._queue_delete(memory_id, summary, args, old)
         if delete:
             delete_scope = {'op': 'memory_delete', 'memory_id': str(memory_id)}
             prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
@@ -731,12 +732,7 @@ class NativeMemoryTools:
         except Exception:
             return False
 
-    def _queue_delete(self, memory_id, summary, args, old):
-        reason = args.get('delete_reason', '')
-        if not isinstance(reason, str) or len(reason) > WHY_LIMIT:
-            return 'delete_reason must be text within the 500-character limit.', '被拒绝', summary
-        if not self._save_version(memory_id, args, old):
-            return 'The previous version could not be archived safely, so no delete request was created.', '出错', summary
+    def _queue_delete(self, memory_id, summary, reason):
         request_id = uuid.uuid4().hex
         path = f'{self.memory.cfg.id}/delete-requests.jsonl'
         request = {'request_id': request_id, 'memory_id': memory_id, 'title': summary,
@@ -797,12 +793,10 @@ class NativeMemoryTools:
             if accepted:
                 try: approvals.consume(grant, expected_kind='action', expected_scope=del_scope, should_stop=should_stop)
                 except approvals.ApprovalDenied: continue
-            old = self.memory.raw_content_for(memory_id)
-            decision_reason = f'自主删除申请：{"同意" if accepted else "拒绝"}'
-            if old is None or not self._save_version(memory_id, {'delete': accepted}, old, operation_reason=decision_reason):
-                self.memory.messages.put(f'删除申请 #{memory_id} 未处理：旧版本无法安全留档。')
-                continue
-            if accepted:
+                old = self.memory.raw_content_for(memory_id)
+                if old is None or not self._save_version(memory_id, {'delete': True}, old, operation_reason='自主删除申请：同意'):
+                    self.memory.messages.put(f'删除申请 #{memory_id} 未处理：旧版本无法安全留档。')
+                    continue
                 if callable(should_stop) and should_stop():
                     break
                 failure = self._delete(memory_id, title)

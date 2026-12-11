@@ -389,6 +389,13 @@ class ExperienceMemory:
     def _draft_hash(text):
         return hashlib.sha1(str(text or '').encode('utf-8')).hexdigest()
 
+    def legacy_failure_ref(self, failure):
+        digest = self._draft_hash(failure.get('draft'))
+        identity = self._draft_hash(
+            f"{failure.get('time')}\0{failure.get('stage')}\0{failure.get('source_key')}\0"
+            f"{failure.get('ref')}\0{failure.get('id')}\0{failure.get('title')}\0{digest}")
+        return 'legacy:' + identity[:16]
+
     def _recovery_key(self, source_key, ref):
         return (str(source_key or ''), str(ref or ''))
 
@@ -453,7 +460,7 @@ class ExperienceMemory:
                     items = [{
                         'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
                         'kind': 'update', 'id': row.get('memory_id'),
-                        'draft': row.get('draft'), 'seen': row.get('seen'),
+                        'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
                         'problem': 'fact_mismatch', 'what': 'fact_mismatch',
                     }]
                 else:
@@ -476,7 +483,7 @@ class ExperienceMemory:
         out = []
         for key, item in reviews.items():
             state = states.get(key) or {}
-            status = str(state.get('status') or '')
+            status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
             if not status:
                 if item['kind'] == 'update' and not isinstance(item.get('seen'), str):
                     status = 'needs-review'
@@ -490,7 +497,7 @@ class ExperienceMemory:
             item['next_retry_at'] = str(state.get('next_retry_at') or '')
             item['memory_id'] = str(state.get('memory_id') or item.get('id') or '')
             item['event_id'] = str(state.get('event_id') or '')
-            item['state_time'] = str(state.get('time') or '')
+            item['state_time'] = str(item.get('dismissed_at') or state.get('time') or '')
             out.append(item)
         out.sort(key=lambda row: str(row.get('time') or ''))
         return out
@@ -532,11 +539,7 @@ class ExperienceMemory:
             draft = failure.get('draft')
             if not isinstance(draft, str) or not draft.strip():
                 continue
-            digest = self._draft_hash(draft)
-            identity = self._draft_hash(
-                f"{failure.get('time')}\0{failure.get('stage')}\0{failure.get('source_key')}\0"
-                f"{failure.get('ref')}\0{failure.get('id')}\0{failure.get('title')}\0{digest}")[:16]
-            ref = 'legacy:' + identity
+            ref = self.legacy_failure_ref(failure)
             if ref in known:
                 if failure.get('source_key'):
                     legacy_sources[ref] = dict(source_key=failure['source_key'],
@@ -1430,9 +1433,6 @@ class ExperienceMemory:
             dropped += len(pending)
             review_items = []
             for item in pending:
-                # Ticket 386 / P6-S2 / ticket 478: preserve unfixed drafts in both the failure log
-                # and the durable ledger with their source window, so a cursor checkpoint cannot
-                # orphan them and the recovery consumer can retry exactly once.
                 review = {
                     'ref': str(item.get('ref') or f'd{len(review_items)}'),
                     'kind': item['kind'],
@@ -1448,11 +1448,6 @@ class ExperienceMemory:
                     'what': 'unfixed_draft',
                 }
                 review_items.append(review)
-                self._record_failure('fix', 'unfixed_draft', kind=item['kind'], problem=item['problem'],
-                                     draft=item['text'], ref=review['ref'],
-                                     entry_index=review['entry_index'], seen=review['seen'],
-                                     **({'title': item['title']} if item['kind'] == 'entry'
-                                        else {'id': item['id']}))
             if pending:
                 self.store.append(self.path, {
                     'kind': 'manual-review',

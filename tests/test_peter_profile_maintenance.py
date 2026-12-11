@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.learned_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
+from tests.test_learned_context import add_note
 
 
 CONFIG = '''name = "Test"
@@ -98,6 +99,27 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         result = self.run_tool(chat, 'profile_manifest', args)
         self.assertEqual('成功', result.state, result.result)
         return json.loads(result.result)['sections']
+
+    def test_lan_veto_releases_bytes_in_the_other_section(self):
+        rejected = 'The balcony stays open all night.'
+        mine = 'Water the plants before breakfast.'
+        self.seed(facts=rejected, growth=f'{rejected}\n\n{mine}')
+        chat = self.chat()
+        self.assertEqual(self.manifest(chat, 'growth')['growth']['used_bytes'],
+                         len(f'{rejected}\n\n{mine}'.encode()))
+        from veil.core.budget import ActivityState
+        from veil.server.web_agent import Hub
+        hub = Hub('Fixture', ActivityState(self.root / 'activity.json'), media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = chat
+        hub.save_peter_page({'action': 'save_learned', 'section': 'facts',
+                             'text': 'The balcony stays closed at night.'})
+        growth = self.manifest(chat, 'growth')['growth']
+        self.assertEqual(growth['used_bytes'], len(mine.encode()))
+        self.assertEqual([entry['text'] for entry in growth['entries']], [mine])
+        chat.send('What did we change?')
+        context = '\n'.join(msg['content'] for msg in self.requests[-1] if isinstance(msg.get('content'), str))
+        self.assertIn(mine, context)
+        self.assertNotIn(rejected, context)
 
     def entry(self, chat, section, contains):
         rows = self.manifest(chat, section)[section]['entries']
@@ -189,8 +211,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
 
         # The section changes while she is deciding; the old preview must not overwrite it.
         self.seed(relationship=[item('u', '她不喜欢被追问行程。', source='user')])
-        chat = self.chat(lambda prompt: (chat.profile.invoke(
-            'profile_append', {'section': 'relationship', 'text': '她周末一般不出门。', 'status': 'uncertain'}), 'y')[1])
+        chat = self.chat(lambda prompt: (add_note(chat.profile, 'relationship', '她周末一般不出门。', status='uncertain'), 'y')[1])
         target = self.entry(chat, 'relationship', '追问行程')
         result = self.run_tool(chat, 'profile_edit', {
             'section': 'relationship', 'ops': [{'op': 'replace', 'id': target['id'], 'text': '她不想被追问行程。'}]})

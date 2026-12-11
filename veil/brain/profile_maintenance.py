@@ -28,6 +28,11 @@ def _bytes(value):
     return len(str(value or '').encode('utf-8'))
 
 
+def _full_section(section, before_bytes, after_bytes, limit, tool='profile_edit'):
+    return (f'{section} is full: {before_bytes} of {limit} UTF-8 bytes used; this write would reach {after_bytes}. '
+            f'Nothing was changed. The {section} limit is {limit} UTF-8 bytes; merge, shorten or retire existing text with {tool} first. Other sections are unaffected.')
+
+
 def _change_text(before, after):
     freed = before - after
     if freed > 0:
@@ -191,6 +196,54 @@ def format_ongoing_history(items, status, offset=0):
 
 
 class ProfileMaintenance:
+    def rewrite_dream_section(self, section, old_text, new_text, *,
+                              status='uncertain', sources=(), idempotency_key=None):
+        # Only rewrite the complete section Dream actually read.
+        name = 'profile_replace'  # Keep the existing ledger identity for restart replay.
+        if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
+            return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', name
+        args = {'section': section, 'old_text': old_text, 'new_text': new_text,
+                'status': status, 'sources': list(sources), 'full_section': True}
+        if idempotency_key is not None:
+            args['idempotency_key'] = idempotency_key
+        with self.lock:
+            try:
+                data = self._load()
+                key, fingerprint = self._operation_identity(name, args)
+                replayed = self._idempotent_result(data, key, fingerprint)
+            except UserError as exc:
+                return str(exc), '被拒绝', name
+            if replayed is not None:
+                return self._capacity_receipt(data, section, replayed)
+            before = data[section]['text']
+            if before != old_text:
+                return 'Section changed since the request; nothing was changed.', '被拒绝', name
+            after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
+            old_parts, new_parts = set(_paragraphs(before)), set(_paragraphs(after))
+            if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
+                return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
+            candidate = '\n\n'.join(sorted(new_parts - old_parts))
+            return self._save_profile_text(data, section, name, self._section_bytes(data, section),
+                                           after, candidate, key, fingerprint)
+
+    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint):
+        error = self._automatic_write_error(data, candidate)
+        if error:
+            return error, '被拒绝', name
+        old_data = json.loads(json.dumps(data, ensure_ascii=False))
+        data[section]['text'] = after
+        data[section]['updated_at'] = now()
+        after_bytes = self._section_bytes(data, section)
+        limit = self.section_budgets[section]
+        if after_bytes > limit and after_bytes > before_bytes:
+            return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
+        result = ('Saved. It takes effect from the next request.', '成功', name)
+        guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
+        if key is not None:
+            self._remember_idempotent(data, key, fingerprint, result, guard=guard)
+        self._commit_with_version(name, old_data, data)
+        return self._capacity_receipt(data, section, result)
+
     # ---------------------------------------------------------------- read
 
     def profile_manifest(self, args=None):

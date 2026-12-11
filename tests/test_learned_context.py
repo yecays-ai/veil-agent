@@ -8,6 +8,25 @@ from veil.core.agent_types import UserError
 from veil.brain.learned_context import LearnedContext
 
 
+def add_note(profile, section, text, **evidence):
+    return profile.invoke('profile_edit', {'section': section, 'ops': [
+        {'op': 'add', 'text': text, **evidence},
+    ]})
+
+
+def note_id(profile, section, text):
+    raw, state, _ = profile.invoke('profile_manifest', {'section': section})
+    assert state == '成功', raw
+    entries = json.loads(raw)['sections'][section]['entries']
+    return next(row['id'] for row in entries if row['text'] == text)
+
+
+def replace_note(profile, section, old, new, **evidence):
+    ref = note_id(profile, section, old)
+    op = {'op': 'replace', 'id': ref, 'text': new, **evidence} if new else {'op': 'retire', 'id': ref}
+    return profile.invoke('profile_edit', {'section': section, 'ops': [op]})
+
+
 class LearnedContextTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -41,37 +60,31 @@ class LearnedContextTests(unittest.TestCase):
         self.ctx.versions.write_text(json.dumps(migration) + '\n', encoding='utf-8')
         self.ctx.legacy_path.unlink()
 
-        rejected, status, _ = self.ctx.submit_candidate(
-            'facts', 'Peter: She likes coffee.', replace_old_text=before, rewrite_section=True)
+        rejected, status, _ = self.ctx.rewrite_dream_section(
+            'facts', before, 'Peter: She likes coffee.')
         self.assertEqual(status, '被拒绝', rejected)
         self.assertEqual(self.ctx.read()['facts']['text'], before)
         section = self.ctx.status()['sections']['facts']
         self.assertEqual(section['lan_text'], ['Lan likes blue.', 'She ships orders herself.'])
         after = self.legacy.strip() + '\n\nPeter: She likes coffee.'
-        result, status, _ = self.ctx.submit_candidate(
-            'facts', after, replace_old_text=before, rewrite_section=True)
+        result, status, _ = self.ctx.rewrite_dream_section('facts', before, after)
         self.assertEqual(status, '成功', result)
         self.assertEqual(self.ctx.read()['facts']['text'], after)
 
     def test_append_and_replace_report_a_three_value_success(self):
         # Ticket 409: the save path returned a 1-tuple, so the caller's three-value unpack
         # raised and every successful save was reported as invalid JSON.
-        result, state, name = self.ctx.invoke(
-            'profile_append', {'text': 'She hates being managed.', 'section': 'growth'})
-        self.assertEqual((state, name), ('成功', 'profile_append'))
-        self.assertIn('Saved.', result)
+        result, state, name = add_note(self.ctx, 'growth', 'She hates being managed.')
+        self.assertEqual((state, name), ('成功', 'profile_edit'))
+        self.assertIn('Saved', result)
 
-        result, state, name = self.ctx.invoke(
-            'profile_replace', {'old_text': 'She hates being managed.',
-                                'new_text': 'She hates being managed, not being cared for.',
-                                'section': 'growth'})
-        self.assertEqual((state, name), ('成功', 'profile_replace'))
-        self.assertIn('Saved.', result)
+        result, state, name = replace_note(self.ctx, 'growth', 'She hates being managed.', 'She hates being managed, not being cared for.')
+        self.assertEqual((state, name), ('成功', 'profile_edit'))
+        self.assertIn('Saved', result)
         self.assertIn('not being cared for', self.ctx.read()['growth']['text'])
 
     def test_stable_and_dynamic_blocks(self):
-        self.ctx.invoke('profile_append', {'text': 'When she is angry, do not explain like a report.',
-                                           'section': 'growth'})
+        add_note(self.ctx, 'growth', 'When she is angry, do not explain like a report.')
         self.ctx.invoke('ongoing_update', {'action': 'add', 'text': 'We argued about the desk; she has not replied.',
                                            'sources': ['chat:m1']})
         stable = self.ctx.context()
@@ -148,24 +161,24 @@ class LearnedContextTests(unittest.TestCase):
             'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
             'section_budgets': {'facts': 1800, 'growth': 40, 'relationship': 1500, 'ongoing': 900},
         })
-        result, state, _ = small.invoke('profile_append', {'text': 'x' * 60, 'section': 'growth'})
+        result, state, _ = add_note(small, 'growth', 'x' * 60)
         self.assertEqual(state, '被拒绝')
         self.assertIn('growth is full', result)
-        self.assertIn('40 UTF-8 bytes', result)
+        self.assertIn('of 40 UTF-8 bytes', result)
         self.assertIn('profile_edit', result)
         self.assertEqual(small.read()['growth']['text'], '')
         # Another section with available budget still succeeds.
-        _, rel_state, _ = small.invoke('profile_append', {
-            'text': 'Agree to keep things concise.', 'section': 'relationship', 'status': 'uncertain',
-        })
+        _, rel_state, _ = add_note(small, 'relationship', 'Agree to keep things concise.', status='uncertain')
         self.assertEqual(rel_state, '成功')
 
     def test_replace_only_within_section(self):
-        self.ctx.invoke('profile_append', {'text': 'growth only', 'section': 'growth'})
-        result, state, _ = self.ctx.invoke('profile_replace', {
-            'old_text': 'Lan likes blue.', 'new_text': 'x', 'section': 'growth'})
+        add_note(self.ctx, 'growth', 'growth only')
+        ref = note_id(self.ctx, 'facts', 'Lan likes blue.')
+        result, state, _ = self.ctx.invoke('profile_edit', {'section': 'growth', 'ops': [
+            {'op': 'replace', 'id': ref, 'text': 'x'},
+        ]})
         self.assertEqual(state, '被拒绝')
-        self.assertIn('0 times', result)
+        self.assertIn('No current growth paragraph', result)
 
     def test_user_save_wins_and_detects_stale(self):
         before = self.ctx.status()['sections']['facts']['updated_at']

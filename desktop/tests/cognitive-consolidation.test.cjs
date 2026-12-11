@@ -76,8 +76,7 @@ const sampleConsolidation = {
     results: {
       cognition_updates: [{
         kind: 'revision', section: 'relationship',
-        replace_old_text: '周末十点前别发消息', text: '周末九点后就可以发消息',
-        reason: '新经历表明作息提前', evidence_refs: ['memory:m1', 'chat:u2'],
+        item_id: 'new-note', governance_outcome: 'accepted', evidence_refs: ['memory:m1', 'chat:u2'],
         effective_status: 'effective_confirmed',
       }],
       importance_proposals: [{
@@ -175,7 +174,12 @@ test('Brain Cognition displays consolidation results, evidence sources, cognitiv
         learned: {
           max_bytes: 6200,
           sections: { facts: { text: '' }, growth: { text: '' } },
-          relationship: { items: [] },
+          relationship: { items: [
+            {id: 'old-note', status: 'outdated', text: '周末十点前别发消息', superseded_by: 'new-note'},
+            {id: 'merged-note', status: 'outdated', text: '消息别连着发', superseded_by: 'new-note'},
+            {id: 'unrelated', status: 'outdated', text: '不相关的旧文', superseded_by: 'another-note'},
+            {id: 'new-note', status: 'confirmed', text: '周末九点后就可以发消息'},
+          ] },
           ongoing: { items: [] },
         },
       }),
@@ -187,7 +191,8 @@ test('Brain Cognition displays consolidation results, evidence sources, cognitiv
   assert.match(out, /修订认知 · relationship/);
   assert.match(out, /已生效（已确认）/);
   assert.match(out, /旧：周末十点前别发消息/);
-  assert.match(out, /新：周末九点后就可以发消息/);
+  assert.match(out, /旧：周末十点前别发消息\n消息别连着发\n新：周末九点后就可以发消息/);
+  assert.doesNotMatch(out, /旧：不相关的旧文/);
   assert.match(out, /memory:m1、chat:u2/);
   assert.doesNotMatch(out, /待审认知候选/);
   assert.match(out, /情境经验/);

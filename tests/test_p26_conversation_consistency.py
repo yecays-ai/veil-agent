@@ -12,6 +12,10 @@ from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run
 from veil.server.web_agent import ChatAction, Hub
 
 
+def _fact_edit(text):
+    return {'section': 'facts', 'ops': [{'op': 'add', 'text': text}]}
+
+
 class ConversationConsistencyTests(unittest.TestCase):
     setUp = helpers.FreeReplyTests.setUp
 
@@ -309,9 +313,9 @@ class ConversationConsistencyTests(unittest.TestCase):
         prompts = []
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
-            _tool_message(('write', 'profile_append', {'text': 'fictional fact'})),
+            _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
             RuntimeError('provider unavailable'),
-            _tool_message(('write-again', 'profile_append', {'text': 'fictional fact'})),
+            _tool_message(('write-again', 'profile_edit', _fact_edit('fictional fact'))),
             _text_message('the file was already saved'),
         ])
 
@@ -372,8 +376,8 @@ class ConversationConsistencyTests(unittest.TestCase):
     def test_reopened_request_reply_does_not_replay_when_old_checkpoint_is_unrelated(self):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))
-        args = {'text': 'fictional record'}
-        initial = iter([_tool_message(('write', 'profile_append', args)),
+        args = _fact_edit('fictional record')
+        initial = iter([_tool_message(('write', 'profile_edit', args)),
                         RuntimeError('provider unavailable')])
 
         def model(messages, **kwargs):
@@ -384,14 +388,14 @@ class ConversationConsistencyTests(unittest.TestCase):
 
         chat, _, _ = self.make_chat(model)
         chat._execute_tool_call = execute
-        chat.investigation.record('separate unfinished task', 'old-request', 'profile_append',
-                                  {'text': 'unrelated'}, '\u6210\u529f', 'other file', 'saved')
+        chat.investigation.record('separate unfinished task', 'old-request', 'profile_edit',
+                                  _fact_edit('unrelated'), '\u6210\u529f', 'other file', 'saved')
         chat.investigation.interrupt('tool_failure', 'old-request')
         with self.assertRaises(RequestFailed):
             chat.send('save the current fact')
         self.assertEqual(chat.investigation.read()['request_id'], 'old-request')
 
-        actions = iter([_tool_message(('again', 'profile_append', args)),
+        actions = iter([_tool_message(('again', 'profile_edit', args)),
                         _text_message('the current fact was already saved')])
         reopened, _, shown = self.make_chat(lambda *a, **k: (next(actions), 10, 2, 0))
         reopened._execute_tool_call = execute
@@ -405,9 +409,9 @@ class ConversationConsistencyTests(unittest.TestCase):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
-            _tool_message(('write', 'profile_append', {'text': 'fictional fact'})),
+            _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
             _text_message('old wording'),
-            _tool_message(('repeat', 'profile_append', {'text': 'fictional fact'})),
+            _tool_message(('repeat', 'profile_edit', _fact_edit('fictional fact'))),
             _text_message('new wording about the same saved fact'),
         ])
         chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
@@ -425,7 +429,7 @@ class ConversationConsistencyTests(unittest.TestCase):
     def test_request_reply_after_new_conversation_does_not_resume_or_close_old_failure(self):
         from veil.core.veil_agent import _ToolExecution
         calls = iter([
-            _tool_message(('write', 'profile_append', {'text': 'old failed task'})),
+            _tool_message(('write', 'profile_edit', _fact_edit('old failed task'))),
             RuntimeError('fictional provider failure'),
             _text_message('a fresh reply'),
         ])
@@ -451,9 +455,9 @@ class ConversationConsistencyTests(unittest.TestCase):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
-            _tool_message(('a', 'profile_append', {'text': 'fact A'})), _text_message('version one'),
-            _tool_message(('b', 'profile_append', {'text': 'fact B'})), _text_message('version two'),
-            _tool_message(('a-again', 'profile_append', {'text': 'fact A'})), _text_message('version three'),
+            _tool_message(('a', 'profile_edit', _fact_edit('fact A'))), _text_message('version one'),
+            _tool_message(('b', 'profile_edit', _fact_edit('fact B'))), _text_message('version two'),
+            _tool_message(('a-again', 'profile_edit', _fact_edit('fact A'))), _text_message('version three'),
         ])
         model = lambda *a, **k: (next(calls), 10, 2, 0)
         chat, hub, shown = self.make_chat(model)
@@ -466,7 +470,7 @@ class ConversationConsistencyTests(unittest.TestCase):
             inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 2)
-        self.assertEqual([json.loads(c.args[0].function.arguments)['text'] for c in execute.call_args_list],
+        self.assertEqual([json.loads(c.args[0].function.arguments)['ops'][0]['text'] for c in execute.call_args_list],
                          ['fact A', 'fact B'])
         self.assertNotIn('version one', str(chat.history))
         self.assertNotIn('version two', str(chat.history))
@@ -502,9 +506,9 @@ class ConversationConsistencyTests(unittest.TestCase):
         from veil.autonomy.investigation_checkpoint import tool_arguments_hash
         for state in ('进行中', '结果未知'):
             with self.subTest(state=state):
-                arguments = {'text': 'unconfirmed fact'}
+                arguments = _fact_edit('unconfirmed fact')
                 calls = iter([_text_message('old wording'),
-                              _tool_message(('repeat', 'profile_append', arguments)),
+                              _tool_message(('repeat', 'profile_edit', arguments)),
                               _text_message('check the earlier result first')])
                 chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
                 execute = Mock()
@@ -512,12 +516,12 @@ class ConversationConsistencyTests(unittest.TestCase):
                 chat.send('save a fact')
                 self.store.append('test/tools.jsonl', {
                     'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
-                    'tool': 'profile_append', 'state': '进行中',
+                    'tool': 'profile_edit', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
                 if state == '结果未知':
                     self.store.append('test/tools.jsonl', {
                         'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
-                        'tool': 'profile_append', 'state': state, 'detail': 'interrupted during execution'})
+                        'tool': 'profile_edit', 'state': state, 'detail': 'interrupted during execution'})
                 parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
                 inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
                 run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)

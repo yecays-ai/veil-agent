@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from veil.brain.learned_context import LearnedContext
+from tests.test_learned_context import add_note
 
 
 class ProfileNotesMigrationTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class ProfileNotesMigrationTests(unittest.TestCase):
                 'max_bytes': 60,
             })
             self.assertIn('喜欢喝绿茶', lc.context() or '')
-            res, state, _ = lc.invoke('profile_append', {'text': '很长的一段' * 20})
+            res, state, _ = add_note(lc, 'facts', '很长的一段' * 20)
             self.assertEqual(state, '被拒绝')
             self.assertIn('bytes', res)
             self.assertTrue((role_dir / 'about-user.md').read_text(encoding='utf-8').startswith('喜欢喝绿茶'))

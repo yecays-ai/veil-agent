@@ -18,6 +18,7 @@ from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Chat, Store
+from tests.test_learned_context import add_note, replace_note
 
 
 class _ScriptedModel:
@@ -60,35 +61,31 @@ class Phase4M2MemoryTests(unittest.TestCase):
             lan_para = 'Lan prefers concise updates.'
             fill_para = 'Old detail: ' + ('a' * 1700)
             lc.save_section('facts', lan_para)
-            _, st_fill, _ = lc.invoke('profile_append', {'section': 'facts', 'text': fill_para})
+            _, st_fill, _ = add_note(lc, 'facts', fill_para)
             self.assertEqual(st_fill, '成功')
             used = lc.status()['sections']['facts']['bytes']
             pad_len = 1800 - used - 4
             if pad_len > 10:
-                _, st, _ = lc.invoke('profile_append', {'section': 'facts', 'text': 'b' * pad_len})
+                _, st, _ = add_note(lc, 'facts', 'b' * pad_len)
                 self.assertEqual(st, '成功')
 
             # Appending new understanding fails without raising limit or auto-evicting.
             before = lc.path.read_bytes()
-            msg, st, _ = lc.invoke('profile_append', {'section': 'facts', 'text': 'New fact: Lan likes oolong tea.'})
+            msg, st, _ = add_note(lc, 'facts', 'New fact: Lan likes oolong tea.')
             self.assertEqual(lc.path.read_bytes(), before)
             self.assertEqual(st, '被拒绝')
             self.assertIn('1800 UTF-8 bytes', msg)
             self.assertIn('profile_edit', msg)
 
             # Replacing Lan-authored text is still blocked.
-            msg_lan, st_lan, _ = lc.invoke('profile_replace', {
-                'section': 'facts', 'old_text': lan_para, 'new_text': 'Short.',
-            })
+            msg_lan, st_lan, _ = replace_note(lc, 'facts', lan_para, 'Short.')
             self.assertEqual(st_lan, '被拒绝')
             self.assertIn('用户', msg_lan)
 
             # Compressing Peter's old paragraph frees space, then new understanding saves cleanly.
-            _, st_rep, _ = lc.invoke('profile_replace', {
-                'section': 'facts', 'old_text': fill_para, 'new_text': 'Old detail summarized.',
-            })
+            _, st_rep, _ = replace_note(lc, 'facts', fill_para, 'Old detail summarized.')
             self.assertEqual(st_rep, '成功')
-            _, st_add, _ = lc.invoke('profile_append', {'section': 'facts', 'text': 'New fact: Lan likes oolong tea.'})
+            _, st_add, _ = add_note(lc, 'facts', 'New fact: Lan likes oolong tea.')
             self.assertEqual(st_add, '成功')
             self.assertIn('Lan likes oolong tea.', lc.status(with_text=True)['sections']['facts']['text'])
 
@@ -129,7 +126,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             lan_text = 'Keep the shared agreement.'
             authored = 'I used to jump in with a solution. ' + 'x' * 2925
             profile.save_section('growth', lan_text)
-            self.assertEqual(profile.invoke('profile_append', {'section': 'growth', 'text': authored})[1], '成功')
+            self.assertEqual(add_note(profile, 'growth', authored)[1], '成功')
 
             def model(messages, **kwargs):
                 request = json.loads(messages[-1]['content'])
@@ -172,11 +169,10 @@ class Phase4M2MemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             profile = LearnedContext(Path(tmp), 'fake', {'file': 'learned-context.json'})
             profile.save_section('growth', 'Lan protected.')
-            profile.invoke('profile_append', {'section': 'growth', 'text': 'Old Peter text.'})
+            add_note(profile, 'growth', 'Old Peter text.')
             old = profile.status(with_text=True)['sections']['growth']['text']
             def rewrite(text, expected=old, key=None):
-                return profile.submit_candidate('growth', text, replace_old_text=expected,
-                                                rewrite_section=True, idempotency_key=key)
+                return profile.rewrite_dream_section('growth', expected, text, idempotency_key=key)
             self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[1], '被拒绝')
             self.assertEqual(rewrite('Erase Lan protected.')[1], '被拒绝')
             self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
