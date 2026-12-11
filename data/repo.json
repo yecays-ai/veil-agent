@@ -1,0 +1,1777 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-11T13:57:02+00:00",
+  "repository": "https://github.com/yecays-ai/veil-agent",
+  "revision": {
+    "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
+    "short": "356fc67a3603",
+    "date": "2026-12-11T21:55:10+08:00",
+    "subject": "Add repository maintenance dashboard and weekly deep scans"
+  },
+  "methodology": {
+    "line_unit": "按 Git 跟踪文本文件的物理行统计，包含空行与注释，不按字节或 token。",
+    "code": "生产代码 + 测试代码 + 维护脚本。",
+    "excludes": "desktop/emoji-data.js（生成文件）、.agents/、二进制资源、锁文件与配置数据不计入代码体积。",
+    "archive": "docs/tickets/ 与 docs/reports/ 单列为历史文档，绝不并入生产代码。",
+    "history": "按 UTC 自然周，从第一父提交重建；没有提交的周不生成。",
+    "structure": "2026-11 的仓库目录重构会让模块名前后不一致；跨重构只比较总体积，不把“新模块”误写成新增代码。"
+  },
+  "totals": {
+    "tracked_files": 996,
+    "counted_files": 949,
+    "excluded_files": 13,
+    "lines": 169738,
+    "code_lines": 147626,
+    "production_lines": 83981,
+    "production_files": 207,
+    "test_lines": 58612,
+    "test_files": 183,
+    "doc_lines": 22112,
+    "doc_files": 517,
+    "current_doc_lines": 2042,
+    "archive_lines": 20070,
+    "automation_lines": 5033
+  },
+  "categories": [
+    {
+      "id": "production",
+      "label": "生产代码",
+      "note": "veil/、desktop/ 与根入口中的源码；不含测试、生成文件与第三方资源。",
+      "files": 207,
+      "lines": 83981,
+      "delta_7d": -5835
+    },
+    {
+      "id": "tests",
+      "label": "测试代码",
+      "note": "tests/ 与 desktop/tests/ 中的测试源码。",
+      "files": 183,
+      "lines": 58612,
+      "delta_7d": 1683
+    },
+    {
+      "id": "docs",
+      "label": "现行文档",
+      "note": "docs/ 与根目录的 Markdown，不含历史工单与报告。",
+      "files": 101,
+      "lines": 2042,
+      "delta_7d": -1777
+    },
+    {
+      "id": "archive",
+      "label": "历史文档",
+      "note": "docs/tickets/、docs/reports/ 与归档 Markdown；只计文档，不计生产代码。",
+      "files": 416,
+      "lines": 20070,
+      "delta_7d": -151
+    },
+    {
+      "id": "automation",
+      "label": "维护脚本",
+      "note": "scripts/、CI 工作流、根目录启动与更新脚本；不属于 Peter 运行时。",
+      "files": 42,
+      "lines": 5033,
+      "delta_7d": -2735
+    }
+  ],
+  "week": {
+    "week": "2026-W50",
+    "start": "2026-12-07",
+    "end": "2026-12-11",
+    "base": "2353299bafac0089f07e4dc41a2810528c58b3d1",
+    "added": 35581,
+    "deleted": 32361,
+    "net": 3220,
+    "production_added": 22241,
+    "production_deleted": 24171,
+    "production_net": -1930
+  },
+  "rolling_7d": {
+    "added": 53561,
+    "deleted": 62379,
+    "net": -8818,
+    "production_net": -5835
+  },
+  "comparison": {
+    "base_7d": "f7ad08caa175f8b0d252d79810e0d6777c77bb6f",
+    "base_28d": "7f74d2c6901ce9e1860f43b37cc0a4804a21a3b2"
+  },
+  "series": [
+    {
+      "week": "2026-W43",
+      "start": "2026-10-19",
+      "end": "2026-10-25",
+      "commit": {
+        "hash": "63211cc8d3190868161a88ef32d98483f52d1086",
+        "short": "63211cc8d319",
+        "date": "2026-10-26T07:24:50+08:00",
+        "subject": "工单 121：Peter 背景库按关键词和正文相关性注入 (#168)"
+      },
+      "categories": {
+        "production": {
+          "files": 51,
+          "lines": 18919
+        },
+        "tests": {
+          "files": 40,
+          "lines": 12236
+        },
+        "docs": {
+          "files": 11,
+          "lines": 564
+        },
+        "archive": {
+          "files": 120,
+          "lines": 3346
+        },
+        "automation": {
+          "files": 11,
+          "lines": 553
+        }
+      },
+      "added": null,
+      "deleted": null,
+      "net": null,
+      "top_changes": [],
+      "large_files": [
+        {
+          "path": "veil_agent.py",
+          "lines": 2701,
+          "category": "production"
+        },
+        {
+          "path": "web_agent.py",
+          "lines": 2000,
+          "category": "production"
+        },
+        {
+          "path": "tools_agent.py",
+          "lines": 1450,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_web.py",
+          "lines": 1242,
+          "category": "tests"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 1176,
+          "category": "production"
+        },
+        {
+          "path": "memory_agent.py",
+          "lines": 1168,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_chat.py",
+          "lines": 1118,
+          "category": "tests"
+        },
+        {
+          "path": "tests/test_tools.py",
+          "lines": 1042,
+          "category": "tests"
+        }
+      ]
+    },
+    {
+      "week": "2026-W44",
+      "start": "2026-10-26",
+      "end": "2026-11-01",
+      "commit": {
+        "hash": "68de6d416b45f833dfe63535b87efc94f4c366d6",
+        "short": "68de6d416b45",
+        "date": "2026-11-02T01:39:01+08:00",
+        "subject": "[工单 192] 生活页改为待办便签与共同日历 (#242)"
+      },
+      "categories": {
+        "production": {
+          "files": 71,
+          "lines": 30744
+        },
+        "tests": {
+          "files": 73,
+          "lines": 20002
+        },
+        "docs": {
+          "files": 11,
+          "lines": 889
+        },
+        "archive": {
+          "files": 187,
+          "lines": 4992
+        },
+        "automation": {
+          "files": 15,
+          "lines": 860
+        }
+      },
+      "added": 23572,
+      "deleted": 1700,
+      "net": 21872,
+      "top_changes": [
+        {
+          "path": "veil_agent.py",
+          "category": "production",
+          "added": 1732,
+          "deleted": 292,
+          "net": 1440
+        },
+        {
+          "path": "desktop_icons.py",
+          "category": "production",
+          "added": 932,
+          "deleted": 0,
+          "net": 932
+        },
+        {
+          "path": "tests/test_windows_interaction.py",
+          "category": "tests",
+          "added": 735,
+          "deleted": 4,
+          "net": 731
+        },
+        {
+          "path": "windows_interaction.py",
+          "category": "production",
+          "added": 765,
+          "deleted": 49,
+          "net": 716
+        },
+        {
+          "path": "lab_sandbox.py",
+          "category": "production",
+          "added": 691,
+          "deleted": 0,
+          "net": 691
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil_agent.py",
+          "lines": 4140,
+          "category": "production"
+        },
+        {
+          "path": "web_agent.py",
+          "lines": 2620,
+          "category": "production"
+        },
+        {
+          "path": "tools_agent.py",
+          "lines": 1741,
+          "category": "production"
+        },
+        {
+          "path": "windows_interaction.py",
+          "lines": 1713,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 1692,
+          "category": "production"
+        },
+        {
+          "path": "autonomy.py",
+          "lines": 1402,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_windows_interaction.py",
+          "lines": 1393,
+          "category": "tests"
+        },
+        {
+          "path": "tests/test_web.py",
+          "lines": 1322,
+          "category": "tests"
+        }
+      ]
+    },
+    {
+      "week": "2026-W45",
+      "start": "2026-11-02",
+      "end": "2026-11-08",
+      "commit": {
+        "hash": "b7847ca7001785bb3f955b612f83eb704e7b7cf8",
+        "short": "b7847ca70017",
+        "date": "2026-11-08T23:54:40+08:00",
+        "subject": "Merge pull request #314 from yecays-ai/ticket/314-autonomous-maintenance"
+      },
+      "categories": {
+        "production": {
+          "files": 90,
+          "lines": 40284
+        },
+        "tests": {
+          "files": 89,
+          "lines": 25983
+        },
+        "docs": {
+          "files": 16,
+          "lines": 735
+        },
+        "archive": {
+          "files": 246,
+          "lines": 6412
+        },
+        "automation": {
+          "files": 24,
+          "lines": 1141
+        }
+      },
+      "added": 18285,
+      "deleted": 1216,
+      "net": 17069,
+      "top_changes": [
+        {
+          "path": "veil_agent.py",
+          "category": "production",
+          "added": 1498,
+          "deleted": 116,
+          "net": 1382
+        },
+        {
+          "path": "tests/test_executor_opencode.py",
+          "category": "tests",
+          "added": 1259,
+          "deleted": 0,
+          "net": 1259
+        },
+        {
+          "path": "maintenance.py",
+          "category": "production",
+          "added": 1147,
+          "deleted": 0,
+          "net": 1147
+        },
+        {
+          "path": "executor_opencode.py",
+          "category": "production",
+          "added": 1048,
+          "deleted": 0,
+          "net": 1048
+        },
+        {
+          "path": "stickers.py",
+          "category": "production",
+          "added": 612,
+          "deleted": 0,
+          "net": 612
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil_agent.py",
+          "lines": 5522,
+          "category": "production"
+        },
+        {
+          "path": "web_agent.py",
+          "lines": 2959,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 2187,
+          "category": "production"
+        },
+        {
+          "path": "tools_agent.py",
+          "lines": 1943,
+          "category": "production"
+        },
+        {
+          "path": "windows_interaction.py",
+          "lines": 1767,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_windows_interaction.py",
+          "lines": 1466,
+          "category": "tests"
+        },
+        {
+          "path": "autonomy.py",
+          "lines": 1456,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_chat.py",
+          "lines": 1453,
+          "category": "tests"
+        }
+      ]
+    },
+    {
+      "week": "2026-W46",
+      "start": "2026-11-09",
+      "end": "2026-11-15",
+      "commit": {
+        "hash": "8b951d267bf3e09c5a76996ab72475b18188fc65",
+        "short": "8b951d267bf3",
+        "date": "2026-11-16T06:28:50+08:00",
+        "subject": "工单 363：记忆不再越整理越长（更新改整段重写、合并的归档、记忆页锁定和恢复） (#363)"
+      },
+      "categories": {
+        "production": {
+          "files": 97,
+          "lines": 44341
+        },
+        "tests": {
+          "files": 99,
+          "lines": 29978
+        },
+        "docs": {
+          "files": 18,
+          "lines": 1034
+        },
+        "archive": {
+          "files": 275,
+          "lines": 7551
+        },
+        "automation": {
+          "files": 24,
+          "lines": 1074
+        }
+      },
+      "added": 12319,
+      "deleted": 2896,
+      "net": 9423,
+      "top_changes": [
+        {
+          "path": "tests/test_executor_opencode.py",
+          "category": "tests",
+          "added": 833,
+          "deleted": 226,
+          "net": 607
+        },
+        {
+          "path": "tests/test_maintenance.py",
+          "category": "tests",
+          "added": 580,
+          "deleted": 2,
+          "net": 578
+        },
+        {
+          "path": "claude_agent_channel.py",
+          "category": "production",
+          "added": 0,
+          "deleted": 550,
+          "net": -550
+        },
+        {
+          "path": "experience_memory.py",
+          "category": "production",
+          "added": 515,
+          "deleted": 0,
+          "net": 515
+        },
+        {
+          "path": "executor_opencode.py",
+          "category": "production",
+          "added": 970,
+          "deleted": 524,
+          "net": 446
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil_agent.py",
+          "lines": 5939,
+          "category": "production"
+        },
+        {
+          "path": "web_agent.py",
+          "lines": 3203,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 2337,
+          "category": "production"
+        },
+        {
+          "path": "windows_interaction.py",
+          "lines": 1915,
+          "category": "production"
+        },
+        {
+          "path": "tools_agent.py",
+          "lines": 1899,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_executor_opencode.py",
+          "lines": 1866,
+          "category": "tests"
+        },
+        {
+          "path": "tests/test_windows_interaction.py",
+          "lines": 1614,
+          "category": "tests"
+        },
+        {
+          "path": "maintenance.py",
+          "lines": 1540,
+          "category": "production"
+        }
+      ]
+    },
+    {
+      "week": "2026-W47",
+      "start": "2026-11-16",
+      "end": "2026-11-22",
+      "commit": {
+        "hash": "59e6594762c63cb037d8359ac34cd10bbb20feb4",
+        "short": "59e6594762c6",
+        "date": "2026-11-23T07:45:53+08:00",
+        "subject": "工单 421：新经历接回旧故事、完整保存且可恢复 (#421)"
+      },
+      "categories": {
+        "production": {
+          "files": 119,
+          "lines": 55384
+        },
+        "tests": {
+          "files": 120,
+          "lines": 37859
+        },
+        "docs": {
+          "files": 88,
+          "lines": 1612
+        },
+        "archive": {
+          "files": 319,
+          "lines": 9196
+        },
+        "automation": {
+          "files": 26,
+          "lines": 1240
+        }
+      },
+      "added": 22423,
+      "deleted": 1105,
+      "net": 21318,
+      "top_changes": [
+        {
+          "path": "event_memory.py",
+          "category": "production",
+          "added": 1526,
+          "deleted": 0,
+          "net": 1526
+        },
+        {
+          "path": "tests/test_event_continuation_421.py",
+          "category": "tests",
+          "added": 947,
+          "deleted": 0,
+          "net": 947
+        },
+        {
+          "path": "veil_agent.py",
+          "category": "production",
+          "added": 1066,
+          "deleted": 153,
+          "net": 913
+        },
+        {
+          "path": "tests/test_recall_budget_419.py",
+          "category": "tests",
+          "added": 744,
+          "deleted": 0,
+          "net": 744
+        },
+        {
+          "path": "event_import.py",
+          "category": "production",
+          "added": 719,
+          "deleted": 0,
+          "net": 719
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil_agent.py",
+          "lines": 6852,
+          "category": "production"
+        },
+        {
+          "path": "web_agent.py",
+          "lines": 3667,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 3047,
+          "category": "production"
+        },
+        {
+          "path": "memory_agent.py",
+          "lines": 2039,
+          "category": "production"
+        },
+        {
+          "path": "windows_interaction.py",
+          "lines": 1921,
+          "category": "production"
+        },
+        {
+          "path": "tools_agent.py",
+          "lines": 1912,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_executor_opencode.py",
+          "lines": 1866,
+          "category": "tests"
+        },
+        {
+          "path": "tests/test_tools.py",
+          "lines": 1739,
+          "category": "tests"
+        }
+      ]
+    },
+    {
+      "week": "2026-W48",
+      "start": "2026-11-23",
+      "end": "2026-11-29",
+      "commit": {
+        "hash": "56a1f8c3eab35ccb3d51198deab883688bc95cd7",
+        "short": "56a1f8c3eab3",
+        "date": "2026-11-29T23:23:43+08:00",
+        "subject": "docs: simplify README introduction (#480)"
+      },
+      "categories": {
+        "production": {
+          "files": 175,
+          "lines": 90227
+        },
+        "tests": {
+          "files": 193,
+          "lines": 59420
+        },
+        "docs": {
+          "files": 104,
+          "lines": 2713
+        },
+        "archive": {
+          "files": 417,
+          "lines": 20162
+        },
+        "automation": {
+          "files": 44,
+          "lines": 7694
+        }
+      },
+      "added": 160783,
+      "deleted": 85865,
+      "net": 74918,
+      "top_changes": [
+        {
+          "path": "veil/core/veil_agent.py",
+          "category": "production",
+          "added": 7748,
+          "deleted": 0,
+          "net": 7748
+        },
+        {
+          "path": "veil_agent.py",
+          "category": "production",
+          "added": 3,
+          "deleted": 6851,
+          "net": -6848
+        },
+        {
+          "path": "veil/server/web_agent.py",
+          "category": "production",
+          "added": 4469,
+          "deleted": 0,
+          "net": 4469
+        },
+        {
+          "path": "veil/brain/cognitive_consolidation.py",
+          "category": "production",
+          "added": 4347,
+          "deleted": 0,
+          "net": 4347
+        },
+        {
+          "path": "web_agent.py",
+          "category": "production",
+          "added": 3,
+          "deleted": 3666,
+          "net": -3663
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil/core/veil_agent.py",
+          "lines": 7748,
+          "category": "production"
+        },
+        {
+          "path": "veil/server/web_agent.py",
+          "lines": 4469,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/cognitive_consolidation.py",
+          "lines": 4347,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 3284,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/learned_context.py",
+          "lines": 3231,
+          "category": "production"
+        },
+        {
+          "path": "desktop/workspace-brain.js",
+          "lines": 3184,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/memory_agent.py",
+          "lines": 2987,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/brain_p4_api.py",
+          "lines": 2155,
+          "category": "production"
+        }
+      ]
+    },
+    {
+      "week": "2026-W49",
+      "start": "2026-11-30",
+      "end": "2026-12-06",
+      "commit": {
+        "hash": "2353299bafac0089f07e4dc41a2810528c58b3d1",
+        "short": "2353299bafac",
+        "date": "2026-12-07T07:44:16+08:00",
+        "subject": "B5-1：统一审批规则、对象绑定、撤销与单入口消费 (#551)"
+      },
+      "categories": {
+        "production": {
+          "files": 193,
+          "lines": 85912
+        },
+        "tests": {
+          "files": 182,
+          "lines": 55318
+        },
+        "docs": {
+          "files": 99,
+          "lines": 1910
+        },
+        "archive": {
+          "files": 418,
+          "lines": 20221
+        },
+        "automation": {
+          "files": 34,
+          "lines": 3157
+        }
+      },
+      "added": 34135,
+      "deleted": 47835,
+      "net": -13700,
+      "top_changes": [
+        {
+          "path": "veil/core/veil_agent.py",
+          "category": "production",
+          "added": 639,
+          "deleted": 5196,
+          "net": -4557
+        },
+        {
+          "path": "scripts/p7_acceptance.py",
+          "category": "automation",
+          "added": 0,
+          "deleted": 2250,
+          "net": -2250
+        },
+        {
+          "path": "veil/server/web_agent.py",
+          "category": "production",
+          "added": 242,
+          "deleted": 2381,
+          "net": -2139
+        },
+        {
+          "path": "veil/brain/cognitive_consolidation.py",
+          "category": "production",
+          "added": 307,
+          "deleted": 2361,
+          "net": -2054
+        },
+        {
+          "path": "tests/test_p6_s6_3_cognitive_consolidation.py",
+          "category": "tests",
+          "added": 0,
+          "deleted": 1631,
+          "net": -1631
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil/core/veil_agent.py",
+          "lines": 3191,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 2723,
+          "category": "production"
+        },
+        {
+          "path": "veil/server/web_agent.py",
+          "lines": 2330,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/cognitive_consolidation.py",
+          "lines": 2293,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/memory_agent.py",
+          "lines": 2101,
+          "category": "production"
+        },
+        {
+          "path": "veil/windows/windows_interaction.py",
+          "lines": 1917,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_executor_opencode.py",
+          "lines": 1868,
+          "category": "tests"
+        },
+        {
+          "path": "veil/system/diagnostics.py",
+          "lines": 1867,
+          "category": "production"
+        }
+      ]
+    },
+    {
+      "week": "2026-W50",
+      "start": "2026-12-07",
+      "end": "2026-12-11",
+      "commit": {
+        "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
+        "short": "356fc67a3603",
+        "date": "2026-12-11T21:55:10+08:00",
+        "subject": "Add repository maintenance dashboard and weekly deep scans"
+      },
+      "categories": {
+        "production": {
+          "files": 207,
+          "lines": 83981
+        },
+        "tests": {
+          "files": 183,
+          "lines": 58612
+        },
+        "docs": {
+          "files": 101,
+          "lines": 2042
+        },
+        "archive": {
+          "files": 416,
+          "lines": 20070
+        },
+        "automation": {
+          "files": 42,
+          "lines": 5033
+        }
+      },
+      "added": 35581,
+      "deleted": 32361,
+      "net": 3220,
+      "top_changes": [
+        {
+          "path": "veil/brain/memory_weights.py",
+          "category": "production",
+          "added": 0,
+          "deleted": 1286,
+          "net": -1286
+        },
+        {
+          "path": "veil/core/model_routing.py",
+          "category": "production",
+          "added": 1029,
+          "deleted": 0,
+          "net": 1029
+        },
+        {
+          "path": "tests/test_p6_s6_memory_weights.py",
+          "category": "tests",
+          "added": 0,
+          "deleted": 960,
+          "net": -960
+        },
+        {
+          "path": "tests/test_g2_02_model_routing.py",
+          "category": "tests",
+          "added": 936,
+          "deleted": 0,
+          "net": 936
+        },
+        {
+          "path": "veil/brain/storage/veil_brain.py",
+          "category": "production",
+          "added": 2,
+          "deleted": 657,
+          "net": -655
+        }
+      ],
+      "large_files": [
+        {
+          "path": "veil/core/veil_agent.py",
+          "lines": 3034,
+          "category": "production"
+        },
+        {
+          "path": "desktop/chat.js",
+          "lines": 2520,
+          "category": "production"
+        },
+        {
+          "path": "veil/server/web_agent.py",
+          "lines": 2274,
+          "category": "production"
+        },
+        {
+          "path": "veil/brain/cognitive_consolidation.py",
+          "lines": 2095,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_executor_opencode.py",
+          "lines": 1890,
+          "category": "tests"
+        },
+        {
+          "path": "veil/windows/windows_interaction.py",
+          "lines": 1871,
+          "category": "production"
+        },
+        {
+          "path": "tests/test_web.py",
+          "lines": 1863,
+          "category": "tests"
+        },
+        {
+          "path": "veil/system/diagnostics.py",
+          "lines": 1862,
+          "category": "production"
+        }
+      ]
+    }
+  ],
+  "recent_commits": [
+    {
+      "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
+      "short": "356fc67a3603",
+      "date": "2026-12-11T21:55:10+08:00",
+      "subject": "Add repository maintenance dashboard and weekly deep scans"
+    },
+    {
+      "hash": "d0c73f47826fc9c8ae249cff0be3e6f85653b6b3",
+      "short": "d0c73f47826f",
+      "date": "2026-12-11T20:42:44+08:00",
+      "subject": "统一双端照片发送、模型设置和开关交互 (#595)"
+    },
+    {
+      "hash": "7ffb4e2b77a5bc13a8eb8a8791bdad9faf90f33a",
+      "short": "7ffb4e2b77a5",
+      "date": "2026-12-11T18:51:24+08:00",
+      "subject": "修复 13 个聊天恢复、定时与手机交付故障 (#594)"
+    },
+    {
+      "hash": "927a4e6be21132265792bb88fb5718da41500f96",
+      "short": "927a4e6be211",
+      "date": "2026-12-11T17:40:39+08:00",
+      "subject": "接通 iPhone 网页推送与通知点击 (#593)"
+    },
+    {
+      "hash": "ac0fa4c5412c1bcc6155cc78c57a46cf9776eda1",
+      "short": "ac0fa4c5412c",
+      "date": "2026-12-11T10:05:22+08:00",
+      "subject": "接齐记忆卡理由与手机/电脑来源，清理退役文档 (#592)"
+    },
+    {
+      "hash": "4ef0e13886ad9aadc5f3c1845cde82d3d05c0670",
+      "short": "4ef0e13886ad",
+      "date": "2026-12-11T08:26:58+08:00",
+      "subject": "工单 481：贴纸失败给出可复制名字；用户叫停不再算出错 (#591)"
+    },
+    {
+      "hash": "0cd214cc2fd16bfb50dc0836bd3c65bf86b64804",
+      "short": "0cd214cc2fd1",
+      "date": "2026-12-11T07:08:11+08:00",
+      "subject": "修复重启恢复与交付收尾的静默失败 (#590)"
+    },
+    {
+      "hash": "238ad72aaa65c2c3c0dd5f6d383943c43d930c33",
+      "short": "238ad72aaa65",
+      "date": "2026-12-11T06:53:45+08:00",
+      "subject": "修复静默丢事件与读取失败伪装为空 (#589)"
+    },
+    {
+      "hash": "502e3e582d5f60da2b2e2d5fa75785ff19639bf7",
+      "short": "502e3e582d5f",
+      "date": "2026-12-11T05:25:22+08:00",
+      "subject": "G1 遗留 CSS 债收口：逐声明删除被真实覆盖的样式与失效规则 (#588)"
+    },
+    {
+      "hash": "701c56334182534cd8587cdc008cc9cc83b26a8a",
+      "short": "701c56334182",
+      "date": "2026-12-11T03:56:03+08:00",
+      "subject": "Keep core interactive tools always-on and clarify send_message voice guidance (#587)"
+    }
+  ],
+  "modules": [
+    {
+      "id": "veil/brain",
+      "label": "记忆与认知",
+      "lines": 20896,
+      "files": 40,
+      "delta_7d": -8707,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/core",
+      "label": "核心调度与预算",
+      "lines": 7314,
+      "files": 11,
+      "delta_7d": -2855,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/server",
+      "label": "本地服务与接入",
+      "lines": 6186,
+      "files": 11,
+      "delta_7d": 1183,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": [
+        "veil/server/web_agent.py"
+      ]
+    },
+    {
+      "id": "veil/system",
+      "label": "系统维护",
+      "lines": 6077,
+      "files": 8,
+      "delta_7d": 488,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/tools",
+      "label": "工具与执行器",
+      "lines": 5955,
+      "files": 15,
+      "delta_7d": 478,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": [
+        "veil/tools/tools_agent.py"
+      ]
+    },
+    {
+      "id": "desktop/chat",
+      "label": "桌面聊天界面",
+      "lines": 5824,
+      "files": 15,
+      "delta_7d": 749,
+      "delta_28d": 2894,
+      "existed_28d": true,
+      "shifted_out": [
+        "desktop/chat.js"
+      ]
+    },
+    {
+      "id": "veil/windows",
+      "label": "Windows 桌面操作",
+      "lines": 5170,
+      "files": 10,
+      "delta_7d": 186,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/chat",
+      "label": "聊天与上下文",
+      "lines": 5156,
+      "files": 11,
+      "delta_7d": 3706,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/workspace",
+      "label": "桌面工作台",
+      "lines": 5008,
+      "files": 7,
+      "delta_7d": -1162,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/integrations",
+      "label": "外部集成",
+      "lines": 3542,
+      "files": 10,
+      "delta_7d": -863,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/autonomy",
+      "label": "自主活动",
+      "lines": 3414,
+      "files": 8,
+      "delta_7d": -358,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/life",
+      "label": "生活、日程与 Lab",
+      "lines": 2812,
+      "files": 9,
+      "delta_7d": 116,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/shell",
+      "label": "桌面壳与进程",
+      "lines": 1539,
+      "files": 6,
+      "delta_7d": 32,
+      "delta_28d": 550,
+      "existed_28d": true,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/other",
+      "label": "桌面其他",
+      "lines": 1509,
+      "files": 9,
+      "delta_7d": 643,
+      "delta_28d": 1363,
+      "existed_28d": true,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/prompts",
+      "label": "提示词存储",
+      "lines": 1150,
+      "files": 6,
+      "delta_7d": -1,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/pet",
+      "label": "桌宠与浮窗",
+      "lines": 790,
+      "files": 8,
+      "delta_7d": 20,
+      "delta_28d": 587,
+      "existed_28d": true,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/persona",
+      "label": "角色配置",
+      "lines": 577,
+      "files": 5,
+      "delta_7d": -104,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/mobile",
+      "label": "手机页面",
+      "lines": 494,
+      "files": 2,
+      "delta_7d": 494,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "desktop/styles",
+      "label": "桌面样式",
+      "lines": 477,
+      "files": 6,
+      "delta_7d": 85,
+      "delta_28d": 193,
+      "existed_28d": true,
+      "shifted_out": []
+    },
+    {
+      "id": "veil/root",
+      "label": "veil 根文件",
+      "lines": 56,
+      "files": 3,
+      "delta_7d": 35,
+      "delta_28d": null,
+      "existed_28d": false,
+      "shifted_out": []
+    },
+    {
+      "id": "root-entry",
+      "label": "根入口",
+      "lines": 35,
+      "files": 7,
+      "delta_7d": 0,
+      "delta_28d": -37631,
+      "existed_28d": true,
+      "shifted_out": []
+    }
+  ],
+  "large_files": [
+    {
+      "path": "veil/core/veil_agent.py",
+      "lines": 3034,
+      "category": "production",
+      "delta_7d": -5610,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/core",
+      "module_label": "核心调度与预算"
+    },
+    {
+      "path": "desktop/chat.js",
+      "lines": 2520,
+      "category": "production",
+      "delta_7d": -1192,
+      "delta_28d": 305,
+      "existed_28d": true,
+      "module": "desktop/chat",
+      "module_label": "桌面聊天界面"
+    },
+    {
+      "path": "veil/server/web_agent.py",
+      "lines": 2274,
+      "category": "production",
+      "delta_7d": -2384,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/server",
+      "module_label": "本地服务与接入"
+    },
+    {
+      "path": "veil/brain/cognitive_consolidation.py",
+      "lines": 2095,
+      "category": "production",
+      "delta_7d": -1401,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "tests/test_executor_opencode.py",
+      "lines": 1890,
+      "category": "tests",
+      "delta_7d": 24,
+      "delta_28d": 24,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/windows/windows_interaction.py",
+      "lines": 1871,
+      "category": "production",
+      "delta_7d": -51,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/windows",
+      "module_label": "Windows 桌面操作"
+    },
+    {
+      "path": "tests/test_web.py",
+      "lines": 1863,
+      "category": "tests",
+      "delta_7d": 240,
+      "delta_28d": 471,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/system/diagnostics.py",
+      "lines": 1862,
+      "category": "production",
+      "delta_7d": -12,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/system",
+      "module_label": "系统维护"
+    },
+    {
+      "path": "tests/test_chat.py",
+      "lines": 1812,
+      "category": "tests",
+      "delta_7d": -371,
+      "delta_28d": 302,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/brain/memory_agent.py",
+      "lines": 1690,
+      "category": "production",
+      "delta_7d": -738,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "tests/test_windows_interaction.py",
+      "lines": 1651,
+      "category": "tests",
+      "delta_7d": 37,
+      "delta_28d": 37,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/brain/experience_memory.py",
+      "lines": 1643,
+      "category": "production",
+      "delta_7d": -116,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "tests/test_tools.py",
+      "lines": 1638,
+      "category": "tests",
+      "delta_7d": -150,
+      "delta_28d": 135,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/brain/learned_context.py",
+      "lines": 1621,
+      "category": "production",
+      "delta_7d": -1003,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "veil/brain/event_memory.py",
+      "lines": 1584,
+      "category": "production",
+      "delta_7d": -482,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "veil/autonomy/autonomy.py",
+      "lines": 1561,
+      "category": "production",
+      "delta_7d": -326,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/autonomy",
+      "module_label": "自主活动"
+    },
+    {
+      "path": "tests/test_autonomy.py",
+      "lines": 1531,
+      "category": "tests",
+      "delta_7d": 438,
+      "delta_28d": 731,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/system/maintenance.py",
+      "lines": 1502,
+      "category": "production",
+      "delta_7d": -42,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/system",
+      "module_label": "系统维护"
+    },
+    {
+      "path": "desktop/workspace-shell.css",
+      "lines": 1489,
+      "category": "production",
+      "delta_7d": -90,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "desktop/workspace",
+      "module_label": "桌面工作台"
+    },
+    {
+      "path": "veil/tools/executor_opencode.py",
+      "lines": 1438,
+      "category": "production",
+      "delta_7d": -35,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/tools",
+      "module_label": "工具与执行器"
+    },
+    {
+      "path": "veil/tools/tools_agent.py",
+      "lines": 1360,
+      "category": "production",
+      "delta_7d": -569,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/tools",
+      "module_label": "工具与执行器"
+    },
+    {
+      "path": "desktop/workspace-brain.js",
+      "lines": 1332,
+      "category": "production",
+      "delta_7d": -1754,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "desktop/workspace",
+      "module_label": "桌面工作台"
+    },
+    {
+      "path": "veil/brain/brain_p4_api.py",
+      "lines": 1306,
+      "category": "production",
+      "delta_7d": -662,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "veil/brain/memory_native.py",
+      "lines": 1282,
+      "category": "production",
+      "delta_7d": -352,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "tests/test_model_settings.py",
+      "lines": 1273,
+      "category": "tests",
+      "delta_7d": 83,
+      "delta_28d": 378,
+      "existed_28d": true
+    },
+    {
+      "path": "veil/brain/brain_health.py",
+      "lines": 1236,
+      "category": "production",
+      "delta_7d": -591,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/brain",
+      "module_label": "记忆与认知"
+    },
+    {
+      "path": "veil/windows/windows_observer.py",
+      "lines": 1176,
+      "category": "production",
+      "delta_7d": -37,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/windows",
+      "module_label": "Windows 桌面操作"
+    },
+    {
+      "path": "veil/chat/tool_turn.py",
+      "lines": 1140,
+      "category": "production",
+      "delta_7d": 1140,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/chat",
+      "module_label": "聊天与上下文"
+    },
+    {
+      "path": "veil/integrations/mcp_services.py",
+      "lines": 1127,
+      "category": "production",
+      "delta_7d": 80,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/integrations",
+      "module_label": "外部集成"
+    },
+    {
+      "path": "desktop/main.cjs",
+      "lines": 1123,
+      "category": "production",
+      "delta_7d": 27,
+      "delta_28d": 320,
+      "existed_28d": true,
+      "module": "desktop/shell",
+      "module_label": "桌面壳与进程"
+    },
+    {
+      "path": "veil/core/model_settings.py",
+      "lines": 1101,
+      "category": "production",
+      "delta_7d": 86,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/core",
+      "module_label": "核心调度与预算"
+    },
+    {
+      "path": "veil/server/http_routes.py",
+      "lines": 1083,
+      "category": "production",
+      "delta_7d": 1083,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/server",
+      "module_label": "本地服务与接入"
+    },
+    {
+      "path": "veil/chat/request_context.py",
+      "lines": 1079,
+      "category": "production",
+      "delta_7d": 1079,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/chat",
+      "module_label": "聊天与上下文"
+    },
+    {
+      "path": "veil/system/backup_restore.py",
+      "lines": 1050,
+      "category": "production",
+      "delta_7d": 58,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/system",
+      "module_label": "系统维护"
+    },
+    {
+      "path": "veil/core/model_routing.py",
+      "lines": 1029,
+      "category": "production",
+      "delta_7d": 1029,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/core",
+      "module_label": "核心调度与预算"
+    },
+    {
+      "path": "veil/core/budget.py",
+      "lines": 972,
+      "category": "production",
+      "delta_7d": 972,
+      "delta_28d": null,
+      "existed_28d": false,
+      "module": "veil/core",
+      "module_label": "核心调度与预算"
+    },
+    {
+      "path": "tests/test_p23_tool_facts_and_capture.py",
+      "lines": 964,
+      "category": "tests",
+      "delta_7d": 454,
+      "delta_28d": null,
+      "existed_28d": false
+    },
+    {
+      "path": "tests/test_experience_memory.py",
+      "lines": 946,
+      "category": "tests",
+      "delta_7d": -17,
+      "delta_28d": null,
+      "existed_28d": false
+    },
+    {
+      "path": "tests/test_g2_02_model_routing.py",
+      "lines": 936,
+      "category": "tests",
+      "delta_7d": 936,
+      "delta_28d": null,
+      "existed_28d": false
+    },
+    {
+      "path": "tests/test_p6_s2_review_fixes.py",
+      "lines": 936,
+      "category": "tests",
+      "delta_7d": 74,
+      "delta_28d": null,
+      "existed_28d": false
+    }
+  ],
+  "growing_modules": [
+    {
+      "id": "desktop/chat",
+      "label": "桌面聊天界面",
+      "lines": 5824,
+      "delta_7d": 749,
+      "delta_28d": 2894
+    },
+    {
+      "id": "desktop/other",
+      "label": "桌面其他",
+      "lines": 1509,
+      "delta_7d": 643,
+      "delta_28d": 1363
+    },
+    {
+      "id": "desktop/styles",
+      "label": "桌面样式",
+      "lines": 477,
+      "delta_7d": 85,
+      "delta_28d": 193
+    },
+    {
+      "id": "desktop/shell",
+      "label": "桌面壳与进程",
+      "lines": 1539,
+      "delta_7d": 32,
+      "delta_28d": 550
+    },
+    {
+      "id": "desktop/pet",
+      "label": "桌宠与浮窗",
+      "lines": 790,
+      "delta_7d": 20,
+      "delta_28d": 587
+    }
+  ],
+  "growing_files": [
+    {
+      "path": "tests/test_autonomy.py",
+      "category": "tests",
+      "lines": 1531,
+      "delta_7d": 438,
+      "delta_28d": 731
+    },
+    {
+      "path": "tests/test_web.py",
+      "category": "tests",
+      "lines": 1863,
+      "delta_7d": 240,
+      "delta_28d": 471
+    },
+    {
+      "path": "tests/test_runtime_observability.py",
+      "category": "tests",
+      "lines": 348,
+      "delta_7d": 202,
+      "delta_28d": 202
+    },
+    {
+      "path": "tests/test_update_main_cmd.py",
+      "category": "tests",
+      "lines": 332,
+      "delta_7d": 182,
+      "delta_28d": 182
+    },
+    {
+      "path": "tests/test_windows_observer.py",
+      "category": "tests",
+      "lines": 778,
+      "delta_7d": 145,
+      "delta_28d": 381
+    },
+    {
+      "path": "desktop/tests/smoke.cjs",
+      "category": "tests",
+      "lines": 712,
+      "delta_7d": 135,
+      "delta_28d": 341
+    },
+    {
+      "path": "tests/test_investigation_checkpoint.py",
+      "category": "tests",
+      "lines": 260,
+      "delta_7d": 132,
+      "delta_28d": 132
+    },
+    {
+      "path": "desktop/tests/message-ui.test.cjs",
+      "category": "tests",
+      "lines": 182,
+      "delta_7d": 106,
+      "delta_28d": 152
+    },
+    {
+      "path": "desktop/tests/ui.test.cjs",
+      "category": "tests",
+      "lines": 587,
+      "delta_7d": 101,
+      "delta_28d": 363
+    },
+    {
+      "path": "tests/test_free_reply.py",
+      "category": "tests",
+      "lines": 845,
+      "delta_7d": 99,
+      "delta_28d": 302
+    }
+  ],
+  "shrink_watch": [
+    {
+      "path": "veil/server/web_agent.py",
+      "delta_7d": -2384,
+      "module": "veil/server",
+      "module_label": "本地服务与接入",
+      "module_delta_7d": 1183
+    },
+    {
+      "path": "desktop/chat.js",
+      "delta_7d": -1192,
+      "module": "desktop/chat",
+      "module_label": "桌面聊天界面",
+      "module_delta_7d": 749
+    },
+    {
+      "path": "veil/tools/tools_agent.py",
+      "delta_7d": -569,
+      "module": "veil/tools",
+      "module_label": "工具与执行器",
+      "module_delta_7d": 478
+    }
+  ]
+}

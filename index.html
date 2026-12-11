@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="VEIL 仓库维护中心：体积、模块、代码体检与每周报告。">
+  <title>VEIL 仓库维护中心</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page-grain" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="#overview" aria-label="VEIL 仓库维护中心首页">
+      <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span class="brand-text"><strong>VEIL</strong><small>仓库维护中心</small></span>
+    </a>
+    <nav class="tabs" aria-label="维护页面导航" role="tablist">
+      <button class="tab is-active" data-view="overview" role="tab" aria-selected="true">总览</button>
+      <button class="tab" data-view="architecture" role="tab" aria-selected="false">架构与体积</button>
+      <button class="tab" data-view="health" role="tab" aria-selected="false">代码体检</button>
+      <button class="tab" data-view="weekly" role="tab" aria-selected="false">历史周报</button>
+    </nav>
+    <div class="topbar-meta">
+      <span id="data-stamp" class="stamp">正在读取真实数据…</span>
+      <a id="github-link" class="icon-link" href="https://github.com/yecays-ai/veil-agent" target="_blank" rel="noreferrer" aria-label="打开 GitHub 仓库">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="global-notice" class="notice" hidden></div>
+
+    <section id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="hero">
+        <div class="eyebrow"><span class="pulse-dot"></span> 开发者维护设施 · 不进入 Peter 运行时</div>
+        <div class="hero-row">
+          <div>
+            <h1>仓库的一周，<br><em>从这里看懂。</em></h1>
+            <p class="lede">真实 Git 数据、真实 CI 与自动体检。先说变化，再给证据；不把“没检查”写成“没问题”。</p>
+          </div>
+          <div class="hero-commit" id="hero-commit">
+            <span class="mini-label">当前统计</span>
+            <strong>等待数据</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="metric-grid" id="metric-grid" aria-live="polite">
+        <article class="metric metric-main"><span class="metric-label">代码总量</span><strong class="metric-value" data-metric="code">—</strong><span class="metric-note">生产 + 测试 + 维护脚本</span></article>
+        <article class="metric"><span class="metric-label">生产代码</span><strong class="metric-value" data-metric="production">—</strong><span class="metric-note" data-note="production">—</span></article>
+        <article class="metric"><span class="metric-label">测试代码</span><strong class="metric-value" data-metric="tests">—</strong><span class="metric-note" data-note="tests">—</span></article>
+        <article class="metric"><span class="metric-label">文档</span><strong class="metric-value" data-metric="docs">—</strong><span class="metric-note" data-note="docs">—</span></article>
+      </div>
+
+      <div class="week-strip" id="week-strip">
+        <div class="week-strip-head">
+          <span class="section-kicker">本周变化</span>
+          <span class="week-range" id="week-range">—</span>
+        </div>
+        <div class="week-numbers">
+          <div><span>新增</span><strong class="pos" id="week-added">—</strong></div>
+          <div><span>删除</span><strong class="neg" id="week-deleted">—</strong></div>
+          <div><span>净增减</span><strong id="week-net">—</strong></div>
+          <div><span>生产代码净增减</span><strong id="week-production-net">—</strong></div>
+        </div>
+        <p class="week-caption" id="week-caption">按 UTC 自然周，从第一父提交计算。</p>
+      </div>
+
+      <div class="grid-2">
+        <section class="card chart-card">
+          <div class="card-head">
+            <div><span class="section-kicker">体积曲线</span><h2>最近在长，还是在搬？</h2></div>
+            <div class="range-switch" role="group" aria-label="图表时间范围">
+              <button data-range="8" class="is-active">8 周</button>
+              <button data-range="13">13 周</button>
+              <button data-range="all">全部</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <svg id="size-chart" viewBox="0 0 900 330" role="img" aria-label="生产代码与测试代码的每周体积变化曲线"></svg>
+            <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+          </div>
+          <div class="legend">
+            <span><i class="swatch production"></i>生产代码</span>
+            <span><i class="swatch tests"></i>测试代码</span>
+            <span><i class="swatch docs"></i>文档</span>
+          </div>
+          <p class="fineprint">按文件行数；历史周由 Git 第一父提交重建，不编造缺失周。</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">结构</span><h2>体积分布</h2></div></div>
+          <div class="stack-bar" id="stack-bar" aria-label="各类别行数占比"></div>
+          <div class="category-list" id="category-list"></div>
+          <p class="fineprint" id="category-note">历史工单与报告单列，不计入生产代码。</p>
+        </section>
+      </div>
+
+      <div class="grid-3">
+        <section class="card activity-card">
+          <div class="card-head"><div><span class="section-kicker">最近一次</span><h2>CI 与合入</h2></div><span id="activity-state" class="status-pill">读取中</span></div>
+          <div id="activity-body" class="activity-body"><p class="muted">正在读取 GitHub Actions 与 PR。</p></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">需要留意</span><h2>本周值得看</h2></div></div>
+          <div id="watch-list" class="watch-list"><p class="muted">正在计算。</p></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">体检结论</span><h2>建议与覆盖</h2></div><a class="text-link" href="#health">查看明细 →</a></div>
+          <div id="health-brief" class="health-brief"><p class="muted">正在读取。</p></div>
+        </section>
+      </div>
+
+      <details class="method">
+        <summary>统计口径与边界</summary>
+        <div class="method-grid" id="method-grid"></div>
+      </details>
+    </section>
+
+    <section id="view-architecture" class="view" role="tabpanel" aria-labelledby="tab-architecture" hidden>
+      <div class="section-head">
+        <div><span class="eyebrow">ARCHITECTURE / SIZE</span><h1>架构与巨无霸监控</h1><p>文件缩小不等于瘦身。先看所属模块的整体变化，再判断是拆分还是搬运。</p></div>
+        <div class="section-aside" id="arch-aside">—</div>
+      </div>
+
+      <section class="card">
+        <div class="card-head"><div><span class="section-kicker">模块</span><h2>各业务模块合计体积</h2></div><span class="hint">7 天 / 28 天</span></div>
+        <div class="table-tools"><input id="module-search" class="search" type="search" placeholder="筛选模块…" aria-label="筛选模块"></div>
+        <div class="table-wrap"><table class="data-table" id="module-table"><thead><tr><th>模块</th><th class="num">行数</th><th class="num">文件</th><th class="num">近 7 天</th><th class="num">近 28 天</th><th class="wide">体积</th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">搬运检查</span><h2>文件在缩，模块没缩</h2></div></div>
+          <div id="shrink-watch" class="watch-list tall"><p class="muted">没有发现这种模式。</p></div>
+          <p class="fineprint">只提示近 7 天单文件减少 ≥100 行、但所属模块整体没有减少的情况。</p>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">持续增长</span><h2>7 天与 28 天都在长</h2></div></div>
+          <div id="growth-list" class="watch-list tall"><p class="muted">没有同时增长的模块。</p></div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-head"><div><span class="section-kicker">巨无霸文件</span><h2>达到 800 行的文件</h2></div>
+          <div class="range-switch" role="group" aria-label="文件类别"><button class="is-active" data-file-filter="all">全部</button><button data-file-filter="production">生产</button><button data-file-filter="tests">测试</button></div>
+        </div>
+        <div class="table-tools"><input id="file-search" class="search" type="search" placeholder="筛选路径…" aria-label="筛选文件"></div>
+        <div class="table-wrap"><table class="data-table" id="file-table"><thead><tr><th>文件</th><th>类别</th><th class="num">行数</th><th class="num">近 7 天</th><th class="num">近 28 天</th><th>所属模块</th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">复杂度</span><h2>高复杂度函数</h2></div><span class="hint" id="complexity-hint">—</span></div>
+          <div id="complexity-list" class="finding-list compact"><p class="muted">正在读取 Radon 结果。</p></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">依赖与边界</span><h2>循环依赖与跨层调用</h2></div></div>
+          <div id="dependency-notes" class="notes-list">
+            <div class="note-row"><strong>PR 架构检查</strong><span>现有 <code>tests/check_architecture_growth.py</code> 持续拦截新增反向依赖、新增 SQLite 越界连接与文件/函数回潮。</span></div>
+            <div class="note-row"><strong>pydeps 试点</strong><span>隔离环境运行 <code>pydeps veil --show-cycles</code>，本次未发现循环；因为与现有边界检查重叠且无新增发现，未加入周检。</span></div>
+            <div class="note-row"><strong>耦合观察</strong><span>模块体积表用于发现“拆文件但模块仍膨胀”；它不替代真实 import 图，页面不编造耦合评分。</span></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="view-health" class="view" role="tabpanel" aria-labelledby="tab-health" hidden>
+      <div class="section-head">
+        <div><span class="eyebrow">HEALTH / EVIDENCE</span><h1>自动代码健康体检</h1><p>只把真正有区分度的工具留在每周流程。未执行、失败与未覆盖都明确写出。</p></div>
+        <div class="section-aside" id="scan-aside">—</div>
+      </div>
+
+      <div class="tool-grid" id="tool-grid"><p class="muted">正在读取体检结果。</p></div>
+
+      <div class="grid-3 health-summary">
+        <article class="card summary-card"><span class="section-kicker">实际错误</span><strong id="count-error">—</strong><p>错误类判定由现有测试、CI 与运行诊断负责；本站不把未覆盖写成 0。</p></article>
+        <article class="card summary-card"><span class="section-kicker">潜在问题</span><strong id="count-potential">—</strong><p>本期保留的 Vulture / Radon 没有单独的潜在问题分类；未覆盖就不写 0。</p></article>
+        <article class="card summary-card"><span class="section-kicker">维护建议</span><strong id="count-advice">—</strong><p>死代码、未使用形参和高复杂度函数，不增加合并门槛。</p></article>
+      </div>
+
+      <section class="card">
+        <div class="card-head"><div><span class="section-kicker">与上次相比</span><h2>新增、仍存在、已消失</h2></div><span id="change-summary" class="hint">—</span></div>
+        <div id="change-banner" class="notice inline" hidden></div>
+        <div class="change-grid" id="change-grid"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><div><span class="section-kicker">发现明细</span><h2>可以定位到源码</h2></div><span class="hint">点击行打开 GitHub</span></div>
+        <div class="table-tools">
+          <input id="finding-search" class="search" type="search" placeholder="搜索文件、规则或说明…" aria-label="搜索体检发现">
+          <div class="filter-pills" id="finding-filters"><button class="is-active" data-finding-tool="all">全部工具</button><button data-finding-tool="vulture">Vulture</button><button data-finding-tool="radon">Radon</button></div>
+        </div>
+        <div class="table-wrap"><table class="data-table" id="finding-table"><thead><tr><th>类型</th><th>工具</th><th>文件</th><th class="num">行</th><th>说明</th></tr></thead><tbody></tbody></table></div>
+        <p class="fineprint" id="finding-note">未执行或失败的扫描不会显示为 0 条。</p>
+      </section>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">覆盖边界</span><h2>没有扫描的能力</h2></div></div>
+          <div class="notes-list" id="coverage-notes"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><div><span class="section-kicker">历史</span><h2>体检每周摘要</h2></div></div>
+          <div id="scan-history" class="timeline compact"><p class="muted">暂无历史。</p></div>
+        </section>
+      </div>
+    </section>
+
+    <section id="view-weekly" class="view" role="tabpanel" aria-labelledby="tab-weekly" hidden>
+      <div class="section-head">
+        <div><span class="eyebrow">WEEKLY / ARCHIVE</span><h1>历史周报</h1><p>每周体积与 CI 记录。Git 能恢复的已经恢复；没有数据的地方明确留空。</p></div>
+        <div class="section-aside" id="weekly-aside">—</div>
+      </div>
+      <div class="weekly-layout">
+        <aside class="week-index card" id="week-index"><p class="muted">正在读取周报。</p></aside>
+        <div id="week-detail" class="week-detail"></div>
+      </div>
+      <section class="card">
+        <div class="card-head"><div><span class="section-kicker">CI 趋势</span><h2>Windows 回归等待中位数</h2></div><span class="hint">只统计首次成功的完整 Windows 测试</span></div>
+        <div class="chart-wrap small"><svg id="ci-chart" viewBox="0 0 900 220" role="img" aria-label="CI Windows 回归等待时间趋势"></svg></div>
+        <p class="fineprint" id="ci-note">CI 历史来自 GitHub Actions API，最多近 12 周。</p>
+      </section>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>VEIL 仓库维护中心</span>
+    <span>静态页面 · 无数据库 · 无付费模型 · 不进入 Peter 运行时</span>
+    <a href="https://github.com/yecays-ai/veil-agent" target="_blank" rel="noreferrer">yecays-ai/veil-agent ↗</a>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
