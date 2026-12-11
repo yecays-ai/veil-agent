@@ -878,6 +878,7 @@ class ModelRouter:
                 'updated_at': now_iso,
                 'role': role,
                 'autonomy': bool(autonomy),
+                'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
                 'request_id': str(request_id or ''),
                 'task_id': str(task_id or ''),
                 'goal': str(goal or '')[:500],

@@ -799,7 +799,7 @@ def _announce_paused_task_terminal(chat, router, task_id, output):
                       request_id=current.get('request_id') or None, is_error=True))
 
 
-def paused_task_due(chat, task, output):
+def paused_task_due(chat, task, output, *, runner=None):
     """Resume a paused task after cooldown recovery without replaying completed/unknown tools."""
     router = getattr(chat, 'model_router', None)
     if router is None or not isinstance(task, dict):
@@ -812,15 +812,33 @@ def paused_task_due(chat, task, output):
         router.cancel_paused_task('input_removed', task_id=task_id)
         return
     extra = router.resume_context(task)
+    run_id = task.get('autonomy_run_id')
     try:
         if task.get('autonomy'):
-            with chat.budget.autonomous(chat.cfg.id):
-                reply = chat.send(
-                    task.get('input_text') or task.get('goal') or 'continue',
-                    autonomy=True, persist_user=False,
-                    retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                    extra_context=extra,
-                )
+            if not run_id:
+                raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
+            fields = dict(autonomy_run_id=run_id, autonomy_message_output=output)
+            if runner is not None:
+                fields.update(autonomy_message_lock=runner.hub.cond,
+                              autonomy_composing_active=runner.hub.is_user_composing,
+                              autonomy_should_yield=runner.should_yield)
+            previous = {key: getattr(chat, key) for key in fields}
+            try:
+                vars(chat).update(fields)
+                with chat.budget.autonomous(chat.cfg.id):
+                    chat.send(
+                        task.get('input_text') or task.get('goal') or 'continue',
+                        autonomy=True, persist_user=False,
+                        retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                        extra_context=extra,
+                    )
+                attempts = [row for row in chat.last_tool_summaries
+                            if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
+                if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
+                    raise UserError('续跑尝试发送消息，但都没有送达。')
+            finally:
+                vars(chat).update(previous)
+                chat.autonomy_mode = False
         else:
             reply = chat.send(
                 task.get('input_text') or task.get('goal') or 'continue',
