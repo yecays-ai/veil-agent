@@ -260,9 +260,6 @@ class CognitiveConsolidator:
     def _state_file(self):
         return Path(self.store.root) / self.state_path()
 
-    def _runs_file(self):
-        return Path(self.store.root) / self.runs_path()
-
     def _db_path(self):
         auth = getattr(self.memory, 'brain_authority', None) if self.memory is not None else None
         path = getattr(auth, 'db_path', None) if auth is not None else None
@@ -1438,11 +1435,6 @@ class CognitiveConsolidator:
             msg, st_label = '', '被拒绝'
             if self.profile is None:
                 retryable_refs.update(valid_refs)
-            elif section == 'relationship' and kind == 'new':
-                msg, st_label = dream_profile.add_relationship(
-                    self.profile, upd,
-                    sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
-                    status=req_status)
             elif section == 'relationship':
                 msg, st_label = dream_profile.apply_relationship(
                     self.profile, upd,
@@ -1568,9 +1560,6 @@ class CognitiveConsolidator:
             return self.profile.read(), True
         except Exception:
             return None, False
-
-    def _read_profile_raw(self):
-        return self._read_profile_raw_checked()[0]
 
     # ------------------------------------------------------------------ execution engine
     def _due_check(self, state, values, *, trigger, force):

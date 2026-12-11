@@ -40,27 +40,18 @@ def parse_updates(raw_updates, max_updates, valid_sections):
     return updates
 
 
-def add_relationship(profile, update, sources=(), status=None):
+def apply_relationship(profile, update, sources=(), status=None):
+    """Apply a new note or a revision with its retirements in one save."""
     op = {'op': 'add', 'text': update['text']}
+    retire_ids = []
+    if update['kind'] == 'revision':
+        replace_id = update['replace_id']
+        retire_ids = [ref for ref in (update.get('retire_ids') or []) if ref and ref != replace_id]
+        op.update(op='replace', id=replace_id, inherit_from=retire_ids)
     if sources:
         op['sources'] = list(sources)
-    if status in ('confirmed', 'uncertain'):
+    if status in ('confirmed', 'uncertain') and (sources or op['op'] == 'add'):
         op['status'] = status
-    result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': [op]})
-    return result[0], result[1]
-
-
-def apply_relationship(profile, update, sources=(), status=None):
-    """One revision; when retire_ids is present, the whole merge is one atomic save."""
-    replace_id = update['replace_id']
-    retire_ids = [ref for ref in (update.get('retire_ids') or []) if ref and ref != replace_id]
-    replace = {'op': 'replace', 'id': replace_id, 'text': update['text'],
-               'inherit_from': retire_ids}
-    if sources:
-        replace['sources'] = list(sources)
-        if status in ('confirmed', 'uncertain'):
-            replace['status'] = status
-    ops = [replace]
-    ops.extend({'op': 'retire', 'id': ref} for ref in dict.fromkeys(retire_ids))
+    ops = [op, *({'op': 'retire', 'id': ref} for ref in dict.fromkeys(retire_ids))]
     result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': ops})
     return result[0], result[1]
