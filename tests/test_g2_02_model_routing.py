@@ -439,6 +439,63 @@ class G202ModelRoutingTests(unittest.TestCase):
         # write_file only ran ONCE; backup's replay attempt was blocked by tool_replay_guard!
         self.assertEqual(len(tools2.invocations), 1)
 
+    def test_autonomous_wake_resume_keeps_id_and_delivers_real_bubble(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+
+        (self.root / 'characters' / 'test' / 'character.toml').write_text(
+            CHARACTER_TOML + '\n[tool_aliases]\nsend_message = "bubble_up"\n', encoding='utf-8')
+
+        phase = {'ready': False, 'called': False}
+
+        def endpoint(req):
+            if not phase['ready']:
+                return httpx.Response(503, json={'error': {'message': 'offline until after wake'}})
+            if not phase['called']:
+                phase['called'] = True
+                self.assertFalse(any(m.get('role') == 'tool' for m in req['messages']))
+                self.assertTrue(any(t['function']['name'] == 'bubble_up' for t in req['tools']))
+                return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                    _tool_call('resume-send', 'bubble_up', {'text': 'A real resumed bubble.'})
+                ]))
+            self.assertTrue(any(m.get('role') == 'tool' and 'Sent.' in str(m.get('content')) for m in req['messages']))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Finished the wake.'))
+
+        harness = FakeProviderHarness({'fake-primary': endpoint, 'fake-backup': endpoint})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        activity = ActivityState(store.root / 'test' / 'resident-state.json')
+        hub = Hub('Test', activity)
+        activity.set(True)
+        hub.chat = chat
+        controller = AutonomyController(chat, hub)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            controller.run()
+        waiting = chat.model_router.paused_task()
+        self.assertIsNotNone(waiting, controller.rows[-1].get("result_reason"))
+        self.assertEqual(waiting['status'], 'waiting')
+        self.assertEqual(waiting['autonomy_run_id'], controller.rows[-1]['started_at'])
+        self.assertIsNone(chat.autonomy_run_id)
+
+        phase['ready'] = True
+        self._advance(3600)
+        _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
+        reopened_hub = Hub(restarted.cfg.name, activity)
+        reopened_hub.chat = restarted
+        reopened = AutonomyController(restarted, reopened_hub)
+        restarted.activity_enabled = activity.enabled
+        due = restarted.model_router.claim_due_paused_task(restarted)
+        self.assertIsNotNone(due)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            settings_notices.paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
+        task = restarted.model_router.paused_task()
+        self.assertEqual(task['status'], 'completed', str(restarted.last_tool_summaries) or task.get('failure_reason'))
+        found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
+        self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
+        self.assertIsNone(restarted.autonomy_run_id)
+
     def test_7_all_candidates_fail_saves_paused_task_restart_resumes_and_cancel_stops(self):
         tools = FakeTools()
         state = {'phase': 'fail_step1', 'primary_calls': 0, 'backup_calls': 0}
