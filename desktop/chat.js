@@ -17,7 +17,7 @@ const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get(
 const canLoadChatMedia=!detachedView||detachedView==='chat';
 const canSyncComposing=canLoadChatMedia;
 const newMessageId=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''),composingClientId=newMessageId();
-let selectedImages=[];const awaitingImages=new Map();
+let selectedImages=[];
 const MAX_IMAGES=6;
 let imageUploading=false,choosingImage=false,pickerOpen=false,composerPanel=null,composerFollowingBottom=true;
 let composingState=null,composingRetry=null,composingHeartbeat=null,composingFailures=0,lastComposingAt=0,composingSeq=0;
@@ -150,7 +150,7 @@ function showEvent(e,motion=false){
   }
   if(e.kind==='message_recalled'){
     const node=findMessageBubble(e.message_id);
-    if(node){discardBubbleTranslation(node);closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id');scrollIfFollowing(syncMessageReceipt)}
+    if(node){discardBubbleTranslation(node);closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id');detachPhotoBubble(node);scrollIfFollowing(syncMessageReceipt)}
     return;
   }
   if(e.kind==='message_updated'){
@@ -220,8 +220,6 @@ function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
   if(e.kind==='message_read'||e.kind==='message_processing'){showEvent(e);return}
-  const confirmedImage=e.kind==='user'&&e.request_id?awaitingImages.get(e.request_id):null;
-  if(confirmedImage){awaitingImages.delete(e.request_id)}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;
@@ -291,41 +289,6 @@ function formatAttachmentSize(size){
   if(size<1024)return `${size} B`;
   if(size<1024*1024)return `${(size/1024).toFixed(1)} KB`;
   return `${(size/(1024*1024)).toFixed(1)} MB`;
-}
-let imageLightboxEl=null;
-function closeImageLightbox(){
-  if(!imageLightboxEl)return;
-  imageLightboxEl.hidden=true;
-  const img=imageLightboxEl.querySelector('img');
-  if(img)img.removeAttribute('src');
-}
-function openImageLightbox(src,alt){
-  if(!src)return;
-  if(!imageLightboxEl){
-    imageLightboxEl=document.createElement('div');
-    imageLightboxEl.id='image-lightbox';
-    imageLightboxEl.className='image-lightbox';
-    imageLightboxEl.setAttribute('role','dialog');
-    imageLightboxEl.setAttribute('aria-modal','true');
-    imageLightboxEl.setAttribute('aria-label','查看大图');
-    const closeBtn=document.createElement('button');
-    closeBtn.type='button';
-    closeBtn.className='image-lightbox-close';
-    closeBtn.setAttribute('aria-label','关闭大图');
-    closeBtn.textContent='×';
-    closeBtn.onclick=closeImageLightbox;
-    const img=document.createElement('img');
-    img.className='image-lightbox-img';
-    img.onclick=event=>event.stopPropagation();
-    imageLightboxEl.append(closeBtn,img);
-    imageLightboxEl.onclick=closeImageLightbox;
-    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&imageLightboxEl&&!imageLightboxEl.hidden)closeImageLightbox()});
-    document.body.appendChild(imageLightboxEl);
-  }
-  const img=imageLightboxEl.querySelector('img');
-  img.src=src;
-  img.alt=alt||'图片';
-  imageLightboxEl.hidden=false;
 }
 function createAttachmentCard(attachment){
   if(!attachment||typeof attachment.id!=='string'||!/^[0-9a-f]{32}$/.test(attachment.id))return null;
@@ -479,7 +442,8 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   const end=preview?typing:timelineEnd();
   if(kind==='user'||kind==='assistant'){
     const stamp=Date.parse(time)||Date.now();
-    if(!preview&&(!previousMessage||stamp-previousMessage.time>=GROUP_GAP)){
+    const photoGroup=kind==='user'&&media?.id&&media.kind!=='voice'&&photoRequestGroup(messageId||requestId);
+    if(!preview&&(!photoGroup||!photoBubbles(photoGroup).some(node=>node!==d&&node.dataset.messageId))&&(!previousMessage||stamp-previousMessage.time>=GROUP_GAP)){
       const label=document.createElement('div');label.className='timestamp';
       label.textContent=new Date(stamp).toLocaleString();
       col.insertBefore(label,d.parentNode===col&&d.nextSibling===end?d:end);
@@ -502,9 +466,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }else if(media&&media.id&&media.mime?.startsWith('audio/')){
       d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media&&media.id){
-      const button=document.createElement('button');button.type='button';button.className='msg-image-button';
-      const image=document.createElement('img');image.className='msg-image';if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{image.src=url}).catch(()=>{});image.alt=media.name||'图片';button.title='点击查看大图';button.setAttribute('aria-label',`查看大图：${image.alt}`);image.loading='lazy';button.onclick=()=>{if(!multiSelect&&image.src)openImageLightbox(image.src,image.alt)};button.appendChild(image);d.appendChild(button);
-      if(text&&text!=='[图片]'){const caption=document.createElement('div');caption.innerHTML=render(text);d.appendChild(caption)}
+      renderChatPhoto(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
     else if(virtualCardEvent)renderVirtualCardEvent(d,virtualCardEvent);
     else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
@@ -537,6 +499,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }
   }
   if(d.parentNode!==col||d.nextSibling!==end)col.insertBefore(d,end);
+  if(d.dataset.photoGroup)refreshPhotoStack(d.dataset.photoGroup);
   if(kind==='user')syncMessageReceipt();
   return d;
 }
@@ -589,7 +552,7 @@ function removeMessageBubble(messageId){
   selectedMessageIds.delete(messageId);updateSelectionBar();
   if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
   discardBubbleTranslation(node);moveAssistantHeadToNext(node);
-  node.remove();
+  node.remove();detachPhotoBubble(node);
   syncMessageReceipt();
   const last=[...col.querySelectorAll('.msg[data-time]')].at(-1);
   previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
@@ -1663,43 +1626,6 @@ voiceHold.addEventListener('click',()=>{if(voiceRecorder)stopVoice(false);else i
 $('voice-record-cancel').addEventListener('click',()=>stopVoice(true));
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(voiceRecorder||voicePermissionPending)){e.preventDefault();stopVoice(true)}});
 window.addEventListener('pagehide',()=>{if(voiceRecorder||voicePermissionPending){stopVoice(true);stopVoiceTracks()}});
-async function uploadImage(image){
-  if(!image)return null;
-  if(image.media)return image.media;
-  const dataUrl=await fileAsDataUrl(image.file), comma=dataUrl.indexOf(',');
-  const r=await api('/api/media',{mime:image.mime,name:image.file.name,upload_id:image.key.replaceAll('-',''),data:dataUrl.slice(comma+1)});
-  if(!r.ok)throw new Error('image upload failed');
-  const result=await r.json();image.media=result.media;return image.media;
-}
-async function sendOneImage(image,caption){
-  if(image.cancel)image.cancel.disabled=true;
-  // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
-  // sends the same full payload for the same id; if the server explicitly rejected the request before
-  // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
-  if(!image.requestPayload)image.requestPayload={requestId:'image-'+newMessageId(),caption};
-  const {requestId,caption:lockedCaption}=image.requestPayload;
-  try{
-    const media=await uploadImage(image);
-    awaitingImages.set(requestId,image);rememberBubbleOrigin(requestId,image.cancel?.previousElementSibling||box);
-    const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
-    let result={};try{result=await r.json()}catch(e){}
-    if(!r.ok){
-      if(result.error==='invalid media')image.media=null;
-      if((r.status===409&&result.error==='busy')||result.error==='invalid media'
-        ||result.error==='storage'||result.error==='media_storage'){
-        image.requestPayload=null;
-      }
-      awaitingImages.delete(requestId);
-      throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image,requestId});
-    }
-    awaitingImages.delete(requestId);
-    if(image.cancel)image.cancel.disabled=false;
-    return result;
-  }catch(e){
-    if(!e.status&&!image.media)image.requestPayload=null;
-    throw Object.assign(e,{image:e.image||image,requestId:e.requestId||requestId});
-  }
-}
 async function send(text){
   const fromBox=!text;
   text=(text||box.value).trim();
@@ -1735,41 +1661,11 @@ async function send(text){
         return node;
       }),true);
     }
-    if(attached.length){
-      // P2-1: several photos and the line written after them are one expression. Each photo keeps its
-      // own request id, so retrying after a lost response cannot send the same picture twice.
-      imageUploading=true;syncComposing();
-      let duplicate=false,captionSent=false;
-      try{
-        for(const image of attached){
-          // She may cancel a photo that has not started sending yet; a cancelled photo is never uploaded.
-          if(!selectedImages.includes(image))continue;
-          const remaining=attached.filter(item=>selectedImages.includes(item));
-          const isLast=image===remaining[remaining.length-1];
-          const caption=isLast?(text||'[图片]'):'[图片]';
-          const result=await sendOneImage(image,caption);
-          if(typeof flushRevealQueue==='function')flushRevealQueue();
-          if(result.duplicate)duplicate=true;
-          if(isLast&&text)captionSent=true;
-          selectedImages=selectedImages.filter(item=>item!==image);
-          if(image.url)URL.revokeObjectURL(image.url);
-          renderImagePreviews();
-        }
-        if(fromBox&&captionSent&&box.value.trim()===draftText){
-          box.value='';resizeBox();
-          reportTyping(false);
-          if(pendingQuote===quote)clearQuote();
-        }
-        if(!selectedImages.length){imageFile.value='';imagePreview.hidden=true;composer.classList.remove('image-drop-active')}
-        if(duplicate)add('notice','已提交过，没有重复发送');
-      }finally{imageUploading=false;syncComposing()}
-      return;
-    }
+    if(attached.length){await sendPhotoGroup(attached,text,draftText,quote,fromBox);return}
     const r=await api('/api/send',{text,request_id:requestId});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){
       if(restore())return;
-      awaitingImages.delete(requestId);
       const errMsg = r.status===409&&result.error==='busy'
         ?'正在处理上一条消息，没发送'
         :((result.error==='storage')&&result.message
@@ -1800,7 +1696,6 @@ async function send(text){
     add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }
   finally{
-    for(const image of attached)if(image.cancel)image.cancel.disabled=false;
     sending=false;setBusy(busy)
   }
 }

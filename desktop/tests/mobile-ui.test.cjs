@@ -101,7 +101,8 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
 test('live send paths connect confirmed messages to the shared motion renderer', () => {
   const chat = fs.readFileSync(path.join(__dirname, '../chat.js'),'utf8');
   assert.match(chat,/fromBox[^\n]+rememberBubbleOrigin\(requestId\)/);
-  assert.match(chat,/rememberBubbleOrigin\(requestId,image\.cancel\?\.previousElementSibling\|\|box\)/);
+  const bubbles = fs.readFileSync(path.join(__dirname, '../chat-bubbles.js'),'utf8');
+  assert.match(bubbles,/rememberBubbleOrigin\(id,image\.cancel\?\.previousElementSibling\|\|box\)/);
   assert.match(chat,/const firstReply=e\.kind==='assistant'&&!roundHasReply/);
   assert.match(chat,/showEvent\(e,firstReply\?'first-reply':true\)/);
   assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);

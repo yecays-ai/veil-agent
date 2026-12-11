@@ -385,3 +385,40 @@ body{isolation:isolate}
 #request-reply:not([data-mode=stop]) .compose-stop-icon,#request-reply[data-mode=stop] .request-reply-icon{display:none}
 
 #speech-status[role=status]{display:none}
+
+
+/* One drop of photos: the exposed edges lead into the existing big-picture viewer. */
+#log .msg.user.photo-stack-layer {
+  --photo-tile: clamp(126px, 39vw, 184px);
+  width: var(--photo-tile);
+  margin-inline-end: var(--photo-offset, 0px);
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  position: relative;
+}
+#log .msg.user.photo-stack-next { margin-top: calc(8px - var(--photo-tile)); }
+#log .photo-stack-layer .msg-image-button {
+  width: 100%; border-radius: 12px; overflow: hidden;
+  box-shadow: 0 2px 7px #0003;
+}
+#log .photo-stack-layer .msg-image {
+  width: 100%; height: var(--photo-tile); max-width: 100%; border-radius: inherit; object-fit: cover;
+}
+.msg-photo-caption { margin-top: 5px; }
+.photo-stack-layer .msg-photo-caption {
+  width: fit-content; max-width: 100%; padding: 4px 10px; border-radius: 12px;
+  background: var(--custom-user-bubble-bg, rgb(var(--user-rgb) / var(--bubble-alpha)));
+}
+.photo-gallery-nav {
+  position: absolute; bottom: max(14px, env(safe-area-inset-bottom));
+  left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
+  color: white; background: #18161be8; border-radius: 24px; padding: 2px 5px;
+}
+.photo-gallery-nav button {
+  width: 44px; height: 44px; color: inherit; display:grid; place-items:center;
+  background: transparent; border: 0; border-radius: 50%; cursor: pointer;
+}
+.image-lightbox:has(.photo-gallery-nav) .image-lightbox-img { touch-action: pan-y; }
+.photo-gallery-position { font-variant-numeric: tabular-nums; min-width: 3em; text-align: center; }
