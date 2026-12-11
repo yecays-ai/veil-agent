@@ -372,9 +372,10 @@ if (document.documentElement.classList.contains('mobile')) {
   const test = document.querySelector('#phone-push-test');
   const status = document.querySelector('#phone-push-status');
   const openFromNotification = () => {
-    if (!['#push-chat', '#push-approval'].includes(location.hash)) return;
-    if (location.hash === '#push-approval') window.veilApprovalsNotify?.openChat();
-    else window.setPage?.('chat');
+    const approval = location.hash.match(/^#push-approval(?:=([a-f0-9]{12}|live-\d+))?$/);
+    if (approval) window.veilApprovalsNotify?.openChat(approval[1]);
+    else if (location.hash === '#push-chat') window.setPage?.('chat');
+    else return;
     history.replaceState(null, '', location.pathname + location.search);
   };
   addEventListener('DOMContentLoaded', openFromNotification, { once: true });
@@ -385,7 +386,7 @@ if (document.documentElement.classList.contains('mobile')) {
     if (!isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window)) {
       status.textContent = '请用受信任的 HTTPS 手机入口。';
     } else if (!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) {
-      status.textContent = '请从 iPhone 主屏幕上的 Peter 图标进入，再开启通知。';
+      status.textContent = '请从 iPhone 主屏幕上的网页图标进入，再开启通知。';
     } else {
       (async () => {
         const api = window.veilDesktop.request;
@@ -396,13 +397,19 @@ if (document.documentElement.classList.contains('mobile')) {
         const encoded = setup.data.public_key.replace(/-/g, '+').replace(/_/g, '/');
         const key = Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')), c => c.charCodeAt(0));
         let subscription = await registration.pushManager.getSubscription();
-        let enabled = Boolean(subscription && setup.data.subscribed);
+        const storedKey = subscription && new Uint8Array(subscription.options.applicationServerKey);
+        if (storedKey && (storedKey.length !== key.length || !storedKey.every((value, index) => value === key[index]))) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+        let enabled = setup.data.subscribed;
+        if (enabled && !subscription) status.textContent = '这台手机没有有效订阅，请关闭后重新开启。';
         const rememberLaunch = async () => {
           const launch = new URL('/mobile/', location.origin);
           launch.searchParams.set('t', new URLSearchParams(location.search).get('t') || '');
           await (await caches.open('veil-phone-push')).put('/mobile/push-launch', new Response(launch.href));
         };
-        if (enabled) await rememberLaunch();
+        if (enabled && subscription) await rememberLaunch();
         const render = () => {
           toggle.disabled = false;
           toggle.textContent = enabled ? '关闭网页通知' : '开启网页通知';
@@ -412,6 +419,8 @@ if (document.documentElement.classList.contains('mobile')) {
           toggle.disabled = true;
           try {
             if (!enabled) {
+              if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted')
+                throw new Error('没有获得通知权限。');
               subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
               await rememberLaunch();
             }
@@ -420,10 +429,10 @@ if (document.documentElement.classList.contains('mobile')) {
             enabled = !enabled;
             if (!enabled) {
               await caches.delete('veil-phone-push');
-              await subscription.unsubscribe();
+              await subscription?.unsubscribe();
               subscription = null;
             }
-            status.textContent = enabled ? '网页通知已开启。关闭后恢复使用 Bark。' : '网页通知已关闭。';
+            status.textContent = enabled ? '网页通知已开启。' : '网页通知已关闭。';
           } catch (error) {
             status.textContent = Notification.permission === 'denied'
               ? 'iPhone 未允许通知，请到系统设置打开。' : error.message;
@@ -433,6 +442,12 @@ if (document.documentElement.classList.contains('mobile')) {
           test.disabled = true;
           try {
             const result = await api('/api/mobile/push', { test: true });
+            if (result.status === 410) {
+              enabled = false;
+              await subscription?.unsubscribe();
+              subscription = null;
+              render();
+            }
             status.textContent = result.ok ? '测试已交给苹果，请看手机通知。' : result.data.error || '测试没发出去。';
           } finally { test.disabled = false; }
         };

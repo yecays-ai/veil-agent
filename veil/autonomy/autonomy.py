@@ -12,7 +12,7 @@ import uuid
 
 from veil import prompts
 from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
-from veil.autonomy import phone_push, wake_context
+from veil.autonomy import wake_context
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.facts import (
@@ -1101,7 +1101,7 @@ class AutonomyController:
         self.chat.approval = self._capture_approval
         self.chat.autonomy_should_yield = self.should_yield
         self.chat.autonomy_run_id = started_at
-        self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg, store=self.chat.store)
+        self.chat.autonomy_message_output = old_output
         self.chat.autonomy_message_lock = self.hub.cond
         self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
         self.chat.autonomy_deferred_thoughts = []
@@ -1474,7 +1474,7 @@ class GlanceController:
             self.chat.approval = not_asked
             self.chat.autonomy_should_yield = self.should_yield
             self.chat.autonomy_run_id = 'glance:' + started_at
-            self.chat.autonomy_message_output = phone_push.for_wake(old_output, self.chat.cfg, store=self.chat.store)
+            self.chat.autonomy_message_output = old_output
             self.chat.autonomy_message_lock = self.hub.cond
             self.chat.autonomy_composing_active = getattr(self.hub, 'is_user_composing', None)
             self.chat.autonomy_deferred_thoughts = []

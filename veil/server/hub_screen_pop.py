@@ -163,8 +163,7 @@ class ScreenPopMixin:
             if event == 'shown':
                 entry['shown'] = True
                 entry['expected'] = event_total
-                if entry['style'] == 'danmaku':
-                    cfg, store = self.chat.cfg, self.chat.store
+                cfg, store = self.chat.cfg, self.chat.store
             else:
                 entry['events'].add((event, item))
             if event != 'shown':
@@ -175,6 +174,5 @@ class ScreenPopMixin:
         if event == 'shown':
             receipt = visible_tool_timeline([row], '')[0]
             self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
-            if row['screen_pop_style'] == 'danmaku':
-                phone_push.notify(cfg, 'danmaku', store=store)
+            phone_push.notify(cfg, row['screen_pop_style'], store=store)
         return True

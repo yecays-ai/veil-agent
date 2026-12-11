@@ -2,7 +2,7 @@ self.addEventListener('push', event => {
   const data = event.data.json();
   event.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
-    data: { approval: data.kind === 'approval' },
+    data: { approval: data.kind === 'approval', approvalId: data.approval },
     icon: '/mobile/assets/pep.png'
   }));
 });
@@ -14,7 +14,9 @@ self.addEventListener('notificationclick', event => {
     if (!cached) return;
     const url = new URL(await cached.text());
     if (url.origin !== self.location.origin || url.pathname !== '/mobile/') return;
-    url.hash = event.notification.data?.approval ? 'push-approval' : 'push-chat';
+    const { approval, approvalId } = event.notification.data || {};
+    const target = /^(?:[a-f0-9]{12}|live-\d+)$/.test(approvalId) ? '=' + approvalId : '';
+    url.hash = approval ? 'push-approval' + target : 'push-chat';
     const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const page = pages.find(client => new URL(client.url).pathname === '/mobile/');
     if (page) {

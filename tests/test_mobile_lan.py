@@ -111,6 +111,8 @@ class MobileLanTest(TestCase):
         from types import SimpleNamespace
         from veil.autonomy import phone_push
         from veil.core.agent_types import ChatOutput
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
 
         def b64(raw):
             return base64.urlsafe_b64encode(raw).decode().rstrip('=')
@@ -128,23 +130,24 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, endpoint, {'subscription': {**subscription,
                 'endpoint': 'https://example.test/fixture'}})[0], 400)
             self.assertEqual(self.request(port, endpoint, {'subscription': subscription})[0], 200)
-            with patch.object(phone_push, '_send_web', return_value=True) as send:
+            with patch.object(phone_push, '_send_web', return_value=201) as send:
                 self.assertEqual(self.request(port, endpoint, {'test': True})[0], 200)
                 cfg = SimpleNamespace(id='fixture', name='Companion', root=folder)
                 store = SimpleNamespace(root=Path(folder))
-                rendered = []
+                hub = Hub('Companion', ActivityState(store.root / 'fixture/activity.json'))
+                hub.chat = SimpleNamespace(cfg=cfg, store=store)
                 with patch.object(phone_push, 'Thread') as worker:
                     def thread(**args):
                         return SimpleNamespace(start=lambda: args['target'](*args['args'], **args.get('kwargs', {})))
                     worker.side_effect = thread
-                    publish = phone_push.for_wake(rendered.append, cfg, store=store)
-                    publish(ChatOutput('private first bubble', message_id='one'))
-                    publish(ChatOutput('private second bubble', message_id='two'))
-                    phone_push.notify(cfg, 'approval', store=store)
+                    hub.output(ChatOutput('Companion: private first bubble', message_id='one'))
+                    hub.output(ChatOutput('Companion: private second bubble', message_id='two'))
+                    phone_push.notify(cfg, 'approval', store=store, approval='a' * 12)
                     phone_push.notify(cfg, 'danmaku', store=store)
                 self.assertEqual([c.args[1] for c in send.call_args_list],
                                  ['test', 'chat', 'chat', 'approval', 'danmaku'])
-                self.assertEqual(len(rendered), 2)
+                self.assertEqual(send.call_args_list[3].args[3], 'a' * 12)
+                self.assertEqual([e['kind'] for e in hub.events], ['assistant', 'assistant'])
                 self.assertFalse(calls)
             self.assertEqual(self.request(port, endpoint, {'subscription': None})[0], 200)
             self.assertEqual(self.request(port, endpoint, {'test': True})[0], 409)
@@ -165,23 +168,6 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/exit', {})[0], 404)
             self.assertEqual(self.request(port, '/api/health')[0], 200)
             self.assertEqual(calls, [('GET', '/api/health', None)])
-
-    def test_bark_can_fetch_only_the_configured_jpeg_without_the_chat_key(self):
-        name = 'bark-avatar-' + 'a' * 32 + '.jpg'
-        path = '/mobile/assets/' + name
-        with TemporaryDirectory() as folder, self.phone(folder, bark_icon_url='https://phone.invalid' + path) as (port, calls):
-            role = Path(folder) / 'fixture'
-            role.mkdir()
-            image = b'\xff\xd8\xfffixture\xff\xd9'
-            (role / name).write_bytes(image)
-            (role / 'secret.jpg').write_bytes(image)
-            (role / name.replace('a' * 32, 'b' * 32)).write_bytes(image)
-            status, headers, body = self.request(port, path, key=None)
-            self.assertEqual((status, headers['Content-Type'], body), (200, 'image/jpeg', image))
-            for bad in (path + '?t=private', '/mobile/assets/secret.jpg',
-                        path.replace('a' * 32, 'b' * 32), '/mobile/assets/../' + name):
-                self.assertEqual(self.request(port, bad, key=None)[0], 404)
-            self.assertEqual(calls, [])
 
     def test_shared_chat_actions_and_life_forward_without_a_second_backend(self):
         examples = {

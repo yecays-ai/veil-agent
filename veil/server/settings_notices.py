@@ -154,10 +154,20 @@ def connect_approval_timeline(hub, chat, publish_removed=None):
     chat.pending_approvals.on_request = lambda row: publish_approval_request(hub, row)
 
 
+def publish_assistant(hub, text, *, is_error, **metadata):
+    hub.push('assistant', text, **metadata)
+    if metadata.get('message_id') and not is_error and not metadata.get('virtual_card_event'):
+        phone_push.notify(getattr(hub.chat, 'cfg', None), 'chat', store=getattr(hub.chat, 'store', None))
+
+
 def publish_approval_request(hub, row=None):
     if row is not None:
         _push_receipt(hub, row)
-    phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval', store=getattr(hub.chat, 'store', None))
+        approval = row['message_id'].removeprefix('approval:').removesuffix(':request')
+    else:
+        approval = f'live-{hub.pending}' if hub.pending is not None else None
+    phone_push.notify(getattr(hub.chat, 'cfg', None), 'approval',
+                      store=getattr(hub.chat, 'store', None), approval=approval)
 
 
 def _push_receipt(hub, row):

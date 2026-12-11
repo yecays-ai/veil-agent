@@ -14,10 +14,10 @@ import base64
 import shutil
 import stat
 import threading
-from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from veil.core.agent_types import format_cny
+from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
@@ -111,38 +111,6 @@ def _key(value):
     return value
 
 
-@contextmanager
-def _exclusive_file_lock(path):
-    """Cross-process lock for models.json, so migration and saves cannot interleave."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = path.open('a+b')
-    try:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b'0')
-            handle.flush()
-            os.fsync(handle.fileno())
-        handle.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield
-    finally:
-        try:
-            handle.seek(0)
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
-
-
 class ModelSettings:
     def __init__(self, root, character_id, builtins, default_name):
         self.root = Path(root)
@@ -157,7 +125,7 @@ class ModelSettings:
         self.blocked = False
         self.revision = 0
         self._source_bytes = None
-        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
             raw = self._migrate_retired_cc_choices(self._read())
             self.data = self._clean(raw)
@@ -171,7 +139,7 @@ class ModelSettings:
 
     def reload(self):
         """Re-read models.json so an instance that lost a race can edit again after a refresh."""
-        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
             raw = self._migrate_retired_cc_choices(self._read())
@@ -743,7 +711,7 @@ class ModelSettings:
             return items
 
     def set_authorized_models(self, model_ids):
-        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 raise SettingsError('模型设置保存未完成；请重启恢复后再修改授权候选。')
             if self._current_bytes() != self._source_bytes:
@@ -864,7 +832,7 @@ class ModelSettings:
         if (not isinstance(endpoints_in, list) or not isinstance(models_in, list)
                 or len(endpoints_in) > MAX_ENDPOINTS or len(models_in) > MAX_MODELS):
             raise SettingsError('接口或模型太多了。')
-        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
                 self._source_bytes = self._current_bytes()
@@ -980,7 +948,7 @@ class ModelSettings:
     def use(self, role, model_id):
         if role not in ROLES:
             raise SettingsError('不认识的用途。')
-        with _ENV_LOCK, self.lock, _exclusive_file_lock(self.path.with_name('models.json.lock')):
+        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 raise SettingsError('模型设置保存未完成；请重启恢复后再切换。')
             if self._current_bytes() != self._source_bytes:

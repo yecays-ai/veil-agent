@@ -243,11 +243,11 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual([row['message_id'] for row in self.hub.events], [
             f"approval:{item['id']}:request", f"approval:{item['id']}:decision"])
 
-    def test_only_new_approval_requests_send_bark_notifications(self):
+    def test_only_new_approval_requests_send_web_notifications(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         with patch.object(settings_notices.phone_push, 'notify') as notify:
             approval = self.chat.pending_approvals.add('Open the fictional tool.')
-            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store)
+            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=approval['id'])
             self.hub.decide_pending({'id': approval['id'], 'decision': 'denied'})
             notify.assert_called_once()
 

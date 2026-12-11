@@ -2,11 +2,9 @@
 import base64
 import json
 import os
-import re
 import threading
 from tempfile import NamedTemporaryFile
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from veil.paths import PROJECT_ROOT as ROOT
 
@@ -46,26 +44,6 @@ class MobileAssets:
         if name.endswith('.png'):
             mime = 'image/png'
         self._send(200, path.read_bytes(), mime)
-
-    def _get_notification_avatar(self, item, query):
-        # Bark on the paired phone can fetch just this image without the chat token.
-        match = re.fullmatch(r'assets/(bark-avatar-[a-f0-9]{32}\.jpg)', item)
-        if not match:
-            return False
-        path = self.server.data_dir / self.server.character / match[1]
-        try:
-            configured = urlsplit(self.server.bark_icon_url)
-            if query or configured.scheme != 'https' or configured.path != '/mobile/' + item or path.is_symlink():
-                raise FileNotFoundError
-            with path.open('rb') as source:
-                image = source.read(1024 * 1024 + 1)
-            if len(image) > 1024 * 1024 or not image.startswith(b'\xff\xd8\xff') or not image.endswith(b'\xff\xd9'):
-                raise FileNotFoundError
-        except (OSError, ValueError):
-            self._send(404, {'error': 'not found'})
-        else:
-            self._send(200, image, 'image/jpeg')
-        return True
 
     def _mobile_background_path(self):
         return self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
