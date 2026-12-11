@@ -674,7 +674,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".appearance-card .setting-help-button").length'),0,'appearance labels should not get redundant help');
   const pickerDismiss = await chat.webContents.executeJavaScript(`(() => {
-    const root = document.documentElement, trigger = document.querySelector('#use-peter').nextElementSibling.querySelector('button');
+    const trigger = document.querySelector('#use-peter').nextElementSibling.querySelector('button');
     const sheet = document.querySelector('#model-picker'), close = sheet.querySelector('button'), input = document.querySelector('#model-picker-search');
     const before = document.querySelector('#use-peter').value;
     trigger.focus();
@@ -687,24 +687,37 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     const closeStayed = close.getBoundingClientRect().top === y;
     close.click();
     const desktopClosed = !sheet.open && document.activeElement === trigger;
-    root.classList.add('mobile');
-    const vp = window.visualViewport;
-    trigger.click();
-    input.focus();
-    const fitsPhone = [[48, 308], [35.5, 204.5]].every(([top, height]) => {
-      Object.defineProperties(vp, { offsetTop:{configurable:true,value:top}, height:{configurable:true,value:height} });
-      vp.dispatchEvent(new Event('resize'));
-      const button = close.getBoundingClientRect(), panel = sheet.getBoundingClientRect();
-      if (!(button.top >= top && button.bottom <= top + height && Math.abs(panel.bottom - top - height) <= 1)) throw new Error(
-        'picker escaped the keyboard viewport: ' + JSON.stringify({top,height,button:button.toJSON(),panel:panel.toJSON()}));
-      return true;
-    });
-    close.click();
-    root.classList.remove('mobile');
-    delete vp.offsetTop; delete vp.height;
-    return {initial,closeStayed,desktopClosed,fitsPhone,mobileClosed:!sheet.open,unchanged:document.querySelector('#use-peter').value===before};
+    return {initial,closeStayed,desktopClosed,unchanged:document.querySelector('#use-peter').value===before};
   })()`);
-  assert.deepEqual(pickerDismiss,{initial:true,closeStayed:true,desktopClosed:true,fitsPhone:true,mobileClosed:true,unchanged:true});
+  assert.deepEqual(pickerDismiss,{initial:true,closeStayed:true,desktopClosed:true,unchanged:true});
+  const phone = chat.webContents.debugger;
+  phone.attach('1.3');
+  try {
+    await phone.sendCommand('Emulation.setDeviceMetricsOverride', {width:390,height:308,deviceScaleFactor:1,mobile:true});
+    await chat.webContents.executeJavaScript(`(() => {
+      document.documentElement.classList.add('mobile');
+      document.querySelector('#use-peter').nextElementSibling.querySelector('button').click();
+      document.querySelector('#model-picker-search').focus();
+    })()`);
+    const pickerFits = expected => chat.webContents.executeJavaScript(`(() => {
+      const sheet = document.querySelector('#model-picker'), vp = window.visualViewport;
+      const close = sheet.querySelector('button').getBoundingClientRect(), panel = sheet.getBoundingClientRect();
+      return sheet.open && Math.abs(vp.height - ${expected}) <= 1 && close.top >= vp.offsetTop &&
+        close.bottom <= vp.offsetTop + vp.height && Math.abs(panel.bottom - vp.offsetTop - vp.height) <= 1;
+    })()`);
+    await wait(() => pickerFits(308), 'picker must fit the actual short viewport');
+    await phone.sendCommand('Emulation.setDeviceMetricsOverride', {width:390,height:205,deviceScaleFactor:1,mobile:true});
+    await wait(() => pickerFits(205), 'picker must follow the second viewport size');
+    assert.equal(await chat.webContents.executeJavaScript(`(() => {
+      const sheet = document.querySelector('#model-picker');
+      sheet.querySelector('button').click();
+      return !sheet.open;
+    })()`),true);
+  } finally {
+    await chat.webContents.executeJavaScript('document.documentElement.classList.remove("mobile")');
+    await phone.sendCommand('Emulation.clearDeviceMetricsOverride');
+    phone.detach();
+  }
   await chat.webContents.executeJavaScript('document.querySelector("#use-peter").nextElementSibling.querySelector("button").click()');
   await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#model-picker").open && document.querySelectorAll("#model-picker .model-picker-option").length===2'), 'model chooser did not open with both endpoints');
   await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker-search"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');
