@@ -72,7 +72,11 @@
   let helpCount = 0;
   window.veilSettingHelp = (label, ...lines) => {
     const wrap = el('div', 'setting-help');
-    const button = el('button', 'setting-help-button', 'ⓘ');
+    const button = el('button', 'setting-help-button');
+    const icon = el('span');
+    icon.dataset.lucide = 'info'; icon.dataset.size = '16';
+    button.append(icon);
+    window.veilIconify(button);
     const panel = el('div', 'setting-help-panel');
     panel.id = 'setting-help-live-' + (++helpCount);
     panel.setAttribute('popover', 'auto');

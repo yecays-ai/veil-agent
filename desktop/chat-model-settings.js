@@ -38,7 +38,6 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     fillModelSelect(sw,view,view.use.peter);
     fillModelSelect($('use-peter'),view,view.use.peter);fillModelSelect($('use-autonomy'),view,view.use.autonomy,true);fillModelSelect($('use-delegate'),view,view.use.delegate||'');fillModelSelect($('use-background'),view,view.use.background);fillModelSelect($('use-glance'),view,view.use.glance,true);
     $('models-migration').textContent=view.migration_notice||'';$('models-migration').hidden=!view.migration_notice;
-    $('background-hint').textContent=view.background_restart?'重启后生效':('记忆模型用来整理记忆。换了以后，完全退出 '+characterName()+' 再打开才生效。');
     const endpoints=$('endpoint-list');endpoints.replaceChildren();
     if(!view.endpoints.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有接口';endpoints.append(p)}
     for(const e of view.endpoints){
