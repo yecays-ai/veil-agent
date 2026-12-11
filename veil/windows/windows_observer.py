@@ -1,8 +1,8 @@
 """Read-only Windows window discovery and UI Automation observation.
 
 No window is activated, moved, clicked, typed into, or copied from. Screenshot
-fallback is a short-lived PrintWindow capture of the selected window (screen
-capture only when it is foreground); flat/blank captures are rejected.
+uses Windows Graphics Capture for one selected window; no desktop pixels are
+used as a fallback. Flat or blank frames are rejected.
 """
 import base64
 import ctypes
@@ -11,7 +11,6 @@ import json
 import os
 import queue
 import re
-import tempfile
 import threading
 import time
 from pathlib import Path, PureWindowsPath
@@ -238,9 +237,7 @@ def _control_patterns(control):
 def capture_looks_blank(colors):
     """Return True when sampled ARGB pixels are (nearly) one flat colour.
 
-    PrintWindow returns a black or white image for some Electron and
-    hardware-accelerated windows instead of failing, so such a capture must
-    never reach the model as if it were the real window.
+    Blank frames must not reach the model as if they were the real window.
     """
     total = len(colors)
     if not total:
@@ -711,7 +708,8 @@ class WindowsObservationTools:
         )
         if image:
             result.image_data_uri = image
-        return result, '成功' if not (read_error and image is None) else '出错', summary
+        state = '出错' if read_error and image is None else '已降级' if should_capture and not image else '成功'
+        return result, state, summary
 
     def _desktop_foreground(self, reason):
         return self._success({'application': 'desktop'}, reason, '没有可读取的前台应用。'), '已降级', 'desktop'
@@ -1069,108 +1067,38 @@ class WindowsDesktopBackend:
             raise ObservationPaused('The autonomous activity was paused.')
         if not safe_window_capture(self.read_controls(current, stopped)):
             raise ObservationError('Protected or incomplete window controls; no screenshot was taken.')
-        auto = self._uia()
-        handle = current['handle']
-        with auto.UIAutomationInitializerInThread():
-            old_timeout = self._set_search_timeout(auto, UIA_SEARCH_TIMEOUT_SECONDS)
-            try:
-                # PrintWindow asks the window to draw itself, so a background window can be
-                # captured without activating it. Some windows return a flat image instead.
-                image, reason = self._usable_png(auto, self._print_window_bitmap(auto, current, 2))
-                if reason in ('capture failed', 'capture was empty', 'capture came back blank or black'):
-                    if self._revalidate(current, stopped)['title'] != current['title']:
-                        raise ObservationError('The page changed during capture; no screenshot was attached.')
-                    image, fallback_reason = self._usable_png(auto, self._print_window_bitmap(auto, current, 0))
-                    reason = fallback_reason if image is not None or fallback_reason != 'capture failed' else reason
-                if image is None and int(auto.GetForegroundWindow() or 0) == handle:
-                    root = auto.ControlFromHandle(handle)
-                    if root:
-                        image, reason = self._usable_png(auto, auto.Bitmap.FromControl(root))
-                    if image is not None and int(auto.GetForegroundWindow() or 0) != handle:
-                        image, reason = None, 'the foreground changed during capture'
-                if stopped():
-                    raise ObservationPaused('The autonomous activity was paused.')
-                if self._revalidate(current, stopped)['title'] != current['title']:
-                    raise ObservationError('The page changed during capture; no screenshot was attached.')
-                if image is None:
-                    raise ObservationError(
-                        f'The screenshot could not show this window ({reason}); no image was attached. '
-                        'Do not describe the window visually; tell 用户 the visual capture failed.')
-                return image
-            finally:
-                self._restore_search_timeout(auto, old_timeout)
+        image = self._capture_window_png(current['handle'])
+        if stopped():
+            raise ObservationPaused('The autonomous activity was paused.')
+        if self._revalidate(current, stopped)['title'] != current['title']:
+            raise ObservationError('The page changed during capture; no screenshot was attached.')
+        return image
 
     @staticmethod
-    def _print_window_bitmap(auto, current, flags):
-        import ctypes.wintypes
+    def _capture_window_png(handle):
+        from io import BytesIO
 
-        width, height = int(current.get('width') or 0), int(current.get('height') or 0)
-        if width <= 0 or height <= 0:
-            return None
-        user32 = ctypes.windll.user32
-        gdi32 = ctypes.windll.gdi32
-        HANDLE = ctypes.wintypes.HANDLE
-        user32.GetWindowDC.argtypes = [ctypes.wintypes.HWND]
-        user32.GetWindowDC.restype = HANDLE
-        user32.ReleaseDC.argtypes = [ctypes.wintypes.HWND, HANDLE]
-        user32.PrintWindow.argtypes = [ctypes.wintypes.HWND, HANDLE, ctypes.wintypes.UINT]
-        user32.PrintWindow.restype = ctypes.wintypes.BOOL
-        gdi32.CreateCompatibleDC.argtypes = [HANDLE]
-        gdi32.CreateCompatibleDC.restype = HANDLE
-        gdi32.CreateCompatibleBitmap.argtypes = [HANDLE, ctypes.c_int, ctypes.c_int]
-        gdi32.CreateCompatibleBitmap.restype = HANDLE
-        gdi32.SelectObject.argtypes = [HANDLE, HANDLE]
-        gdi32.SelectObject.restype = HANDLE
-        gdi32.DeleteObject.argtypes = [HANDLE]
-        gdi32.DeleteDC.argtypes = [HANDLE]
-        window_dc = user32.GetWindowDC(current['handle'])
-        if not window_dc:
-            return None
-        memory_dc = bitmap = None
+        import numpy as np
+        from PIL import Image
         try:
-            memory_dc = gdi32.CreateCompatibleDC(window_dc)
-            bitmap = gdi32.CreateCompatibleBitmap(window_dc, width, height)
-            if not memory_dc or not bitmap:
-                return None
-            previous = gdi32.SelectObject(memory_dc, bitmap)
-            printed = user32.PrintWindow(current['handle'], memory_dc, flags)
-            gdi32.SelectObject(memory_dc, previous)
-            if not printed:
-                return None
-            from uiautomation.uiautomation import _DllClient
-            cbmp = _DllClient.instance().dll.BitmapFromHBITMAP(ctypes.c_size_t(bitmap), 0, 0, 0, 0)
-            return auto.Bitmap._FromGdiplusBitmap(cbmp)
-        finally:
-            if bitmap:
-                gdi32.DeleteObject(bitmap)
-            if memory_dc:
-                gdi32.DeleteDC(memory_dc)
-            user32.ReleaseDC(current['handle'], window_dc)
+            from wgcapture import WGCaptureError, capture_screen
+        except ImportError as exc:
+            raise ObservationError('Windows window-capture component is not installed.') from exc
 
-    @staticmethod
-    def _usable_png(auto, bitmap):
-        """Return (data URI, None) for a real-looking capture, else (None, reason)."""
-        if not bitmap:
-            return None, 'capture failed'
-        path = None
-        with bitmap:
-            if bitmap.Width <= 0 or bitmap.Height <= 0:
-                return None, 'capture was empty'
-            if capture_looks_blank(bitmap.GetAllPixelColors()):
-                return None, 'capture came back blank or black'
-            try:
-                descriptor, path = tempfile.mkstemp(prefix='veil-observe-', suffix='.png')
-                os.close(descriptor)
-                if not bitmap.ToFile(path):
-                    return None, 'capture could not be encoded'
-                with open(path, 'rb') as image_file:
-                    raw = image_file.read(MAX_SCREENSHOT_BYTES + 1)
-            finally:
-                if path:
-                    try:
-                        os.unlink(path)
-                    except OSError:
-                        pass
-        if len(raw) <= 8 or len(raw) > MAX_SCREENSHOT_BYTES or not raw.startswith(b'\x89PNG\r\n\x1a\n'):
-            return None, 'capture was invalid or exceeded 5 MiB'
-        return 'data:image/png;base64,' + base64.b64encode(raw).decode('ascii'), None
+        try:
+            rgba = capture_screen(handle, timeout=2.0, cursor=False, border=True)
+        except WGCaptureError as exc:
+            raise ObservationError(f'Windows window capture failed: {exc}') from exc
+
+        height, width = rgba.shape[:2]
+        if not height or not width or height * width > MAX_CAPTURE_PIXELS:
+            raise ObservationError('The window frame was empty or too large.')
+        stride = max(1, int((height * width / BLANK_SAMPLE_PIXELS) ** 0.5))
+        sample = np.ascontiguousarray(rgba[::stride, ::stride]).view(np.uint32).ravel()
+        if capture_looks_blank(sample):
+            raise ObservationError('The selected window returned a blank or black frame.')
+        encoded = BytesIO()
+        Image.fromarray(rgba).convert('RGB').save(encoded, 'PNG')
+        if encoded.tell() > MAX_SCREENSHOT_BYTES:
+            raise ObservationError('The encoded window frame exceeded 5 MiB.')
+        return 'data:image/png;base64,' + base64.b64encode(encoded.getbuffer()).decode('ascii')

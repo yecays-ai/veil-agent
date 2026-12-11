@@ -20,7 +20,6 @@
   <link rel="stylesheet" href="chat-theme.css">
   <link rel="stylesheet" href="mobile.css">
   <style id="custom-style" nonce="veil-custom-css"></style>
-  <link rel="stylesheet" href="vendor-tom-select.css">
   <link rel="stylesheet" href="vendor-nouislider.css">
   <link rel="stylesheet" href="chat-model-controls.css">
 </head>
@@ -296,10 +295,10 @@
         <div class="model-parameter model-parameter-head"><label for="model-advanced-max-tokens">输出上限</label><input id="model-advanced-max-tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="默认"></div>
         <div class="model-parameter model-parameter-head"><label for="model-advanced-reasoning">推理强度</label><select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
         </div>
-      <div class="setting-row" data-desktop-model-settings><div><div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自定义请求的说明" popovertarget="setting-help-20"><span data-lucide="info" data-size="16"></span></button><div class="setting-help-panel" popover id="setting-help-20"><p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p></div></div><label for="model-advanced-body">自定义请求体 JSON</label></div><textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></div><label>自定义请求头 JSON<textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></label></div>
-      <div class="tool-row"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>
-      <div class="setting-row" data-desktop-model-settings><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
-      <div class="setting-row" data-desktop-model-settings><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
+      <div class="model-json-grid" data-desktop-model-settings><div><div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自定义请求的说明" popovertarget="setting-help-20"><span data-lucide="info" data-size="16"></span></button><div class="setting-help-panel" popover id="setting-help-20"><p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p></div></div><label for="model-advanced-body">自定义请求体 JSON</label></div><textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></div><div><div class="settings-title"><label for="model-advanced-headers">自定义请求头 JSON</label></div><textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></div></div>
+      <div class="tool-row model-advanced-actions"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>
+      <div class="model-preset-row" data-desktop-model-settings><label for="model-advanced-presets">参数预设</label><div class="model-preset-input"><select id="model-advanced-presets" aria-label="参数预设"><option value="">选择预设</option></select></div><div class="tool-row"><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div></div>
+      <div class="model-preset-row" data-desktop-model-settings><label for="model-advanced-preset-name">新预设名称</label><input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"><div class="tool-row"><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div></div>
       </details>
     </article>
     <article class="surface settings-group desktop-settings-group" aria-label="工具与权限"><section class="models-card settings-group-item workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
@@ -367,7 +366,11 @@
       </section>
     </div>
   </footer>
-  <dialog id="model-picker" aria-labelledby="model-picker-title"><div class="model-picker-head"><h2 id="model-picker-title">选择模型</h2><form method="dialog"><button type="submit" aria-label="关闭模型选择" autofocus>关闭</button></form></div><select id="model-picker-choice"></select></dialog>
+  <dialog id="model-picker" aria-labelledby="model-picker-title">
+    <div class="model-picker-head"><h2 id="model-picker-title">选择模型</h2><form method="dialog"><button type="submit" aria-label="关闭模型选择" autofocus>关闭</button></form></div>
+    <input id="model-picker-search" type="search" placeholder="搜索模型或渠道" aria-label="搜索模型或渠道" autocomplete="off">
+    <div id="model-picker-results"></div>
+  </dialog>
   <dialog id="virtual-card-dialog" class="virtual-card-dialog">
     <form id="virtual-card-form">
       <header><strong id="virtual-card-title"></strong><button type="button" id="virtual-card-close" aria-label="关闭">×</button></header>
@@ -395,7 +398,6 @@
   <script src="icons.js"></script>
   <script src="nowhere-activity.js"></script>
   <script src="chat-inspection.js"></script>
-  <script src="vendor-tom-select.js"></script>
   <script src="vendor-nouislider.js"></script>
   <script src="chat-model-controls.js"></script>
   <script src="chat-model-settings.js"></script>

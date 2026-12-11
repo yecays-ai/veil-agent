@@ -20,6 +20,8 @@ class MobileAssets:
                 return
             page = (ROOT / 'desktop' / 'chat.html').read_text(encoding='utf-8')
             page = page.replace("connect-src 'none'", "connect-src 'self'")
+            page = page.replace('rel="apple-touch-icon" href="assets/pep.png"',
+                                'rel="apple-touch-icon" href="/mobile/assets/notification-icon"')
             self._send(200, page.encode('utf-8'), 'text/html; charset=utf-8')
             return
         if url.path == '/mobile/ui-styles.json':
@@ -34,6 +36,15 @@ class MobileAssets:
             self._send(200, versions)
             return
         name = url.path.removeprefix('/mobile/')
+        if name == 'assets/notification-icon':
+            icon = self.server.data_dir / self.server.character / 'mobile-notification-icon.jpg'
+            try:
+                image = icon.read_bytes()
+            except FileNotFoundError:
+                self._send(200, (ROOT / 'desktop/assets/pep.png').read_bytes(), 'image/png')
+            else:
+                self._send(200, image, 'image/jpeg', {'Cache-Control': 'no-cache'})
+            return
         allowed = (name == 'assets/pep.png' or
                    ('/' not in name and name.endswith(('.js', '.css'))))
         path = ROOT / 'desktop' / name

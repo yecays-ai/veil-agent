@@ -2817,7 +2817,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 settings_notices.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'paused_task_resume':
-                settings_notices.paused_task_due(chat, raw_text.payload, output)
+                settings_notices.paused_task_due(chat, raw_text.payload, output, runner=autonomy)
                 continue
             if action == 'calendar_reminder_due':
                 settings_notices.calendar_due(chat, raw_text.payload, output)

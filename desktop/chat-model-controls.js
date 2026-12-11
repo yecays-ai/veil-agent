@@ -3,38 +3,78 @@
 (() => {
   const byId = id => document.getElementById(id);
   const sheet = byId('model-picker');
-  const chooser = byId('model-picker-choice');
-  let tom = null;
-  sheet.addEventListener('close', () => { if (!sheet.open) { tom?.destroy(); tom = null; } });
+  const search = byId('model-picker-search');
+  const results = byId('model-picker-results');
+  const viewport = window.visualViewport;
+  const fitPhone = () => {
+    if (!sheet.open || !document.documentElement.classList.contains('mobile') || !viewport) return;
+    sheet.style.setProperty('--picker-top', viewport.offsetTop + 'px');
+    sheet.style.setProperty('--picker-height', viewport.height + 'px');
+  };
+  viewport?.addEventListener('resize', fitPhone);
+  viewport?.addEventListener('scroll', fitPhone);
+  sheet.addEventListener('close', () => {
+    if (sheet.open) return;
+    search.oninput = null;
+    results.replaceChildren();
+  });
   window.openVeilModelPicker = (title, choices, selected, choose) => {
     if (sheet.open) return;
-    tom?.destroy();
     byId('model-picker-title').textContent = title;
-    chooser.replaceChildren();
-    const options = choices.map((entry,index) => ({...entry, index:String(index), current:entry.value === selected}));
-    const optgroups = [...new Set(options.map(entry => entry.group))].map(group => ({value:group,label:group}));
-    tom = new window.TomSelect(chooser, {
-      options, optgroups, valueField:'index', labelField:'name', searchField:['name','group'],
-      optgroupField:'group', lockOptgroupOrder:true, maxOptions:null, maxItems:1,
-      placeholder:'搜索模型或渠道', hideSelected:false, openOnFocus:true,
-      render:{
-        option(entry, escape) {
-          return '<div class="model-picker-option"><span>' + escape(entry.name)
-            + (entry.note ? '<small>' + escape(entry.note) + '</small>' : '')
-            + '</span>' + (entry.current ? '<span aria-label="当前使用">✓</span>' : '') + '</div>';
-        },
-        no_results() { return '<div class="model-picker-empty">没找到匹配的模型</div>'; },
-      },
-      onChange(index) {
-        if (index === '' || !options[index]) return;
-        const value = options[index].value;
-        sheet.close();
-        choose(value);
-      },
-    });
-    tom.control_input.setAttribute('aria-label','搜索模型或渠道');
+    search.value = '';
+    const groups = new Map();
+    for (const entry of choices) {
+      if (!groups.has(entry.group)) {
+        const group = document.createElement('section');
+        const heading = document.createElement('h3');
+        heading.textContent = entry.group;
+        group.append(heading);
+        groups.set(entry.group, group);
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'model-picker-option';
+      const label = document.createElement('span');
+      label.textContent = entry.name;
+      if (entry.note) {
+        const note = document.createElement('small');
+        note.textContent = entry.note;
+        label.append(note);
+      }
+      button.append(label);
+      if (entry.value === selected) {
+        button.setAttribute('aria-current','true');
+        const tick = document.createElement('span');
+        tick.textContent = '✓';
+        tick.setAttribute('aria-hidden','true');
+        button.append(tick);
+      }
+      button.onclick = () => { sheet.close(); choose(entry.value); };
+      button.dataset.search = (entry.name + ' ' + entry.group).toLowerCase();
+      groups.get(entry.group).append(button);
+    }
+    const empty = document.createElement('p');
+    empty.className = 'model-picker-empty';
+    empty.textContent = '没找到匹配的模型';
+    results.replaceChildren(...groups.values(),empty);
+    search.oninput = () => {
+      const terms = search.value.toLowerCase().trim().split(/\s+/);
+      let any = false;
+      for (const group of groups.values()) {
+        let match = false;
+        for (const button of group.querySelectorAll('button')) {
+          button.hidden = !terms.every(term => button.dataset.search.includes(term));
+          match ||= !button.hidden;
+        }
+        group.hidden = !match;
+        any ||= match;
+      }
+      empty.hidden = any;
+      results.scrollTop = 0;
+    };
+    search.oninput();
     sheet.showModal();
-    tom.open();
+    fitPhone();
   };
   window.pickFromVeilSelect = select => {
     const choices = [...select.options].filter(option => !option.disabled).map(option => ({

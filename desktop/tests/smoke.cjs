@@ -357,7 +357,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   })()`), true, 'voice-message control must sit centered inside the input field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").getBoundingClientRect().width >= 30'), true, 'voice-message control must remain visible');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").parentElement.classList.contains("chat-input-shell")'),true,'voice-message control must stay attached to the text field');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select:not(#model-picker-choice)").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").getAttribute("aria-expanded")==="true" && document.querySelector(".veil-select-menu.open").children.length===2'),true,'custom dropdown must expose all options');
   await chat.webContents.executeJavaScript('document.querySelector(".veil-select-menu.open").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
@@ -673,14 +673,66 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   })()`);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".appearance-card .setting-help-button").length'),0,'appearance labels should not get redundant help');
+  const pickerDismiss = await chat.webContents.executeJavaScript(`(() => {
+    const trigger = document.querySelector('#use-peter').nextElementSibling.querySelector('button');
+    const sheet = document.querySelector('#model-picker'), close = sheet.querySelector('button'), input = document.querySelector('#model-picker-search');
+    const before = document.querySelector('#use-peter').value;
+    trigger.focus();
+    trigger.click();
+    const initial = document.activeElement === close && sheet.querySelectorAll('.model-picker-option:not([hidden])').length === 2;
+    const y = close.getBoundingClientRect().top;
+    input.focus();
+    input.value = 'no such channel';
+    input.dispatchEvent(new Event('input'));
+    const closeStayed = close.getBoundingClientRect().top === y;
+    close.click();
+    const desktopClosed = !sheet.open && document.activeElement === trigger;
+    return {initial,closeStayed,desktopClosed,unchanged:document.querySelector('#use-peter').value===before};
+  })()`);
+  assert.deepEqual(pickerDismiss,{initial:true,closeStayed:true,desktopClosed:true,unchanged:true});
+  const phone = chat.webContents.debugger;
+  phone.attach('1.3');
+  try {
+    await phone.sendCommand('Emulation.setDeviceMetricsOverride', {width:390,height:308,deviceScaleFactor:1,mobile:true});
+    await chat.webContents.executeJavaScript(`(() => {
+      document.documentElement.classList.add('mobile');
+      document.querySelector('#use-peter').nextElementSibling.querySelector('button').click();
+      document.querySelector('#model-picker-search').focus();
+    })()`);
+    const pickerFits = expected => chat.webContents.executeJavaScript(`(() => {
+      const sheet = document.querySelector('#model-picker'), vp = window.visualViewport;
+      const close = sheet.querySelector('button').getBoundingClientRect(), panel = sheet.getBoundingClientRect();
+      return sheet.open && Math.abs(vp.height - ${expected}) <= 1 && close.top >= vp.offsetTop &&
+        close.bottom <= vp.offsetTop + vp.height && Math.abs(panel.bottom - vp.offsetTop - vp.height) <= 1;
+    })()`);
+    await wait(() => pickerFits(308), 'picker must fit the actual short viewport');
+    await phone.sendCommand('Emulation.setDeviceMetricsOverride', {width:390,height:205,deviceScaleFactor:1,mobile:true});
+    await wait(() => pickerFits(205), 'picker must follow the second viewport size');
+    assert.equal(await chat.webContents.executeJavaScript(`(() => {
+      const sheet = document.querySelector('#model-picker');
+      sheet.querySelector('button').click();
+      return !sheet.open;
+    })()`),true);
+  } finally {
+    await chat.webContents.executeJavaScript('document.documentElement.classList.remove("mobile")');
+    await phone.sendCommand('Emulation.clearDeviceMetricsOverride');
+    phone.detach();
+  }
   await chat.webContents.executeJavaScript('document.querySelector("#use-peter").nextElementSibling.querySelector("button").click()');
   await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#model-picker").open && document.querySelectorAll("#model-picker .model-picker-option").length===2'), 'model chooser did not open with both endpoints');
-  await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker .ts-control input"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');
-  await wait(()=>chat.webContents.executeJavaScript('document.querySelectorAll("#model-picker .model-picker-option").length===1'), 'model picker did not filter by provider');
-  await chat.webContents.executeJavaScript('document.querySelector("#model-picker .model-picker-option").click()');
+  await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker-search"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelectorAll("#model-picker .model-picker-option:not([hidden])").length===1'), 'model picker did not filter by provider');
+  await chat.webContents.executeJavaScript('document.querySelector("#model-picker .model-picker-option:not([hidden])").click()');
   await wait(()=>modelFixture.use.peter==='b', 'model picker saved the wrong same-name model');
   await chat.webContents.executeJavaScript('document.querySelector(".model-advanced-panel summary").click();document.querySelector("#model-default-top-p").click();document.querySelector("#model-advanced-save").click()');
   await wait(()=>modelFixture.request_options.peter?.top_p===undefined && modelFixture.request_options.peter?.temperature===.8, 'resetting Top P should omit it without changing temperature');
+  const advancedRows=await chat.webContents.executeJavaScript(`(() => {
+    const rect = id => document.getElementById(id).getBoundingClientRect();
+    const body = rect('model-advanced-body'), headers = rect('model-advanced-headers');
+    const preset = document.querySelector('.model-preset-input').getBoundingClientRect(), name = rect('model-advanced-preset-name');
+    return {body:[body.width,body.top],headers:[headers.width,headers.top],preset:[preset.left,preset.width],name:[name.left,name.width],width:innerWidth};
+  })()`);
+  assert.ok(advancedRows.body[0]>100 && Math.abs(advancedRows.body[0]-advancedRows.headers[0])<2 && Math.abs(advancedRows.body[1]-advancedRows.headers[1])<2 && Math.abs(advancedRows.preset[0]-advancedRows.name[0])<2 && Math.abs(advancedRows.preset[1]-advancedRows.name[1])<2, 'advanced rows: '+JSON.stringify(advancedRows));
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
   for (const enabled of [true,false]) {
     await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#voice-style-block").hidden && !document.querySelector("#voice-style-toggle").disabled'), 'voice sample switch unavailable');
