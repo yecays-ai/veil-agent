@@ -52,7 +52,9 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.ledger('u1', claim)
         self.quote(claim)
         self.assertEqual(1, self.origins(claim, 'chat:u1', 'event:e1', 'memory:m1'))
-        self.lc.submit_candidate('relationship', claim, status='confirmed', sources=('event:e1', 'memory:m1'))
+        self.lc.invoke('profile_edit', {'section': 'relationship', 'ops': [
+            {'op': 'add', 'text': claim, 'status': 'confirmed', 'sources': ['event:e1', 'memory:m1']},
+        ]})
         self.assertEqual('confirmed', self.lc.relationship_items()[0]['status'])
         self.chat_path.unlink()
         live = self.lc.relationship_items()[0]

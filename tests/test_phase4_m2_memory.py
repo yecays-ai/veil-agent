@@ -175,8 +175,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             profile.invoke('profile_append', {'section': 'growth', 'text': 'Old Peter text.'})
             old = profile.status(with_text=True)['sections']['growth']['text']
             def rewrite(text, expected=old, key=None):
-                return profile.submit_candidate('growth', text, replace_old_text=expected,
-                                                rewrite_section=True, idempotency_key=key)
+                return profile.rewrite_dream_section('growth', expected, text, idempotency_key=key)
             self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[1], '被拒绝')
             self.assertEqual(rewrite('Erase Lan protected.')[1], '被拒绝')
             self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')

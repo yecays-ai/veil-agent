@@ -191,6 +191,36 @@ def format_ongoing_history(items, status, offset=0):
 
 
 class ProfileMaintenance:
+    def rewrite_dream_section(self, section, old_text, new_text, *,
+                              status='uncertain', sources=(), idempotency_key=None):
+        # Only rewrite the complete section Dream actually read.
+        name = 'profile_replace'  # Keep the existing ledger identity for restart replay.
+        if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
+            return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', name
+        args = {'section': section, 'old_text': old_text, 'new_text': new_text,
+                'status': status, 'sources': list(sources), 'full_section': True}
+        if idempotency_key is not None:
+            args['idempotency_key'] = idempotency_key
+        with self.lock:
+            try:
+                data = self._load()
+                key, fingerprint = self._operation_identity(name, args)
+                replayed = self._idempotent_result(data, key, fingerprint)
+            except UserError as exc:
+                return str(exc), '被拒绝', name
+            if replayed is not None:
+                return self._capacity_receipt(data, section, replayed)
+            before = data[section]['text']
+            if before != old_text:
+                return 'Section changed since the request; nothing was changed.', '被拒绝', name
+            after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
+            old_parts, new_parts = set(_paragraphs(before)), set(_paragraphs(after))
+            if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
+                return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
+            candidate = '\n\n'.join(sorted(new_parts - old_parts))
+            return self._save_profile_text(data, section, name, self._section_bytes(data, section),
+                                           after, candidate, key, fingerprint)
+
     # ---------------------------------------------------------------- read
 
     def profile_manifest(self, args=None):

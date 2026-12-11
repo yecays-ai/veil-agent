@@ -41,15 +41,14 @@ class LearnedContextTests(unittest.TestCase):
         self.ctx.versions.write_text(json.dumps(migration) + '\n', encoding='utf-8')
         self.ctx.legacy_path.unlink()
 
-        rejected, status, _ = self.ctx.submit_candidate(
-            'facts', 'Peter: She likes coffee.', replace_old_text=before, rewrite_section=True)
+        rejected, status, _ = self.ctx.rewrite_dream_section(
+            'facts', before, 'Peter: She likes coffee.')
         self.assertEqual(status, '被拒绝', rejected)
         self.assertEqual(self.ctx.read()['facts']['text'], before)
         section = self.ctx.status()['sections']['facts']
         self.assertEqual(section['lan_text'], ['Lan likes blue.', 'She ships orders herself.'])
         after = self.legacy.strip() + '\n\nPeter: She likes coffee.'
-        result, status, _ = self.ctx.submit_candidate(
-            'facts', after, replace_old_text=before, rewrite_section=True)
+        result, status, _ = self.ctx.rewrite_dream_section('facts', before, after)
         self.assertEqual(status, '成功', result)
         self.assertEqual(self.ctx.read()['facts']['text'], after)
 

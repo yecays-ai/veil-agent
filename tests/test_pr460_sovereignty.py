@@ -19,7 +19,13 @@ class SovereigntyTests(unittest.TestCase):
         self.profile.save_relationship([{'id': 'r', 'text': right, 'status': 'confirmed'}])
         for section in ('facts', 'growth', 'relationship', 'ongoing'):
             with self.subTest(section=section):
-                self.assertEqual(self.profile.submit_candidate(section, wrong)[1], '被拒绝')
+                if section == 'ongoing':
+                    result = self.profile.invoke('ongoing_update', {'action': 'add', 'text': wrong})
+                else:
+                    result = self.profile.invoke('profile_edit', {'section': section, 'ops': [
+                        {'op': 'add', 'text': wrong},
+                    ]})
+                self.assertEqual(result[1], '被拒绝')
         self.assertEqual(self.profile.invoke('profile_append', {
             'section': 'growth', 'text': 'Another note. ' + wrong,
         })[1], '被拒绝')
@@ -41,7 +47,9 @@ class SovereigntyTests(unittest.TestCase):
         old = 'Lan accepts phone calls during long work meetings.'
         self.profile.invoke('profile_append', {'section': 'facts', 'text': old})
         self.profile.save_section('facts', 'Lan does not take calls at work.')
-        self.assertEqual(self.profile.submit_candidate('growth', old)[1], '被拒绝')
+        growth = self.profile.read()['growth']['text']
+        self.assertEqual(self.profile.rewrite_dream_section(
+            'growth', growth, growth + '\n\n' + old)[1], '被拒绝')
         self.assertEqual(self.profile.invoke('profile_replace', {
             'section': 'facts', 'old_text': 'not ', 'new_text': '',
         })[1], '被拒绝')
@@ -57,7 +65,10 @@ class SovereigntyTests(unittest.TestCase):
             ])
             self.profile.save_relationship([])
         new_instance = LearnedContext(Path(self.tmp.name), 'test', {'file': 'learned.json'})
-        self.assertEqual(new_instance.submit_candidate('relationship', first)[1], '被拒绝')
+        result = new_instance.invoke('profile_edit', {'section': 'relationship', 'ops': [
+            {'op': 'add', 'text': first},
+        ]})
+        self.assertEqual(result[1], '被拒绝')
 
     def test_ongoing_deleted_or_user_completed_cannot_be_revived(self):
         text = 'Return the library book by Saturday.'

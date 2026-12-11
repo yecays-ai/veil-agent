@@ -1206,31 +1206,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             result['ongoing']['items'].append(copy)
         return result
 
-    # ---------- unified candidate submission contract (for P6-S6 / background consolidation) ----------
-
-    def submit_candidate(self, section, text, *, status='uncertain', sources=(),
-                         replace_old_text=None, origin='consolidation', idempotency_key=None, rewrite_section=False):
-        """Unified governance entry point for S6 consolidation or automated candidate proposals.
-
-        Always enforces 4-section independent budgets, strict evidence verification (no direct
-        unverified `confirmed` writes), Lan `locked`/`vetoed` sovereignty, and atomic versioning.
-        Returns `(message, state, tool_name)` identical to `invoke()`.
-        """
-        extra = {} if idempotency_key is None else {'idempotency_key': idempotency_key}
-        if section == 'ongoing':
-            return self.invoke('ongoing_update', {
-                'action': 'add', 'text': text, 'sources': list(sources or ()), **extra,
-            })
-        if replace_old_text is not None or rewrite_section:
-            return self.invoke('profile_replace', {
-                'section': section, 'old_text': replace_old_text, 'new_text': text,
-                'status': status, 'sources': list(sources or ()),
-                **({'full_section': True} if rewrite_section else {}), **extra,
-            })
-        return self.invoke('profile_append', {
-            'section': section, 'text': text, 'status': status, 'sources': list(sources or ()), **extra,
-        })
-
     # ---------- Peter's tools ----------
 
     def invoke(self, name, args, operation_id=None, **kwargs):
@@ -1275,42 +1250,43 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 after = (before + '\n\n' + text.strip()) if before else text.strip()
             else:
                 old, new = args.get('old_text'), args.get('new_text')
-                if not isinstance(old, str) or (not old and not args.get('full_section')) or not isinstance(new, str):
+                if not isinstance(old, str) or not old or not isinstance(new, str):
                     return 'old_text must be a non-empty string and new_text a string.', '被拒绝', name
-                if args.get('full_section') and before != old:
-                    return 'Section changed since the request; nothing was changed.', '被拒绝', name
-                count = before.count(old) if old else 1
+                count = before.count(old)
                 if count != 1:
                     return (
                         f'old_text appears {count} times in {section}; it must appear exactly once. '
                         f'Nothing was changed.'
                     ), '被拒绝', name
-                after = re.sub(r'\n{3,}', '\n\n', new if args.get('full_section') else before.replace(old, new)).strip()
+                after = re.sub(r'\n{3,}', '\n\n', before.replace(old, new)).strip()
                 old_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', before)}
                 new_parts = {part.strip() for part in re.split(r'\n[ \t]*\n', after)}
                 if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
                     return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
                 candidate = '\n\n'.join(sorted(new_parts - old_parts))
-            error = self._automatic_write_error(data, candidate)
-            if error:
-                return error, '被拒绝', name
-            old_data = json.loads(json.dumps(data, ensure_ascii=False))
-            data[section]['text'] = after
-            data[section]['updated_at'] = _now()
-            after_bytes = self._section_bytes(data, section)
-            limit = self.section_budgets[section]
-            if after_bytes > limit and after_bytes > before_bytes:
-                return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
-            result = ('Saved. It takes effect from the next request.', '成功', name)
-            if name == 'profile_append':
-                guard = {'kind': 'section_append', 'section': section,
-                         'paragraph': _norm_text(candidate)}
-            else:
-                guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
-            if key is not None:
-                self._remember_idempotent(data, key, fingerprint, result, guard=guard)
-            self._commit_with_version(name, old_data, data)
-            return self._capacity_receipt(data, section, result)
+            return self._save_profile_text(data, section, name, before_bytes, after, candidate, key, fingerprint)
+
+    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint):
+        error = self._automatic_write_error(data, candidate)
+        if error:
+            return error, '被拒绝', name
+        old_data = json.loads(json.dumps(data, ensure_ascii=False))
+        data[section]['text'] = after
+        data[section]['updated_at'] = _now()
+        after_bytes = self._section_bytes(data, section)
+        limit = self.section_budgets[section]
+        if after_bytes > limit and after_bytes > before_bytes:
+            return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
+        result = ('Saved. It takes effect from the next request.', '成功', name)
+        if name == 'profile_append':
+            guard = {'kind': 'section_append', 'section': section,
+                     'paragraph': _norm_text(candidate)}
+        else:
+            guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
+        if key is not None:
+            self._remember_idempotent(data, key, fingerprint, result, guard=guard)
+        self._commit_with_version(name, old_data, data)
+        return self._capacity_receipt(data, section, result)
 
     def _invoke_relationship(self, name, args, operation_id=None):
         """Ticket 422 / P6-S3: Peter updates the stable relationship base through unified governance."""

@@ -3,7 +3,7 @@
 Periodically synthesizes cognitively valuable new experiences (shared chat memories, events,
 and audited autonomous activities) together with relevant past anchors and current Learned
 Context, producing new or revised cognition submitted strictly through S3
-LearnedContext.submit_candidate() (enforcing 4-section budgets, evidence provenance,
+Profile maintenance (enforcing section budgets, evidence provenance,
 version history, and Lan lock/correction/veto sovereignty — never a parallel store).
 
 Default disabled (`enabled=False`) for safe gray-scale rollout, with independent scheduling,
@@ -1390,7 +1390,7 @@ class CognitiveConsolidator:
         # raises like any other apply failure, so the pending commit resumes without a second model call.
         self._apply_event_ops(parsed, batch, summary)
 
-        # 1. Cognition updates -> S3 LearnedContext.submit_candidate() (zero parallel store).
+        # 1. Cognition updates use the existing profile store.
         # Apply space-freeing revisions before new additions so tight sections can compact first.
         batch_seen_texts = list(existing_corpus)
         ordered_updates = sorted(
@@ -1451,11 +1451,9 @@ class CognitiveConsolidator:
             else:
                 # Content-deterministic idempotency key survives partial crashes & batch shifts.
                 idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
-                msg, st_label, _ = self.profile.submit_candidate(
-                    section, text, status=req_status, sources=s3_sources,
-                    replace_old_text=replace_old if kind == 'rewrite' else None,
-                    **({'rewrite_section': True} if kind == 'rewrite' else {}),
-                    origin='consolidation', idempotency_key=idem_key,
+                msg, st_label, _ = self.profile.rewrite_dream_section(
+                    section, replace_old, text, status=req_status, sources=s3_sources,
+                    idempotency_key=idem_key,
                 )
             entry['message'] = str(msg or '')
             if self.profile is not None and st_label == '成功':

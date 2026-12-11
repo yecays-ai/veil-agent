@@ -554,11 +554,13 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             {'id': 'post1', 'text': '晚上十一点以后不谈工作排期和代码问题。', 'status': 'confirmed', 'locked': True},
         ])
         # Rephrased resurrection in relationship OR cross-section into facts/growth must be blocked
-        _, st_rephrase, _ = lc.submit_candidate(
-            'relationship', '每天早上八点准时发送新闻摘要提醒！', status='confirmed', sources=[],
-        )
+        _, st_rephrase, _ = lc.invoke('profile_edit', {'section': 'relationship', 'ops': [
+            {'op': 'add', 'text': '每天早上八点准时发送新闻摘要提醒！', 'status': 'confirmed'},
+        ]})
         self.assertEqual(st_rephrase, '被拒绝')
-        _, st_cross, _ = lc.submit_candidate('growth', '每天早上八点准时发送新闻摘要提醒。')
+        _, st_cross, _ = lc.invoke('profile_edit', {'section': 'growth', 'ops': [
+            {'op': 'add', 'text': '每天早上八点准时发送新闻摘要提醒。'},
+        ]})
         self.assertEqual(st_cross, '被拒绝')
         # Rollback migration MUST preserve post-migration relationship & ongoing items
         if plan['backup_path']:
