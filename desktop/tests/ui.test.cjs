@@ -7,8 +7,8 @@ const path = require('node:path');
 const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
 // Style ownership is the last layer that still defines a rule; historical duplicate layers were
 // removed in the G1 CSS closeout, so cascade-level assertions read the merged load order.
-const CSS_FILES = ['chat.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
-  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css'];
+const CSS_FILES = ['chat.css', 'chat-photo-stack.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
+  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css', 'vendor-tom-select.css', 'vendor-nouislider.css', 'chat-model-controls.css'];
 const stylesheetLinks = html => [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)]
   .map(([, href]) => href);
 const readCssAll = async () =>
@@ -216,7 +216,7 @@ test('live context view shows request activity and can be detached read-only', a
   assert.match(main, /detachedView === 'peter'/);
   assert.match(html, /id="pending-approvals-block"/);
   assert.match(js, /veilApprovalsNotify\.createLoader/);
-  assert.match(js, /if\(detachedView\)\{\$\('voice-style-toggle'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
+  assert.match(js, /if\(detachedView\)\{\$\('voice-style-control'\)\.hidden=\$\('voice-style-save'\)\.hidden=true/);
 });
 
 test('pending decisions can be approved directly above the composer', async () => {
@@ -252,7 +252,7 @@ test('pending decisions can be approved directly above the composer', async () =
 
 test('settings page has a workbench switch with folder picker, and the chat log shows no scrollbar', async () => {
   const [html, js, main, preload, css] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-preload.cjs'), read('desktop-visual-system.css')]);
-  assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-on"[\s\S]*?id="workbench-off"[\s\S]*?id="workbench-add"/);
+  assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-toggle" type="checkbox" role="switch"[\s\S]*?id="workbench-add"/);
   assert.match(js, /api\('\/api\/workbench'/);
   assert.match(js, /window\.veilDesktop\.chooseFolder\(\)/);
   assert.match(preload, /chooseFolder: \(\) => ipcRenderer\.invoke\('chat:choose-folder'\)/);

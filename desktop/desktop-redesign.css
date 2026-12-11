@@ -154,15 +154,13 @@ body.detached-window[data-current-page="chat"] .voice-record-status{position:abs
 
 /* ---- 235: calm pass — one rounded window, avatar-first sidebar, no explanatory chrome ---- */
 html{background:transparent}
-.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.appearance-card .section-heading p,.models-card .section-heading p{display:none!important}
+.sidebar-brand,.sidebar-label,.sidebar-foot,.page-heading .eyebrow,.life-header>div>p,.activity-overview p,.appearance-card .section-heading p:not(.setting-help-panel p),.models-card .section-heading p:not(.setting-help-panel p){display:none!important}
 .avatar-btn{flex:none;cursor:pointer;line-height:0}
 .avatar-btn:hover img{box-shadow:0 0 0 3px rgba(125,105,95,.22)}
 .avatar-btn img{transition:box-shadow .15s}
 body.sidebar-collapsed .navigation{padding-top:22px}
 /* page headings: let the layout explain */
 .activity-overview{padding:0 0 14px;border:0;background:transparent;border-bottom:1px solid var(--veil-rule)}
-.activity-runtime{padding:14px 0;border-bottom:1px solid var(--veil-rule)}
-.activity-runtime strong{font-size:14px}
 .activity-filters button{border:0;background:transparent;color:var(--veil-soft)}
 .activity-filters button.active{background:var(--veil-paper);color:var(--veil-clay);font-weight:600}
 .page[data-page-view="mcp"] .surface,.mcp-card{border:0!important;border-bottom:1px solid var(--veil-rule)!important;border-radius:0!important;background:transparent!important;padding:14px 0!important}
@@ -174,4 +172,4 @@ body.sidebar-collapsed .navigation{padding-top:22px}
   .page:not([data-page-view="chat"]){padding:22px 18px}
 }
 @media(max-width:620px){.header-status-item{display:none}}
-.activity-runtime,.activity-overview{border-radius:0!important;box-shadow:none!important}
+.activity-overview{border-radius:0!important;box-shadow:none!important}

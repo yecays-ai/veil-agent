@@ -589,12 +589,11 @@ body:not(.detached-window) .topbar {
 #activity-view .workspace-activity-metric strong{overflow-wrap:anywhere}
 .workspace-feed-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(225px,1fr);gap:14px;align-items:start}
 .workspace-activity-aside{display:grid;gap:12px;min-width:0}
-#activity-view .workspace-feed,#activity-view .workspace-activity-service{padding:17px;min-width:0}
+#activity-view .workspace-feed{padding:17px;min-width:0}
 #activity-view .workspace-feed .activity-filters{display:flex;flex-wrap:wrap;gap:4px;margin:10px 0 16px}
 #activity-view .workspace-feed .activity-timeline{position:relative;margin-left:6px}
 #activity-view .workspace-feed .activity-timeline>:not(p){position:relative}
 #activity-view .workspace-feed .activity-timeline>:not(p)::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--veil-accent,var(--accent));position:absolute;left:-21px;top:16px;pointer-events:none}
-#activity-view .workspace-activity-service .activity-overview{border:0;box-shadow:none;padding:10px 0;background:none}
 /* Global Accessible Toggle Switch */
 .workspace-switch {
   position: relative;
@@ -736,7 +735,7 @@ body:not(.detached-window) .topbar .top-actions {
 }
 
 /* Unified Buttons & Controls Across ALL Pages (excluding inline/seg-tabs/switch buttons) */
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
   min-height: 32px;
   padding: 0 14px;
   border-radius: 10px !important;
@@ -748,7 +747,7 @@ body:not(.detached-window) .topbar .top-actions {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   transition: background 140ms ease, border-color 140ms ease, transform 110ms ease;
 }
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.workspace-switch):not(.composer button):not(.msg button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
   border-color: var(--veil-accent) !important;
   background: var(--veil-accent-soft) !important;
 }
@@ -1214,54 +1213,9 @@ body:not(.detached-window) .sidebar-person input {
 @media (max-width: 880px) {
   .workspace-activity-split { grid-template-columns: 1fr; }
 }
-.workspace-activity-controls {
-  display: grid;
-  gap: 12px;
-}
-.activity-switch-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 15px 18px;
-  border-radius: 16px;
-  border: 1px solid var(--veil-rule);
-  background: var(--glass-card);
-  backdrop-filter: blur(18px);
-}
-.activity-switch-card .activity-runtime {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 16px;
-  flex: 1;
-  margin: 0 !important;
-  padding: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-}
-.activity-switch-card .activity-runtime > div {
-  display: grid;
-  gap: 2px;
-}
-.activity-switch-card .activity-runtime > div .label {
-  font-size: 11.5px;
-  color: var(--veil-soft);
-}
-.activity-switch-card .activity-runtime > div strong {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--veil-ink);
-}
-.activity-service-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 18px;
-  border-radius: 16px;
-  border: 1px solid var(--veil-rule);
-  background: var(--glass-card);
-}
+.workspace-activity-controls {display:grid;gap:12px}
+.activity-setting-meta {display:flex;flex-wrap:wrap;gap:3px 12px;margin-top:4px;color:var(--veil-soft);font-size:12px;line-height:1.45}
+.activity-service-card {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px;color:var(--veil-soft);font-size:12px}
 .activity-feed-head {
   display: flex;
   align-items: center;

@@ -37,8 +37,14 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
-  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], allowed_hosts: ['github.com'] };
+  const modelFixture={use:{peter:'a',autonomy:'follow-chat',delegate:'',background:'a',glance:'follow-chat'},endpoints:[],
+    models:[{id:'a',label:'Fixture Model',model:'model-one',builtin:true,key_set:true},
+      {id:'b',label:'Fixture Model',model:'model-two',builtin:false,endpoint_name:'Test Channel',key_set:true}],
+    output_limits:{chat:2048,tools:128},authorized_models:[],request_options:{peter:{temperature:0.8,top_p:0.7}}};
+  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], web_hosts: ['github.com'] };
+  const activitySwitches = {'/api/activity':false, '/api/glance':false, '/api/quiet-hours':false};
   let mcpRevision = 0;
+  let voiceStyle = {available:true, enabled:false, text:'Fictional example.', samples:1, characters:18, limit:100};
   const media = new Map();
   const voiceFixture=wavFixture();
   const day=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -66,10 +72,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     }
     assert.equal(req.headers['x-token'], token, 'Agent API requests must keep the auth header');
     if (url.pathname === '/api/events') {
-      json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
-        busy: false, ready: true, stopped: false, stopping: false, pending,
-        live_context: { turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
+      json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', activity_enabled:activitySwitches['/api/activity'], glance_enabled:activitySwitches['/api/glance'],
+        quiet_enabled:activitySwitches['/api/quiet-hours'], quiet_hours:'23:00–07:00', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
+        busy: false, ready: true, stopped: false, stopping: false, pending, models:modelFixture,
+        live_context: { voice_style:voiceStyle, turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
+    } else if (url.pathname === '/api/voice-style') {
+      voiceStyle = {...voiceStyle, ...(await readBody(req))};json(res,{voice_style:voiceStyle});
     } else if (url.pathname === '/api/request-snapshots') {
       if(contextMode==='error'){json(res,{error:'Fictional snapshot read failure'},500);return;}
       json(res,{items:contextMode==='empty'?[]:Array.from({length:10},(_,index)=>({request_id:'context-'+index,kind:'chat',model:'fake',steps:1}))});
@@ -163,8 +172,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         mcpState={enabled:body.enabled,services:body.services};mcpRevision++;
       }
       json(res,{...mcpState,revision:mcpRevision,services:mcpState.services.map(item=>({...item,status:mcpState.enabled&&item.enabled?'connected':'off',tools:mcpState.enabled&&item.enabled?['echo']:[],error:null}))});
-    } else if (url.pathname === '/api/activity') {
-      json(res, { enabled: false });
+    } else if (Object.hasOwn(activitySwitches,url.pathname)) {
+      if(req.method==='POST')activitySwitches[url.pathname]=(await readBody(req)).enabled;
+      json(res, { enabled: activitySwitches[url.pathname] });
     } else if (url.pathname === '/api/budget/summary') {
       const totals = { spent_cny: '0.18', limit_cny: '30', remaining_cny: '29.82' };
       json(res, { schema_version: 1, day, month: day.slice(0, 7), daily: totals, monthly: { ...totals, limit_cny: '800', remaining_cny: '799.82' }, pending_cny: '0.00', ledger_unverified: false, categories: [{ id: 'autonomy', spent_cny: '0.18', pending_cny: '0.00', limit_cny: '10' }], model_summary: 'Fictional model: ¥0.18' });
@@ -177,7 +187,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         schema_version: 1, source: 'brain.db',
         counts: { active: 128, pinned: 14, archived: 9, tombstones: 2, pending_vector: 0, events_total: 18, events_pending_story: 1, events_pending_review: 0, week_added: 6, week_updated: 4 },
         trends: { '7d': [{ label: 'Mon', added: 1, updated: 0 }, { label: '今天', added: 2, updated: 1 }], '30d': [{ label: '第1周', added: 4, updated: 2 }] },
-        layers: [{ id: 'core', name: 'Brain 核心存储', status_text: '已启用 · 就绪 · 运行中', tone: 'good', detail: 'brain.db 唯一读写权威' }],
+        layers: [{ id: 'core', name: 'Brain 核心存储', status_text: '已启用 · 就绪 · 运行中', tone: 'good' }, { id:'vector', name:'向量索引', status_text:'受保护 · 就绪', tone:'good', protected_reason:'异常时使用关键词检索' }],
         activities: [{ time: new Date().toISOString(), kind: 'write', title: '整理回忆 · 书店约定', detail: '示例活动轨迹', memory_id: 'fictional-mem-1' }],
         health_summary: { status: 'good', status_label: '系统健康，零异常', good_count: 9, warn_count: 0, error_count: 0 },
         health_scanned_at: new Date().toISOString(),
@@ -237,14 +247,18 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         if (typeof b.enabled === 'boolean') previewWorkbench.enabled = b.enabled;
         if (b.add && !previewWorkbench.project_roots.includes(b.add)) previewWorkbench.project_roots.push(b.add);
         if (b.remove) previewWorkbench.project_roots = previewWorkbench.project_roots.filter(x => x !== b.remove);
-        if (b.add_host && !previewWorkbench.allowed_hosts.includes(b.add_host)) previewWorkbench.allowed_hosts.push(b.add_host);
-        if (b.remove_host) previewWorkbench.allowed_hosts = previewWorkbench.allowed_hosts.filter(x => x !== b.remove_host);
+        if (b.add_host && !previewWorkbench.web_hosts.includes(b.add_host)) previewWorkbench.web_hosts.push(b.add_host);
+        if (b.remove_host) previewWorkbench.web_hosts = previewWorkbench.web_hosts.filter(x => x !== b.remove_host);
       }
-      json(res, { state: previewWorkbench });
+      json(res, { ...previewWorkbench, image_ready: true });
     } else if (url.pathname === '/api/windows-apps') {
       json(res, { apps: [], candidates: [] });
+    } else if (url.pathname === '/api/models/use') {
+      const body=await readBody(req);modelFixture.use[body.role]=body.model;
+      json(res,{models:modelFixture});
     } else if (url.pathname === '/api/models') {
-      json(res, { ok: true, limits: { daily_cny: 30, monthly_cny: 800 }, endpoints: [], models: [] });
+      if(req.method==='POST'){const body=await readBody(req);modelFixture.request_options=body.request_options;}
+      json(res, { ok: true, limits:{daily_cny:30,monthly_cny:800},models:modelFixture });
     } else if (url.pathname === '/api/diagnostics/overview') {
       json(res, {
         schema_version: 1,
@@ -343,7 +357,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   })()`), true, 'voice-message control must sit centered inside the input field');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").getBoundingClientRect().width >= 30'), true, 'voice-message control must remain visible');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#voice-hold").parentElement.classList.contains("chat-input-shell")'),true,'voice-message control must stay attached to the text field');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("select:not(#model-picker-choice)").length===document.querySelectorAll(".veil-select-trigger").length'),true,'every native select must have the consistent dropdown control');
   await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#mcp-permission").previousElementSibling.querySelector(".veil-select-trigger").getAttribute("aria-expanded")==="true" && document.querySelector(".veil-select-menu.open").children.length===2'),true,'custom dropdown must expose all options');
   await chat.webContents.executeJavaScript('document.querySelector(".veil-select-menu.open").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
@@ -469,7 +483,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
 
   await chat.webContents.executeJavaScript(`(async()=>{const canvas=document.createElement('canvas');canvas.width=1800;canvas.height=1800;const ctx=canvas.getContext('2d');const pixels=ctx.createImageData(1800,1800);let n=0x13579bdf;for(let i=0;i<pixels.data.length;i+=4){n^=n<<13;n^=n>>>17;n^=n<<5;pixels.data[i]=n&255;pixels.data[i+1]=(n>>>8)&255;pixels.data[i+2]=(n>>>16)&255;pixels.data[i+3]=255}ctx.putImageData(pixels,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(blob.size<=5*1024*1024)throw new Error('fixture must exceed 5 MB');const file=new File([blob],'fictional.png',{type:'image/png'});const input=document.querySelector('#image-file');Object.defineProperty(input,'files',{configurable:true,value:[file]});return input.onchange()})()`);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), `image preview missing: ${JSON.stringify(await chat.webContents.executeJavaScript('(()=>({errors:[...document.querySelectorAll(".error")].map(e=>e.textContent),input:document.querySelector("#image-file").files?.[0]&&{name:document.querySelector("#image-file").files[0].name,type:document.querySelector("#image-file").files[0].type,size:document.querySelector("#image-file").files[0].size},preview:document.querySelector("#image-preview").textContent,hidden:document.querySelector("#image-preview").hidden}))()'))}`);
-  await chat.webContents.executeJavaScript('document.querySelector("#box").value="fictional image caption"; document.querySelector("#send").click()');
+  const instantPhoto=await chat.webContents.executeJavaScript('(()=>{document.querySelector("#box").value="fictional image caption";document.querySelector("#send").click();return document.querySelector("#log .msg.user:not([data-message-id]) .msg-image")?.src||""})()');
+  assert.match(instantPhoto,/^blob:/,'photo should appear in the timeline before upload finishes');
   await wait(() => images === 1, 'image was not uploaded');
   await wait(() => imageSendAttempts === 1 && chat.webContents.executeJavaScript('!document.querySelector("#send").disabled && [...document.querySelectorAll(".error")].some(e=>e.textContent.includes("正在处理上一条消息"))'), 'busy image send did not preserve a retryable preview');
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), true, 'busy send must keep the selected image');
@@ -558,6 +573,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   // Stage 3 P4/P5 Brain, Themes, Detached Pin & Custom CSS E2E checks
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelectorAll("#subnav-track .subnav-tab").length === 4'), 'brain-home or Nocturne 4-tab subnav did not render');
+  assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help-button"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-health]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-events]").click()');
@@ -623,7 +639,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>getComputedStyle(head.parentElement).display==="none")'),true,'empty favorites view must not leave avatar rows');
   await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .activity-switch-card").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity 2-col switch layout missing');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .settings-group").length===1 && document.querySelectorAll("#activity-view .settings-group [role=switch]").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity switches must share one settings group');
 
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:760,y:320})'), true, 'chat detach for pin test failed');
   let pinnedChat;
@@ -637,6 +653,56 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
   await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
+  await chat.webContents.executeJavaScript('document.querySelector(\'[aria-label="自动翻译的说明"]\').scrollIntoView({block:"center"}); void 0');
+  await new Promise(resolve=>setTimeout(resolve,240));
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
+  const settings = await chat.webContents.executeJavaScript(`(() => {
+    const info = document.querySelector('[aria-label="自动翻译的说明"]');
+    const toggle = document.querySelector('#chat-auto-translate');
+    const seen = () => !!info.nextElementSibling.getClientRects().length;
+    const start = toggle.checked, closed = !seen();
+    info.click();
+    const opened = info.nextElementSibling.matches(':popover-open') && toggle.checked === start;
+    if (!opened) console.error('popover fixture: '+JSON.stringify({inDOM:!!info.isConnected,target:info.popoverTargetElement?.id,panel:info.nextElementSibling.id,display:getComputedStyle(info).display,rect:info.getBoundingClientRect().toJSON(),shown:seen(),toggle:toggle.checked,start}));
+    info.click();
+    return {
+      closed, opened, closedAgain: !seen(),
+      noPhoneSwitch: !document.querySelector('#phone-web-push').getClientRects().length,
+      sharedPhotoStack: typeof window.veilCreatePhotoStack === 'function',
+    };
+  })()`);
+  assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".appearance-card .setting-help-button").length'),0,'appearance labels should not get redundant help');
+  await chat.webContents.executeJavaScript('document.querySelector("#use-peter").nextElementSibling.querySelector("button").click()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelector("#model-picker").open && document.querySelectorAll("#model-picker .model-picker-option").length===2'), 'model chooser did not open with both endpoints');
+  await chat.webContents.executeJavaScript('(() => { const input=document.querySelector("#model-picker .ts-control input"); input.focus(); input.value="Test Channel"; input.dispatchEvent(new Event("input",{bubbles:true})); })()');
+  await wait(()=>chat.webContents.executeJavaScript('document.querySelectorAll("#model-picker .model-picker-option").length===1'), 'model picker did not filter by provider');
+  await chat.webContents.executeJavaScript('document.querySelector("#model-picker .model-picker-option").click()');
+  await wait(()=>modelFixture.use.peter==='b', 'model picker saved the wrong same-name model');
+  await chat.webContents.executeJavaScript('document.querySelector(".model-advanced-panel summary").click();document.querySelector("#model-default-top-p").click();document.querySelector("#model-advanced-save").click()');
+  await wait(()=>modelFixture.request_options.peter?.top_p===undefined && modelFixture.request_options.peter?.temperature===.8, 'resetting Top P should omit it without changing temperature');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("context")');
+  for (const enabled of [true,false]) {
+    await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#voice-style-block").hidden && !document.querySelector("#voice-style-toggle").disabled'), 'voice sample switch unavailable');
+    await chat.webContents.executeJavaScript('document.querySelector("#voice-style-toggle").click()');
+    await wait(()=>voiceStyle.enabled===enabled, 'voice sample switch did not save '+enabled);
+  }
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
+  const wb = () => chat.webContents.executeJavaScript('document.querySelector("#workbench-toggle").click()');
+  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch not ready');
+  await wb();
+  await wait(()=>!previewWorkbench.enabled, 'workbench switch did not turn off');
+  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch did not settle');
+  await wb();
+  await wait(()=>previewWorkbench.enabled, 'workbench switch did not turn on');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("activity")');
+  for(const [id,route] of [['activity-toggle','/api/activity'],['glance-toggle','/api/glance'],['quiet-toggle','/api/quiet-hours']]){
+    for(const enabled of [true,false]){
+      await wait(()=>chat.webContents.executeJavaScript('!document.getElementById('+JSON.stringify(id)+').disabled'),id+' unavailable');
+      await chat.webContents.executeJavaScript('document.getElementById('+JSON.stringify(id)+').click()');
+      await wait(()=>activitySwitches[route]===enabled,id+' did not save '+enabled);
+    }
+  }
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 

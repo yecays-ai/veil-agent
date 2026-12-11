@@ -473,8 +473,11 @@ window.createVeilBrainDiagnostics = function ({
       enabledChk.type = 'checkbox';
       const initialEnabled = Boolean(settings.enabled && settings.schedule !== 'manual_only');
       enabledChk.checked = initialEnabled;
-      const chkLabel = el('label', '', '启用定期巡检 ');
-      chkLabel.prepend(enabledChk);
+      enabledChk.setAttribute('role', 'switch');
+      enabledChk.setAttribute('aria-label', '启用定期巡检');
+      const chkLabel = el('label', 'mcp-switch'), track = el('span', 'mcp-switch-track');
+      track.setAttribute('aria-hidden', 'true');
+      chkLabel.append(enabledChk, track);
       const schedSel = document.createElement('select');
       for (const [val, txt] of [['daily_night', '每日夜间自动检查'], ['every_6h', '每 6 小时检查'], ['manual_only', '仅手动检查']]) {
         const o = el('option', '', txt);
@@ -532,7 +535,7 @@ window.createVeilBrainDiagnostics = function ({
           if (saveSeq === healthSaveSeq) saveSchedBtn.disabled = false;
         }
       });
-      controls.append(chkLabel, schedSel, saveSchedBtn, schedMsg);
+      controls.append(el('span', '', '启用定期巡检'), chkLabel, schedSel, saveSchedBtn, schedMsg);
       schedBar.append(schedHead, controls);
 
       // Checks list (human summary upfront, technical evidence collapsed)

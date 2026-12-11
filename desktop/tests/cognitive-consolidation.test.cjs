@@ -218,7 +218,7 @@ test('Budget page renders cognitive consolidation cap/frequency form and persist
     }
     return { ok: true, json: async () => payload };
   };
-  const window = { renderWorkspaceBudget: null };
+  const window = { veilSettingHelp: () => new Element('details') };
   vm.runInNewContext(budgetSource, { window, document });
   await window.renderWorkspaceBudget(host, request);
 

@@ -1,0 +1,85 @@
+/*
+Vendored from https://github.com/TheSAAADSalmon/chat-photo-stack at cd66bba03382d6bed8d856b3d5fafc85a21cced4
+
+MIT License
+
+Copyright (c) 2026 TheSAAADSalmon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+/* chat-photo-stack — styles. Change the --cps-* variables to fit your app. MIT License. */
+.cps{
+  --cps-radius: 14px;
+  --cps-shadow: 0 2px 10px rgba(20, 24, 32, .14);
+  --cps-button-bg: rgba(0, 0, 0, .06);
+  --cps-button-color: rgba(0, 0, 0, .62);
+  --cps-button-font: 13px/1.3 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  --cps-gap: 8px;
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+}
+@media (prefers-color-scheme: dark){
+  .cps{ --cps-button-bg: rgba(255, 255, 255, .1); --cps-button-color: rgba(255, 255, 255, .72); --cps-shadow: 0 2px 10px rgba(0, 0, 0, .4); }
+}
+
+/* the pile. Sizes are fixed in the script (168 × 216 cards in a 200 × 228 box) — change both together. */
+.cps-cards{ position: relative; width: 200px; height: 228px; touch-action: pan-y; }
+.cps-card{
+  position: absolute; left: 16px; top: 6px; width: 168px; height: 216px;
+  border-radius: var(--cps-radius); overflow: hidden; box-shadow: var(--cps-shadow);
+  transition: transform .26s ease-out;   /* settling after you let go; switched off while dragging */
+  will-change: transform;                /* own layer from the start: avoids a brightness flash on HDR photos when the swipe begins */
+}
+.cps-card.cps-dragging{ transition: none; }
+.cps-card:not([data-pos="0"]){ pointer-events: none; }
+
+.cps-photo{
+  display: block; width: 100%; height: 100%; padding: 0; border: 0; margin: 0;
+  border-radius: var(--cps-radius); overflow: hidden; background: transparent; cursor: zoom-in; line-height: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.cps-img{
+  display: block; width: 100%; height: 100%; object-fit: cover; border-radius: var(--cps-radius);
+  user-select: none; -webkit-user-select: none; -webkit-user-drag: none;
+  dynamic-range-limit: standard;   /* HDR photos otherwise render brighter on their own layer than in the column */
+}
+
+/* expanded: one under another, each at its own aspect ratio (size set inline by the script) */
+.cps.cps-open{ display: inline-flex; flex-direction: column; gap: var(--cps-gap); padding-top: 6px; }
+.cps[data-side="right"].cps-open{ align-items: flex-end; }
+.cps-item{ position: relative; display: flex; flex: none; }   /* flex:none — while the stack's height animates, the column must not squeeze the slots */
+.cps[data-side="right"] .cps-item{ justify-content: flex-end; }
+.cps-item > .cps-photo{ flex: none; }   /* may be wider than its slot while changing shape — don't let the slot squeeze it */   /* while a photo changes size in its slot it grows from the side the column hugs */
+
+/* the "Show all / Collapse" pill, beside the photos, vertically centred on the pile / the first photo */
+.cps-toggle{
+  position: absolute; top: 114px; transform: translateY(-50%); z-index: 1;
+  will-change: transform;   /* its own layer, so a photo sliding over it covers background and text together */
+  display: inline-flex; justify-content: center; align-items: center; overflow: hidden;   /* text stays centred while the width eases */
+  padding: 6px 13px; border: 0; border-radius: 999px; background: var(--cps-button-bg); color: var(--cps-button-color);
+  font: var(--cps-button-font); white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.cps-item .cps-toggle{ top: 50%; }
+.cps[data-side="left"] .cps-toggle{ left: calc(100% + 10px); }
+.cps[data-side="right"] .cps-toggle{ right: calc(100% + 10px); }
+
+@media (prefers-reduced-motion: reduce){
+  .cps-card{ transition: none; }
+}

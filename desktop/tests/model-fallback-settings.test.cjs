@@ -8,7 +8,7 @@ const vm = require('node:vm');
 function setup(mobile=false) {
   const ids = new Map();
   const node = () => ({
-    children: [], value: '',
+    children: [], value: '', dataset: {},
     get firstChild() { return this.children[0]; },
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
@@ -38,13 +38,14 @@ test('model settings save just the ordered backup list and reflect server state'
   };
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
   const rows = () => $('model-fallback-list').children;
-  assert.equal(rows()[0].children[1], 'a');
-  assert.equal(rows()[1].children[0].checked, true);
-  assert.equal(rows()[2].children[0].disabled, true);
-  rows()[0].children[0].checked = true;
-  await rows()[0].children[0].onchange();
-  assert.equal(rows()[0].children[1], '2. a');
-  assert.equal(rows()[1].children[1], '1. b');
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].children[0].textContent, '1. b');
+  window.openVeilModelPicker = (_title, choices, _selected, choose) => {
+    assert.deepEqual(Array.from(choices, option => option.value), ['a']);
+    return choose('a');
+  };
+  await $('model-fallback-add').onclick();
+  assert.deepEqual(Array.from(rows(), row => row.children[0].textContent), ['1. b','2. a']);
 });
 
 test('phone advanced form saves and resets only basic parameters', async () => {
@@ -60,7 +61,6 @@ test('phone advanced form saves and resets only basic parameters', async () => {
   $('model-advanced-purpose').value = 'autonomy';
   window.createVeilModelSettings({ $, api, add() {}, syncVeilSelect() {}, isStopping: () => false })(view);
   assert.equal(desktopPanel.hidden, true);
-  assert.equal($('model-mobile-hint').hidden, false);
   $('model-advanced-temperature').value = '0';
   $('model-advanced-top-p').value = '0.7';
   $('model-advanced-max-tokens').value = '42';

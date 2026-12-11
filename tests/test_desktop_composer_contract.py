@@ -81,10 +81,9 @@ class DesktopComposerContract(unittest.TestCase):
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const start = script.indexOf('async function sendOneImage(');
-        assert.notEqual(start, -1, 'sendOneImage');
+        const start = script.indexOf('async function send(text)');
         const end = script.indexOf("$('new-chat').onclick=", start);
-        assert.ok(end > start, 'send()');
+        assert.ok(start >= 0 && end > start, 'send()');
         const posts = [], errors = [], responses = [], origins = [];
         let uuid = 0;
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
@@ -99,13 +98,20 @@ class DesktopComposerContract(unittest.TestCase):
             return {ok: true, status: 200, json: async () => next};
           },
           rememberBubbleOrigin: (id, source) => origins.push({id, source}),
-          uploadImage: async image => {
-            if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
-            if (!image.media) image.media = {id: 'media-' + image.key};
-            return image.media;
+          pendingTextBubbles: new Map(),
+          findMessageBubble: () => null,
+          takePendingText(id) {
+            const bubble = ctx.pendingTextBubbles.get(id);
+            ctx.pendingTextBubbles.delete(id);
+            return bubble;
           },
-          awaitingImages: new Map(),
-          add: (kind, message) => errors.push(message || kind),
+          flushRevealQueue() {}, syncMessageReceipt() {},
+          scrollIfFollowing: action => action(),
+          renderBubbleWithMotion: (_event, render) => render(),
+          add: (kind, message) => {
+            if (kind === 'error') errors.push(message);
+            return {remove() {}};
+          },
           resizeBox() {}, reportTyping() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
           imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
           log: {scrollTop: 0, scrollHeight: 0},
@@ -115,6 +121,12 @@ class DesktopComposerContract(unittest.TestCase):
           draftRequests: new Map(), pendingQuote: null, box: {value: ''},
           selectedImages: [],
         });
+        vm.runInContext(fs.readFileSync('desktop/chat-photos.js', 'utf8'), ctx);
+        ctx.refreshPhotoStack = () => {};
+        ctx.uploadImage = async image => {
+          if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
+          return image.media ||= {id: 'media-' + image.key};
+        };
         vm.runInContext(script.slice(start, end), ctx);
         (async () => {
           const first = photo('a');
@@ -133,7 +145,7 @@ class DesktopComposerContract(unittest.TestCase):
           assert.equal(posts.length, 2, 'the retry submitted the photo');
           assert.deepEqual(posts[1].body, posts[0].body, 'network retry must resend the first full payload');
           assert.equal(posts[0].body.text, 'look at this');
-          assert.ok(posts[0].body.request_id.startsWith('image-'));
+          assert.match(posts[0].body.request_id, /^photo-[a-z0-9-]+_[a-z0-9-]+$/);
           assert.deepEqual(origins, posts.map(post => ({id: post.body.request_id, source: ctx.box})));
           assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
           assert.ok(errors.some(message => message.includes('网络未确认')));

@@ -101,7 +101,8 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
 test('live send paths connect confirmed messages to the shared motion renderer', () => {
   const chat = fs.readFileSync(path.join(__dirname, '../chat.js'),'utf8');
   assert.match(chat,/fromBox[^\n]+rememberBubbleOrigin\(requestId\)/);
-  assert.match(chat,/rememberBubbleOrigin\(requestId,image\.cancel\?\.previousElementSibling\|\|box\)/);
+  const photos = fs.readFileSync(path.join(__dirname, '../chat-photos.js'),'utf8');
+  assert.match(photos,/rememberBubbleOrigin\(id,image\.cancel\?\.previousElementSibling\|\|box\)/);
   assert.match(chat,/const firstReply=e\.kind==='assistant'&&!roundHasReply/);
   assert.match(chat,/showEvent\(e,firstReply\?'first-reply':true\)/);
   assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
@@ -175,9 +176,9 @@ test('phone push opens the existing app on approval and opens chat from cold sta
 test('first enable requests iPhone permission and removing a stale subscription stays off', async () => {
   const settings = {public_key: 'BAE', subscribed: false};
   const calls = [], element = () => ({});
-  const panel = element(), toggle = element(), testPush = element(), status = element();
+  const panel = element(), toggle = element(), status = element();
   const elements = {'#phone-web-push': panel, '#phone-push-toggle': toggle,
-    '#phone-push-test': testPush, '#phone-push-status': status};
+    '#phone-push-status': status};
   const subscription = {toJSON: () => ({endpoint: 'fixture'}), unsubscribe: async () => calls.push('unsubscribe')};
   const registration = {pushManager: {
     getSubscription: async () => null,
@@ -195,7 +196,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
     document: {documentElement: {classList: {contains: () => true}}, querySelector: id => elements[id]},
     window: {PushManager: true, veilDesktop: {request: async (_, body) => {
       if (!body) return {ok: true, data: settings};
-      calls.push(body.test ? 'test' : body.subscription ? 'register' : 'remove');
+      calls.push(body.subscription ? 'register' : 'remove');
       return {ok: true, data: {}};
     }}},
   };
@@ -203,18 +204,19 @@ test('first enable requests iPhone permission and removing a stale subscription 
   vm.runInNewContext(bridge, context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(toggle.disabled, false);
-  await toggle.onclick();
+  await toggle.onchange();
   assert.deepEqual(calls, ['permission', 'subscribe', 'cache', 'register']);
-  assert.equal(testPush.hidden, false);
-  await testPush.onclick();
-  assert.equal(calls.at(-1), 'test');
-  await toggle.onclick();
+  assert.equal(toggle.checked, true);
+  assert.equal(status.hidden, true);
+  assert.ok(!bridge.includes('phone-push-test'));
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['remove', 'clear', 'unsubscribe']);
+  assert.equal(toggle.checked, false);
   settings.subscribed = true;
   Notification.permission = 'denied';
   vm.runInNewContext(bridge, context);
   await new Promise(resolve => setImmediate(resolve));
-  await toggle.onclick();
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-2), ['remove', 'clear']);
   assert.equal(calls.filter(call => call === 'permission').length, 1);
 
@@ -227,9 +229,9 @@ test('first enable requests iPhone permission and removing a stale subscription 
   });
   vm.runInNewContext(bridge, context);
   await new Promise(resolve => setImmediate(resolve));
-  await toggle.onclick();
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-4), ['drop-expired', 'subscribe', 'cache', 'register']);
-  assert.equal(status.textContent, '网页通知已开启。');
+  assert.equal(toggle.checked, true);
 
   settings.subscribed = true;
   registration.pushManager.getSubscription = async () => ({
@@ -240,7 +242,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1), 'drop-keyless');
   assert.equal(toggle.disabled, false);
-  await toggle.onclick();
-  await toggle.onclick();
+  await toggle.onchange();
+  await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });

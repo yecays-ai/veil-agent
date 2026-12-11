@@ -109,10 +109,14 @@
     const consCost = create('p', 'budget-subnote');
     const consCounts = create('p', 'budget-subnote');
     const consForm = create('form', 'filter-bar budget-edit-box');
-    const consEnLabel = create('label', 'budget-check', '启用后台巩固 ');
+    const consEnLabel = create('label', 'mcp-switch');
     const consEnInput = document.createElement('input');
     consEnInput.type = 'checkbox';
-    consEnLabel.append(consEnInput);
+    consEnInput.setAttribute('role', 'switch');
+    consEnInput.setAttribute('aria-label', '启用后台巩固');
+    const consEnTrack = create('span', 'mcp-switch-track');
+    consEnTrack.setAttribute('aria-hidden', 'true');
+    consEnLabel.append(consEnInput, consEnTrack);
     const consCapLabel = create('label', 'budget-field', '巩固日上限 ¥（0 暂停）');
     const consCapInput = document.createElement('input');
     Object.assign(consCapInput, { type: 'number', min: '0', max: '5', step: 'any', required: true });
@@ -132,16 +136,16 @@
     consSave.type = 'submit';
     const consNote = create('small', 'budget-save-note');
     consNote.setAttribute('role', 'status');
-    consForm.append(consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
+    consForm.append(create('span', '', '启用后台巩固'), consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
     consCard.append(consHead, consCost, consCounts, consForm);
 
     // 3. Module budget controls + breakdown card
     const catCard = create('article', 'veil-card');
     const catHead = create('div', 'veil-card-head');
-    const catTitleWrap = create('div');
+    const catTitleWrap = create('div', 'settings-title');
     catTitleWrap.append(
       create('h3', '', '各模块预算上限与今日支出明细'),
-      create('small', '', '自主活动、瞄一眼、经历整理有独立日上限；其余模块共用上方总预算'),
+      window.veilSettingHelp('各模块预算', '自主活动、瞄一眼、经历整理有独立日上限；其余模块共用总预算。', '自然醒与自主闹钟共用每日次数。剩余额度按剩余次数分给下一次，少花的留给后面；参考金额不是扣费硬上限，收尾可能另有调用；所有请求仍受总预算与预留限制。'),
     );
     catHead.append(catTitleWrap);
 
@@ -264,8 +268,8 @@
         const activity = data.autonomy_limits || {};
         capInputs.daily_max_runs.value = activity.daily_max_runs ?? '';
         const nextWake = activity.wake_active ? '本次结束后更新还可醒来的次数和额度。'
-          : `今日还可醒来 ${activity.remaining_runs ?? '—'} 次，下一次停止开工具参考金额约 ${currency(activity.next_run_budget_cny)}；可能另有收尾调用，并非精确扣费硬上限。`;
-        autonomyNote.textContent = `自然醒和自主闹钟共用每日次数。每天剩余额度 ÷ 剩余次数动态分配给下一次醒来；上次少花的钱留给后面。 ${nextWake} 当前自主最多 ${activity.max_tool_steps ?? '—'} 个工具步骤；瞄一眼独立最多 ${activity.glance_max_steps ?? '—'} 步。所有请求还共同受全程序日／月额度与预留保护限制。`;
+          : `今日还可醒来 ${activity.remaining_runs ?? '—'} 次，下一轮工具预算约 ${currency(activity.next_run_budget_cny)}。`;
+        autonomyNote.textContent = nextWake + ' 自主最多 ' + (activity.max_tool_steps ?? '—') + ' 步 · 瞄一眼最多 ' + (activity.glance_max_steps ?? '—') + ' 步。';
         for (const item of data.categories) {
           if (capInputs[item.id] && item.limit_cny != null) {
             capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);
