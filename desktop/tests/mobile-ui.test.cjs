@@ -138,3 +138,83 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   context.setBusy(false);
   assert.equal(context.typing,null);
 });
+
+test('phone push opens the existing app on approval and opens chat from cold start', async () => {
+  const hooks = new Map(), opened = [], notices = [];
+  const context = {
+    URL,
+    self: {
+      location: {origin: 'https://phone.example'},
+      addEventListener: (name, handler) => hooks.set(name, handler),
+      registration: {showNotification: async (title, opts) => notices.push([title, opts])},
+      clients: {matchAll: async () => [], openWindow: async url => opened.push(url)},
+    },
+    caches: {open: async () => ({match: async () => ({text: async () => 'https://phone.example/mobile/?t=local'})})},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../mobile-push-sw.js'), 'utf8'), context);
+  const run = (event, args) => new Promise((resolve, reject) =>
+    hooks.get(event)({...args, waitUntil: promised => promised.then(resolve, reject)}));
+  for (const kind of ['chat', 'chat', 'approval']) {
+    await run('push', {data: {json: () => ({kind, title: 'Peter', body: kind, approval: kind === 'approval' ? 'aaaaaaaaaaaa' : undefined})}});
+  }
+  assert.equal(notices.length, 3);
+  assert.ok(notices.every(([, opts]) => !opts.tag));
+  await run('notificationclick', {notification: {close() {}, data: notices[0][1].data}});
+  assert.equal(opened[0], 'https://phone.example/mobile/?t=local&from_push=chat');
+  const existing = [];
+  context.self.clients.matchAll = async () => [{
+    url: 'https://phone.example/mobile/?t=local',
+    postMessage: ({route}) => existing.push(route),
+    navigate: async url => { existing.push(url); return {focus: async () => existing.push('focused')}; },
+  }];
+  await run('notificationclick', {notification: {close() {}, data: notices[2][1].data}});
+  assert.deepEqual(existing, ['approval=aaaaaaaaaaaa', 'https://phone.example/mobile/?t=local&from_push=approval%3Daaaaaaaaaaaa', 'focused']);
+  assert.equal(opened.length, 1);
+});
+
+test('first enable requests iPhone permission and removing a stale subscription stays off', async () => {
+  const settings = {public_key: 'BAE', subscribed: false};
+  const calls = [], element = () => ({});
+  const panel = element(), toggle = element(), testPush = element(), status = element();
+  const elements = {'#phone-web-push': panel, '#phone-push-toggle': toggle,
+    '#phone-push-test': testPush, '#phone-push-status': status};
+  const subscription = {toJSON: () => ({endpoint: 'fixture'}), unsubscribe: async () => calls.push('unsubscribe')};
+  const registration = {pushManager: {
+    getSubscription: async () => null,
+    subscribe: async () => { calls.push('subscribe'); return subscription; },
+  }};
+  const Notification = {permission: 'default', requestPermission: async () => {
+    calls.push('permission'); Notification.permission = 'granted'; return Notification.permission;
+  }};
+  const context = {
+    URL, URLSearchParams, Uint8Array, Notification, atob, Response,
+    addEventListener() {}, isSecureContext: true, matchMedia: () => ({matches: true}),
+    location: {origin: 'https://phone.example', search: '?t=local', href: 'https://phone.example/mobile/?t=local'},
+    navigator: {serviceWorker: {addEventListener() {}, register: async () => {}, ready: Promise.resolve(registration)}},
+    caches: {open: async () => ({put: async () => calls.push('cache')}), delete: async () => calls.push('clear')},
+    document: {documentElement: {classList: {contains: () => true}}, querySelector: id => elements[id]},
+    window: {PushManager: true, veilDesktop: {request: async (_, body) => {
+      if (!body) return {ok: true, data: settings};
+      calls.push(body.test ? 'test' : body.subscription ? 'register' : 'remove');
+      return {ok: true, data: {}};
+    }}},
+  };
+  const bridge = fs.readFileSync(path.join(__dirname, '../mobile-bridge.js'), 'utf8');
+  vm.runInNewContext(bridge, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toggle.disabled, false);
+  await toggle.onclick();
+  assert.deepEqual(calls, ['permission', 'subscribe', 'cache', 'register']);
+  assert.equal(testPush.hidden, false);
+  await testPush.onclick();
+  assert.equal(calls.at(-1), 'test');
+  await toggle.onclick();
+  assert.deepEqual(calls.slice(-3), ['remove', 'clear', 'unsubscribe']);
+  settings.subscribed = true;
+  Notification.permission = 'denied';
+  vm.runInNewContext(bridge, context);
+  await new Promise(resolve => setImmediate(resolve));
+  await toggle.onclick();
+  assert.deepEqual(calls.slice(-2), ['remove', 'clear']);
+  assert.equal(calls.filter(call => call === 'permission').length, 1);
+});

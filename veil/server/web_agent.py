@@ -1333,7 +1333,7 @@ class Hub(ScreenPopMixin):
                 attachment = self.attachment_info(item.get('id')) if isinstance(item, dict) else None
                 if attachment:
                     safe_attachments.append(attachment)
-            self.push('assistant', text[len(prefix):],
+            settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
                       **({'message_id': message_id} if isinstance(message_id, str) else {}),

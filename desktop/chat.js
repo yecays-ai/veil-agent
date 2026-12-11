@@ -202,7 +202,7 @@ function showEvent(e,motion=false){
   if(e.kind==='approval'&&e.id!==pendingApproval){
     const card=col.querySelector('.approval[data-id="'+e.id+'"]');
     card.classList.add('done');card.querySelector('.status').textContent='审批已结束';
-  }
+  }else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
 }
 function applyRevealedEvent(e){
   if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}

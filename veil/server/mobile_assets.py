@@ -2,11 +2,9 @@
 import base64
 import json
 import os
-import re
 import threading
 from tempfile import NamedTemporaryFile
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from veil.paths import PROJECT_ROOT as ROOT
 
@@ -46,26 +44,6 @@ class MobileAssets:
         if name.endswith('.png'):
             mime = 'image/png'
         self._send(200, path.read_bytes(), mime)
-
-    def _get_notification_avatar(self, item, query):
-        # Bark on the paired phone can fetch just this image without the chat token.
-        match = re.fullmatch(r'assets/(bark-avatar-[a-f0-9]{32}\.jpg)', item)
-        if not match:
-            return False
-        path = self.server.data_dir / self.server.character / match[1]
-        try:
-            configured = urlsplit(self.server.bark_icon_url)
-            if query or configured.scheme != 'https' or configured.path != '/mobile/' + item or path.is_symlink():
-                raise FileNotFoundError
-            with path.open('rb') as source:
-                image = source.read(1024 * 1024 + 1)
-            if len(image) > 1024 * 1024 or not image.startswith(b'\xff\xd8\xff') or not image.endswith(b'\xff\xd9'):
-                raise FileNotFoundError
-        except (OSError, ValueError):
-            self._send(404, {'error': 'not found'})
-        else:
-            self._send(200, image, 'image/jpeg')
-        return True
 
     def _mobile_background_path(self):
         return self.server.data_dir / self.server.character / 'mobile-chat-background.jpg'
@@ -120,3 +98,34 @@ class MobileAssets:
             self._send(500, {'error': 'background storage failed'})
         else:
             self._send(200, {'ok': True})
+
+
+    def _mobile_push(self, post):
+        from veil.autonomy.phone_push import web_push_settings
+
+        if self.server.scheme != 'https':
+            self._send(400, {'error': '请用 HTTPS 手机入口。'})
+            return
+        try:
+            from importlib.util import find_spec
+            if find_spec("pywebpush") is None:
+                raise ImportError
+        except ImportError:
+            self._send(503, {'error': '电脑还没安装网页推送依赖。'})
+            return
+        try:
+            body = None
+            if post:
+                length = int(self.headers.get('Content-Length') or 0)
+                if not 0 < length <= 4096 or self.headers.get('Transfer-Encoding'):
+                    raise ValueError
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError
+            status, result = web_push_settings(self.server.data_dir, self.server.character, body)
+        except (ValueError, KeyError, TypeError):
+            self._send(400, {'error': '网页通知订阅格式不正确。'})
+        except OSError:
+            self._send(503, {'error': '暂时无法保存网页通知设置。'})
+        else:
+            self._send(status, result)

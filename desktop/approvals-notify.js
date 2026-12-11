@@ -1,6 +1,6 @@
 // Approval alerts: a desktop notification only for decisions waiting on the user.
 (function(){
-  let approvalsPrimed=false; const seenApprovalIds=new Set();
+  let approvalsPrimed=false, requestedApproval=''; const seenApprovalIds=new Set();
   function notifyNewApprovals(pending){
     const fresh=pending.filter(item=>!seenApprovalIds.has(item.id));
     pending.forEach(item=>seenApprovalIds.add(item.id));
@@ -24,9 +24,10 @@
     if(loadFailed)count.textContent=pending.length?pending.length+' 件待处理 · 没读到最新':'没读到申请列表，正在重试';
     else count.textContent=pending.length?pending.length+' 件待处理':'';
     list.replaceChildren(...pending.map(item=>card(item,false)));
+    focusRequested();
   }
   function card(item, compact){
-      const row=document.createElement('article');row.className='pending-approval';
+      const row=document.createElement('article');row.className='pending-approval';row.dataset.approvalId=item.id;
       const body=document.createElement('div');body.className='pending-approval-body';
       if(compact){
         const badge=document.createElement('span');badge.className='pending-badge';
@@ -49,9 +50,22 @@
       no.onclick=()=>window.decidePending(item.id,'denied',yes,no);
       actions.append(yes,no);row.appendChild(actions);return row;
   }
-  function openChat(){
+  function focusRequested(){
+    if(!requestedApproval)return;
+    const id=requestedApproval;
+    const node=id.startsWith('live-') ?
+      [...document.querySelectorAll('.approval:not(.done)')].find(card=>card.dataset.id===id.slice(5)) :
+      [...document.querySelectorAll('#chat-pending-approvals [data-approval-id]')].find(card=>card.dataset.approvalId===id);
+    if(!node)return;
+    requestedApproval='';
+    node.scrollIntoView?.({block:'center'});
+    node.querySelector('button')?.focus({preventScroll:true});
+  }
+  function openChat(approvalId){
     window.setPage('chat');
-    document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});
+    requestedApproval=typeof approvalId==='string'?approvalId:'';
+    if(requestedApproval)focusRequested();
+    else document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});
   }
   function renderTimeline(d,kind,text,time){
 
@@ -116,6 +130,6 @@
     window.decidePending=decidePending;
     return {get items(){return pendingApprovalItems},load:loadPendingApprovals};
   }
-  window.veilApprovalsNotify={render,openChat,renderTimeline,createLoader};
+  window.veilApprovalsNotify={render,openChat,focusRequested,renderTimeline,createLoader};
   window.veilDesktop.onOpenApprovals(openChat);
 })();

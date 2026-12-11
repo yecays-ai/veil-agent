@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
+from unittest.mock import patch
 
 from veil.server.mobile_gateway import create_server
 
@@ -76,7 +77,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
 
 class MobileLanTest(TestCase):
     @contextmanager
-    def phone(self, folder, observer=None, **options):
+    def phone(self, folder, observer=None, *, https_request=False, **options):
         desktop = ThreadingHTTPServer(('127.0.0.1', 0), FakeDesktop)
         desktop.calls = []
         desktop.observer = observer
@@ -84,7 +85,10 @@ class MobileLanTest(TestCase):
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
                 json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY}), encoding='utf8')
-            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)) as phone:
+            gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)
+            if https_request:
+                gateway.scheme = 'https'  # Exercise HTTPS-only routing; this fixture uses loopback HTTP.
+            with serve(gateway) as phone:
                 yield phone, desktop.calls
 
     def request(self, port, path, data=None, *, key=KEY, device=None):
@@ -102,6 +106,52 @@ class MobileLanTest(TestCase):
         finally:
             connection.close()
 
+    def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
+        import base64
+        from types import SimpleNamespace
+        from veil.autonomy import phone_push
+        from veil.core.agent_types import ChatOutput
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip('=')
+
+        subscription = {'endpoint': 'https://web.push.apple.com/fixture',
+                        'keys': {'p256dh': b64(b'\x04' + b'a' * 64), 'auth': b64(b'b' * 16)}}
+        with TemporaryDirectory() as folder, self.phone(folder, https_request=True) as (port, calls):
+            endpoint = '/api/mobile/push'
+            self.assertEqual(self.request(port, endpoint, key=None)[0], 403)
+            self.assertEqual(self.request(port, '/mobile/mobile-push-sw.js', key=None)[0], 200)
+            code, _, data = self.request(port, endpoint)
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(data)['subscribed'])
+            self.assertNotIn(b'PRIVATE KEY', data)
+            self.assertEqual(self.request(port, endpoint, {'subscription': {**subscription,
+                'endpoint': 'https://example.test/fixture'}})[0], 400)
+            self.assertEqual(self.request(port, endpoint, {'subscription': subscription})[0], 200)
+            with patch.object(phone_push, '_send_web', return_value=201) as send:
+                self.assertEqual(self.request(port, endpoint, {'test': True})[0], 200)
+                cfg = SimpleNamespace(id='fixture', name='Companion', root=folder)
+                store = SimpleNamespace(root=Path(folder))
+                hub = Hub('Companion', ActivityState(store.root / 'fixture/activity.json'))
+                hub.chat = SimpleNamespace(cfg=cfg, store=store)
+                with patch.object(phone_push, 'Thread') as worker:
+                    def thread(**args):
+                        return SimpleNamespace(start=lambda: args['target'](*args['args'], **args.get('kwargs', {})))
+                    worker.side_effect = thread
+                    hub.output(ChatOutput('Companion: private first bubble', message_id='one'))
+                    hub.output(ChatOutput('Companion: private second bubble', message_id='two'))
+                    phone_push.notify(cfg, 'approval', store=store, approval='a' * 12)
+                    phone_push.notify(cfg, 'danmaku', store=store)
+                self.assertEqual([c.args[1] for c in send.call_args_list],
+                                 ['test', 'chat', 'chat', 'approval', 'danmaku'])
+                self.assertEqual(send.call_args_list[3].args[3], 'a' * 12)
+                self.assertEqual([e['kind'] for e in hub.events], ['assistant', 'assistant'])
+                self.assertFalse(calls)
+            self.assertEqual(self.request(port, endpoint, {'subscription': None})[0], 200)
+            self.assertEqual(self.request(port, endpoint, {'test': True})[0], 409)
+
     def test_mobile_page_reuses_desktop_and_limits_access(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):
             self.assertEqual(self.request(port, '/mobile/')[0], 403)
@@ -118,23 +168,6 @@ class MobileLanTest(TestCase):
             self.assertEqual(self.request(port, '/api/exit', {})[0], 404)
             self.assertEqual(self.request(port, '/api/health')[0], 200)
             self.assertEqual(calls, [('GET', '/api/health', None)])
-
-    def test_bark_can_fetch_only_the_configured_jpeg_without_the_chat_key(self):
-        name = 'bark-avatar-' + 'a' * 32 + '.jpg'
-        path = '/mobile/assets/' + name
-        with TemporaryDirectory() as folder, self.phone(folder, bark_icon_url='https://phone.invalid' + path) as (port, calls):
-            role = Path(folder) / 'fixture'
-            role.mkdir()
-            image = b'\xff\xd8\xfffixture\xff\xd9'
-            (role / name).write_bytes(image)
-            (role / 'secret.jpg').write_bytes(image)
-            (role / name.replace('a' * 32, 'b' * 32)).write_bytes(image)
-            status, headers, body = self.request(port, path, key=None)
-            self.assertEqual((status, headers['Content-Type'], body), (200, 'image/jpeg', image))
-            for bad in (path + '?t=private', '/mobile/assets/secret.jpg',
-                        path.replace('a' * 32, 'b' * 32), '/mobile/assets/../' + name):
-                self.assertEqual(self.request(port, bad, key=None)[0], 404)
-            self.assertEqual(calls, [])
 
     def test_shared_chat_actions_and_life_forward_without_a_second_backend(self):
         examples = {

@@ -365,3 +365,105 @@ if (!window.veilDesktop) {
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeApps(); });
 }
+
+if (document.documentElement.classList.contains('mobile')) {
+  const panel = document.querySelector('#phone-web-push');
+  const toggle = document.querySelector('#phone-push-toggle');
+  const test = document.querySelector('#phone-push-test');
+  const status = document.querySelector('#phone-push-status');
+  const openPushRoute = route => {
+    if (typeof route !== 'string') return;
+    const approval = route.match(/^approval(?:=([a-f0-9]{12}|live-\d+))?$/);
+    if (approval) window.veilApprovalsNotify?.openChat(approval[1]);
+    else if (route === 'chat') (window.veilSetPage || window.setPage)?.('chat');
+  };
+  const openFromNotification = () => {
+    const url = new URL(location.href);
+    const route = url.searchParams.get('from_push') || url.hash.replace(/^#push-/, '');
+    if (!route) return;
+    openPushRoute(route);
+    url.searchParams.delete('from_push');
+    if (url.hash.startsWith('#push-')) url.hash = '';
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  };
+  addEventListener('DOMContentLoaded', openFromNotification, { once: true });
+  addEventListener('hashchange', openFromNotification);
+  navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data?.type === 'veil-push-open') openPushRoute(event.data.route);
+  });
+  if (panel) {
+    panel.hidden = false;
+    toggle.disabled = true;
+    if (!isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      status.textContent = '请用受信任的 HTTPS 手机入口。';
+    } else if (!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) {
+      status.textContent = '请从 iPhone 主屏幕上的网页图标进入，再开启通知。';
+    } else {
+      (async () => {
+        const api = window.veilDesktop.request;
+        const setup = await api('/api/mobile/push');
+        if (!setup.ok) throw new Error(setup.data.error || '读不到网页通知设置。');
+        await navigator.serviceWorker.register('/mobile/mobile-push-sw.js');
+        const registration = await navigator.serviceWorker.ready;
+        const encoded = setup.data.public_key.replace(/-/g, '+').replace(/_/g, '/');
+        const key = Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')), c => c.charCodeAt(0));
+        let subscription = await registration.pushManager.getSubscription();
+        const storedKey = subscription && new Uint8Array(subscription.options.applicationServerKey);
+        if (storedKey && (storedKey.length !== key.length || !storedKey.every((value, index) => value === key[index]))) {
+          await subscription.unsubscribe();
+          subscription = null;
+        }
+        let enabled = setup.data.subscribed;
+        if (enabled && !subscription) status.textContent = '这台手机没有有效订阅，请关闭后重新开启。';
+        const rememberLaunch = async () => {
+          const launch = new URL('/mobile/', location.origin);
+          launch.searchParams.set('t', new URLSearchParams(location.search).get('t') || '');
+          await (await caches.open('veil-phone-push')).put('/mobile/push-launch', new Response(launch.href));
+        };
+        if (enabled && subscription) await rememberLaunch();
+        const render = () => {
+          toggle.disabled = false;
+          toggle.textContent = enabled ? '关闭网页通知' : '开启网页通知';
+          test.hidden = !enabled;
+        };
+        toggle.onclick = async () => {
+          toggle.disabled = true;
+          try {
+            if (!enabled) {
+              if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted')
+                throw new Error('没有获得通知权限。');
+              subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+              await rememberLaunch();
+            }
+            const next = await api('/api/mobile/push', { subscription: enabled ? null : subscription.toJSON() });
+            if (!next.ok) throw new Error(next.data.error || '通知设置没保存。');
+            enabled = !enabled;
+            if (!enabled) {
+              await caches.delete('veil-phone-push');
+              await subscription?.unsubscribe();
+              subscription = null;
+            }
+            status.textContent = enabled ? '网页通知已开启。' : '网页通知已关闭。';
+          } catch (error) {
+            status.textContent = Notification.permission === 'denied'
+              ? 'iPhone 未允许通知，请到系统设置打开。' : error.message;
+          } finally { render(); }
+        };
+        test.onclick = async () => {
+          test.disabled = true;
+          try {
+            const result = await api('/api/mobile/push', { test: true });
+            if (result.status === 410) {
+              enabled = false;
+              await subscription?.unsubscribe();
+              subscription = null;
+              render();
+            }
+            status.textContent = result.ok ? '测试已交给苹果，请看手机通知。' : result.data.error || '测试没发出去。';
+          } finally { test.disabled = false; }
+        };
+        render();
+      })().catch(error => { status.textContent = error.message; });
+    }
+  }
+}

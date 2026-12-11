@@ -222,17 +222,17 @@ test('live context view shows request activity and can be detached read-only', a
 test('pending decisions can be approved directly above the composer', async () => {
   const vm = require('node:vm');
   const node = () => ({
-    children: [], appendChild(x){ this.children.push(x); }, append(...xs){ this.children.push(...xs); },
+    dataset: {}, children: [], appendChild(x){ this.children.push(x); }, append(...xs){ this.children.push(...xs); },
     replaceChildren(...xs){ this.children = xs; }
   });
   const nodes = Object.fromEntries(['chat-pending-approvals','pending-approvals-block',
     'pending-approvals-list','pending-approvals-count'].map(id => [id,node()]));
-  let selected, decision, clickNotification;
+  let selected, decision, clickNotification, focused;
   const window = {veilDesktop:{onOpenApprovals(fn){clickNotification=fn;}},
     setPage(page){selected=page;}, decidePending(id,state){decision=[id,state];}};
-  const document = {getElementById:id=>nodes[id],createElement:node,querySelector:()=>null,hasFocus:()=>true};
+  const document = {getElementById:id=>nodes[id],createElement:node,querySelector:()=>null,querySelectorAll:selector=>selector.includes('chat-pending-approvals') ? nodes['chat-pending-approvals'].children : [],hasFocus:()=>true};
   vm.runInNewContext(await read('approvals-notify.js'),{window,document});
-  window.veilApprovalsNotify.render([{id:'printer',status:'pending',kind:'enable',prompt:'开启打印机'}]);
+  window.veilApprovalsNotify.render([{id:'printer',status:'pending',kind:'enable',prompt:'开启打印机'}, {id:'budget',status:'pending',kind:'budget',prompt:'追加预算'}]);
   const inline=nodes['chat-pending-approvals'];
   assert.equal(inline.hidden,false);
   const buttons=inline.children[0].children[1].children;
@@ -242,6 +242,9 @@ test('pending decisions can be approved directly above the composer', async () =
   assert.equal(selected,undefined);
   clickNotification();
   assert.equal(selected,'chat');
+  for (const card of inline.children) card.querySelector=()=>({focus(){focused=card.dataset.approvalId;}});
+  clickNotification('budget');
+  assert.equal(focused,'budget');
   window.veilApprovalsNotify.render([]);
   assert.equal(inline.hidden,true);
   assert.match(await read('chat.html'), /<footer id="composer-footer">\s*<section id="chat-pending-approvals"/);
