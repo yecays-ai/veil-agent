@@ -138,3 +138,35 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   context.setBusy(false);
   assert.equal(context.typing,null);
 });
+
+test('phone push opens the existing app on approval and opens chat from cold start', async () => {
+  const hooks = new Map(), opened = [], notices = [];
+  const context = {
+    URL,
+    self: {
+      location: {origin: 'https://phone.example'},
+      addEventListener: (name, handler) => hooks.set(name, handler),
+      registration: {showNotification: async (title, opts) => notices.push([title, opts])},
+      clients: {matchAll: async () => [], openWindow: async url => opened.push(url)},
+    },
+    caches: {open: async () => ({match: async () => ({text: async () => 'https://phone.example/mobile/?t=local'})})},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../mobile-push-sw.js'), 'utf8'), context);
+  const run = (event, args) => new Promise((resolve, reject) =>
+    hooks.get(event)({...args, waitUntil: promised => promised.then(resolve, reject)}));
+  for (const kind of ['chat', 'chat', 'approval']) {
+    await run('push', {data: {json: () => ({kind, title: 'Peter', body: kind})}});
+  }
+  assert.equal(notices.length, 3);
+  assert.ok(notices.every(([, opts]) => !opts.tag));
+  await run('notificationclick', {notification: {close() {}, data: notices[0][1].data}});
+  assert.equal(opened[0], 'https://phone.example/mobile/?t=local#push-chat');
+  const existing = [];
+  context.self.clients.matchAll = async () => [{
+    url: 'https://phone.example/mobile/?t=local',
+    navigate: async url => { existing.push(url); return {focus: async () => existing.push('focused')}; },
+  }];
+  await run('notificationclick', {notification: {close() {}, data: notices[2][1].data}});
+  assert.deepEqual(existing, ['https://phone.example/mobile/?t=local#push-approval', 'focused']);
+  assert.equal(opened.length, 1);
+});

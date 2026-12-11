@@ -120,3 +120,34 @@ class MobileAssets:
             self._send(500, {'error': 'background storage failed'})
         else:
             self._send(200, {'ok': True})
+
+
+    def _mobile_push(self, post):
+        from veil.autonomy.phone_push import web_push_settings
+
+        if self.server.scheme != 'https':
+            self._send(400, {'error': '请用 HTTPS 手机入口。'})
+            return
+        try:
+            from importlib.util import find_spec
+            if find_spec("pywebpush") is None:
+                raise ImportError
+        except ImportError:
+            self._send(503, {'error': '电脑还没安装网页推送依赖。'})
+            return
+        try:
+            body = None
+            if post:
+                length = int(self.headers.get('Content-Length') or 0)
+                if not 0 < length <= 4096 or self.headers.get('Transfer-Encoding'):
+                    raise ValueError
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError
+            status, result = web_push_settings(self.server.data_dir, self.server.character, body)
+        except (ValueError, KeyError, TypeError):
+            self._send(400, {'error': '网页通知订阅格式不正确。'})
+        except OSError:
+            self._send(503, {'error': '暂时无法保存网页通知设置。'})
+        else:
+            self._send(status, result)

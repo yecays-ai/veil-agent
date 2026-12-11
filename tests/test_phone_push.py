@@ -111,3 +111,34 @@ class PhonePushTests(unittest.TestCase):
                 'VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test\n'
                 'VEIL_BARK_OPEN_URL=https://phone.example/?session=sensitive\n', encoding='utf-8')
             self.assertNotIn('url', phone_push._payload(cfg))
+
+
+    def test_web_push_encrypts_payload_and_never_follows_redirects(self):
+        import base64
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from requests import Session, Response
+
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip('=')
+
+        public = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            Encoding.X962, PublicFormat.UncompressedPoint)
+        target = 'https://web.push.apple.com/fixture'
+        subscription = {'endpoint': target, 'keys': {'p256dh': b64(public), 'auth': b64(b'a' * 16)}}
+        with TemporaryDirectory() as folder:
+            phone_push.web_push_settings(folder, 'fixture', {'subscription': subscription})
+
+            def transmit(request, **kwargs):
+                self.assertEqual(request.url, target)
+                self.assertFalse(kwargs['allow_redirects'])
+                self.assertEqual(request.headers['content-encoding'], 'aes128gcm')
+                self.assertTrue(request.headers['Authorization'].lower().startswith('vapid '))
+                response = Response()
+                response.status_code = 201
+                response._content = b''
+                return response
+
+            with patch.object(Session, 'send', side_effect=transmit) as send:
+                self.assertEqual(phone_push.web_push_settings(folder, 'fixture', {'test': True})[0], 200)
+                send.assert_called_once()

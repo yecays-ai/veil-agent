@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
+from unittest.mock import patch
 
 from veil.server.mobile_gateway import create_server
 
@@ -76,7 +77,7 @@ class FakeDesktop(BaseHTTPRequestHandler):
 
 class MobileLanTest(TestCase):
     @contextmanager
-    def phone(self, folder, observer=None, **options):
+    def phone(self, folder, observer=None, *, https_request=False, **options):
         desktop = ThreadingHTTPServer(('127.0.0.1', 0), FakeDesktop)
         desktop.calls = []
         desktop.observer = observer
@@ -84,7 +85,10 @@ class MobileLanTest(TestCase):
         with serve(desktop) as port:
             (Path(folder) / 'web_service.json').write_text(
                 json.dumps({'port': port, 'token': LOCAL_KEY, 'gateway_token': GATEWAY_KEY}), encoding='utf8')
-            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)) as phone:
+            gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, KEY, 'fixture', **options)
+            if https_request:
+                gateway.scheme = 'https'  # Exercise HTTPS-only routing; this fixture uses loopback HTTP.
+            with serve(gateway) as phone:
                 yield phone, desktop.calls
 
     def request(self, port, path, data=None, *, key=KEY, device=None):
@@ -101,6 +105,49 @@ class MobileLanTest(TestCase):
                 return response.status, response.headers, response.read()
         finally:
             connection.close()
+
+    def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
+        import base64
+        from types import SimpleNamespace
+        from veil.autonomy import phone_push
+        from veil.core.agent_types import ChatOutput
+
+        def b64(raw):
+            return base64.urlsafe_b64encode(raw).decode().rstrip('=')
+
+        subscription = {'endpoint': 'https://web.push.apple.com/fixture',
+                        'keys': {'p256dh': b64(b'\x04' + b'a' * 64), 'auth': b64(b'b' * 16)}}
+        with TemporaryDirectory() as folder, self.phone(folder, https_request=True) as (port, calls):
+            endpoint = '/api/mobile/push'
+            self.assertEqual(self.request(port, endpoint, key=None)[0], 403)
+            self.assertEqual(self.request(port, '/mobile/mobile-push-sw.js', key=None)[0], 200)
+            code, _, data = self.request(port, endpoint)
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(data)['subscribed'])
+            self.assertNotIn(b'PRIVATE KEY', data)
+            self.assertEqual(self.request(port, endpoint, {'subscription': {**subscription,
+                'endpoint': 'https://example.test/fixture'}})[0], 400)
+            self.assertEqual(self.request(port, endpoint, {'subscription': subscription})[0], 200)
+            with patch.object(phone_push, '_send_web', return_value=True) as send:
+                self.assertEqual(self.request(port, endpoint, {'test': True})[0], 200)
+                cfg = SimpleNamespace(id='fixture', name='Companion', root=folder)
+                store = SimpleNamespace(root=Path(folder))
+                rendered = []
+                with patch.object(phone_push, 'Thread') as worker:
+                    def thread(**args):
+                        return SimpleNamespace(start=lambda: args['target'](*args['args'], **args.get('kwargs', {})))
+                    worker.side_effect = thread
+                    publish = phone_push.for_wake(rendered.append, cfg, store=store)
+                    publish(ChatOutput('private first bubble', message_id='one'))
+                    publish(ChatOutput('private second bubble', message_id='two'))
+                    phone_push.notify(cfg, 'approval', store=store)
+                    phone_push.notify(cfg, 'danmaku', store=store)
+                self.assertEqual([c.args[1] for c in send.call_args_list],
+                                 ['test', 'chat', 'chat', 'approval', 'danmaku'])
+                self.assertEqual(len(rendered), 2)
+                self.assertFalse(calls)
+            self.assertEqual(self.request(port, endpoint, {'subscription': None})[0], 200)
+            self.assertEqual(self.request(port, endpoint, {'test': True})[0], 409)
 
     def test_mobile_page_reuses_desktop_and_limits_access(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):

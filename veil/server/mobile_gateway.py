@@ -180,11 +180,14 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         if preview:
             path = '/media/' + preview.group(1)
         file_request = not post and FILES.fullmatch(path) and '..' not in path
-        allowed = path == '/api/mobile/background' or path in (POST if post else GET) or file_request
+        allowed = path in {'/api/mobile/background', '/api/mobile/push'} or path in (POST if post else GET) or file_request
         if not allowed:
             self._send(404, {'error':'not available on the phone link'})
             return
         if not self._guard((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
+            return
+        if path == '/api/mobile/push':
+            self._mobile_push(post)
             return
         if path == '/api/mobile/background':
             if post:
