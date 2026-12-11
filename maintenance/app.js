@@ -4,7 +4,7 @@
   const REPO = 'https://github.com/yecays-ai/veil-agent';
   const state = {
     repo: null, activity: null, health: null,
-    range: 8, fileFilter: 'all', findingTool: 'all',
+    range: 8, fileFilter: 'all', findingFilter: 'pending',
     week: null, moduleSearch: '', fileSearch: '', findingSearch: '',
   };
   const COLORS = {
@@ -53,7 +53,7 @@
     return `${REPO}/blob/${encodeURIComponent(revision || 'main')}/${encoded}#L${line || 1}`;
   }
   function kindLabel(kind) {
-    return { error: '实际错误', potential: '潜在问题', advice: '维护建议' }[kind] || kind;
+    return { error: '实际错误', potential: '待复核', advice: '维护建议' }[kind] || kind;
   }
   function statusLabel(tool) {
     return { ok: '完成', error: '失败', unavailable: '未安装' }[tool.status] || tool.status;
@@ -175,10 +175,10 @@
     if (!health) { box.innerHTML = empty('尚未生成体检数据。'); return; }
     const counts = health.summary?.by_kind || {};
     const failed = health.summary?.failed_tools || [];
+    const pending = pendingCodeql();
     box.innerHTML = `
       <div><strong class="not-covered">${counts.error == null ? '未覆盖' : num(counts.error)}</strong><span>实际错误</span></div>
-      <div><strong class="${counts.potential == null ? 'not-covered' : ''}">${counts.potential == null ? '未覆盖' : num(counts.potential)}</strong><span>潜在问题</span></div>
-      <div><strong>${counts.advice == null ? '—' : num(counts.advice)}</strong><span>维护建议</span></div>
+      <div><strong class="${pending == null ? 'not-covered' : ''}">${pending == null ? '未完成' : num(pending)}</strong><span>待复核线索</span></div>
       <p class="fineprint" style="grid-column:1/-1">${failed.length ? `未完成工具：${h(failed.join('、'))}` : `${h(stamp(health.generated_at))}`}</p>`;
   }
 
@@ -396,7 +396,6 @@
       $('#scan-aside').textContent = '未生成';
       $('#count-error').textContent = '未覆盖';
       $('#count-potential').textContent = '—';
-      $('#count-advice').textContent = '—';
       $('#change-summary').textContent = '—';
       $('#finding-table tbody').innerHTML = `<tr><td colspan="5">${empty('没有可展示的体检结果。')}</td></tr>`;
       return;
@@ -406,15 +405,15 @@
     toolGrid.innerHTML = tools.map((tool) => `
       <article class="tool-card ${tool.status === 'ok' ? '' : 'error'}">
         <div class="tool-card-head"><h3>${h(tool.name)}</h3><span class="status-pill ${statusClass(tool)}">${h(statusLabel(tool))}</span></div>
-        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${tool.status === 'ok' ? num(tool.id === 'codeql' ? tool.findings.length : tool.raw_count) + ' 条' : '—'}</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
+        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${tool.status === 'ok' ? num(tool.id === 'codeql' ? tool.findings.length : tool.raw_count) + (tool.id === 'codeql' ? ' 条扫描命中' : ' 条') : '—'}</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
         <p>${h(tool.note || '')}</p>
       </article>`).join('');
     const counts = health.summary?.by_kind || {};
     $('#count-error').textContent = counts.error == null ? '未覆盖' : num(counts.error);
     $('#count-error').className = counts.error == null ? 'not-covered' : '';
-    $('#count-potential').textContent = counts.potential == null ? '未覆盖' : num(counts.potential);
-    $('#count-potential').className = counts.potential == null ? 'not-covered' : '';
-    $('#count-advice').textContent = counts.advice == null ? '—' : num(counts.advice);
+    const pending = pendingCodeql();
+    $('#count-potential').textContent = pending == null ? '未完成' : num(pending);
+    $('#count-potential').className = pending == null ? 'not-covered' : '';
     renderChanges();
     renderFindings();
     renderCoverage();
@@ -462,7 +461,17 @@
   }
 
   function allFindings() {
-    return (state.health?.tools || []).flatMap((tool) => (tool.findings || []).map((finding) => ({ ...finding, toolStatus: tool.status })));
+    return (state.health?.tools || []).flatMap((tool) => tool.status === 'ok' ? tool.findings || [] : []);
+  }
+
+  function pendingCodeql() {
+    const scan = state.health?.tools?.find((tool) => tool.id === 'codeql' && tool.status === 'ok');
+    return scan ? scan.findings.filter(needsReview).length : null;
+  }
+
+  function needsReview(finding) {
+    return finding.kind === 'error'
+      || (finding.tool === 'codeql' && !['deferred', 'dismissed'].includes(finding.review));
   }
 
   function renderFindings() {
@@ -470,22 +479,25 @@
     const health = state.health;
     if (!health) { table.innerHTML = `<tr><td colspan="5">${empty('没有结果。')}</td></tr>`; return; }
     const query = state.findingSearch.toLowerCase();
-    const findings = allFindings().filter((finding) => (state.findingTool === 'all' || finding.tool === state.findingTool)
+    const filter = state.findingFilter;
+    const findings = allFindings().filter((finding) => (filter === 'all'
+      || (filter === 'pending' ? needsReview(finding)
+        : filter === 'advice' ? finding.kind === 'advice' : finding.review === filter))
       && `${finding.path} ${finding.message} ${finding.rule}`.toLowerCase().includes(query));
     table.innerHTML = findings.map((finding) => `
       <tr class="clickable" data-href="${h(sourceUrl(health.revision, finding.path, finding.line))}">
-        <td><span class="kind-badge ${h(finding.kind)}">${h(kindLabel(finding.kind))}</span></td>
+        <td><span class="kind-badge ${h(finding.kind)}">${h(({ deferred: '已审暂缓', dismissed: '已审排除' })[finding.review] || kindLabel(finding.kind))}</span></td>
         <td><span class="tool-badge">${h(finding.tool_name || finding.tool)}</span></td>
         <td class="path">${h(finding.path)}</td>
         <td class="num">${h(finding.line)}</td>
         <td>${h(finding.message)}</td>
-      </tr>`).join('') || `<tr><td colspan="5">${empty('当前筛选没有结果；这不代表扫描失败。')}</td></tr>`;
+      </tr>`).join('') || `<tr><td colspan="5">${empty('这个筛选下没有记录。扫描状态见上方。')}</td></tr>`;
     $$('#finding-table tr[data-href]').forEach((row) => row.addEventListener('click', () => window.open(row.dataset.href, '_blank', 'noopener')));
-    $$('#finding-filters button').forEach((button) => button.classList.toggle('is-active', button.dataset.findingTool === state.findingTool));
+    $$('#finding-filters button').forEach((button) => button.classList.toggle('is-active', button.dataset.findingFilter === state.findingFilter));
     const failed = (health.summary?.failed_tools || []);
     $('#finding-note').textContent = failed.length
       ? `未完成工具：${failed.join('、')}。它们的发现不会按 0 条展示；Vulture 未完成时不判断消失。`
-      : 'Vulture 参与新增/消失；Radon 只展示排行与数量，不判断修复状态。点击行可直接打开 GitHub 源码。';
+      : '默认只列待复核；已审记录和维护建议可切换查看。点击行可直接打开 GitHub 源码。';
   }
 
   function renderCoverage() {
@@ -508,7 +520,7 @@
     box.innerHTML = [...history].reverse().slice(0, 8).map((item) => {
       const tools = item.tool_counts || {};
       return `<div class="timeline-item"><strong>${h(item.week || '—')} · ${num(item.finding_total)} 条</strong>
-      <span>${h(stamp(item.generated_at))} · Vulture ${tools.vulture == null ? '—' : num(tools.vulture)} · Radon ${tools.radon == null ? '—' : num(tools.radon)} 个 D–F · CodeQL ${item.counts?.potential == null ? '—' : num(item.counts.potential)} 条待核实 · ${(item.failed_tools || []).length ? `未完成 ${h(item.failed_tools.join('、'))}` : '工具均完成'}</span></div>`;
+      <span>${h(stamp(item.generated_at))} · Vulture ${tools.vulture == null ? '—' : num(tools.vulture)} · Radon ${tools.radon == null ? '—' : num(tools.radon)} 个 D–F · CodeQL ${item.counts?.potential == null ? '—' : num(item.counts.potential)} 条扫描命中 · ${(item.failed_tools || []).length ? `未完成 ${h(item.failed_tools.join('、'))}` : '工具均完成'}</span></div>`;
     }).join('');
   }
 
@@ -573,7 +585,7 @@
             <div><span>本周新增</span><strong class="pos">${week.added == null ? '—' : `+${num(week.added)}`}</strong></div>
             <div><span>本周删除</span><strong class="neg">${week.deleted == null ? '—' : `−${num(week.deleted)}`}</strong></div>
             <div><span>净变化</span><strong class="${deltaClass(week.net)}">${signed(week.net)}</strong></div>
-            <div><span>体检发现</span><strong>${scan ? num(scan.finding_total) : '未扫描'}</strong></div>
+            <div><span>待复核线索</span><strong>${scan?.pending_codeql == null ? '—' : num(scan.pending_codeql)}</strong></div>
           </div>
         </div>
       </section>
@@ -593,7 +605,7 @@
             <div class="file-mini"><span>${h(mode)} · ${num(item.samples)} 个样本</span><span>等待 ${(item.wait_median_seconds / 60).toFixed(1)} 分 / 机器 ${(item.usage_median_seconds / 60).toFixed(1)} 分</span></div>`).join('')
             : empty('这一周没有可用的 Windows 回归样本。')}</div>
           <div><h3>体检摘要</h3>${scan ? `<div class="week-scan-summary">
-              <span>建议 ${num((scan.counts || {}).advice)}</span><span>潜在 ${num((scan.counts || {}).potential)}</span>
+              <span>待复核 ${num(scan.pending_codeql)}</span>
               <span>${(scan.failed_tools || []).length ? `未完成 ${h(scan.failed_tools.join('、'))}` : '工具均完成'}</span></div>
               <p class="fineprint">${h(stamp(scan.generated_at))} · ${h((scan.revision || '').slice(0, 12))}</p>`
             : empty('这一周没有运行深度体检；不补造结果。')}</div>
@@ -672,7 +684,7 @@
     $('#file-search').addEventListener('input', (event) => { state.fileSearch = event.target.value; renderFiles(); });
     $('#finding-search').addEventListener('input', (event) => { state.findingSearch = event.target.value; renderFindings(); });
     $$('#finding-filters button').forEach((button) => button.addEventListener('click', () => {
-      state.findingTool = button.dataset.findingTool;
+      state.findingFilter = button.dataset.findingFilter;
       renderFindings();
     }));
     window.addEventListener('hashchange', () => showView(location.hash.slice(1), false));

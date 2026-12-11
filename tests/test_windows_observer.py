@@ -14,8 +14,8 @@ from veil.windows.desktop_access import IdleClock, desktop_access, program_input
 from veil.tools.tools_agent import tool_policy
 from veil.chat.request_context import model_tool_result
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.windows.windows_discovery import SENSITIVE_LABEL
 from veil.windows.windows_observer import (
-    SENSITIVE_LABEL,
     ObservationError,
     ObservationPaused,
     capture_looks_blank,

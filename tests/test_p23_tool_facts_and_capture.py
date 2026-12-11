@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
-from veil.chat.chat_search import search_tool_history, tool_activity_metadata
+from veil.chat.chat_search import recent_tool_facts_context, search_tool_history, tool_activity_metadata
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
 from veil.chat.stickers import StickerLibrary
 from veil.core.veil_agent import (
@@ -16,7 +16,6 @@ from veil.core.veil_agent import (
     Chat,
     Store,
     load_character,
-    recent_tool_facts_context,
 )
 from veil.server.web_agent import Hub
 

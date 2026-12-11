@@ -272,7 +272,7 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
 
         monitors: List[Dict[str, Any]] = []
 
-        def _enum_monitor(hmon, hdc, rect_p, lparam):
+        def _enum_monitor(_hmon, _hdc, rect_p, _lparam):
             rect = rect_p.contents
             monitors.append({
                 'id': len(monitors),

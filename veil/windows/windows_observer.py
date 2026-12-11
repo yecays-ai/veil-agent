@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from veil.windows.desktop_access import DesktopBusy, desktop_access
 from veil.windows.windows_discovery import (
-    BROWSER_PROCESSES, SENSITIVE_LABEL, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
+    BROWSER_PROCESSES, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
 )
 from veil import prompts
 from veil.windows.windows_enumeration import enumerate_top_level_windows, foreground_window_identity

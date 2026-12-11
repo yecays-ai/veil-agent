@@ -43,7 +43,7 @@ from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, now, timeline_time)
 from veil.chat.chat_search import (
-    interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
+    interrupted_tool_action_context, nowhere_activity_metadata,
     safe_tool_activity_detail,
 )
 from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
