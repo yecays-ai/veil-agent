@@ -122,11 +122,25 @@ class FindingDiffTests(unittest.TestCase):
         self.assertEqual(recovered['new'], [])
         self.assertEqual(recovered['resolved'], [])
 
+    def test_same_finding_at_two_lines_only_resolves_the_removed_occurrence(self):
+        removed = {**self.make(), 'line': 4}
+        stays = {**removed, 'line': 21}
+        old = {'tools': [{'id': 'vulture', 'status': 'ok', 'findings': [removed, stays]}]}
+        diff = scan.diff_findings([stays], old, self.tools())
+        self.assertEqual(diff['resolved'], [removed])
+        self.assertEqual(diff['persisting'], [stays['id']])
+        self.assertEqual(diff['new'], [])
+
     def test_radon_is_never_treated_as_fixed(self):
         radon = self.make(tool='radon', path='veil/a.py', message='big complexity')
         old = {'schema': 1, 'tools': [{'findings': [radon]}]}
         diff = scan.diff_findings([], old, self.tools())
         self.assertEqual(diff['resolved'], [])
+
+    def test_radon_summary_counts_all_results_not_just_the_ranked_list(self):
+        radon = {'id': 'radon', 'status': 'ok', 'raw_count': 297,
+                 'findings': [self.make(tool='radon')] * 30}
+        self.assertEqual(scan.summary_for([radon])['by_kind']['advice'], 297)
 
     def test_missing_tool_is_not_zero_problems(self):
         missing = scan.tool_error('vulture', 'Vulture', None, 0, b'', b'')

@@ -21,7 +21,7 @@ permissions:
 
 concurrency:
   group: repository-maintenance-${{ github.ref }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
@@ -35,6 +35,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.ref || 'refs/heads/main' }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -42,22 +44,21 @@ jobs:
         with:
           node-version: '24'
       - name: Restore previous published records
+        if: github.event_name != 'pull_request'
         run: |
           mkdir -p maintenance/records
-          if git fetch --quiet origin maintenance-records; then
-            git show FETCH_HEAD:records/health.json > "$RUNNER_TEMP/previous-health.json" 2>/dev/null || rm -f "$RUNNER_TEMP/previous-health.json"
-            if [ -s "$RUNNER_TEMP/previous-health.json" ]; then
-              cp "$RUNNER_TEMP/previous-health.json" maintenance/records/health.json
-            fi
-            git show FETCH_HEAD:records/activity.json > maintenance/records/activity.json 2>/dev/null || rm -f maintenance/records/activity.json
-          fi
+          git fetch --quiet origin maintenance-records
+          git show FETCH_HEAD:records/health.json > "$RUNNER_TEMP/previous-health.json"
+          cp "$RUNNER_TEMP/previous-health.json" maintenance/records/health.json
+          git show FETCH_HEAD:records/activity.json > maintenance/records/activity.json
       - name: Install deep-scan tools
         if: github.event_name != 'push'
+        continue-on-error: true
         run: python -m pip install vulture==2.16 radon==6.0.1
       - name: Collect size, weekly history and module deltas
         run: python scripts/repo_health.py --json maintenance/records/repo.json --history-weeks 26 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Collect CI timings and recent PR activity
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/repo_health_ci.py --json maintenance/records/activity.json --weeks 12 | tee -a "$GITHUB_STEP_SUMMARY"
@@ -77,6 +78,7 @@ jobs:
           name: maintenance-site
           path: maintenance
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
   deploy:
@@ -94,32 +96,40 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
       - uses: actions/download-artifact@v4
         with:
           name: maintenance-site
           path: site
+      - name: Reject stale artifacts on a partial rerun
+        if: github.run_attempt > 1
+        run: |
+          if [ "$(jq -r '.revision.hash' site/records/repo.json)" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::The artifact is from an older main commit. Re-run all jobs to refresh it."
+            exit 1
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
       - name: Persist maintenance records
+        if: github.event_name != 'push'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git checkout --orphan maintenance-records
-          git rm -rf .
-          mkdir -p records
-          for name in health activity; do
-            if [ -f "site/records/$name.json" ]; then
-              cp "site/records/$name.json" "records/$name.json"
-            fi
-          done
+          git fetch --quiet origin maintenance-records
+          git switch --detach FETCH_HEAD
+          cp site/records/{health,activity}.json records/
           git add records
           if git diff --cached --quiet; then
             echo 'No maintenance records to persist.'
           else
             git commit -m "Update repository maintenance records"
-            git push --force origin HEAD:maintenance-records
+            git push origin HEAD:maintenance-records
           fi

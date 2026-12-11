@@ -76,7 +76,7 @@
     const messages = [];
     if (!state.activity) messages.push('GitHub 活动数据没有生成，PR / CI 区域显示为不可用，不会当作零。');
     else if (state.activity.history_status === 'unavailable') messages.push('GitHub Actions 历史读取失败，CI 耗时显示为不可用。');
-    else if (state.activity.history_status === 'partial') messages.push('部分 CI 运行详情未读到，耗时统计只覆盖成功读取的样本。');
+    else if (state.activity.history_status === 'partial') messages.push('CI 历史不完整，耗时只统计已读取的样本。');
     else if ((state.activity.activity?.errors || []).length) messages.push('部分 PR / CI 状态未能从 GitHub 读取。');
     if (!state.health) messages.push('体检数据没有生成，体检页不会显示为 0 个问题。');
     else if ((state.health.summary?.failed_tools || []).length) messages.push('有体检工具未执行或失败；结果区会明确标出，不按零问题处理。');
@@ -406,7 +406,7 @@
     toolGrid.innerHTML = tools.map((tool) => `
       <article class="tool-card ${tool.status === 'ok' ? '' : 'error'}">
         <div class="tool-card-head"><h3>${h(tool.name)}</h3><span class="status-pill ${statusClass(tool)}">${h(statusLabel(tool))}</span></div>
-        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${num(tool.findings?.length)} 条</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
+        <div class="tool-meta"><span>${h(tool.version || '版本未知')}</span><span>${tool.status === 'ok' ? num(tool.raw_count) + ' 条' : '—'}</span><span>${tool.duration_seconds == null ? '—' : `${h(tool.duration_seconds)} 秒`}</span></div>
         <p>${h(tool.note || '')}</p>
       </article>`).join('');
     const counts = health.summary?.by_kind || {};

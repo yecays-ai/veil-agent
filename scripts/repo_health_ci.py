@@ -67,15 +67,19 @@ def week_key(value):
 def ci_history(repo, weeks, now):
     since = (now - timedelta(weeks=weeks)).date().isoformat()
     runs = []
-    for page in range(1, 4):
-        batch = api(repo, f'workflows/tests.yml/runs?event=pull_request&status=success'
-                          f'&per_page=100&page={page}&created=%3E%3D{since}')['workflow_runs']
+    truncated = False
+    for page in range(1, 11):
+        data = api(repo, f'workflows/tests.yml/runs?event=pull_request&status=success'
+                         f'&per_page=100&page={page}&created=%3E%3D{since}')
+        batch = data['workflow_runs']
         runs.extend(batch)
         if len(batch) < 100:
             break
         oldest = min(datetime.fromisoformat(run['created_at']) for run in batch)
-        if oldest < now - timedelta(weeks=weeks):
+        if oldest < now - timedelta(weeks=weeks) or len(runs) >= data['total_count']:
             break
+    else:
+        truncated = True
     eligible = []
     by_week = {}
     for run in runs:
@@ -87,8 +91,10 @@ def ci_history(repo, weeks, now):
         # A busy week can contain dozens of PR runs. Four spread across the week
         # keeps the report representative without spending a minute per update.
         candidates = by_week[week]
-        step = max(1, len(candidates) // 4)
-        eligible.extend(candidates[::step][:4])
+        if len(candidates) <= 4:
+            eligible.extend(candidates)
+        else:
+            eligible.extend(candidates[i * (len(candidates) - 1) // 3] for i in range(4))
 
     def sample_run(run):
         try:
@@ -131,7 +137,7 @@ def ci_history(repo, weeks, now):
                 'usage_median_seconds': round(median(usage), 1),
             }
         result.append({'week': week, 'modes': modes})
-    return result, samples, missed, len(eligible)
+    return result, samples, missed, len(eligible), truncated
 
 
 def current_activity(repo):
@@ -168,15 +174,18 @@ def current_activity(repo):
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
         result['errors'].append(f'待合并 PR：{exc}')
     try:
-        closed = pulls(repo, 'closed', 20)
-        for pr in closed:
-            if pr.get('merged_at'):
-                result['recent_merged'].append({
-                    'number': pr['number'], 'title': pr['title'], 'merged_at': pr['merged_at'],
-                    'url': pr['html_url'],
-                })
-            if len(result['recent_merged']) >= 8:
-                break
+        merged = subprocess.run(
+            ['gh', 'pr', 'list', '--repo', repo, '--state', 'merged', '--limit', '100',
+             '--search', 'sort:updated-desc', '--json', 'number,title,mergedAt,url'],
+            capture_output=True, timeout=30,
+        )
+        if merged.returncode:
+            raise RuntimeError(_error(merged))
+        rows = sorted(json.loads(merged.stdout), key=lambda pr: pr['mergedAt'], reverse=True)
+        result['recent_merged'] = [
+            {'number': pr['number'], 'title': pr['title'], 'merged_at': pr['mergedAt'],
+             'url': pr['url']} for pr in rows[:8]
+        ]
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
         result['errors'].append(f'近期合入：{exc}')
     return result
@@ -239,10 +248,11 @@ def main():
         'activity': {},
     }
     try:
-        weeks, samples, missed, sampled = ci_history(args.repo, args.weeks, now)
+        weeks, samples, missed, sampled, truncated = ci_history(args.repo, args.weeks, now)
         data.update(weeks=weeks, samples=samples, missed_job_reads=missed, sampled_runs=sampled)
-        if missed:
+        if missed or truncated:
             data['history_status'] = 'partial'
+            data['history_error'] = 'GitHub 只返回最近 1,000 次工作流。' if truncated else '部分任务详情读取失败。'
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
         data['history_status'] = 'unavailable'
         data['history_error'] = str(exc)

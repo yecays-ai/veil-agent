@@ -1,6 +1,7 @@
 """Run the small, reviewed deep-scan set and write structured findings."""
 
 import argparse
+from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -195,7 +196,6 @@ def diff_findings(current, previous, tools, last_success=None):
     change_tools = {tool['id'] for tool in tools
                     if tool['id'] == 'vulture' and tool['status'] == 'ok'}
     current = [item for item in current if item['tool'] in change_tools]
-    current_ids = {item['id'] for item in current}
     if last_success is None:
         last_success = previous_success(previous)
     baseline = last_success.get('vulture')
@@ -208,14 +208,31 @@ def diff_findings(current, previous, tools, last_success=None):
             'not_compared': sorted({item['id'] for item in tools if item['id'] not in change_tools}),
             'message': '首次采集，只建立 Vulture 基线；Radon 只展示排行和数量，不判断修复状态。',
         }
-    old = baseline.get('findings', [])
-    old = [item for item in old if item['tool'] in change_tools]
-    old_ids = {item['id'] for item in old}
+    previous_by_id = defaultdict(list)
+    for item in baseline.get('findings', []):
+        if item['tool'] in change_tools:
+            previous_by_id[item['id']].append(item)
+    pending, persisting, new = [], [], []
+    for item in current:
+        candidates = previous_by_id[item['id']]
+        same_line = next((old for old in candidates if old['line'] == item['line']), None)
+        if same_line is None:
+            pending.append(item)
+        else:
+            candidates.remove(same_line)
+            persisting.append(item['id'])
+    for item in pending:
+        candidates = previous_by_id[item['id']]
+        if candidates:
+            candidates.pop(0)
+            persisting.append(item['id'])
+        else:
+            new.append(item)
     return {
         'status': 'compared',
-        'new': [item for item in current if item['id'] not in old_ids],
-        'persisting': [item['id'] for item in current if item['id'] in old_ids],
-        'resolved': [item for item in old if item['id'] not in current_ids],
+        'new': new,
+        'persisting': persisting,
+        'resolved': [item for candidates in previous_by_id.values() for item in candidates],
         'previous_revision': baseline.get('revision'),
         'not_compared': sorted({item['id'] for item in tools if item['id'] not in change_tools}),
         'message': '只比较 Vulture 上一次成功结果；Radon 只保留排行和数量趋势，不判断修复状态。',
@@ -228,6 +245,9 @@ def summary_for(tools):
     if successful:
         counts['advice'] = 0
     for tool in successful:
+        if tool['id'] == 'radon':
+            counts['advice'] += tool['raw_count']
+            continue
         for finding in tool['findings']:
             kind = finding['kind']
             counts[kind] = (counts.get(kind) or 0) + 1

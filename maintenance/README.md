@@ -58,7 +58,7 @@ python -m http.server 8765 --bind 127.0.0.1 --directory maintenance
 - 手动 `workflow_dispatch`：同一套流程，可随时重跑。
 - 每次 push 到 `main`：只刷新体积数据并部署；CI 历史、扫描结果沿用上次发布值，不重复抓取。
 - CI 历史和深度扫描只在周检、手动触发和维护相关 PR 中更新。
-- PR 只有改动维护脚本、工作流或 `maintenance/` 时才运行一次构建校验，不进入日常产品 PR 的等待路径。
+- PR 只有改动维护脚本、工作流或 `maintenance/` 时才运行构建校验，不读取 CI API、不发布。正式任务串行排队，开跑时取最新 main；只有周检和手动扫描写回历史。
 - 部署方式：使用 GitHub 官方 Pages 流程（`actions/configure-pages`、`actions/upload-pages-artifact`、`actions/deploy-pages`）；不再通过推送 `gh-pages` 触发网站发布。`maintenance-records` 只存 `records/health.json` 与 `records/activity.json` 作为下一次运行的历史输入。`maintenance/records/` 是本地生成目录，已在 `.gitignore` 中排除。
 - 成本：公开仓库的 Actions 分钟免费；不引入付费模型、数据库或常驻服务器。普通 push 约 1 分钟，周检约 2 分钟，主要耗时在 GitHub API 读取 CI 详情。
 
