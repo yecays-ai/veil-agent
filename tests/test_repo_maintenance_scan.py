@@ -1,0 +1,134 @@
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    'repo_maintenance_scan', ROOT / 'scripts' / 'repo_maintenance_scan.py')
+scan = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(scan)
+
+
+class VultureParsingTests(unittest.TestCase):
+    def test_windows_paths_and_variable_findings(self):
+        text = (
+            "veil\\brain\\recall.py:109: unused variable 'activation' (100% confidence, 1 line)\n"
+            "veil\\windows\\icons.py:275: unused variable 'hdc' (100% confidence, 1 line)\n"
+        )
+        rows = scan.vulture_findings(text)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['path'], 'veil/brain/recall.py')
+        self.assertEqual(rows[0]['line'], 109)
+        self.assertEqual(rows[0]['confidence'], 100)
+        self.assertEqual(rows[0]['kind'], 'advice')
+        self.assertTrue(rows[0]['id'])
+        self.assertEqual(rows[0]['id'], scan.vulture_findings(text)[0]['id'])
+
+    def test_unknown_lines_are_ignored(self):
+        self.assertEqual(scan.vulture_findings('not a vulture line'), [])
+
+
+class RadonParsingTests(unittest.TestCase):
+    def test_only_high_complexity_blocks_are_kept_and_sorted(self):
+        data = {
+            'veil/a.py': [
+                {'type': 'function', 'name': 'small', 'lineno': 1, 'endline': 5, 'complexity': 7, 'rank': 'B'},
+                {'type': 'function', 'name': 'big', 'lineno': 10, 'endline': 30, 'complexity': 44, 'rank': 'F'},
+                {'type': 'function', 'name': 'medium', 'lineno': 40, 'endline': 60, 'complexity': 24, 'rank': 'D'},
+            ],
+            'veil/b.py': [
+                {'type': 'function', 'name': 'huge', 'lineno': 2, 'endline': 50, 'complexity': 80, 'rank': 'F'},
+            ],
+        }
+        rows, total = scan.radon_findings(json.dumps(data), limit=2)
+        self.assertEqual(total, 3)
+        self.assertEqual([row['symbol'] for row in rows], ['huge', 'big'])
+        self.assertEqual(rows[0]['rank'], 'F')
+        self.assertEqual(rows[0]['length'], 49)
+        self.assertTrue(rows[0]['source_url'].endswith('#L2'))
+
+    def test_malformed_json_fails_closed(self):
+        with self.assertRaises(json.JSONDecodeError):
+            scan.radon_findings('{', limit=2)
+
+
+class FindingDiffTests(unittest.TestCase):
+    def make(self, tool='vulture', path='veil/a.py', message='unused variable x'):
+        return {
+            'id': scan.finding_id(tool, path, message), 'tool': tool, 'tool_name': 'Tool',
+            'kind': 'advice', 'rule': 'unused-code', 'path': path, 'line': 1,
+            'message': message, 'source_url': 'https://example.invalid',
+        }
+
+    def tools(self, vulture='ok'):
+        return [
+            {'id': 'vulture', 'status': vulture},
+            {'id': 'radon', 'status': 'ok'},
+        ]
+
+    def test_first_run_is_a_baseline_not_fake_changes(self):
+        current = [self.make(message='one')]
+        diff = scan.diff_findings(current, None, self.tools())
+        self.assertEqual(diff['status'], 'baseline')
+        self.assertEqual(diff['new'], [])
+        self.assertEqual(diff['persisting'], [current[0]['id']])
+        self.assertEqual(diff['resolved'], [])
+        self.assertIn('radon', diff['not_compared'])
+
+    def test_new_persisting_and_resolved(self):
+        old = {
+            'schema': 1,
+            'tools': [{'id': 'vulture', 'status': 'ok',
+                       'findings': [self.make(message='old'), self.make(message='stays')]}],
+        }
+        current = [self.make(message='stays'), self.make(message='new')]
+        diff = scan.diff_findings(current, old, self.tools())
+        self.assertEqual(diff['status'], 'compared')
+        self.assertEqual([item['message'] for item in diff['new']], ['new'])
+        self.assertEqual(len(diff['persisting']), 1)
+        self.assertEqual([item['message'] for item in diff['resolved']], ['old'])
+
+    def test_failed_vulture_does_not_resolve_previous_findings(self):
+        old = {
+            'schema': 1,
+            'tools': [{'id': 'vulture', 'status': 'ok',
+                       'findings': [self.make(message='old')]}],
+        }
+        diff = scan.diff_findings([], old, self.tools(vulture='error'))
+        self.assertEqual(diff['new'], [])
+        self.assertEqual(diff['resolved'], [])
+        self.assertIn('vulture', diff['not_compared'])
+
+    def test_recovery_compares_against_last_success(self):
+        old = self.make(message='old')
+        last_success = {'vulture': {'findings': [old], 'generated_at': 'before', 'revision': 'old'}}
+        failed = {'schema': 1, 'tools': [{'id': 'vulture', 'status': 'error', 'findings': []}],
+                  'last_success': last_success}
+        failure = scan.diff_findings([], failed, self.tools(vulture='error'), last_success)
+        self.assertEqual(failure['resolved'], [])
+        recovered = scan.diff_findings([old], failed, self.tools(), last_success)
+        self.assertEqual(recovered['new'], [])
+        self.assertEqual(recovered['resolved'], [])
+
+    def test_radon_is_never_treated_as_fixed(self):
+        radon = self.make(tool='radon', path='veil/a.py', message='big complexity')
+        old = {'schema': 1, 'tools': [{'findings': [radon]}]}
+        diff = scan.diff_findings([], old, self.tools())
+        self.assertEqual(diff['resolved'], [])
+
+    def test_missing_tool_is_not_zero_problems(self):
+        missing = scan.tool_error('vulture', 'Vulture', None, 0, b'', b'')
+        self.assertEqual(missing['status'], 'unavailable')
+        self.assertIn('不会把未执行显示成 0', missing['note'])
+        self.assertEqual(missing['findings'], [])
+        summary = scan.summary_for([missing])
+        self.assertIsNone(summary['by_kind']['error'])
+        self.assertIsNone(summary['by_kind']['potential'])
+        self.assertIsNone(summary['by_kind']['advice'])
+        self.assertEqual(summary['failed_tools'], ['vulture'])
+
+
+if __name__ == '__main__':
+    unittest.main()
