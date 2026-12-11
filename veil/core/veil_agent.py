@@ -995,7 +995,7 @@ class Chat(MessageDelivery):
         # log, so they do not change when the visible window rolls forward.
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
-            autonomy_facts=autonomy_message_facts(events[self.session_start:]))
+            autonomy_facts=autonomy_message_facts(events[self.session_start:], id_for=self._message_id))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     @staticmethod

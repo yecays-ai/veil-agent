@@ -122,37 +122,46 @@ def with_timeline(content, previous, current):
     return lead + str(content or '')
 
 
-def autonomy_message_facts(rows):
+def autonomy_message_facts(rows, id_for=None):
     """For the first row of each autonomous wake: her last message before it and the wakes since.
 
     Read from the whole conversation log rather than the visible window, so the p.s. stays factually
     right and byte-identical after old rows scroll out; a wake whose first row scrolled out adds none.
+    Rows written before message_id existed get the same deterministic id the history projection uses
+    when id_for is the chat's message-id fallback.
     """
     facts = {}
     seen_runs = set()
     last_user = None
-    wakes_since = {}
+    wakes_since = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
         when = row.get('time') if isinstance(row.get('time'), str) else ''
         if row.get('role') == 'user' and not row.get('recalled'):
-            last_user, wakes_since = when or None, {}
+            last_user, wakes_since = when or None, set()
         elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
             run = str(row['autonomy_run_id'])
             if run in seen_runs:
                 continue
             seen_runs.add(run)
             if when:
-                wakes_since[run] = when
-            facts[row.get('message_id')] = (last_user, len(wakes_since))
+                wakes_since.add(run)
+            key = row.get('message_id')
+            if key is None and id_for is not None:
+                key = id_for(row)
+            facts[key] = (last_user, len(wakes_since))
     return facts
 
 
-def model_history_messages(chat, events, photo_placeholder, autonomy_facts=None):
-    """Format each visible row for the model; keep private print originals off the UI."""
+def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
+    """Format each visible row for the model; keep private print originals off the UI.
+
+    The caller passes the silence facts for autonomous p.s. lines from the whole conversation; reading
+    them from the visible events here would silently drift once the window rolls forward.
+    """
     from veil.life.life_state import local_time_label
-    facts = autonomy_message_facts(events) if autonomy_facts is None else autonomy_facts
+    facts = autonomy_facts
     model_history = []
     previous_time = None
     for message in events:
@@ -187,10 +196,11 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts=None)
                 last_user, wake_count = fact
                 origin = message.get('autonomy_origin')
                 place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-                note = f'\n[p.s. you sent this on your own at an autonomous wake{place}'
+                note = f'\n[p.s. you sent this on your own during an autonomous wake{place}'
                 if last_user:
+                    times = 'time' if wake_count == 1 else 'times'
                     note += (f'; she had not written since {local_time_label(last_user)}'
-                             f'; you had woken and messaged her {wake_count} time(s) since')
+                             f'; you had woken and messaged her {wake_count} {times} since')
                 content += note + ']'
         if message['role'] == 'user' and not message.get('recalled'):
             content = with_message_source(content, message.get('source'))
@@ -887,7 +897,7 @@ class InitialRequest:
                     *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient],
                 ]
         event_time = event_time or stamp
-        model_events = (getattr(chat, 'model_history_events', None) or [])[:len(getattr(chat, 'history', None) or [])]
+        model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
         previous_time = model_events[-1].get('time') if model_events else None
         # Ticket 597: the current message and its next history row use one timeline helper, so the
         # boundary and minute the model reads now are exactly what it re-reads next request.
@@ -900,7 +910,7 @@ class InitialRequest:
                 from veil.life.life_state import local_time_label
                 self.runtime_required.append(self.user)
                 self.user = {'role': 'user', 'content':
-                             f'[VEIL runtime wake; not a user message.] [{local_time_label(event_time)}]'}
+                             f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
                 self.labels[id(self.user)] = 'runtime_wake'
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)

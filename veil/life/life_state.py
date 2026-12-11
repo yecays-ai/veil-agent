@@ -14,8 +14,8 @@ from veil import prompts
 # sessions at 60 minutes), so no time note is added for them.
 GAP_NOTE_MINUTES = 60
 # Ticket 597: the chat window draws a separator after 15 minutes (desktop/chat.js GROUP_GAP);
-# the model history uses the same boundary so both sides see one timeline. gap_text and
-# return_window keep GAP_NOTE_MINUTES (60): an hour is one conversation.
+# the model history uses the same boundary so both sides see one timeline. gap_text keeps
+# GAP_NOTE_MINUTES (60): an hour is one conversation.
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 6
 MAX_EVENTS = 6
@@ -71,7 +71,7 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
         elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
             sent = _time(row.get('time'))
             if sent is not None:
-                proactive[row["autonomy_run_id"]] = sent
+                proactive[row['autonomy_run_id']] = sent
     if last_lan is None:
         return ''
     minutes = (current - last_lan).total_seconds() / 60
@@ -124,39 +124,6 @@ def time_separator(previous, current):
     if crossed_day and minutes < GAP_NOTE_MINUTES:
         return f'— next day ({_rough(minutes)} later) · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
     return f'— {_rough(minutes)} later · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
-
-
-def return_window(rows, stamp, exclude_ids=(), followups=2):
-    """Find the last long absence at the current or two preceding user turns."""
-    current = _time(stamp)
-    if current is None:
-        return None
-    excluded = {value for value in exclude_ids if value}
-    turns = []
-    previous_role = None
-    previous_request = None
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        when = _time(row.get('time'))
-        if when is None or when >= current or row.get('message_id') in excluded:
-            continue
-        if row.get('role') == 'user' and not row.get('recalled'):
-            request = row.get('request_id')
-            same_batch = request == previous_request if request or previous_request else True
-            if previous_role == 'user' and turns and same_batch and (when - turns[-1][1]).total_seconds() < 3600:
-                turns[-1] = (turns[-1][0], when)
-            else:
-                turns.append((when, when))
-            previous_role = 'user'
-            previous_request = request
-        elif row.get('role') == 'assistant':
-            previous_role = 'assistant'
-    turns.append((current, current))
-    for index in range(len(turns) - 1, max(0, len(turns) - followups - 2), -1):
-        if (turns[index][0] - turns[index - 1][1]).total_seconds() >= GAP_NOTE_MINUTES * 60:
-            return turns[index - 1][1].isoformat(), turns[index][0].isoformat()
-    return None
 
 
 def _short(value, limit=80):

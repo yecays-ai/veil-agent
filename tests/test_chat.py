@@ -1,5 +1,4 @@
 import json
-import re
 import signal
 import subprocess
 import sys
@@ -12,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.timeline_support import without_time
 from veil.chat.request_context import message_field, model_tool_result
 from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, conservative_token_ratio,
                         estimate_request_tokens, usage_status_for, reasoning_field_for,
@@ -19,11 +19,6 @@ from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, c
                         interrupted_tool_action_context,
                         load_character, make_model, run_chat, UserError,
                         RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
-
-
-def without_time(content):
-    """The model-facing copy of a row without the local minute the timeline prepends."""
-    return re.sub(r'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] ', '', str(content))
 
 
 def sent_facts(messages):

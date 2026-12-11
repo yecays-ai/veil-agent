@@ -150,7 +150,7 @@ class UserNoticeTests(NoticeFixture):
                 first_messages.extend(dict(row) for row in messages)
                 self.assertEqual(messages[-1]['role'], 'user')
                 self.assertIn('not a user message', messages[-1]['content'])
-                self.assertRegex(messages[-1]['content'], r'\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]')
+                self.assertRegex(messages[-1]['content'], r'\[VEIL runtime wake at \d{4}-\d{2}-\d{2} \d{2}:\d{2}; not a user message\.\]')
                 self.assertEqual(messages[-2]['role'], 'system')
                 self.assertIn('printer', messages[-2]['content'])
                 names = [row['function']['name'] for row in kwargs['tools']]

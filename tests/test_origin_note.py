@@ -72,7 +72,7 @@ class HistoryTests(unittest.TestCase):
         chat.send('你怎么想起发这个')
         contents = [m['content'] for m in self.sent[-1]]
         own = next(c for c in contents if '你看看那个帖子？' in c)
-        self.assertIn('[p.s. you sent this on your own at an autonomous wake, after: the garden forum]', own)
+        self.assertIn('[p.s. you sent this on your own during an autonomous wake, after: the garden forum]', own)
         self.assertIn('普通回复', contents)  # an ordinary reply gets no note
         stored = [json.loads(l) for l in (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()]
@@ -81,7 +81,7 @@ class HistoryTests(unittest.TestCase):
     def test_message_without_origin_still_shows_wake_time(self):
         chat = self.chat('')
         chat.send('hi')
-        self.assertTrue(any('你看看那个帖子？\n[p.s. you sent this on your own at an autonomous wake]' in m['content']
+        self.assertTrue(any('你看看那个帖子？\n[p.s. you sent this on your own during an autonomous wake]' in m['content']
                             for m in self.sent[-1]))
 
 

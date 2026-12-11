@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.life.life_state import gap_text, local_time_label, state_brief, state_text, time_separator, return_window
+from veil.life.life_state import gap_text, local_time_label, state_brief, state_text, time_separator
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 state_brief = partial(state_brief, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
@@ -113,27 +113,6 @@ class GapTextTests(unittest.TestCase):
         self.assertIn('about 3 hours later', time_separator('2026-11-12T06:00:00+08:00', NOW))
         self.assertIn('about 20 minutes later', time_separator('2026-11-12T08:40:00+08:00', NOW))
         self.assertEqual(time_separator('2026-11-12T08:50:00+08:00', NOW), '')
-
-    def test_return_window_keeps_two_followups_and_then_expires(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00')
-        self.assertEqual(return_window(rows, NOW), ('2026-11-12T03:00:00+08:00', NOW))
-        for minute in range(3):
-            rows.extend([{'role': 'user', 'content': '话', 'time': f'2026-11-12T09:0{minute}:00+08:00'},
-                         {'role': 'assistant', 'content': '答', 'time': f'2026-11-12T09:0{minute}:10+08:00'}])
-            found = return_window(rows, f'2026-11-12T09:0{minute + 1}:00+08:00')
-            if minute < 2:
-                self.assertEqual(found, ('2026-11-12T03:00:00+08:00', NOW))
-            else:
-                self.assertIsNone(found)
-
-    def test_return_window_counts_silent_requests_but_groups_a_batch(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00')
-        rows.extend([{'role': 'user', 'time': '2026-11-12T09:00:00+08:00', 'request_id': 'one'},
-                     {'role': 'user', 'time': '2026-11-12T09:00:01+08:00', 'request_id': 'one'},
-                     {'role': 'user', 'time': '2026-11-12T09:01:00+08:00', 'request_id': 'two'},
-                     {'role': 'user', 'time': '2026-11-12T09:02:00+08:00', 'request_id': 'three'}])
-        self.assertIsNone(return_window(rows, '2026-11-12T09:03:00+08:00'))
-        self.assertIsNotNone(return_window(rows[:-1], '2026-11-12T09:02:00+08:00'))
 
     def test_failed_activity_separates_failure_from_plan(self):
         from veil.autonomy.autonomy import activities_since
