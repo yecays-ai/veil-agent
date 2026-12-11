@@ -771,10 +771,10 @@ class InitialRequest:
                                 'content': chat.current_capability_snapshot(self.tool_schema, include_names=False)}
             self.runtime_required.append(self.capability_state)
             self.labels[id(self.capability_state)] = 'capability_state'
-        profile_append_name = chat.active_tool_aliases.get('profile_append', 'profile_append')
+        profile_edit_name = chat.active_tool_aliases.get('profile_edit', 'profile_edit')
         self.can_capture_relationship = (
             not autonomy and persist_user and getattr(chat, 'profile', None) and chat.tool_mode
-            and any(tool.get('function', {}).get('name') == profile_append_name for tool in (self.tool_schema or []))
+            and any(tool.get('function', {}).get('name') == profile_edit_name for tool in (self.tool_schema or []))
         )
 
         self.rows = user_events if isinstance(user_events, list) and user_events else [

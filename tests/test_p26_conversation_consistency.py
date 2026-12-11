@@ -190,7 +190,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_relationship_capture_gets_the_real_supplement_source(self):
         self.cfg = replace(self.cfg, profile={'file': 'learned-context.json', 'learned': True},
-                           tool_aliases={'profile_append': 'jot_about_lan'})
+                           tool_aliases={'profile_edit': 'jot_about_lan'})
         self.cfg.provider['max_input_tokens'] = 32000
         sources = []
 

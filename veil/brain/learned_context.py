@@ -31,6 +31,7 @@ from veil.brain.learned_evidence import (
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
+from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
 from veil.core.character_config import identity_fields
@@ -110,7 +111,7 @@ def _resolve_section_budgets(settings):
     return budgets
 
 
-class LearnedContext(LearnedEvidence):
+class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def __init__(self, data_root, character_id, settings, cfg=None):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
@@ -319,16 +320,6 @@ class LearnedContext(LearnedEvidence):
             return sum(_text_bytes(item.get('text', '')) for item in items
                        if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
         return 0
-
-    def _capacity_receipt(self, data, section, result):
-        used, limit = self._section_bytes(data, section), self.section_budgets[section]
-        left = max(0, limit - used)
-        tool = 'ongoing_update' if section == 'ongoing' else 'profile_replace'
-        hint = f' Only {left} UTF-8 bytes remain in {section}; make room with {tool} before writing more.'
-        # Old persisted receipts used to include a now-stale byte count.
-        message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
-        return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.'
-                + (hint if left <= TIGHT_REMAINING_BYTES else ''), *result[1:])
 
     def section_budget_status(self, data=None):
         if data is None:
@@ -783,7 +774,7 @@ class LearnedContext(LearnedEvidence):
             for unit in sorted(new_units - old_units):
                 _lift_exact_veto(block, unit)
             if text != block['text']:
-                block['lan_text'] = [part.strip() for part in re.split(r'\n[ \t]*\n', text) if part.strip()]
+                block['lan_text'] = preserved_lan_text(block['text'], text, block.get('lan_text'))
             block['text'] = text
             block['updated_at'] = now
             self._check_section_budget(data, section, before_bytes=before_bytes)
@@ -1242,6 +1233,10 @@ class LearnedContext(LearnedEvidence):
         if not isinstance(args, dict):
             return 'arguments must be an object.', '被拒绝', name
         try:
+            if name == 'profile_manifest':
+                return self.profile_manifest(args)
+            if name == 'profile_edit':
+                return self.profile_edit(args, operation_id)
             if name in ('profile_append', 'profile_replace'):
                 return self._invoke_profile(name, args, operation_id)
             if name == 'ongoing_update':
@@ -1594,7 +1589,7 @@ class LearnedContext(LearnedEvidence):
             self._commit_with_version(f'ongoing_{action}', before, data)
             return self._capacity_receipt(data, 'ongoing', result)
 
-    def _list_ongoing(self, args, limit=20):
+    def _list_ongoing(self, args):
         """Ticket 413: finished items are not injected, so he reads them on request, with the time."""
         status = args.get('status') or 'completed'
         if status not in ('completed', 'active', 'uncertain', 'all'):
@@ -1603,19 +1598,17 @@ class LearnedContext(LearnedEvidence):
             data = self._load()
         except UserError as exc:
             return str(exc), '被拒绝', 'ongoing_update'
-        rows = [
-            item for item in data['ongoing']['items']
-            if status == 'all' or item['status'] == status
-        ]
+        rows = [item for item in data['ongoing']['items'] if status == 'all' or item['status'] == status]
         if not rows:
             return f'No {status} ongoing items.', '成功', 'ongoing_update'
         lines = [f'{len(rows)} {status} ongoing item(s):']
-        for item in rows[:limit]:
+        for item in rows:
             stamp = ''
             when = item.get('completed_at', '')
             if item['status'] == 'completed' and isinstance(when, str) and when:
                 stamp = ' (completed ' + when[:16].replace('T', ' ') + ')'
-            lines.append(f'- {item["id"]}{stamp}: {item["text"].strip()}')
-        if len(rows) > limit:
-            lines.append(f'... {len(rows) - limit} more not shown.')
+            marks = [text for text, flag in (('written by Lan', item.get('lan_text')),
+                                             ('completed by Lan', item.get('lan_completed'))) if flag]
+            note = ' [' + '; '.join(marks) + ']' if marks else ''
+            lines.append(f'- {item["id"]}{stamp}: {item["text"].strip()}{note}')
         return '\n'.join(lines), '成功', 'ongoing_update'

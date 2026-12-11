@@ -511,8 +511,8 @@ class Chat(MessageDelivery):
                           [APPROVAL_EXTRA_WAKE] if last_wake and self.autonomy_mode else [])
         profile = []
         if self.profile and history:
-            from veil.tools.learned_tools import PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL
-            profile = [PROFILE_APPEND, PROFILE_REPLACE, ONGOING_TOOL]
+            from veil.tools.learned_tools import PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL
+            profile = [PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL]
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
@@ -574,7 +574,7 @@ class Chat(MessageDelivery):
         from veil.tools.tools_agent import ALLOW, ASK, AUTONOMY_DIRECT, LAB_ONLY, NATIVE, OWN_WORK
         reserved_names = (ALLOW | ASK | AUTONOMY_DIRECT | LAB_ONLY | OWN_WORK | NATIVE | {
             'send_message', 'recall_message', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
-            'capability_history', 'autonomy_history', 'search_chat_history', 'profile_append', 'profile_replace',
+            'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
             'request_approval', 'expand_capability', 'stickers', 'maintenance', 'mcp_status', 'model_routing', 'delegate', 'experience_reflect',
         })
@@ -2075,16 +2075,10 @@ class Chat(MessageDelivery):
                         args, request_id=request_id, call_id=f'{request_id}:{tool_call_id}',
                         autonomy_run_id=self.autonomy_run_id if autonomy else None,
                         handler=self.screen_pop_handler)
-            elif self.profile and call.function.name in ('profile_append', 'profile_replace', 'ongoing_update'):
-                args = self.tool_arguments(call.function.arguments)
-                if isinstance(args, str) and call.function.name == 'profile_append':
-                    args = {'text': args}
-                if not isinstance(args, dict):
-                    result, state, summary = 'arguments must be an object.', '被拒绝', call.function.name
-                else:
-                    result, state, summary = self.profile.invoke(
-                        call.function.name, args,
-                        operation_id=f'{request_id}:{tool_call_id}' if tool_call_id else None)
+            elif self.profile and call.function.name in ('profile_manifest', 'profile_edit', 'ongoing_update'):
+                from veil.chat.profile_tools import execute as execute_profile_tool
+                result, state, summary = execute_profile_tool(
+                    self, call, autonomy=autonomy, request_id=request_id, tool_call_id=tool_call_id)
             elif call.function.name == 'autonomy_history':
                 result, state, summary = approval_requests.read_activity(self, self.tool_arguments(call.function.arguments))
             elif call.function.name == 'search_chat_history':

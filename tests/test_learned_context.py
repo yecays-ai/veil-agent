@@ -92,7 +92,7 @@ class LearnedContextTests(unittest.TestCase):
         dynamic = self.ctx.dynamic_context()
         self.assertNotIn('unfinished', dynamic)
         self.assertIn('1 finished item(s)', dynamic)
-        self.assertIn('ongoing_update', dynamic)
+        self.assertIn('profile_manifest', dynamic)
         self.ctx.invoke('ongoing_update', {'action': 'reopen', 'id': item_id})
         reopened = self.ctx.dynamic_context()
         self.assertIn('unfinished', reopened)

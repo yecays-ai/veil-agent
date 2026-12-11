@@ -33,6 +33,7 @@ from veil.brain.learned_evidence import (
     _lexical_tokens,
     _norm_text,
 )
+from veil.brain import dream_profile
 from veil.brain.consolidation_state import (
     MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
     _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
@@ -191,37 +192,10 @@ def parse_consolidation_output(raw_text):
     if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
-    updates = []
     raw_updates = parsed.get('cognition_updates', [])
     if not isinstance(raw_updates, list):
         raise ValueError('invalid_cognition_updates')
-    for row in raw_updates[:MAX_COGNITION_UPDATES]:
-        if not isinstance(row, dict):
-            continue
-        kind = str(row.get('kind') or 'new').strip()
-        section = str(row.get('section') or '').strip()
-        body = str(row.get('text') or '').strip()
-        reason = str(row.get('reason') or '').strip()
-        refs = row.get('evidence_refs')
-        if (kind not in ('new', 'revision', 'rewrite') or section not in _VALID_SECTIONS
-                or (section in ('facts', 'growth') and kind != 'rewrite')
-                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason):
-            continue
-        if not isinstance(refs, list) or not all(isinstance(r, str) and r.strip() for r in refs):
-            continue
-        claim_status = str(row.get('claim_status') or 'uncertain').strip()
-        if claim_status not in ('evidence_backed', 'uncertain'):
-            claim_status = 'uncertain'
-        replace_old = str(row.get('replace_old_text') or '').strip()
-        updates.append({
-            'kind': kind,
-            'section': section,
-            'text': body if kind == 'rewrite' else body[:600],
-            'replace_old_text': replace_old if kind == 'revision' else '',
-            'reason': reason[:400],
-            'evidence_refs': [r.strip() for r in refs[:12]],
-            'claim_status': claim_status,
-        })
+    updates = dream_profile.parse_updates(raw_updates, MAX_COGNITION_UPDATES, _VALID_SECTIONS)
 
     # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
     moves, closures = [], []
@@ -1047,17 +1021,8 @@ class CognitiveConsolidator:
                 'growth': existing['growth'],
                 'section_capacity': existing.get('section_capacity') or {},
                 'lan_text': existing.get('lan_text') or {},
-                'relationship': [
-                    {
-                        'id': r['id'], 'text': r['text'], 'status': r['status'],
-                        'source': r['source'], 'locked': r['locked'],
-                    }
-                    for r in existing['relationship_items'][:16]
-                ],
-                'ongoing': [
-                    {'id': o['id'], 'text': _clip(o['text'], 140), 'status': o['status']}
-                    for o in existing['ongoing_items'][:10]
-                ],
+                'relationship': dream_profile.relationship_rows(existing['relationship_items']),
+                'ongoing': dream_profile.ongoing_rows(existing['ongoing_items']),
             },
             'new_experiences': [pack_mem(m) for m in new_slice],
             'related_past_anchors': [pack_mem(m) for m in anchor_slice],
@@ -1485,57 +1450,60 @@ class CognitiveConsolidator:
                 'message': '',
                 'item_id': '',
             }
-            if self.profile is not None and hasattr(self.profile, 'submit_candidate'):
-                # Content-deterministic idempotency key survives partial crashes & batch shifts.
-                idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
+            # Content-deterministic idempotency key survives partial crashes & batch shifts.
+            idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
+            msg, st_label = '', '被拒绝'
+            if self.profile is None:
+                retryable_refs.update(valid_refs)
+            elif section == 'relationship':
+                msg, st_label = dream_profile.apply_relationship(
+                    self.profile, upd, idem_key,
+                    sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
+                    status=req_status)
+            else:
                 msg, st_label, _ = self.profile.submit_candidate(
-                    section,
-                    text,
-                    status=req_status,
-                    sources=s3_sources,
+                    section, text, status=req_status, sources=s3_sources,
                     replace_old_text=replace_old if kind == 'rewrite' else replace_old or None,
                     **({'rewrite_section': True} if kind == 'rewrite' else {}),
-                    origin='consolidation',
-                    idempotency_key=idem_key,
+                    origin='consolidation', idempotency_key=idem_key,
                 )
-                entry['message'] = str(msg or '')
-                if st_label == '成功':
-                    batch_seen_texts.append(text)
-                    entry['governance_outcome'] = 'accepted'
-                    if kind in ('revision', 'rewrite'):
-                        state['totals']['cognition_revised'] += 1
-                    else:
-                        state['totals']['cognition_written'] += 1
-                    if section == 'relationship':
-                        rel_state = self._find_relationship_state(text)
-                        entry['item_id'] = rel_state.get('id', '')
-                        eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
-                        if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
-                            entry['effective_status'] = 'effective_confirmed'
-                        else:
-                            entry['effective_status'] = 'effective_uncertain'
-                    else:
-                        entry['effective_status'] = 'effective_learned'
+            entry['message'] = str(msg or '')
+            if self.profile is not None and st_label == '成功':
+                batch_seen_texts.append(text)
+                entry['governance_outcome'] = 'accepted'
+                if kind in ('revision', 'rewrite'):
+                    state['totals']['cognition_revised'] += 1
                 else:
-                    lower = str(msg or '').lower()
-                    if any(tok in lower for tok in ('locked', 'vetoed', 'corrected', 'saved by lan', 'higher-priority', 'removed by lan')):
-                        entry['governance_outcome'] = 'blocked_sovereignty'
-                        entry['effective_status'] = 'blocked_sovereignty'
-                        state['totals']['cognition_blocked'] += 1
-                    elif 'limit is' in lower or '超出' in lower:
-                        entry['governance_outcome'] = 'rejected_budget'
-                        entry['effective_status'] = 'rejected_budget'
-                        retryable_refs.update(valid_refs)
+                    state['totals']['cognition_written'] += 1
+                if section == 'relationship':
+                    rel_state = self._find_relationship_state(text)
+                    entry['item_id'] = rel_state.get('id', '')
+                    eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
+                    if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
+                        entry['effective_status'] = 'effective_confirmed'
                     else:
-                        entry['governance_outcome'] = 'rejected'
-                        entry['effective_status'] = 'rejected'
-                        if kind == 'rewrite' and lower.startswith('section changed since the request;'):
-                            # Keep the sent material for the next normal Dream. A rewrite can
-                            # cite an event, chat, or anchor instead of a new memory's own ref.
-                            retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
-                            retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
-            else:
-                retryable_refs.update(valid_refs)
+                        entry['effective_status'] = 'effective_uncertain'
+                else:
+                    entry['effective_status'] = 'effective_learned'
+            elif self.profile is not None:
+                lower = str(msg or '').lower()
+                if any(tok in lower for tok in ('locked', 'vetoed', 'corrected', 'saved by lan', 'written by lan',
+                                               'approve', 'higher-priority', 'removed by lan')):
+                    entry['governance_outcome'] = 'blocked_sovereignty'
+                    entry['effective_status'] = 'blocked_sovereignty'
+                    state['totals']['cognition_blocked'] += 1
+                elif any(tok in lower for tok in ('limit is', '超出', ' is full:', 'would reach')):
+                    entry['governance_outcome'] = 'rejected_budget'
+                    entry['effective_status'] = 'rejected_budget'
+                    retryable_refs.update(valid_refs)
+                else:
+                    entry['governance_outcome'] = 'rejected'
+                    entry['effective_status'] = 'rejected'
+                    if kind == 'rewrite' and lower.startswith('section changed since the request;'):
+                        # Keep the sent material for the next normal Dream. A rewrite can
+                        # cite an event, chat, or anchor instead of a new memory's own ref.
+                        retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
+                        retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
             summary['cognition_updates'].append(entry)
 
         return summary, retryable_refs
