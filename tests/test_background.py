@@ -101,7 +101,7 @@ class InjectionTests(unittest.TestCase):
         chat.send('hello')
         chat.send("how's May doing?")
         request = self.contents(self.sent[-1])
-        history_end = request.index('reply')
+        history_end = next(i for i, content in enumerate(request) if content.endswith('reply'))
         background = next(i for i, c in enumerate(request) if c.startswith('[background]'))
         self.assertGreater(background, history_end)
         self.assertLess(background, request.index('recalled: blue'))

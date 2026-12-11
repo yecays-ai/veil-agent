@@ -464,8 +464,12 @@ def deliver(chat, payload, output):
     receipt = isinstance(payload, dict)
     ids = ()
     grant = None
+    event_time = ''
     if receipt:
         item_id = payload['id']
+        # Ticket 597: the receipt row already carries this moment; render the same time here so the
+        # event and the history row it becomes read identically.
+        event_time = str(payload.get('decided_at') or '')
         verdict = ('approved' if payload['status'] == 'approved'
                    else 'revoked' if payload['status'] == 'revoked' else 'denied')
         notice = (f'System notice: the user {verdict} request {item_id}. '
@@ -479,6 +483,7 @@ def deliver(chat, payload, output):
     try:
         if ids and (entry := chat.user_notices.publish_batch(ids)):
             output(ChatOutput(entry['content']))
+            event_time = str(entry.get('time') or '')
         scope = (payload.get('target') or {}).get('activity') if receipt else None
         if receipt and payload.get('kind') == 'budget' and verdict == 'approved':
             grant = chat.pending_approvals.take_budget_grant(item_id, activity=scope)
@@ -486,7 +491,7 @@ def deliver(chat, payload, output):
         category = (chat.budget.autonomous(chat.cfg.id) if scope == 'autonomy' else
                     chat.budget.glancing(chat.cfg.id) if scope == 'glance' else nullcontext())
         with category, chat.budget.granted(grant) if grant else nullcontext():
-            reply = chat.send(notice, persist_user=False, system_event=True)
+            reply = chat.send(notice, persist_user=False, system_event=True, event_time=event_time)
     except (TooLong, RequestFailed, UserError) as exc:
         if ids:
             chat.user_notices.mark_wake_failed(ids)

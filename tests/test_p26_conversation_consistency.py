@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from veil.chat import request_context
 from tests import test_free_reply as helpers
+from tests.timeline_support import timeline_texts, without_time
 from tests.test_free_reply import _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
 from veil.server.web_agent import ChatAction, Hub
@@ -53,7 +54,7 @@ class ConversationConsistencyTests(unittest.TestCase):
             self.assertEqual(chat.send(str(initial), user_events=initial.user_events), 'complete')
         self.assertEqual(len(prompts), 1)
         content = prompts[0][-1]['content']
-        self.assertEqual([part['text'] for part in content],
+        self.assertEqual(timeline_texts(content),
                          ['first', '[sticker: fictional/hello]', 'last line'])
         users = [row for row in self.store.read('test/chat.jsonl') if row['role'] == 'user']
         self.assertEqual([row['message_id'] for row in users], ['first', 'second', 'third'])
@@ -187,7 +188,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(chat.send('hello'), 'answer to both')
         self.assertEqual(len(prompts), 2)
         self.assertNotIn('obsolete', str(prompts[1]))
-        self.assertEqual(prompts[1][-1]['content'], 'hello\nactually just talk')
+        self.assertEqual(without_time(prompts[1][-1]['content']), 'hello\nactually just talk')
         self.assertFalse(any(row.get('tool') == 'send_message' for row in self.store.read('test/tools.jsonl')))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['answer to both'])

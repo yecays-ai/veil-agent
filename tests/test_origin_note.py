@@ -68,24 +68,20 @@ class HistoryTests(unittest.TestCase):
         return Chat(self.cfg, self.store, Budget(self.store, clock=lambda: NOW), model)
 
     def test_model_sees_the_ps_but_lan_text_is_unchanged(self):
-        from datetime import datetime
         chat = self.chat('the garden forum')
         chat.send('你怎么想起发这个')
         contents = [m['content'] for m in self.sent[-1]]
-        own = next(c for c in contents if c.startswith('你看看那个帖子？'))
-        expected_time = datetime.fromisoformat('2026-11-12T03:10:00+08:00').astimezone().strftime('%Y-%m-%d %H:%M')
-        self.assertIn(f'[p.s. sent on your own at {expected_time} during an autonomous wake, after: the garden forum]', own)
+        own = next(c for c in contents if '你看看那个帖子？' in c)
+        self.assertIn('[p.s. you sent this on your own at an autonomous wake, after: the garden forum]', own)
         self.assertIn('普通回复', contents)  # an ordinary reply gets no note
         stored = [json.loads(l) for l in (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()]
         self.assertEqual(stored[0]['content'], '你看看那个帖子？')
 
     def test_message_without_origin_still_shows_wake_time(self):
-        from datetime import datetime
         chat = self.chat('')
         chat.send('hi')
-        expected_time = datetime.fromisoformat('2026-11-12T03:10:00+08:00').astimezone().strftime('%Y-%m-%d %H:%M')
-        self.assertTrue(any(f'你看看那个帖子？\n[p.s. sent on your own at {expected_time}' in m['content']
+        self.assertTrue(any('你看看那个帖子？\n[p.s. you sent this on your own at an autonomous wake]' in m['content']
                             for m in self.sent[-1]))
 
 

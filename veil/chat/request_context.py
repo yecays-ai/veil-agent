@@ -89,18 +89,61 @@ def user_message_content(chat, text, media, user_events=None):
     return parts
 
 
-def model_history_messages(chat, events, photo_placeholder):
+def timeline_stamp(previous, current):
+    """The absolute local minute that starts a timeline group, or '' when it shares the previous minute.
+
+    History text must stay byte-identical between requests, so this never uses today/yesterday or a
+    relative length: that would rewrite old history at midnight and break the cached prefix.
+    """
+    from veil.life.life_state import _time, local_time_label
+    if _time(current) is None:
+        return ''
+    label = local_time_label(current)
+    if previous is not None and local_time_label(previous) == label:
+        return ''
+    return f'[{label}] '
+
+
+def autonomy_message_facts(rows):
+    """For the first row of each autonomous wake: her last message before it and the wakes since.
+
+    Read from the whole conversation log rather than the visible window, so the p.s. stays factually
+    right and byte-identical after old rows scroll out; a wake whose first row scrolled out adds none.
+    """
+    facts = {}
+    seen_runs = set()
+    last_user = None
+    wakes_since = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        when = row.get('time') if isinstance(row.get('time'), str) else ''
+        if row.get('role') == 'user' and not row.get('recalled'):
+            last_user, wakes_since = when or None, {}
+        elif row.get('role') == 'assistant' and row.get('autonomy_run_id'):
+            run = str(row['autonomy_run_id'])
+            if run in seen_runs:
+                continue
+            seen_runs.add(run)
+            if when:
+                wakes_since[run] = when
+            facts[row.get('message_id')] = (last_user, len(wakes_since))
+    return facts
+
+
+def model_history_messages(chat, events, photo_placeholder, autonomy_facts=None):
     """Format each visible row for the model; keep private print originals off the UI."""
     from veil.life.life_state import local_time_label
+    facts = autonomy_message_facts(events) if autonomy_facts is None else autonomy_facts
     model_history = []
+    previous_time = None
     for message in events:
         content = message['content']
         if (message.get('origin') in ('approval_receipt', 'tool_receipt')
                 or message.get('notice_kind') == 'interrupted_wake'):
-            stamp = local_time_label(message['time'])
             original = message.get('private_original')
             data = content + ('\nPrinted text: ' + original if original else '')
-            content = wrap_untrusted_tool_data('timeline_receipt', f'Chat timeline ({stamp}):', data)
+            content = wrap_untrusted_tool_data('timeline_receipt', 'Chat timeline:', data)
         if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
                 and message['media'].get('mime') == 'audio/mpeg'):
             content = '[voice message] ' + content
@@ -120,15 +163,27 @@ def model_history_messages(chat, events, photo_placeholder):
                 marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
                 content = (content + '\n' + marker) if content.strip() else marker
         if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
-            # Ticket 360: a short p.s. for the model only (the chat window shows the text as sent).
-            origin = message.get('autonomy_origin')
-            place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-            sent_at = local_time_label(message.get('time'))
-            content += f"\n[p.s. sent on your own at {sent_at} during an autonomous wake{place}]"
+            # Ticket 360/597: one p.s. per wake, carrying the silence facts fixed when it was sent.
+            fact = facts.get(message.get('message_id'))
+            if fact is not None:
+                last_user, wake_count = fact
+                origin = message.get('autonomy_origin')
+                place = f', after: {origin}' if isinstance(origin, str) and origin else ''
+                note = f'\n[p.s. you sent this on your own at an autonomous wake{place}'
+                if last_user:
+                    note += (f'; she had not written since {local_time_label(last_user)}'
+                             f'; you had woken and messaged her {wake_count} time(s) since')
+                content += note + ']'
         if message['role'] == 'user' and not message.get('recalled'):
             content = with_message_source(content, message.get('source'))
-        model_history.append({'role': message['role'], 'content':
-                              '[Message recalled]' if message.get('recalled') else content})
+        if message.get('recalled'):
+            content = '[Message recalled]'
+        stamp = timeline_stamp(previous_time, message.get('time'))
+        if stamp:
+            content = ([{'type': 'text', 'text': stamp.rstrip()}, *content]
+                       if isinstance(content, list) else stamp + content)
+        previous_time = message.get('time')
+        model_history.append({'role': message['role'], 'content': content})
     return model_history
 
 
@@ -643,7 +698,7 @@ class InitialRequest:
 
     def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
                  media, message_id, persist_user, reply_later_batch, user_events, transient_images,
-                 system_event=False):
+                 system_event=False, event_time=None):
         chat = self.chat
         # Order matters for the provider's prefix cache: everything that stays the same between requests
         # comes first, then the chat history, then what changes every request (recalled memories,
@@ -815,13 +870,29 @@ class InitialRequest:
                     {'type': 'text', 'text': str(user_content or '')},
                     *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient],
                 ]
+        event_time = event_time or stamp
+        model_events = (getattr(chat, 'model_history_events', None) or [])[:len(getattr(chat, 'history', None) or [])]
+        previous_time = model_events[-1].get('time') if model_events else None
+        from veil.life.life_state import local_time_label, time_separator
+        boundary = time_separator(previous_time, event_time)
+        stamp_prefix = timeline_stamp(previous_time, event_time)
+        lead = (boundary + '\n' if boundary else '') + stamp_prefix
+        if lead:
+            # Ticket 597: the message the model reads carries the same boundary and minute the chat
+            # window shows, and the same `time` the row is stored with, so the next turn renders it
+            # byte-identically as history (the cached prefix stays valid).
+            if isinstance(user_content, list):
+                user_content = [{'type': 'text', 'text': lead.rstrip()}, *user_content]
+            else:
+                user_content = lead + str(user_content or '')
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         if system_event:
             self.labels[id(self.user)] = 'system_notice'
             if urlsplit(chat.cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com':
                 # Mark a fresh generation after historical replies. The event itself stays system.
                 self.runtime_required.append(self.user)
-                self.user = {'role': 'user', 'content': '[VEIL runtime wake; not a user message.]'}
+                self.user = {'role': 'user', 'content':
+                             f'[VEIL runtime wake; not a user message.] [{local_time_label(event_time)}]'}
                 self.labels[id(self.user)] = 'runtime_wake'
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)

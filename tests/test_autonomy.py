@@ -171,7 +171,7 @@ daily_budget_cny = "2"
         self.assertEqual(len({row['autonomy_tool_call_id'] for row in rows}), 1)
         self.assertEqual([(event['kind'], event['text']) for event in self.hub.snapshot(0)['events']],
                          [('assistant', text)])
-        self.assertTrue(chat.history[0]['content'].startswith(text + '\n[p.s. sent on your own at '))
+        self.assertIn(text + '\n[p.s. you sent this on your own at an autonomous wake', chat.history[0]['content'])
         self.assertEqual(len(self.store.read('test/autonomy.jsonl')), 1)
         self.assertEqual(model.call_count, 2)
         self.assertTrue(controller.rows[-1]['note'])
@@ -267,7 +267,7 @@ daily_budget_cny = "2"
         self.assertEqual(row['content'], '写了点东西，你看看。')
         self.assertEqual(row['autonomy_origin'], 'your lab')
         history = [m['content'] for m in chat.recent()[0]]
-        self.assertIn('during an autonomous wake, after: your lab]', history[0])
+        self.assertIn('on your own at an autonomous wake, after: your lab]', history[0])
 
     def test_configured_autonomy_limit_allows_twenty_real_tool_steps(self):
         self.activity.set(True)

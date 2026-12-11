@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from tests.timeline_support import without_time
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.chat_search import search_tool_history, tool_activity_metadata
 from veil.chat.attachment_utils import CapturePayload, CaptureToolResult
@@ -532,7 +533,7 @@ max_result_bytes = 500
         def model(messages, **_):
             snapshot = [dict(message) for message in messages]
             seen.append(snapshot)
-            user = messages[-1]['content']
+            user = without_time(messages[-1]['content'])
             if user == 'Search three sources about paper instruments but do not show them yet.':
                 return self.message([self.tool_call('web_search', '{"query":"paper instruments"}')]), 100, 8, 0
             if user == 'Look in old chat for Papermoth, do not search the web.':

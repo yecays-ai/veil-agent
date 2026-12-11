@@ -13,6 +13,7 @@ from unittest import mock
 from decimal import Decimal
 from pathlib import Path
 
+from tests.timeline_support import without_time
 from veil.core.agent_types import UserError
 import test_native_memory
 from veil.chat.chat_search import search_chat
@@ -868,10 +869,14 @@ class ChatPlacementTests(Fixture):
         self.assertEqual(first[0]['content'], 'fictional persona')
         position = next(i for i, m in enumerate(second) if '[What you remember' in m['content'])
         self.assertIn('我没同意', second[position]['content'])
-        history_at = second.index({'role': 'user', 'content': 'one'})
+        history_at = next(i for i, row in enumerate(second)
+                          if row['role'] == 'user' and without_time(row['content']) == 'one')
         self.assertLess(history_at, position)
         self.assertEqual(second[:history_at], first[:history_at])
-        self.assertEqual(third[:position], second[:position])
+        # The head before the conversation is stable; later history grows as the test sends more.
+        head = next(i for i, row in enumerate(second) if row['role'] == 'user')
+        head_third = next(i for i, row in enumerate(third) if row['role'] == 'user')
+        self.assertEqual(third[:head_third], second[:head])
         self.assertIn(second[position], third)
 
     def test_without_the_setting_nothing_is_created(self):

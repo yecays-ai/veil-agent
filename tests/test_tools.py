@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tests.timeline_support import without_time
 from veil.tools import tools_agent
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
@@ -1465,7 +1466,7 @@ class MultiMessageTests(unittest.TestCase):
         self.assertTrue(all(r['origin'] == 'reply' for r in rows[1:]))
         self.assertEqual(len({r['request_id'] for r in rows}), 1)
         reopened = Chat(self.cfg, self.store, self.budget, model)
-        self.assertEqual([m['content'] for m in reopened.history], ['hello', *texts])
+        self.assertEqual([without_time(m['content']) for m in reopened.history], ['hello', *texts])
         self.assertEqual(self.budget.totals()[2], 0)
 
     def test_mixed_tools_continue_and_final_duplicate_is_not_displayed_or_saved(self):
@@ -1546,7 +1547,7 @@ class MultiMessageTests(unittest.TestCase):
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': '你好。', 'origin': 'proactive'})
         before = (self.root / 'data/test/chat.jsonl').read_bytes()
         chat = Chat(self.cfg, self.store, self.budget, Mock())
-        self.assertEqual([m['content'] for m in chat.history], ['I can start.', '你好。'])
+        self.assertEqual([without_time(m['content']) for m in chat.history], ['I can start.', '你好。'])
         self.assertEqual([m['origin'] for m in chat.history_events], ['reply', 'proactive'])
         self.assertEqual((self.root / 'data/test/chat.jsonl').read_bytes(), before)
 

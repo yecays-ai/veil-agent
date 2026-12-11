@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from tests.timeline_support import timeline_payload, without_time
 from veil.core.veil_agent import Budget, Character, Chat, Store, history_keep, parse_cache_usage, self_facts
 
 
@@ -32,14 +33,16 @@ class CacheOrderTests(unittest.TestCase):
         # Persona, stable facts and the whole earlier conversation are byte-identical at the start.
         prefix = first[:-2]  # persona, stable facts (the changing facts and the user message follow)
         self.assertEqual(second[:len(prefix)], prefix)
-        self.assertEqual(second[len(prefix):len(prefix) + 2],
+        self.assertEqual([{'role': row['role'], 'content': timeline_payload(row['content'])}
+                          for row in second[len(prefix):len(prefix) + 2]],
                          [{'role': 'user', 'content': 'one'}, {'role': 'assistant', 'content': 'reply'}])
         # Time and ledger sit right before the user's message, not in the prefix.
         for message in second[:-2]:
             self.assertNotIn('Local time', message['content'])
             self.assertNotIn('ledger', message['content'])
         self.assertIn('Local time: 2026-10-19T09:05', second[-2]['content'])
-        self.assertEqual(second[-1], {'role': 'user', 'content': 'two'})
+        self.assertEqual(second[-1]['role'], 'user')
+        self.assertEqual(timeline_payload(second[-1]['content']), 'two')
 
     def test_live_tool_description_cannot_rewrite_stable_system_facts(self):
         collapsed = SimpleNamespace(description='Collapsed tool groups.')
@@ -73,8 +76,8 @@ class CacheOrderTests(unittest.TestCase):
         first, second = self.sent
         note_at = next(i for i, row in enumerate(first) if row['content'] == 'recent note: old')
         self.assertEqual(second[:note_at], first[:note_at])
-        self.assertIn({'role': 'user', 'content': 'one'}, second[:next(
-            i for i, row in enumerate(second) if row['content'] == 'recent note: updated')])
+        self.assertTrue(any(row['role'] == 'user' and without_time(row['content']) == 'one' for row in second[:next(
+            i for i, row in enumerate(second) if row['content'] == 'recent note: updated')]))
 
     def test_history_start_moves_in_chunks_not_every_message(self):
         starts = {}

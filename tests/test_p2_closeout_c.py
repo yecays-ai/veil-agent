@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.timeline_support import without_time
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.tools.tools_agent import FilesystemTools
@@ -146,12 +147,12 @@ class VoiceDurationContextTests(unittest.TestCase):
 
             # Current turn _user_content()
             last_user = [m for m in captured_messages[0] if m['role'] == 'user'][-1]
-            self.assertEqual(last_user['content'], '[voice message, 16s] 你好呀')
+            self.assertEqual(without_time(last_user['content']), '[voice message, 16s] 你好呀')
 
             # History recent()
             history, _ = chat.recent()
             hist_user = [m for m in history if m['role'] == 'user'][0]
-            self.assertEqual(hist_user['content'], '[voice message, 16s] 你好呀')
+            self.assertEqual(without_time(hist_user['content']), '[voice message, 16s] 你好呀')
 
     def test_voice_without_duration_or_from_non_web_never_duplicates_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:

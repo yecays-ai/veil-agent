@@ -1,4 +1,5 @@
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -18,6 +19,11 @@ from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, c
                         interrupted_tool_action_context,
                         load_character, make_model, run_chat, UserError,
                         RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
+
+
+def without_time(content):
+    """The model-facing copy of a row without the local minute the timeline prepends."""
+    return re.sub(r'^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\] ', '', str(content))
 
 
 def sent_facts(messages):
@@ -331,9 +337,9 @@ output_cny_per_million = "8"
         self.assertEqual(reopened.rounds, 1)
         reopened.send('Continue')
         messages = self.model.call_args.args[0]
-        self.assertEqual([m['content'] for m in messages[2:-2]], ['虚构的中文消息', 'A fictional reply'])
+        self.assertEqual([without_time(m['content']) for m in messages[2:-2]], ['虚构的中文消息', 'A fictional reply'])
         self.assertEqual(messages[-2]['role'], 'system')
-        self.assertEqual(messages[-1]['content'], 'Continue')
+        self.assertEqual(without_time(messages[-1]['content']), 'Continue')
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([r['role'] for r in rows], ['user', 'assistant', 'user', 'assistant'])
         self.assertTrue(all(r['time'] for r in rows))
@@ -357,7 +363,7 @@ output_cny_per_million = "8"
 
         history, rounds = self.chat.recent()
 
-        self.assertEqual([m['content'] for m in history], [
+        self.assertEqual([without_time(m['content']) for m in history], [
             'fictional question', 'fictional first message', 'fictional follow-up',
             'fictional next question', 'fictional next reply'])
         self.assertEqual(rounds, 2)
@@ -747,7 +753,7 @@ output_cny_per_million = "8"
             self.chat.send('fake request')
         rows = self.store.read('test/message-processing.jsonl')
         self.assertEqual(rows[-1]['state'], 'failed')
-        self.assertEqual(self.chat.history[-1]['content'], 'fake request')
+        self.assertEqual(without_time(self.chat.history[-1]['content']), 'fake request')
 
     def test_storage_user_error_propagates_out_of_run_chat(self):
         outputs = []
@@ -1173,7 +1179,8 @@ output_cny_per_million = "8"
                 self.store.append(self.chat.path, {'role': 'user', 'content': 'caption',
                     'media': {'filename': 'fictional.png', 'mime': mime}})
                 reopened = Chat(self.cfg, self.store, self.budget, self.model)
-                self.assertEqual(reopened.history[-1]['content'], f'[{self.cfg.user_name} sent a photo]\ncaption')
+                self.assertEqual(without_time(reopened.history[-1]['content']),
+                                 f'[{self.cfg.user_name} sent a photo]\ncaption')
                 reopened.send('continue with text')
 
     def test_photo_file_limit_checked_before_read_and_read_is_bounded(self):
@@ -1191,7 +1198,8 @@ output_cny_per_million = "8"
             opened.return_value.__enter__.return_value.read.assert_not_called()
         self.store.append(self.chat.path, {'role': 'user', 'content': 'caption', 'media': media})
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
-        self.assertEqual(reopened.history[-1]['content'], f'[{self.cfg.user_name} sent a photo]\ncaption')
+        self.assertEqual(without_time(reopened.history[-1]['content']),
+                         f'[{self.cfg.user_name} sent a photo]\ncaption')
         # Simulate a file growing between stat and read.
         with patch.object(Path, 'stat', return_value=SimpleNamespace(st_size=1)):
             with self.assertRaises(UserError):
@@ -1313,7 +1321,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.model.call_count, 2)  # one call per explicit user message
         saved = self.store.read('test/chat.jsonl')
         self.assertEqual([m['content'] for m in saved if m['role'] == 'user'], ['first', 'second'])
-        self.assertEqual([m['content'] for m in self.chat.history if m['role'] == 'user'],
+        self.assertEqual([without_time(m['content']) for m in self.chat.history if m['role'] == 'user'],
                          ['first', 'second'])
         self.assertTrue(recovered_spend(Budget(Store(self.root / 'data')).store))
 
@@ -1343,7 +1351,7 @@ output_cny_per_million = "8"
             self.chat.send(str(n))
         reopened = Chat(self.cfg, self.store, self.budget, self.model)
         self.assertEqual(reopened.rounds, 2)
-        self.assertEqual([m['content'] for m in reopened.history if m['role'] == 'user'], ['2', '3'])
+        self.assertEqual([without_time(m['content']) for m in reopened.history if m['role'] == 'user'], ['2', '3'])
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 8)
 
     def test_older_dialogue_stays_out_of_unrelated_requests_and_is_searchable(self):
@@ -1490,7 +1498,7 @@ output_cny_per_million = "8"
         with client:
             chat = Chat(self.cfg, self.store, self.budget, model)
             self.assertEqual(chat.send('中文输入'), '模拟回复')
-            self.assertEqual(requests[0]['messages'][-1]['content'], '中文输入')
+            self.assertEqual(without_time(requests[0]['messages'][-1]['content']), '中文输入')
             self.assertEqual([m['role'] for m in requests[0]['messages']],
                              ['system', 'system', 'system', 'user'])
             self.assertEqual(requests[0]['messages'][0]['content'], self.cfg.persona)
@@ -1735,7 +1743,7 @@ output_cny_per_million = "8"
         run_chat(self.chat, Mock(side_effect=['z' * 14000, 'short', '/quit']), output.append, drop=lambda: False)
         self.assertTrue(any('太长' in o for o in output))
         self.assertEqual(self.model.call_count, 1)
-        self.assertEqual(self.model.call_args.args[0][-1]['content'], 'short')
+        self.assertEqual(without_time(self.model.call_args.args[0][-1]['content']), 'short')
         rows = self.store.read('test/chat.jsonl')
         self.assertNotIn('z' * 14000, [r['content'] for r in rows])
         self.assertEqual(len(rows), len(before) + 2)

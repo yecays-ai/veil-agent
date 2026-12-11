@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.timeline_support import without_time
 from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
 from veil.core.agent_types import RequestFailed
 from veil.server import settings_notices
@@ -588,7 +589,7 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         self.assertEqual(len(prompts), 2)
         self.assertEqual(self.assistant_rows(), ['and to that: yes'])
         self.assertNotIn('first thought', str(prompts[1]))
-        self.assertEqual(prompts[1][-1]['content'], 'hi\nalso this')
+        self.assertEqual(without_time(prompts[1][-1]['content']), 'hi\nalso this')
         users = [row['content'] for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
         self.assertEqual(users, ['hi', 'also this'])
 
