@@ -9,20 +9,10 @@ import re
 import uuid
 
 from veil.brain.learned_evidence import SOURCE_RANK, _norm_text
-from veil.core.agent_types import UserError, identity_text
+from veil.core.agent_types import UserError, identity_text, now
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
 ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
-
-
-def _now():
-    from veil.brain.learned_context import _now as now
-    return now()
-
-
-def _tight():
-    from veil.brain.learned_context import TIGHT_REMAINING_BYTES
-    return TIGHT_REMAINING_BYTES
 
 
 def _paragraphs(text):
@@ -37,6 +27,17 @@ def _bytes(value):
     return len(str(value or '').encode('utf-8'))
 
 
+def _change_text(before, after):
+    freed = before - after
+    if freed > 0:
+        text = f'freed {freed} UTF-8 bytes'
+    elif freed < 0:
+        text = f'used {-freed} more UTF-8 bytes'
+    else:
+        text = 'no net byte change'
+    return freed, text
+
+
 def _fingerprint(data, section):
     if section == 'relationship':
         rows = []
@@ -46,6 +47,16 @@ def _fingerprint(data, section):
             rows.append([item.get(key) for key in (
                 'id', 'text', 'status', 'source', 'sources', 'locked', 'superseded_by',
                 'evidence_state', 'stale_ref', 'missing_refs')])
+        return hashlib.sha256(json.dumps(
+            sorted(rows, key=lambda row: str(row[0])), ensure_ascii=False).encode('utf-8')).hexdigest()
+    if section == 'ongoing':
+        rows = []
+        for item in (data.get('ongoing') or {}).get('items') or []:
+            if not isinstance(item, dict):
+                continue
+            rows.append([item.get(key) for key in (
+                'id', 'text', 'status', 'sources', 'lan_text', 'lan_completed',
+                'completed_at', 'updated_at')])
         return hashlib.sha256(json.dumps(
             sorted(rows, key=lambda row: str(row[0])), ensure_ascii=False).encode('utf-8')).hexdigest()
     block = data.get(section) or {}
@@ -105,7 +116,7 @@ def relationship_entries(items):
         rows.append({
             'id': str(item.get('id') or ''),
             'text': str(item.get('text') or ''),
-            'author': 'user' if source == 'user' else 'character',
+            'author': str(item.get('authored_by') or ('user' if source == 'user' else 'character')),
             'source': source,
             'locked': locked,
             'status': str(item.get('status') or ''),
@@ -133,9 +144,9 @@ def ongoing_entries(items):
             'status': str(item.get('status') or ''),
             'sources': list(item.get('sources') or []),
             'bytes': _bytes(item.get('text')),
-            'editable': not lan,
-            'requires_approval': False,
-            'reason': 'written by Lan; edit it in the Brain page' if lan else '',
+            'editable': True,
+            'requires_approval': lan,
+            'reason': 'written by Lan; needs her approval' if lan else '',
         })
     return rows
 
@@ -210,6 +221,50 @@ class ProfileMaintenance:
             'diff': plan['diff'],
             'approval_prompt': plan['approval_prompt'],
             'approval_message': plan['approval_message'],
+        }
+
+    def preview_ongoing(self, args):
+        action = args.get('action') if isinstance(args, dict) else None
+        item_id = args.get('id') if isinstance(args, dict) else None
+        if action not in ('update', 'complete', 'reopen') or not isinstance(item_id, str):
+            return {'ok': True, 'needs_approval': False, 'base': {}, 'summary': '', 'diff': ''}
+        try:
+            data = self._load()
+        except UserError as exc:
+            return {'ok': False, 'message': str(exc)}
+        block = data.get('ongoing') or {}
+        item = next((row for row in block.get('items') or []
+                     if isinstance(row, dict) and row.get('id') == item_id), None)
+        base = {'section': 'ongoing', 'updated_at': block.get('updated_at', ''),
+                'fingerprint': _fingerprint(data, 'ongoing')}
+        if item is None:
+            return {'ok': True, 'needs_approval': False, 'base': base, 'summary': '', 'diff': ''}
+        changes, protected = [], []
+        if action == 'update':
+            text = args.get('text')
+            if isinstance(text, str) and text.strip() and text.strip() != item.get('text'):
+                changes.append(f"update {item_id}: {item.get('text', '')} -> {text.strip()}")
+                if item.get('lan_text'):
+                    protected.append(str(item.get('text') or ''))
+            status = args.get('status')
+            if status in ('active', 'uncertain') and item.get('lan_completed'):
+                protected.append(str(item.get('text') or ''))
+                changes.append(f"reopen {item_id}: {item.get('text', '')}")
+        elif action == 'reopen' and item.get('lan_completed'):
+            protected.append(str(item.get('text') or ''))
+            changes.append(f"reopen {item_id}: {item.get('text', '')}")
+        protected = list(dict.fromkeys(part for part in protected if part))
+        return {
+            'ok': True,
+            'base': base,
+            'needs_approval': bool(protected),
+            'protected': protected,
+            'summary': f"{action} {item_id}",
+            'diff': '\n'.join(changes),
+            'approval_prompt': identity_text(
+                '{character_name} wants to change text {user_name} wrote in ', self.cfg) + 'ongoing:',
+            'approval_message': ('Nothing changed. This would change text written by '
+                                 + self._user_name() + '. She has to approve it first.'),
         }
 
     def apply_edit(self, args, base, allow_protected=False):
@@ -308,7 +363,7 @@ class ProfileMaintenance:
             return {'error': self._budget_error(section, before, after, limit)}
         work[section]['text'] = after_text
         work[section]['lan_text'] = after_lan
-        work[section]['updated_at'] = _now()
+        work[section]['updated_at'] = now()
         present = set(after_lan)
         protected = [part for part in dict.fromkeys(before_lan) if part not in present]
         return self._plan_result(work, section, ops, before, after, limit, protected,
@@ -360,7 +415,7 @@ class ProfileMaintenance:
                     protected.append(target.get('text', ''))
                 changes.append(f'retire {item_id}: {target.get("text", "")}')
                 target['status'] = 'outdated'
-                target['updated_at'] = _now()
+                target['updated_at'] = now()
                 current.pop(item_id, None)
                 notes.append(f'Retired {item_id}.')
                 continue
@@ -389,7 +444,7 @@ class ProfileMaintenance:
             changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
             superseding.append((replacement['item']['id'], [ref for ref in inherit_ids if ref != item_id]))
             target['status'] = 'outdated'
-            target['updated_at'] = _now()
+            target['updated_at'] = now()
             target['superseded_by'] = replacement['item']['id']
             current.pop(item_id, None)
             notes.append(note)
@@ -402,7 +457,7 @@ class ProfileMaintenance:
         after = self._section_bytes(work, 'relationship')
         if after > limit and after > before:
             return {'error': self._budget_error('relationship', before, after, limit)}
-        block['updated_at'] = _now()
+        block['updated_at'] = now()
         return self._plan_result(work, 'relationship', ops, before, after, limit,
                                  list(dict.fromkeys(protected)), allow_protected, notes,
                                  changes=changes)
@@ -426,8 +481,8 @@ class ProfileMaintenance:
             notes.append('Checked the new evidence reference.')
         else:
             source = self._best_source([row.get('source') for row in inherited])
-            status = ('confirmed' if all(row.get('status') == 'confirmed' for row in inherited)
-                      else 'uncertain')
+            status = ('confirmed' if requested == 'confirmed' and inherited_sources
+                      and all(row.get('status') == 'confirmed' for row in inherited) else 'uncertain')
             sources = inherited_sources
             evidence_state = ('valid' if all(row.get('evidence_state') in (None, 'valid', 'none')
                                              for row in inherited) else 'partial_stale')
@@ -440,7 +495,7 @@ class ProfileMaintenance:
                 return {'error': error}
         item = {
             'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
-            'sources': sources, 'created_at': _now(), 'updated_at': _now(),
+            'sources': sources, 'authored_by': 'character', 'created_at': now(), 'updated_at': now(),
         }
         if evidence_state and evidence_state != 'none':
             item['evidence_state'] = evidence_state
@@ -455,7 +510,7 @@ class ProfileMaintenance:
         item = {
             'id': uuid.uuid4().hex[:12], 'text': text, 'status': provenance['status'],
             'source': provenance['source'], 'sources': provenance['sources'],
-            'created_at': _now(), 'updated_at': _now(),
+            'authored_by': 'character', 'created_at': now(), 'updated_at': now(),
         }
         if provenance.get('missing_refs'):
             item['missing_refs'] = provenance['missing_refs']
@@ -478,13 +533,7 @@ class ProfileMaintenance:
                      notes=(), changes=()):
         protected = list(dict.fromkeys(part for part in protected if part))
         needs = bool(protected) and not allow_protected
-        freed = before - after
-        if freed > 0:
-            change = f'freed {freed} UTF-8 bytes'
-        elif freed < 0:
-            change = f'used {-freed} more UTF-8 bytes'
-        else:
-            change = 'no net byte change'
+        freed, change = _change_text(before, after)
         summary = f'{len(ops)} change(s) to {section}; {change}'
         lines = list(changes) if changes else [f'- {part[:140]}' for part in protected[:5]]
         diff = '\n'.join(lines)
@@ -502,13 +551,7 @@ class ProfileMaintenance:
 
     def _edit_receipt(self, plan, allow_protected):
         section = plan['section']
-        freed = plan['freed']
-        if freed > 0:
-            change = f'freed {freed} UTF-8 bytes'
-        elif freed < 0:
-            change = f'used {-freed} more UTF-8 bytes'
-        else:
-            change = 'no net byte change'
+        _, change = _change_text(plan['before_bytes'], plan['after_bytes'])
         remaining = max(0, plan['limit'] - plan['after_bytes'])
         parts = [
             f"Saved {plan['ops_count']} change(s) in one save.",
@@ -547,10 +590,11 @@ class ProfileMaintenance:
     # ---------------------------------------------------------------- legacy receipt
 
     def _capacity_receipt(self, data, section, result):
+        from veil.brain.learned_context import TIGHT_REMAINING_BYTES
         used, limit = self._section_bytes(data, section), self.section_budgets[section]
         left = max(0, limit - used)
         tool = 'ongoing_update' if section == 'ongoing' else 'profile_manifest'
         hint = (f' Only {left} UTF-8 bytes remain in {section}; use {tool} to see what can be '
-                f'shortened or retired before writing more.') if left <= _tight() else ''
+                f'shortened or retired before writing more.') if left <= TIGHT_REMAINING_BYTES else ''
         message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
         return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.' + hint, *result[1:])

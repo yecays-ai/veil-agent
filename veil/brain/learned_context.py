@@ -32,6 +32,7 @@ from veil.brain.learned_evidence import (
     _veto_text,
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
+from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
 from veil.core.character_config import identity_fields
@@ -1229,7 +1230,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     # ---------- Peter's tools ----------
 
-    def invoke(self, name, args, operation_id=None):
+    def invoke(self, name, args, operation_id=None, **kwargs):
         if not isinstance(args, dict):
             return 'arguments must be an object.', '被拒绝', name
         try:
@@ -1240,7 +1241,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if name in ('profile_append', 'profile_replace'):
                 return self._invoke_profile(name, args, operation_id)
             if name == 'ongoing_update':
-                return self._invoke_ongoing(args, operation_id)
+                return self._invoke_ongoing(args, operation_id, **kwargs)
             return 'Unknown profile tool.', '被拒绝', name
         except UserError as exc:
             self._log_error(name, exc)
@@ -1500,7 +1501,8 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             self._commit_with_version(name, before, data)
             return self._capacity_receipt(data, 'relationship', result)
 
-    def _invoke_ongoing(self, args, operation_id=None):
+    def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
+                        expected_updated_at=None, expected_fingerprint=None):
         action = args.get('action')
         text = args.get('text')
         item_id = args.get('id')
@@ -1518,6 +1520,11 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 return str(exc), '被拒绝', 'ongoing_update'
             if replayed is not None:
                 return self._capacity_receipt(data, 'ongoing', replayed)
+            if (expected_updated_at is not None or expected_fingerprint is not None) and (
+                    data['ongoing'].get('updated_at') != expected_updated_at
+                    or _section_fingerprint(data, 'ongoing') != expected_fingerprint):
+                return ('The section changed after you read it. Nothing was changed; '
+                        'read profile_manifest again and retry.'), '被拒绝', 'ongoing_update'
             before = json.loads(json.dumps(data, ensure_ascii=False))
             before_bytes = self._section_bytes(data, 'ongoing')
             items = data['ongoing']['items']
@@ -1543,7 +1550,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
                 if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
                     error = self._automatic_write_error(data, item['text'])
-                    if item.get('lan_completed') or error:
+                    if (item.get('lan_completed') and not allow_protected) or error:
                         return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                 if action == 'update':
                     if text is not None:
@@ -1551,7 +1558,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                             return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
                         if text.strip() != item['text']:
                             error = self._automatic_write_error(data, text.strip())
-                            if item.get('lan_text') or error:
+                            if (item.get('lan_text') and not allow_protected) or error:
                                 return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
                             item['text'] = text.strip()
                     if sources:

@@ -131,6 +131,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual({'chat:aaa111', 'chat:bbb222'}, set(merged[0]['sources']))
         self.assertEqual('evidence', merged[0]['source'])
         self.assertEqual('character', merged[0]['author'])
+        self.assertEqual('uncertain', merged[0]['status'])
         locked = [row for row in after['relationship']['entries'] if row['id'] == 'locked'][0]
         self.assertTrue(locked['locked'])
         self.assertEqual('每周三晚上一起看一部电影。', locked['text'])
@@ -230,7 +231,9 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         entries = self.manifest(chat, 'ongoing')['ongoing']['entries']
         self.assertEqual(25, len(entries))
         self.assertEqual('user', [row for row in entries if row['id'] == 'o5'][0]['author'])
+        self.assertTrue([row for row in entries if row['id'] == 'o5'][0]['requires_approval'])
         self.assertEqual('character', [row for row in entries if row['id'] == 'o25'][0]['author'])
+        self.assertFalse([row for row in entries if row['id'] == 'o25'][0]['requires_approval'])
 
     def test_dream_sees_sources_and_skips_a_protected_item(self):
         from veil.brain import dream_profile
@@ -306,6 +309,11 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertIn('她不想被追问行程。', prompt)
         self.assertIn('她忙的时候不要连发消息。', prompt)
         self.assertIn('retire', prompt)
+        merged = [row for row in self.manifest(chat, 'relationship')['relationship']['entries']
+                  if row['text'] == '她不想被追问行程。'][0]
+        self.assertEqual('character', merged['author'])
+        self.assertEqual('user', merged['source'])
+        self.assertTrue(merged['requires_approval'])
 
     def test_restoring_a_merged_note_does_not_leave_a_duplicate(self):
         self.seed(relationship=[
@@ -368,6 +376,32 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual('成功', result.state, result.result)
         self.assertIn(old, seen[0])
         self.assertIn(new, seen[0])
+
+    def test_lan_written_ongoing_text_uses_approval(self):
+        rows = [{'id': 'o1', 'text': '她写的旧事项。', 'status': 'active', 'sources': [],
+                 'lan_text': True, 'created_at': '2026-12-11T20:00:00',
+                 'updated_at': '2026-12-11T20:00:00'}]
+        self.seed(ongoing=rows)
+        seen = []
+        chat = self.chat(lambda prompt: (seen.append(prompt), 'y')[1])
+        result = self.run_tool(chat, 'ongoing_update', {'action': 'update', 'id': 'o1',
+                                                        'text': '她写的新事项。'})
+        self.assertEqual('成功', result.state, result.result)
+        self.assertIn('她写的旧事项。', seen[0])
+        self.assertIn('她写的新事项。', seen[0])
+        active = chat.profile.read()['ongoing']['items']
+        self.assertEqual('她写的新事项。', active[0]['text'])
+
+    def test_denied_ongoing_approval_changes_nothing(self):
+        rows = [{'id': 'o1', 'text': '她写的旧事项。', 'status': 'active', 'sources': [],
+                 'lan_text': True, 'created_at': '2026-12-11T20:00:00',
+                 'updated_at': '2026-12-11T20:00:00'}]
+        self.seed(ongoing=rows)
+        chat = self.chat(lambda prompt: 'n')
+        result = self.run_tool(chat, 'ongoing_update', {'action': 'update', 'id': 'o1',
+                                                        'text': '她写的新事项。'})
+        self.assertEqual('被拒绝', result.state, result.result)
+        self.assertEqual('她写的旧事项。', chat.profile.read()['ongoing']['items'][0]['text'])
 
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')
