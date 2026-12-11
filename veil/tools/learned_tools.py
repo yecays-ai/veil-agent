@@ -61,7 +61,7 @@ ONGOING_TOOL = {'type': 'function', 'function': {
                     'the actual history; keep source ids; if evidence is insufficient use status uncertain. '
                     'When you complete something, say in sources what showed it was over (the user\'s tone '
                     'counts as evidence). Finished items are no longer sent to you: you only see how many '
-                    'there are; profile_manifest (section ongoing) lists ids, authors and completed items. '
+                    'there are; call ongoing_update with action=list to read them, including who completed each one. '
                     'This section has a small byte budget; when it reports nearly full, complete or shorten '
                     'old items instead of adding more.'),
     'parameters': {'type': 'object', 'properties': {

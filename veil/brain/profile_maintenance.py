@@ -74,6 +74,80 @@ def preserved_lan_text(old_text, new_text, old_lan):
     return result
 
 
+def text_entries(section, block):
+    lan = set(part for part in (block.get('lan_text') or []) if isinstance(part, str))
+    rows = []
+    for index, text in enumerate(_paragraphs(block.get('text')), 1):
+        author = 'user' if text in lan else 'character'
+        rows.append({
+            'id': f'{section}:{index}:{_sha(text)}',
+            'text': text,
+            'author': author,
+            'locked': False,
+            'status': 'current',
+            'sources': [],
+            'bytes': _bytes(text),
+            'editable': True,
+            'requires_approval': author == 'user',
+            'reason': 'written by Lan; needs her approval' if author == 'user' else '',
+        })
+    return rows
+
+
+def relationship_entries(items):
+    rows = []
+    for item in items or []:
+        if not isinstance(item, dict) or item.get('status') == 'outdated':
+            continue
+        source = str(item.get('source') or 'character')
+        locked = bool(item.get('locked'))
+        rows.append({
+            'id': str(item.get('id') or ''),
+            'text': str(item.get('text') or ''),
+            'author': 'user' if source == 'user' else 'character',
+            'source': source,
+            'locked': locked,
+            'status': str(item.get('status') or ''),
+            'sources': list(item.get('sources') or []),
+            'bytes': _bytes(item.get('text')),
+            'editable': not locked,
+            'requires_approval': source == 'user' and not locked,
+            'reason': ('locked by Lan' if locked else
+                       'written by Lan; needs her approval' if source == 'user' else ''),
+        })
+    return rows
+
+
+def ongoing_entries(items):
+    rows = []
+    for item in items or []:
+        if not isinstance(item, dict) or item.get('status') not in ('active', 'uncertain'):
+            continue
+        lan = bool(item.get('lan_text') or item.get('lan_completed'))
+        rows.append({
+            'id': str(item.get('id') or ''),
+            'text': str(item.get('text') or ''),
+            'author': 'user' if item.get('lan_text') else 'character',
+            'locked': False,
+            'status': str(item.get('status') or ''),
+            'sources': list(item.get('sources') or []),
+            'bytes': _bytes(item.get('text')),
+            'editable': not lan,
+            'requires_approval': False,
+            'reason': 'written by Lan; edit it in the Brain page' if lan else '',
+        })
+    return rows
+
+
+def manifest_entries(data, section):
+    block = data.get(section) or {}
+    if section in ('facts', 'growth'):
+        return text_entries(section, block)
+    if section == 'relationship':
+        return relationship_entries(block.get('items') or [])
+    return ongoing_entries(block.get('items') or [])
+
+
 class ProfileMaintenance:
     # ---------------------------------------------------------------- read
 
@@ -101,65 +175,7 @@ class ProfileMaintenance:
         return json.dumps({'sections': sections}, ensure_ascii=False), '成功', 'profile_manifest'
 
     def _manifest_entries(self, data, section):
-        block = data.get(section) or {}
-        if section in ('facts', 'growth'):
-            lan = set(part for part in (block.get('lan_text') or []) if isinstance(part, str))
-            rows = []
-            for index, text in enumerate(_paragraphs(block.get('text')), 1):
-                author = 'user' if text in lan else 'character'
-                rows.append({
-                    'id': f'{section}:{index}:{_sha(text)}',
-                    'text': text,
-                    'author': author,
-                    'locked': False,
-                    'status': 'current',
-                    'sources': [],
-                    'bytes': _bytes(text),
-                    'editable': True,
-                    'requires_approval': author == 'user',
-                    'reason': 'written by Lan; needs her approval' if author == 'user' else '',
-                })
-            return rows
-        if section == 'relationship':
-            rows = []
-            for item in block.get('items') or []:
-                if not isinstance(item, dict) or item.get('status') == 'outdated':
-                    continue
-                source = str(item.get('source') or 'character')
-                locked = bool(item.get('locked'))
-                rows.append({
-                    'id': str(item.get('id') or ''),
-                    'text': str(item.get('text') or ''),
-                    'author': 'user' if source in ('user', 'evidence') else 'character',
-                    'source': source,
-                    'locked': locked,
-                    'status': str(item.get('status') or ''),
-                    'sources': list(item.get('sources') or []),
-                    'bytes': _bytes(item.get('text')),
-                    'editable': not locked,
-                    'requires_approval': source == 'user' and not locked,
-                    'reason': ('locked by Lan' if locked else
-                               'written by Lan; needs her approval' if source == 'user' else ''),
-                })
-            return rows
-        rows = []
-        for item in block.get('items') or []:
-            if not isinstance(item, dict) or item.get('status') not in ('active', 'uncertain'):
-                continue
-            lan = bool(item.get('lan_text') or item.get('lan_completed'))
-            rows.append({
-                'id': str(item.get('id') or ''),
-                'text': str(item.get('text') or ''),
-                'author': 'user' if item.get('lan_text') else 'character',
-                'locked': False,
-                'status': str(item.get('status') or ''),
-                'sources': list(item.get('sources') or []),
-                'bytes': _bytes(item.get('text')),
-                'editable': not lan,
-                'requires_approval': False,
-                'reason': 'written by Lan; edit it in the Brain page' if lan else '',
-            })
-        return rows
+        return manifest_entries(data, section)
 
     # ---------------------------------------------------------------- write
 
@@ -238,13 +254,14 @@ class ProfileMaintenance:
         block = work.get(section) or {}
         before = self._section_bytes(work, section)
         limit = self.section_budgets[section]
-        entries = [{'text': text, 'lan': False} for text in _paragraphs(block.get('text'))]
-        present = {entry['text'] for entry in entries}
+        originals = [{'text': text, 'lan': False} for text in _paragraphs(block.get('text'))]
+        present = {entry['text'] for entry in originals}
         before_lan = [part for part in (block.get('lan_text') or [])
                       if isinstance(part, str) and part in present]
         mine = set(before_lan)
-        for entry in entries:
+        for entry in originals:
             entry['lan'] = entry['text'] in mine
+        removed, replaced, additions, changes = set(), {}, [], []
         for op in ops:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
@@ -253,20 +270,39 @@ class ProfileMaintenance:
                 text = op.get('text')
                 if not isinstance(text, str) or not _paragraphs(text):
                     return {'error': 'add needs non-empty text. Nothing was changed.'}
-                entries.extend({'text': part, 'lan': False} for part in _paragraphs(text))
+                for part in _paragraphs(text):
+                    error = self._automatic_write_error(work, part)
+                    if error:
+                        return {'error': error + ' Nothing was changed.'}
+                additions.extend({'text': part, 'lan': False} for part in _paragraphs(text))
+                changes.append('add: ' + text[:140])
                 continue
-            index, error = self._locate_section(section, op.get('id'), entries)
+            index, error = self._locate_section(section, op.get('id'), originals)
             if error:
                 return {'error': error}
-            target = entries[index]
+            if index in removed or index in replaced:
+                return {'error': f'Entry {op.get("id")} is targeted twice. Nothing was changed.'}
+            target = originals[index]
             if kind == 'replace':
                 text = op.get('text')
                 if not isinstance(text, str) or not _paragraphs(text):
                     return {'error': 'replace needs non-empty text. Nothing was changed.'}
-                entries[index:index + 1] = [{'text': part, 'lan': target['lan']}
-                                            for part in _paragraphs(text)]
+                for part in _paragraphs(text):
+                    error = self._automatic_write_error(work, part)
+                    if error:
+                        return {'error': error + ' Nothing was changed.'}
+                replaced[index] = [{'text': part, 'lan': target['lan']}
+                                   for part in _paragraphs(text)]
+                changes.append(f'replace {op["id"]}: {target["text"][:80]} -> {text[:100]}')
             else:
-                del entries[index]
+                removed.add(index)
+                changes.append(f'retire {op["id"]}: {target["text"][:100]}')
+        entries = []
+        for index, original in enumerate(originals):
+            if index in removed:
+                continue
+            entries.extend(replaced.get(index, [original]))
+        entries.extend(additions)
         after_text = '\n\n'.join(entry['text'] for entry in entries)
         after_lan = [entry['text'] for entry in entries if entry['lan']]
         after = _bytes(after_text)
@@ -277,7 +313,8 @@ class ProfileMaintenance:
         work[section]['updated_at'] = _now()
         present = set(after_lan)
         protected = [part for part in dict.fromkeys(before_lan) if part not in present]
-        return self._plan_result(work, section, ops, before, after, limit, protected, allow_protected)
+        return self._plan_result(work, section, ops, before, after, limit, protected,
+                                 allow_protected, changes=changes)
 
     def _plan_relationship(self, work, ops, allow_protected):
         block = work.get('relationship') or {}
@@ -288,6 +325,8 @@ class ProfileMaintenance:
         limit = self.section_budgets['relationship']
         protected = []
         notes = []
+        changes = []
+        superseding = []
         for op in ops:
             if not isinstance(op, dict) or op.get('op') not in ('add', 'replace', 'retire'):
                 return {'error': 'Each op needs op = add, replace or retire. Nothing was changed.'}
@@ -310,6 +349,7 @@ class ProfileMaintenance:
                 item = self._new_relationship_item(text, provenance, notes)
                 items.append(item)
                 current[item['id']] = item
+                changes.append('add: ' + text[:140])
                 continue
             item_id = op.get('id')
             target = current.get(item_id)
@@ -320,6 +360,7 @@ class ProfileMaintenance:
             if kind == 'retire':
                 if target.get('source') == 'user':
                     protected.append(target.get('text', ''))
+                changes.append(f'retire {item_id}: {target.get("text", "")[:100]}')
                 target['status'] = 'outdated'
                 target['updated_at'] = _now()
                 current.pop(item_id, None)
@@ -347,18 +388,26 @@ class ProfileMaintenance:
                 return {'error': replacement['error'] + ' Nothing was changed.'}
             items.append(replacement['item'])
             current[replacement['item']['id']] = replacement['item']
+            changes.append(f'replace {item_id}: {target.get("text", "")[:80]} -> {text[:100]}')
+            superseding.append((replacement['item']['id'], [ref for ref in inherit_ids if ref != item_id]))
             target['status'] = 'outdated'
             target['updated_at'] = _now()
             target['superseded_by'] = replacement['item']['id']
             current.pop(item_id, None)
             notes.append(note)
+        for new_id, refs in superseding:
+            for ref in refs:
+                row = next((item for item in items if isinstance(item, dict) and item.get('id') == ref), None)
+                if row is not None and row.get('status') == 'outdated' and not row.get('superseded_by'):
+                    row['superseded_by'] = new_id
         self._validate_relationship_items(items)
         after = self._section_bytes(work, 'relationship')
         if after > limit and after > before:
             return {'error': self._budget_error('relationship', before, after, limit)}
         block['updated_at'] = _now()
         return self._plan_result(work, 'relationship', ops, before, after, limit,
-                                 list(dict.fromkeys(protected)), allow_protected, notes)
+                                 list(dict.fromkeys(protected)), allow_protected, notes,
+                                 changes=changes)
 
     def _replacement(self, target, inherited, text, op, work):
         inherited_sources = sorted({str(ref) for row in inherited for ref in (row.get('sources') or [])})
@@ -427,7 +476,8 @@ class ProfileMaintenance:
                 best = value
         return best
 
-    def _plan_result(self, work, section, ops, before, after, limit, protected, allow_protected, notes=()):
+    def _plan_result(self, work, section, ops, before, after, limit, protected, allow_protected,
+                     notes=(), changes=()):
         protected = list(dict.fromkeys(part for part in protected if part))
         needs = bool(protected) and not allow_protected
         freed = before - after
@@ -438,7 +488,8 @@ class ProfileMaintenance:
         else:
             change = 'no net byte change'
         summary = f'{len(ops)} change(s) to {section}; {change}'
-        diff = '\n'.join(f'- {part[:140]}' for part in protected[:5])
+        lines = list(changes) if changes else [f'- {part[:140]}' for part in protected[:5]]
+        diff = '\n'.join(lines)
         prompt = identity_text(
             '{character_name} wants to change text {user_name} wrote in ', self.cfg) + section + ':'
         return {

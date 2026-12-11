@@ -1,5 +1,5 @@
 # 当前状态
-> 记忆维护闭环（本单，待合并、未部署）：新增按需 `profile_manifest` 和一次保存多条 `profile_edit`，关系、事实、成长聊天共用 manifest；Dream 关系写入走同一路径，事实/成长全段重写保留原路径。按 id 合并/退条一次提交；整理旧条目时继承原 `sources`，新增事实仍需自己的证据；回执给出前后字节与真实 freed 字节。Lan 桌面保存只把实际改动的段落记为她写的，不再冻结整段；改动她写的条目先弹一次现有审批，等待期间不持写锁，批准后按内容指纹复核。未完成事项的 manifest 给全部 id/作者；Dream payload 带 sources、不再截 16/10，revision 可带 `retire_ids` 一次合并，受保护条目跳过并继续。模型入口移除 `profile_append`/`profile_replace`。Peter 视角闭环测试见 `tests/test_peter_profile_maintenance.py`。
+> 记忆维护闭环（本单，待合并、未部署）：新增按需 `profile_manifest` 和一次保存多条 `profile_edit`，关系、事实、成长聊天共用 manifest；Dream 关系写入走同一路径，事实/成长全段重写保留原路径。按 id 合并/退条一次提交；整理旧条目时继承原 `sources`，新增事实仍需自己的证据；回执给出前后字节与真实 freed 字节。Lan 桌面保存只把实际改动的段落记为她写的，不再冻结整段；改动她写的条目先弹一次现有审批，等待期间不持写锁，批准后按内容指纹复核。未完成事项的 manifest 给当前全部 id/作者，已完成用 `ongoing_update` 的 list 读取；Dream payload 带 sources、不再截 16/10，新增/修改/合并都走实际写入，受保护条目跳过并继续。模型入口移除 `profile_append`/`profile_replace`。Peter 视角闭环测试见 `tests/test_peter_profile_maintenance.py`。
 
 > 手机与桌面聊天外观（本单，待合并、未部署）：照片发出立即显示，多图成组，刷新可恢复，失败可重试；共用选模搜索、备用队列和参数滑杆，设置去掉多余说明。照片交互独立于聊天展示，无新配置、API 或数据迁移。
 

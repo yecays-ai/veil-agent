@@ -591,6 +591,75 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(len(model_calls), 1)
             self.assertIn('pour-over coffee beans', profile.context() or '')
 
+    def test_dream_writes_new_revises_and_merges_relationship_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            _, state, _ = native.invoke('hold', {
+                'title': 'A shared preference',
+                'content': 'On Dec 3 Lan said she prefers a short summary before the long report.',
+                'why_remembered': 'A preference that changed',
+            })
+            self.assertEqual('成功', state)
+            new_event = next(iter(native.events.events()))
+            new_mid = native.events.events()[new_event]['memory_id']
+            for text in ('旧关系甲：她喜欢先看短摘要。', '旧关系乙：她不喜欢被追问行程。',
+                         '旧关系丙：她忙的时候不要连发消息。', '旧关系丁：重要的事当面说。'):
+                _, state, _ = profile.invoke('profile_append', {
+                    'section': 'relationship', 'text': text, 'status': 'uncertain'})
+                self.assertEqual('成功', state, text)
+
+            def dream_model(messages, **kwargs):
+                payload = None
+                for message in messages:
+                    content = message.get('content')
+                    if isinstance(content, str) and '"existing_cognition"' in content:
+                        try:
+                            payload = json.loads(content)
+                        except ValueError:
+                            pass
+                relationship = (payload or {}).get('existing_cognition', {}).get('relationship', [])
+                by_text = {row['text']: row['id'] for row in relationship}
+                revisable = next(value for text, value in by_text.items() if '旧关系甲' in text)
+                merged = next(value for text, value in by_text.items() if '旧关系丙' in text)
+                retired = next(value for text, value in by_text.items() if '旧关系丁' in text)
+                return json.dumps({
+                    'cognition_updates': [
+                        {'kind': 'new', 'section': 'relationship',
+                         'text': '新的关系认知：她想要短摘要先于长报告。',
+                         'reason': 'A later preference changed the old assumption.',
+                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                        {'kind': 'revision', 'section': 'relationship',
+                         'text': '修改后的旧关系甲：她喜欢先看一页短摘要。', 'replace_id': revisable,
+                         'reason': 'The same preference was refined.',
+                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                        {'kind': 'revision', 'section': 'relationship',
+                         'text': '合并后的关系丙丁：她忙时别连发消息，重要的事当面说。',
+                         'replace_id': merged, 'retire_ids': [retired],
+                         'reason': 'Both notes describe the same communication rule.',
+                         'evidence_refs': [f'memory:{new_mid}'], 'claim_status': 'uncertain'},
+                    ],
+                    'event_moves': [], 'event_closures': [],
+                }), 150, 40, 0, 'stop'
+
+            cons = CognitiveConsolidator(cfg, store, budget, dream_model, memory=memory,
+                                         profile=profile, now_fn=lambda: now[0])
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            out = cons.run_once(trigger='scheduled')
+            self.assertTrue(out['ok'], out)
+            items = profile.read()['relationship']['items']
+            current = [row for row in items if row['status'] != 'outdated']
+            texts = [row['text'] for row in current]
+            self.assertIn('新的关系认知：她想要短摘要先于长报告。', texts)
+            self.assertIn('修改后的旧关系甲：她喜欢先看一页短摘要。', texts)
+            self.assertIn('合并后的关系丙丁：她忙时别连发消息，重要的事当面说。', texts)
+            self.assertTrue(any(row['text'] == '旧关系丙：她忙的时候不要连发消息。' and row['status'] == 'outdated'
+                                for row in items))
+            self.assertTrue(any(row['text'] == '旧关系丁：重要的事当面说。' and row['status'] == 'outdated'
+                                for row in items))
+
     def test_parse_consolidation_output_ignores_legacy_experience_candidates(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
 

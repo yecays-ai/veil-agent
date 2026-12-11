@@ -3,38 +3,7 @@
 The payload keeps the entries Peter would see in profile_manifest: ids, exact text, author,
 lock and the original sources. A revision may carry ids to retire, so a merge is one save.
 """
-
-def relationship_rows(items):
-    rows = []
-    for item in items or []:
-        if not isinstance(item, dict) or item.get('status') == 'outdated':
-            continue
-        text = str(item.get('text') or '')
-        rows.append({
-            'id': str(item.get('id') or ''),
-            'text': text,
-            'status': str(item.get('status') or ''),
-            'source': str(item.get('source') or 'character'),
-            'locked': bool(item.get('locked')),
-            'sources': list(item.get('sources') or []),
-            'bytes': len(text.encode('utf-8')),
-        })
-    return rows
-
-
-def ongoing_rows(items):
-    rows = []
-    for item in items or []:
-        if not isinstance(item, dict) or item.get('status') not in ('active', 'uncertain'):
-            continue
-        rows.append({
-            'id': str(item.get('id') or ''),
-            'text': str(item.get('text') or ''),
-            'status': str(item.get('status') or ''),
-            'author': 'user' if item.get('lan_text') else 'character',
-            'sources': list(item.get('sources') or []),
-        })
-    return rows
+from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 
 
 def parse_updates(raw_updates, max_updates, valid_sections):

@@ -111,6 +111,8 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         chat = self.chat()
         a = self.entry(chat, 'relationship', '不要连发消息')
         b = self.entry(chat, 'relationship', '重要的事当面说')
+        self.assertEqual('character', a['author'])
+        self.assertFalse(a['requires_approval'])
         before = self.manifest(chat, 'relationship')['relationship']['used_bytes']
         result = self.run_tool(chat, 'profile_edit', {
             'section': 'relationship',
@@ -127,7 +129,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual(1, len(merged), after['relationship']['entries'])
         self.assertEqual({'chat:aaa111', 'chat:bbb222'}, set(merged[0]['sources']))
         self.assertEqual('evidence', merged[0]['source'])
-        self.assertEqual('user', merged[0]['author'])
+        self.assertEqual('character', merged[0]['author'])
         locked = [row for row in after['relationship']['entries'] if row['id'] == 'locked'][0]
         self.assertTrue(locked['locked'])
         self.assertEqual('每周三晚上一起看一部电影。', locked['text'])
@@ -258,6 +260,75 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         entries = self.manifest(chat, 'relationship')['relationship']['entries']
         self.assertEqual(1, len([row for row in entries if row['id'] == 'u' and row['text'] == '她不喜欢被追问行程。']))
         self.assertTrue(any('安静的店' in row['text'] for row in entries))
+
+    def test_facts_batch_can_retire_first_and_replace_a_later_paragraph(self):
+        self.seed(facts='第一段。\n\n第二段。\n\n第三段。')
+        chat = self.chat()
+        rows = {row['text']: row for row in self.manifest(chat, 'facts')['facts']['entries']}
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'facts',
+            'ops': [
+                {'op': 'retire', 'id': rows['第一段。']['id']},
+                {'op': 'replace', 'id': rows['第二段。']['id'], 'text': '第二段改。'},
+            ]})
+        self.assertEqual('成功', result.state, result.result)
+        texts = [row['text'] for row in self.manifest(chat, 'facts')['facts']['entries']]
+        self.assertEqual(['第二段改。', '第三段。'], texts)
+
+    def test_vetoed_fact_cannot_be_written_back(self):
+        self.seed(facts='第一段。\n\n第二段。')
+        chat = self.chat()
+        chat.profile.save_section('facts', '第一段。')
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'facts', 'ops': [{'op': 'add', 'text': '第二段。'}]})
+        self.assertEqual('被拒绝', result.state, result.result)
+        self.assertIn('vetoed', result.result)
+        self.assertEqual(['第一段。'], [row['text'] for row in self.manifest(chat, 'facts')['facts']['entries']])
+
+    def test_approval_shows_what_changes_and_what_is_retired(self):
+        self.seed(relationship=[
+            item('u1', '她不喜欢被追问行程。', source='user'),
+            item('u2', '她忙的时候不要连发消息。', source='user'),
+        ])
+        seen = []
+        chat = self.chat(lambda prompt: (seen.append(prompt), 'y')[1])
+        rows = {row['text']: row for row in self.manifest(chat, 'relationship')['relationship']['entries']}
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'relationship',
+            'ops': [
+                {'op': 'replace', 'id': rows['她不喜欢被追问行程。']['id'], 'text': '她不想被追问行程。'},
+                {'op': 'retire', 'id': rows['她忙的时候不要连发消息。']['id']},
+            ]})
+        self.assertEqual('成功', result.state, result.result)
+        prompt = seen[0]
+        self.assertIn('她不喜欢被追问行程。', prompt)
+        self.assertIn('她不想被追问行程。', prompt)
+        self.assertIn('她忙的时候不要连发消息。', prompt)
+        self.assertIn('retire', prompt)
+
+    def test_restoring_a_merged_note_does_not_leave_a_duplicate(self):
+        self.seed(relationship=[
+            item('a', '她忙的时候不要连发消息。'),
+            item('b', '重要的事当面说。'),
+        ])
+        chat = self.chat()
+        rows = {row['text']: row for row in self.manifest(chat, 'relationship')['relationship']['entries']}
+        result = self.run_tool(chat, 'profile_edit', {
+            'section': 'relationship',
+            'ops': [
+                {'op': 'replace', 'id': rows['她忙的时候不要连发消息。']['id'],
+                 'text': '她忙时别连发消息，重要的事当面说。',
+                 'inherit_from': [rows['重要的事当面说。']['id']]},
+                {'op': 'retire', 'id': rows['重要的事当面说。']['id']},
+            ]})
+        self.assertEqual('成功', result.state, result.result)
+        items = chat.profile.read()['relationship']['items']
+        merged = next(row for row in items if '她忙时别连发消息' in row['text'])
+        retired = next(row for row in items if row['text'] == '重要的事当面说。')
+        self.assertEqual(merged['id'], retired.get('superseded_by'))
+        chat.profile.restore_relationship_item('b')
+        current = [row for row in chat.profile.read()['relationship']['items'] if row['status'] != 'outdated']
+        self.assertEqual(['重要的事当面说。'], [row['text'] for row in current])
 
     def test_section_is_required_and_old_default_is_gone(self):
         self.seed(facts='兰喜欢在早上喝热茶。')
