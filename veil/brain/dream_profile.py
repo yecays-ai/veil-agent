@@ -3,8 +3,6 @@
 The payload keeps the entries Peter would see in profile_manifest: ids, exact text, author,
 lock and the original sources. A revision may carry ids to retire, so a merge is one save.
 """
-from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
-
 
 def parse_updates(raw_updates, max_updates, valid_sections):
     updates = []

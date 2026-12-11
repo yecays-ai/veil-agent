@@ -34,6 +34,7 @@ from veil.brain.learned_evidence import (
     _norm_text,
 )
 from veil.brain import dream_profile
+from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
     _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
@@ -1021,8 +1022,8 @@ class CognitiveConsolidator:
                 'growth': existing['growth'],
                 'section_capacity': existing.get('section_capacity') or {},
                 'lan_text': existing.get('lan_text') or {},
-                'relationship': dream_profile.relationship_entries(existing['relationship_items']),
-                'ongoing': dream_profile.ongoing_entries(existing['ongoing_items']),
+                'relationship': relationship_entries(existing['relationship_items']),
+                'ongoing': ongoing_entries(existing['ongoing_items']),
             },
             'new_experiences': [pack_mem(m) for m in new_slice],
             'related_past_anchors': [pack_mem(m) for m in anchor_slice],
