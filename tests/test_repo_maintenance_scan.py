@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -55,6 +56,14 @@ class RadonParsingTests(unittest.TestCase):
 
 
 class FindingDiffTests(unittest.TestCase):
+    def test_damaged_history_does_not_become_an_empty_baseline(self):
+        with TemporaryDirectory() as directory:
+            previous = Path(directory) / 'previous.json'
+            self.assertIsNone(scan.load_previous(previous))
+            for contents in ('{broken', '{}'):
+                previous.write_text(contents, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    scan.load_previous(previous)
     def make(self, tool='vulture', path='veil/a.py', message='unused variable x'):
         return {
             'id': scan.finding_id(tool, path, message), 'tool': tool, 'tool_name': 'Tool',

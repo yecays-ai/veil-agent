@@ -172,9 +172,11 @@ def load_previous(path):
         return None
     try:
         data = json.loads(Path(path).read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return None
-    return data if isinstance(data, dict) and data.get('schema') == 1 else None
+    if not isinstance(data, dict) or data.get('schema') != 1:
+        raise ValueError(f'Invalid previous maintenance scan: {path}')
+    return data
 
 
 def previous_success(previous):
