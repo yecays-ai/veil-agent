@@ -469,6 +469,11 @@ class FreeReplyTests(unittest.TestCase):
         failure = self.store.read('test/message-processing.jsonl')[-1]
         self.assertEqual((failure['batch_id'], failure['state']), ('reply_later:rl-3', 'failed'))
         self.assertIn('模型接口出错', failure['reason'])
+        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
+                  media_root=self.store.root / 'test/media')
+        restore_chat_timeline(hub, chat)
+        self.assertEqual([row['text'] for row in hub.events if row['kind'] == 'error'],
+                         ['模型接口出错。'])
 
     def test_startup_reconciliation_settles_stale_claimed_rows_silently(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)

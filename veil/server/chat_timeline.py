@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from veil.chat.delivery import read_reply_later
-from veil.core.agent_types import ChatOutput, UserError, now
+from veil.core.agent_types import ChatOutput, UserError, now, timeline_time
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -79,15 +79,33 @@ def _restore_unresolved(hub, chat):
         hub.output(ChatOutput(reason, request_id=request_id, is_error=True))
 
 
-def reconcile_reply_later(chat):
+def _restore_scheduled_failures(hub, chat, rows):
+    cutoff = timeline_time(getattr(chat, 'history_cutoff', ''))
+    recent = sorted((row for row in rows if isinstance(row, dict) and row.get('id') and row.get('finished_at')),
+                    key=lambda row: timeline_time(row['finished_at']), reverse=True)
+    failures = []
+    for row in recent:
+        if timeline_time(row['finished_at']) <= cutoff or row.get('state') in ('replied', 'silent', 'reply_later'):
+            break
+        # Corrupt/legacy crash cleanups have no live failure reason on the scheduled record.
+        if row.get('state') == 'failed' and row.get('reason') and row['reason'] != '用户叫停':
+            failures.append(row)
+            if len(failures) == 5:
+                break
+    for row in reversed(failures):
+        hub.output(ChatOutput(row['reason'], request_id=f"reply_later:{row['id']}", is_error=True))
+
+
+def reconcile_reply_later(chat, hub):
     """Settle reply-later rows left 'claimed' by a crash; silent, never replays a bubble."""
     path = f'{chat.cfg.id}/reply-later.json'
     try:
         saved = read_reply_later(chat)
     except UserError:
         return
-    rows = [row for row in saved.get('pending', [])
-            if isinstance(row, dict) and row.get('state') == 'claimed']
+    pending = saved.get('pending', [])
+    _restore_scheduled_failures(hub, chat, pending)
+    rows = [row for row in pending if isinstance(row, dict) and row.get('state') == 'claimed']
     if not rows:
         return
     last = {}
@@ -133,4 +151,4 @@ def restore_chat_timeline(hub, chat):
     if read_message_id and any(row.get('message_id') == read_message_id for row in chat.history_events):
         hub.push('message_read', '', message_id=read_message_id)
     _restore_unresolved(hub, chat)
-    reconcile_reply_later(chat)
+    reconcile_reply_later(chat, hub)
