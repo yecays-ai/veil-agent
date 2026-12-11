@@ -96,16 +96,15 @@ class PendingApprovalsTests(unittest.TestCase):
         with self.assertRaises(UserError):
             self.pending.decide(item['id'], 'denied')
 
-    def test_expired_request_gets_one_expiry_receipt(self):
+    def test_expired_request_stays_in_history_without_context_injection(self):
         item = self.pending.add('已过期的申请')
         later = datetime.now().astimezone() + timedelta(days=30)
         with patch('veil.tools.pending_approvals._now', return_value=later):
             self.assertEqual(self.pending.list()['items'][0]['status'], 'expired')
-            self.assertEqual(sum('已过期：' in row['content'] for row in self.pending.timeline('')), 1)
-            text, ids = self.pending.context(), (item['id'],)
-            self.assertIn('expired', text)
-            self.pending.confirm_delivery([{'role': 'system', 'content': text}])
-            reopened = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
-            self.assertEqual(reopened.wake_offer(), ('', ()))
-            self.assertEqual(sum(row['message_id'] == f'approval:{ids[0]}:decision'
-                                 for row in reopened.timeline('')), 1)
+            self.assertEqual(self.pending.timeline(''), [])
+            self.assertEqual(self.pending.context(), '')
+        reopened = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
+        saved, = reopened.list()['items']
+        self.assertEqual((saved['id'], saved['status']), (item['id'], 'expired'))
+        self.assertEqual(reopened.timeline(''), [])
+        self.assertEqual(reopened.wake_offer(), ('', ()))

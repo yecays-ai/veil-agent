@@ -547,7 +547,7 @@ class Hub(ScreenPopMixin):
             raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
 
     def pending_approvals(self):
-        return settings_notices.visible_approvals(self)
+        return self.chat.pending_approvals.list()
 
     def decide_pending(self, body):
         item_id, decision = body.get('id'), body.get('decision')

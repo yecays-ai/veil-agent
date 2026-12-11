@@ -73,12 +73,12 @@ class HubEventWindowTests(unittest.TestCase):
     def errors(self):
         return [event for event in self.hub.events if event['kind'] == 'error']
 
-    def test_consecutive_failed_batches_are_restored_oldest_first(self):
+    def test_only_latest_user_failure_returns_to_chat(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='第一轮接口失败。'),
                         dict(batch_id='b2', request_id='r2', state='failed', reason='第二轮接口失败。'))
         restore_chat_timeline(self.hub, self.fake_chat(('b1', 'r1'), ('b2', 'r2')))
         self.assertEqual([(event['request_id'], event['text']) for event in self.errors()],
-                         [('r1', '第一轮接口失败。'), ('r2', '第二轮接口失败。')])
+                         [('r2', '第二轮接口失败。')])
 
     def test_failure_already_followed_by_a_reply_is_not_restored(self):
         self.processing(dict(batch_id='b1', request_id='r1', state='failed', reason='旧失败。'),

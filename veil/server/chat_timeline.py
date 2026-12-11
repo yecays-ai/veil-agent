@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from veil.chat.delivery import read_reply_later
-from veil.core.agent_types import ChatOutput, UserError, now, timeline_time
+from veil.core.agent_types import ChatOutput, UserError, now
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -62,43 +62,24 @@ def resume_input_is_current(chat, task):
 
 
 def _restore_unresolved(hub, chat):
-    failures = []
-    for row in _chat_processing(chat):
-        if row['state'] not in ('failed', 'pending'):
-            break
-        failures.append(row)
-        if len(failures) == 5:
-            break
-    replies = {row.get('request_id') for row in chat.history_events if row.get('role') == 'assistant'}
-    for row in reversed(failures):
-        request_id = row['request_id']
-        if row['state'] == 'failed':
-            reason = row.get('reason') or '上一轮未完成回复。'
-        elif request_id in replies:
-            reason = '上一轮生成时服务中断，已发出的消息保留。'
-        else:
-            reason = '上一轮回复在生成中被中断，没有完成。'
-        hub.output(ChatOutput(reason, request_id=request_id, is_error=True))
+    latest = next((row for row in reversed(chat.history_events) if row.get('role') == 'user'), None)
+    if not latest or latest.get('recalled'):
+        return
+    request_id = latest.get('request_id') or latest['message_id']
+    row = failed_chat_batch(chat, request_id)
+    if not row:
+        return
+    if row['state'] == 'failed':
+        reason = row.get('reason') or '上一轮未完成回复。'
+    elif any(msg.get('role') == 'assistant' and msg.get('request_id') == request_id
+             for msg in chat.history_events):
+        reason = '上一轮生成时服务中断，已发出的消息保留。'
+    else:
+        reason = '上一轮回复在生成中被中断，没有完成。'
+    hub.output(ChatOutput(reason, request_id=request_id, is_error=True))
 
 
-def _restore_scheduled_failures(hub, chat, rows):
-    cutoff = timeline_time(getattr(chat, 'history_cutoff', ''))
-    recent = sorted((row for row in rows if isinstance(row, dict) and row.get('id') and row.get('finished_at')),
-                    key=lambda row: timeline_time(row['finished_at']), reverse=True)
-    failures = []
-    for row in recent:
-        if timeline_time(row['finished_at']) <= cutoff or row.get('state') in ('replied', 'silent', 'reply_later'):
-            break
-        # Corrupt/legacy crash cleanups have no live failure reason on the scheduled record.
-        if row.get('state') == 'failed' and row.get('reason') and row['reason'] != '用户叫停':
-            failures.append(row)
-            if len(failures) == 5:
-                break
-    for row in reversed(failures):
-        hub.output(ChatOutput(row['reason'], request_id=f"reply_later:{row['id']}", is_error=True))
-
-
-def reconcile_reply_later(chat, hub):
+def reconcile_reply_later(chat):
     """Settle reply-later rows left 'claimed' by a crash; silent, never replays a bubble."""
     path = f'{chat.cfg.id}/reply-later.json'
     try:
@@ -106,7 +87,6 @@ def reconcile_reply_later(chat, hub):
     except UserError:
         return
     pending = saved.get('pending', [])
-    _restore_scheduled_failures(hub, chat, pending)
     rows = [row for row in pending if isinstance(row, dict) and row.get('state') == 'claimed']
     if not rows:
         return
@@ -153,4 +133,4 @@ def restore_chat_timeline(hub, chat):
     if read_message_id and any(row.get('message_id') == read_message_id for row in chat.history_events):
         hub.push('message_read', '', message_id=read_message_id)
     _restore_unresolved(hub, chat)
-    reconcile_reply_later(chat, hub)
+    reconcile_reply_later(chat)

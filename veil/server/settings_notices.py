@@ -172,17 +172,6 @@ def publish_approval_request(hub, row=None):
                       store=getattr(hub.chat, 'store', None), approval=approval)
 
 
-def visible_approvals(hub):
-    pending = hub.chat.pending_approvals
-    with hub.cond:
-        result = pending.list(expired_after=int(hub.started_at))
-        existing = {event.get('message_id') for event in hub.events}
-        for row in result.pop('expiry_receipts'):
-            if row['message_id'] not in existing:
-                _push_receipt(hub, row)
-        return result
-
-
 def _push_receipt(hub, row):
     hub.push('system', row['content'], time=row['time'], message_id=row['message_id'])
 

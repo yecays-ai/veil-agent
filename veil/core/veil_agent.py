@@ -991,12 +991,12 @@ class Chat(MessageDelivery):
         self.history_window = {'total_rounds': total_groups, 'kept_rounds': keep,
                                'dropped_rounds': len(dropped), 'dropped_messages': sum(len(g) for g in dropped),
                                'dropped_since': oldest}
-        self.history_cutoff = groups[0][0].get('time', '') if dropped else state.get('started_at') or (events[start - 1].get('time', '') if start else '')
+        cutoff = groups[0][0].get('time', '') if dropped else state.get('started_at') or (events[start - 1].get('time', '') if start else '')
         self.history_events = self.user_notices.with_history([
             {**m, 'message_id': self._message_id(m), 'origin': m.get('origin', 'reply')}
-            for group in groups for m in group], after=self.history_cutoff)
-        self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(self.history_cutoff),
-            *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), self.history_cutoff)],
+            for group in groups for m in group], after=cutoff)
+        self.history_events = sorted([*self.history_events, *self.pending_approvals.timeline(cutoff),
+            *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
             key=lambda row: timeline_time(row.get('time')))
         self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
         model_history = model_history_messages(self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg))

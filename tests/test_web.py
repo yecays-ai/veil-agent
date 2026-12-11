@@ -1412,7 +1412,7 @@ output_cny_per_million = "8"
     def test_new_conversation_does_not_recover_previous_conversation_error(self):
         self._restart_after_chat_change('new')
 
-    def test_expiry_appears_in_connected_chat_after_loading_approvals(self):
+    def test_bulk_expiry_stays_in_approval_history_not_connected_chat(self):
         from datetime import timedelta
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         pending = self.hub.chat.pending_approvals
@@ -1425,9 +1425,10 @@ output_cny_per_million = "8"
                 self.assertEqual(len(items['items']), 20)  # UI window stays unchanged.
                 self.assertEqual(items['items'][0]['status'], 'expired')
                 self.assertNotIn('expiry_receipts', items)
-        decisions = [f"approval:{row['id']}:decision" for row in requests]
-        self.assertEqual([row['message_id'] for row in self.hub.events if row.get('message_id') in decisions],
-                         decisions)
+        self.assertEqual(len(requests), 22)
+        self.assertEqual(pending.timeline(''), [])
+        self.assertEqual(pending.context(), '')
+        self.assertFalse(any('已过期' in row['text'] for row in self.hub.events))
 
     def test_due_calendar_read_error_surfaces_and_recovers_on_next_poll(self):
         from datetime import timedelta

@@ -354,7 +354,7 @@ class PendingApprovals:
             return None
         return amount
 
-    def list(self, include_decided=True, *, expired_after=None):
+    def list(self, include_decided=True):
         with self.lock:
             data = self._read_current()
             pending = [item for item in data['items']
@@ -364,18 +364,12 @@ class PendingApprovals:
             items = list(reversed(decided[-20:])) + list(reversed(pending))
             if not include_decided:
                 items = list(reversed(pending))
-            result = {'items': items, 'pending': len(pending)}
-            if expired_after is not None:
-                result['expiry_receipts'] = [self.timeline_row(row, decision=True) for row in decided
-                                             if row.get('status') == approvals.STATUS_EXPIRED
-                                             and timeline_time(row.get('decided_at')) >= expired_after]
-            return result
+            return {'items': items, 'pending': len(pending)}
 
     def timeline_row(self, item, *, decision=False):
         stamp = item.get('decided_at' if decision else 'created_at')
         if decision:
-            label = {'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销',
-                     'expired': '已过期'}.get(
+            label = {'approved': '你已同意', 'denied': '你已拒绝', 'revoked': '已撤销'}.get(
                 item.get('status'), '已处理')
         else:
             label = identity_text('{character_name} 申请', self.cfg)
@@ -390,11 +384,11 @@ class PendingApprovals:
         except UserError:
             return []
         cutoff = timeline_time(after)
-        return [row for item in items for row in (
+        return [row for item in items if item.get('status') != approvals.STATUS_EXPIRED for row in (
             self.timeline_row(item),
             *([self.timeline_row(item, decision=True)]
               if item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                        approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED) else ()))
+                                        approvals.STATUS_REVOKED) else ()))
                 if timeline_time(row['time']) > cutoff]
 
     def wake_offer(self):
@@ -405,7 +399,7 @@ class PendingApprovals:
                        if item.get('status') == approvals.STATUS_PENDING and not item.get('revoked')]
             unseen = [item for item in data['items']
                       if item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                                approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED)
+                                                approvals.STATUS_REVOKED)
                       and not item.get('told_at')]
             if not pending and not unseen:
                 return '', ()
@@ -416,8 +410,7 @@ class PendingApprovals:
                     self.cfg))
             shown = unseen[:5]
             for item in shown:
-                word = {'approved': 'approved', 'denied': 'denied', 'revoked': 'revoked',
-                        'expired': 'expired'}[item['status']]
+                word = {'approved': 'approved', 'denied': 'denied', 'revoked': 'revoked'}[item['status']]
                 lines.append(identity_text(
                     f'- {{user_name}} {word}: {json.dumps(item["prompt"], ensure_ascii=False)}', self.cfg))
             return '\n'.join(lines), tuple(item['id'] for item in shown)
@@ -448,7 +441,7 @@ class PendingApprovals:
             unseen = [item for item in data['items']
                       if item.get('id') in shown_ids
                       and item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
-                                                 approvals.STATUS_REVOKED, approvals.STATUS_EXPIRED)
+                                                 approvals.STATUS_REVOKED)
                       and not item.get('told_at')]
             if not unseen:
                 return
