@@ -564,3 +564,24 @@ test('desktop UI fixes: memory delete wording, on-demand health, fold-settings, 
   assert.doesNotMatch(chatJs, /全局自主活动暂停中/);
 });
 
+
+test('a saved voice deleted on restart gets a re-record prompt instead of a false retry', async () => {
+  const vm = require('node:vm');
+  const js = await read('chat.js');
+  const button = {remove() {this.removed = true;}};
+  const nodes = {
+    '.voice-status': {textContent:'', classList:{toggle() {}}},
+    '.voice-retry': button,
+    '.voice-transcript': {},
+  };
+  const wrap = {querySelector: key => nodes[key] || null, closest: () => msg};
+  const msg = {querySelector: () => wrap};
+  const media = {id:'fictional-voice', transcription_error:'try again'};
+  const ctx = {unsentVoiceBlobs: new Map(), api: async () => ({status: 404, ok: false, json: async () => ({error:'invalid voice'})})};
+  vm.createContext(ctx);
+  vm.runInContext(js.slice(js.indexOf('function updateVoiceMessage'), js.indexOf('function createVoiceBubble')) +
+    js.slice(js.indexOf('async function retryVoice'), js.indexOf("voiceHold.addEventListener('click'")), ctx);
+  await ctx.retryVoice(media, button, wrap);
+  assert.equal(nodes['.voice-status'].textContent, '录音已不存在，请重新录制');
+  assert.equal(button.removed, true);
+});

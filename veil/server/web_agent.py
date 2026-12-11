@@ -547,7 +547,7 @@ class Hub(ScreenPopMixin):
             raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
 
     def pending_approvals(self):
-        return self.chat.pending_approvals.list()
+        return settings_notices.visible_approvals(self)
 
     def decide_pending(self, body):
         item_id, decision = body.get('id'), body.get('decision')
@@ -1439,19 +1439,9 @@ class Hub(ScreenPopMixin):
             self._flush_autonomy_messages()
             if self.chat is not None and time.monotonic() >= self.next_calendar_poll:
                 self.next_calendar_poll = time.monotonic() + 5
-                try:
-                    due_daily = (self.chat.life_records.claim_daily_reminder()
-                                 if time.monotonic()-self.last_interaction>=1200 else None)
-                    due = self.chat.life_records.claim_due_reminder() if due_daily is None else None
-                except (OSError,ValueError,TypeError):
-                    due_daily = due = None
-                if due_daily is not None or due is not None:
-                    with self.cond:
-                        self.busy = True
-                    return (ChatAction('calendar_daily_due', due_daily) if due_daily is not None
-                            else ChatAction('calendar_reminder_due', due))
+                calendar = settings_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                 with self.cond:
-                    scheduled = settings_notices.claim_due_scheduled_work(self.chat)
+                    scheduled = calendar or settings_notices.claim_due_scheduled_work(self.chat)
                     if scheduled is not None:
                         self.busy = True
                         return ChatAction(*scheduled)

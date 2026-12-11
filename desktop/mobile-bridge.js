@@ -409,7 +409,8 @@ if (document.documentElement.classList.contains('mobile')) {
         const key = Uint8Array.from(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')), c => c.charCodeAt(0));
         let subscription = await registration.pushManager.getSubscription();
         const storedKey = subscription && new Uint8Array(subscription.options.applicationServerKey);
-        if (storedKey && (storedKey.length !== key.length || !storedKey.every((value, index) => value === key[index]))) {
+        if (subscription && (!setup.data.subscribed || storedKey.length !== key.length ||
+            !storedKey.every((value, index) => value === key[index]))) {
           await subscription.unsubscribe();
           subscription = null;
         }

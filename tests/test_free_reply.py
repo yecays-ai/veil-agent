@@ -480,6 +480,48 @@ class FreeReplyTests(unittest.TestCase):
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'failed')
         self.assertEqual(hub.events, [])
+        restore_chat_timeline(hub, chat)
+        self.assertEqual(hub.events, [])
+
+    def test_second_postponement_succeeds_without_chat_error(self):
+        model = Mock(side_effect=[
+            (_tool_message(('first', 'reply_later', {'minutes': 5, 'note': 'first'})), 10, 2, 0),
+            (_tool_message(('second', 'reply_later', {'minutes': 5, 'note': 'second'})), 10, 2, 0),
+        ])
+        output = []
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=output.append)
+        self.assertEqual(chat.send('Reply when ready'), '')
+        from datetime import datetime, timedelta
+        with patch.object(settings_notices, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=6)
+            action, due = settings_notices.claim_due_scheduled_work(chat)
+        self.assertEqual(action, 'reply_later_due')
+        self.assertIn('first', due['note'])
+        settings_notices.reply_later_due(chat, due, output.append)
+        path = self.store.root / 'test/reply-later.json'
+        rows = json.loads(path.read_text(encoding='utf-8'))['pending']
+        self.assertEqual([(row['note'], row['state']) for row in rows],
+                         [('first', 'reply_later'), ('second', 'pending')])
+        self.assertFalse(any(getattr(note, 'is_error', False) for note in output))
+
+    def test_corrupt_schedule_is_reported_without_overwriting_existing_records(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
+        self.seed_due_reply_later()
+        path = self.store.root / 'test/reply-later.json'
+        intact = path.read_bytes()
+        damaged = intact[:-2]
+        path.write_bytes(damaged)
+        action, note = settings_notices.claim_due_scheduled_work(chat)
+        self.assertEqual(action, 'scheduled_notice')
+        self.assertIn('定时回复记录读不到', str(note))
+        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+        for args in ({'minutes': 5, 'note': 'never overwrite'}, {'cancel': True}):
+            detail, result, _ = chat.reply_later(json.dumps(args))
+            self.assertEqual(result, '出错')
+            self.assertIn('原记录未改动', detail)
+            self.assertEqual(path.read_bytes(), damaged)
+        path.write_bytes(intact)
+        self.assertEqual(settings_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,55 +1,90 @@
 """Restore the bounded chat timeline and message receipts at startup."""
-import json
 from datetime import datetime
 
-from veil.core.agent_types import ChatOutput
+from veil.chat.delivery import read_reply_later
+from veil.core.agent_types import ChatOutput, UserError, now
 
 
-def _unresolved_tail(processing):
-    """Newest consecutive failed/pending batches, oldest first; a resolved batch ends the search."""
-    batches, order = {}, []
-    for row in reversed(processing):
+PROCESSING_LOG = 'message-processing.jsonl'
+
+
+def _chat_processing(chat):
+    """Project ordinary batches onto surviving user messages in the current conversation."""
+    users = {row['message_id']: row.get('request_id') for row in chat.history_events
+             if row.get('role') == 'user' and not row.get('recalled')}
+    latest = {}
+    for row in chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}'):
         batch = row.get('batch_id')
-        if not batch or batch in batches:
-            continue
-        batches[batch] = row
-        order.append(batch)
-    unresolved = []
-    for batch in order:  # newest batch first, stop at the first one that already ended well
-        if batches[batch].get('state') not in ('failed', 'pending'):
+        if batch and not batch.startswith('reply_later:'):
+            previous = latest.get(batch, {})
+            latest[batch] = {**previous, **row}
+    for batch, row in reversed(latest.items()):
+        msg_id = next((key for key in (row.get('message_ids') or [batch]) if key in users), None)
+        request_id = row.get('request_id')
+        if msg_id or (request_id and request_id in users.values()):
+            yield {**row, 'request_id': users.get(msg_id) or request_id or batch}
+
+
+def latest_user_request(chat):
+    return next((row.get('request_id') for row in reversed(chat.history_events)
+                 if row.get('role') == 'user' and not row.get('recalled')), None)
+
+
+def failed_chat_batch(chat, request_id):
+    return next((row for row in _chat_processing(chat)
+                 if request_id and row['request_id'] == request_id and row['state'] in ('failed', 'pending')), None)
+
+
+def settle_chat_reply(chat, batch):
+    if batch:
+        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}',
+                          {'batch_id': batch['batch_id'], 'state': 'replied', 'at': now()})
+
+
+def resume_input_is_current(chat, task):
+    request_id = task.get('request_id')
+    if not request_id:
+        return True
+    rows = {row['message_id']: row for row in chat._chat_rows()
+            if row.get('role') == 'user' and row.get('request_id') == request_id}
+    if any(row.get('recalled') for row in rows.values()):
+        return False
+    processing = chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}')
+    batch = next((row.get('batch_id') for row in reversed(processing)
+                  if row.get('request_id') == request_id and row.get('state') == 'failed'), None)
+    if not batch:
+        return True  # Scheduled turns have no matching ordinary message batch.
+    original_ids = next((row['message_ids'] for row in processing
+                         if row.get('batch_id') == batch and row.get('message_ids')), ())
+    return bool(rows) and {key for key in original_ids if key} <= rows.keys()
+
+
+def _restore_unresolved(hub, chat):
+    failures = []
+    for row in _chat_processing(chat):
+        if row['state'] not in ('failed', 'pending'):
             break
-        unresolved.append(batches[batch])
-    return list(reversed(unresolved[-5:]))
-
-
-def _restore_unresolved(hub, chat, processing):
-    seen = set()
-    user_requests = {row.get('message_id'): row.get('request_id') for row in chat.history_events
-                     if row.get('role') == 'user'}
+        failures.append(row)
+        if len(failures) == 5:
+            break
     replies = {row.get('request_id') for row in chat.history_events if row.get('role') == 'assistant'}
-    for row in _unresolved_tail(processing):
-        batch = row.get('batch_id')
-        request_id = row.get('request_id') or user_requests.get(batch) or batch
-        if not request_id or request_id in seen:
-            continue
-        seen.add(request_id)
-        if row.get('state') == 'failed':
-            text = row.get('reason') or '上一轮未完成回复。'
+    for row in reversed(failures):
+        request_id = row['request_id']
+        if row['state'] == 'failed':
+            reason = row.get('reason') or '上一轮未完成回复。'
         elif request_id in replies:
-            text = '上一轮生成时服务中断，已发出的消息保留。'
+            reason = '上一轮生成时服务中断，已发出的消息保留。'
         else:
-            text = '上一轮回复在生成中被中断，没有完成。'
-        hub.output(ChatOutput(text, request_id=request_id, is_error=True))
+            reason = '上一轮回复在生成中被中断，没有完成。'
+        hub.output(ChatOutput(reason, request_id=request_id, is_error=True))
 
 
 def reconcile_reply_later(chat):
     """Settle reply-later rows left 'claimed' by a crash; silent, never replays a bubble."""
     path = f'{chat.cfg.id}/reply-later.json'
     try:
-        saved = json.loads((chat.store.root / path).read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
-        return
-    if not isinstance(saved, dict):
+        saved = read_reply_later(chat)
+    except UserError:
         return
     rows = [row for row in saved.get('pending', [])
             if isinstance(row, dict) and row.get('state') == 'claimed']
@@ -63,7 +98,7 @@ def reconcile_reply_later(chat):
     for row in rows:
         batch = f'reply_later:{row.get("id")}'
         state = last.get(batch)
-        if state not in ('replied', 'failed', 'silent'):
+        if state not in ('replied', 'failed', 'silent', 'reply_later'):
             state = 'failed'
             chat.store.append(f'{chat.cfg.id}/message-processing.jsonl',
                               {'batch_id': batch, 'request_id': batch, 'state': state,
@@ -97,5 +132,5 @@ def restore_chat_timeline(hub, chat):
                             if row.get('read_message_id')), None)
     if read_message_id and any(row.get('message_id') == read_message_id for row in chat.history_events):
         hub.push('message_read', '', message_id=read_message_id)
-    _restore_unresolved(hub, chat, processing)
+    _restore_unresolved(hub, chat)
     reconcile_reply_later(chat)

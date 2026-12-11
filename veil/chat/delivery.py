@@ -34,6 +34,20 @@ def memory_ref_fields(chat):
     return fields
 
 
+def read_reply_later(chat):
+    path = chat.store.root / chat.cfg.id / 'reply-later.json'
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(saved, dict) or any(not isinstance(saved.get(key, []), list)
+                                              for key in ('pending', 'wake_log')):
+            raise ValueError('invalid reply-later ledger')
+        return saved
+    except FileNotFoundError:
+        return {'pending': [], 'wake_log': []}
+    except (OSError, ValueError) as exc:
+        raise UserError('定时回复记录读不到，原记录未改动。') from exc
+
+
 class MessageDelivery:
 
     def _discard_prepared_message(self, event):
@@ -613,9 +627,9 @@ class MessageDelivery:
         if isinstance(args, dict) and args.get('cancel') is True and set(args) == {'cancel'}:
             path = f'{self.cfg.id}/reply-later.json'
             try:
-                saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
-            except (OSError, ValueError, TypeError):
-                saved = {'pending': [], 'wake_log': []}
+                saved = read_reply_later(self)
+            except UserError as exc:
+                return str(exc), '出错', 'reply_later'
             dropped = 0
             for row in saved.get('pending', []):
                 if isinstance(row, dict) and row.get('state') == 'pending':
@@ -651,9 +665,9 @@ class MessageDelivery:
             return f'reply_later must be in the future and no more than {max_hours} hours away.', '被拒绝', 'reply_later'
         path = f'{self.cfg.id}/reply-later.json'
         try:
-            saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
-        except (OSError, ValueError, TypeError):
-            saved = {'pending': [], 'wake_log': []}
+            saved = read_reply_later(self)
+        except UserError as exc:
+            return str(exc), '出错', 'reply_later'
         rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
         pending = [x for x in rows if x.get('state') == 'pending']
         if len(pending) >= int((self.cfg.tools or {}).get('reply_later_max_pending', 3)):
@@ -683,11 +697,10 @@ class MessageDelivery:
         return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
     def pending_reply_later_context(self, cancel=False):
-        path = self.store.root / self.cfg.id / 'reply-later.json'
         try:
-            saved = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError, TypeError):
-            return None
+            saved = read_reply_later(self)
+        except UserError:
+            return None  # The scheduler surfaces the read failure; ordinary chat can continue.
         pending = [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
         if not pending:
             return None

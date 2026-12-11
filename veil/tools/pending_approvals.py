@@ -136,6 +136,12 @@ class PendingApprovals:
                     changed = True
         return changed
 
+    def _read_current(self):
+        data = self._read()
+        if self._expire(data):
+            self._write(data)
+        return data
+
     def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key='',
             scope=None, risk=''):
         # The desktop shares this guard with decisions. Take it before the store lock.
@@ -350,8 +356,7 @@ class PendingApprovals:
 
     def list(self, include_decided=True):
         with self.lock:
-            data = self._read()
-            self._expire(data)
+            data = self._read_current()
             pending = [item for item in data['items']
                        if item.get('status') == approvals.STATUS_PENDING and not item.get('revoked')]
             decided = [item for item in data['items']
@@ -376,7 +381,7 @@ class PendingApprovals:
     def timeline(self, after):
         try:
             with self.lock:
-                items = self._read()['items']
+                items = self._read_current()['items']
         except UserError:
             return []
         cutoff = timeline_time(after)
@@ -388,10 +393,9 @@ class PendingApprovals:
                 if timeline_time(row['time']) > cutoff]
 
     def wake_offer(self):
-        """Facts for the next wake; approved/denied/revoked decisions are told once."""
+        """Facts for the next wake; terminal decisions are told once."""
         with self.lock:
-            data = self._read()
-            self._expire(data)
+            data = self._read_current()
             pending = [item for item in data['items']
                        if item.get('status') == approvals.STATUS_PENDING and not item.get('revoked')]
             unseen = [item for item in data['items']
