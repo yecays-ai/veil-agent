@@ -190,6 +190,18 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(payloads.at(-1).kind, 'note');
   assert.equal(payloads.at(-1).create_id, 'a'.repeat(32));
   assert.ok(titles().includes('New fictional todo'));
+  await button('＋ 写一条待办').click();
+  detail.querySelector('#lf-title').value = 'Pack orders each Wednesday';
+  detail.querySelector('#lf-repeat').value = 'weekly';
+  await detail.querySelector('#lf-save').click();
+  await drain();
+  assert.equal(payloads.at(-1).repeat, 'weekly');
+  await selectDay('2026-01-21').click();
+  assert.ok(titles().includes('Pack orders each Wednesday'));
+  assert.equal(button('还没到这一天：Pack orders each Wednesday').disabled, true);
+  await selectDay('2026-01-22').click();
+  assert.ok(!titles().includes('Pack orders each Wednesday'));
+
 
   await selectDay('2026-01-16').click();
   assert.ok(titles().includes('Future fictional event'));

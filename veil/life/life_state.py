@@ -191,7 +191,7 @@ def _is_recent_day(stamp_text, day_str, reference=None):
 
 def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
     """The current task / plans / life records as one dict, plus mood timestamps and reference."""
-    from veil.life.life_records import effective
+    from veil.life.life_records import effective, weekly_due
     from veil.core.character_config import identity_fields, semantic_role
     today_stamp = _today_reference(today, reference)
     in_progress, not_in_progress, finished = [], [], []
@@ -246,7 +246,9 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
                    if isinstance(slot, dict) and slot.get('emoji')}
     today_mood_times = {person: slot.get('at') for person, slot in mood_slots.items()
                         if isinstance(slot, dict) and slot.get('emoji') and _time(slot.get('at')) is not None}
-    todos = [r for r in rows if r['kind'] == 'note' and r.get('state') == 'active']
+    todos = [{**r, 'date': today} if r.get('repeat') == 'weekly' else r
+             for r in rows if r['kind'] == 'note' and r.get('state') == 'active'
+             and (r.get('repeat') != 'weekly' or weekly_due(r.get('date'), today))]
     def todo_order(row):
         if row.get('repeat') == 'daily':
             return (2, '')
