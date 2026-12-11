@@ -109,10 +109,14 @@
     const consCost = create('p', 'budget-subnote');
     const consCounts = create('p', 'budget-subnote');
     const consForm = create('form', 'filter-bar budget-edit-box');
-    const consEnLabel = create('label', 'budget-check', '启用后台巩固 ');
+    const consEnLabel = create('label', 'mcp-switch');
     const consEnInput = document.createElement('input');
     consEnInput.type = 'checkbox';
-    consEnLabel.append(consEnInput);
+    consEnInput.setAttribute('role', 'switch');
+    consEnInput.setAttribute('aria-label', '启用后台巩固');
+    const consEnTrack = create('span', 'mcp-switch-track');
+    consEnTrack.setAttribute('aria-hidden', 'true');
+    consEnLabel.append(consEnInput, consEnTrack);
     const consCapLabel = create('label', 'budget-field', '巩固日上限 ¥（0 暂停）');
     const consCapInput = document.createElement('input');
     Object.assign(consCapInput, { type: 'number', min: '0', max: '5', step: 'any', required: true });
@@ -132,7 +136,7 @@
     consSave.type = 'submit';
     const consNote = create('small', 'budget-save-note');
     consNote.setAttribute('role', 'status');
-    consForm.append(consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
+    consForm.append(create('span', '', '启用后台巩固'), consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
     consCard.append(consHead, consCost, consCounts, consForm);
 
     // 3. Module budget controls + breakdown card

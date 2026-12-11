@@ -37,7 +37,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const requests = [], approvalBodies = [];
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
-  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], allowed_hosts: ['github.com'] };
+  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], web_hosts: ['github.com'] };
+  const activitySwitches = {'/api/activity':false, '/api/glance':false, '/api/quiet-hours':false};
   let mcpRevision = 0;
   const media = new Map();
   const voiceFixture=wavFixture();
@@ -66,7 +67,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     }
     assert.equal(req.headers['x-token'], token, 'Agent API requests must keep the auth header');
     if (url.pathname === '/api/events') {
-      json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
+      json(res, { name: 'Ghost', character_name: 'Ghost', user_name: 'Mira', activity_enabled:activitySwitches['/api/activity'], glance_enabled:activitySwitches['/api/glance'],
+        quiet_enabled:activitySwitches['/api/quiet-hours'], quiet_hours:'23:00–07:00', events: events.filter(e => e.id > Number(url.searchParams.get('after') || 0)),
         busy: false, ready: true, stopped: false, stopping: false, pending,
         live_context: { turns: [{ time: new Date().toISOString(), kind: 'chat', history_rounds: 20, memory_count: 1, background_count: 2,
           estimated_input_tokens: 9000, tools: [{ tool: 'send_message', state: '成功' }, { tool: 'send_message', state: '成功' }] }] } });
@@ -163,8 +165,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         mcpState={enabled:body.enabled,services:body.services};mcpRevision++;
       }
       json(res,{...mcpState,revision:mcpRevision,services:mcpState.services.map(item=>({...item,status:mcpState.enabled&&item.enabled?'connected':'off',tools:mcpState.enabled&&item.enabled?['echo']:[],error:null}))});
-    } else if (url.pathname === '/api/activity') {
-      json(res, { enabled: false });
+    } else if (Object.hasOwn(activitySwitches,url.pathname)) {
+      if(req.method==='POST')activitySwitches[url.pathname]=(await readBody(req)).enabled;
+      json(res, { enabled: activitySwitches[url.pathname] });
     } else if (url.pathname === '/api/budget/summary') {
       const totals = { spent_cny: '0.18', limit_cny: '30', remaining_cny: '29.82' };
       json(res, { schema_version: 1, day, month: day.slice(0, 7), daily: totals, monthly: { ...totals, limit_cny: '800', remaining_cny: '799.82' }, pending_cny: '0.00', ledger_unverified: false, categories: [{ id: 'autonomy', spent_cny: '0.18', pending_cny: '0.00', limit_cny: '10' }], model_summary: 'Fictional model: ¥0.18' });
@@ -237,10 +240,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         if (typeof b.enabled === 'boolean') previewWorkbench.enabled = b.enabled;
         if (b.add && !previewWorkbench.project_roots.includes(b.add)) previewWorkbench.project_roots.push(b.add);
         if (b.remove) previewWorkbench.project_roots = previewWorkbench.project_roots.filter(x => x !== b.remove);
-        if (b.add_host && !previewWorkbench.allowed_hosts.includes(b.add_host)) previewWorkbench.allowed_hosts.push(b.add_host);
-        if (b.remove_host) previewWorkbench.allowed_hosts = previewWorkbench.allowed_hosts.filter(x => x !== b.remove_host);
+        if (b.add_host && !previewWorkbench.web_hosts.includes(b.add_host)) previewWorkbench.web_hosts.push(b.add_host);
+        if (b.remove_host) previewWorkbench.web_hosts = previewWorkbench.web_hosts.filter(x => x !== b.remove_host);
       }
-      json(res, { state: previewWorkbench });
+      json(res, { ...previewWorkbench, image_ready: true });
     } else if (url.pathname === '/api/windows-apps') {
       json(res, { apps: [], candidates: [] });
     } else if (url.pathname === '/api/models') {
@@ -624,7 +627,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#col .msg-assistant-head")].every(head=>getComputedStyle(head.parentElement).display==="none")'),true,'empty favorites view must not leave avatar rows');
   await chat.webContents.executeJavaScript('document.querySelector("#favorites-filter").click()');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .activity-switch-card").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity 2-col switch layout missing');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .settings-group").length===1 && document.querySelectorAll("#activity-view .settings-group [role=switch]").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity switches must share one settings group');
 
   assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:760,y:320})'), true, 'chat detach for pin test failed');
   let pinnedChat;
@@ -653,6 +656,21 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     };
   })()`);
   assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
+  const wb = () => chat.webContents.executeJavaScript('document.querySelector("#workbench-toggle").click()');
+  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch not ready');
+  await wb();
+  await wait(()=>!previewWorkbench.enabled, 'workbench switch did not turn off');
+  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch did not settle');
+  await wb();
+  await wait(()=>previewWorkbench.enabled, 'workbench switch did not turn on');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("activity")');
+  for(const [id,route] of [['activity-toggle','/api/activity'],['glance-toggle','/api/glance'],['quiet-toggle','/api/quiet-hours']]){
+    for(const enabled of [true,false]){
+      await wait(()=>chat.webContents.executeJavaScript('!document.getElementById('+JSON.stringify(id)+').disabled'),id+' unavailable');
+      await chat.webContents.executeJavaScript('document.getElementById('+JSON.stringify(id)+').click()');
+      await wait(()=>activitySwitches[route]===enabled,id+' did not save '+enabled);
+    }
+  }
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 

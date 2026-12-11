@@ -92,11 +92,11 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     $('builtin-model-key-env').textContent='API Key '+(model.key_set?'已保存':'尚未填写')+' · 本机变量 '+model.api_key_env;
     $('builtin-model-key').value='';
     for(const [id,value] of [['name',model.model],['url',model.base_url],['max-input',model.max_input_tokens],['max-output',model.max_output_tokens??''],
-      ['thinking',model.thinking],['input-price',model.input_cny_per_million],
+      ['input-price',model.input_cny_per_million],
       ['cached-price',model.cached_input_cny_per_million],['output-price',model.output_cny_per_million]])$('builtin-model-'+id).value=value;
     $('builtin-model-reset').hidden=!model.overridden;
     $('builtin-model-reasoning-field').value=model.reasoning_field||'';
-    syncVeilSelect($('builtin-model-thinking'));
+    $('builtin-model-thinking').checked=model.thinking==='enabled';
     syncVeilSelect($('builtin-model-reasoning-field'));
     $('builtin-model-name').focus();
   }
@@ -106,7 +106,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   $('builtin-model-form').onsubmit=async event=>{
     event.preventDefault();if(!editingBuiltin)return;
     const next={model:$('builtin-model-name').value,base_url:$('builtin-model-url').value,
-      max_input_tokens:Number($('builtin-model-max-input').value),thinking:$('builtin-model-thinking').value,
+      max_input_tokens:Number($('builtin-model-max-input').value),thinking:$('builtin-model-thinking').checked?'enabled':'disabled',
       input_cny_per_million:$('builtin-model-input-price').value,
       cached_input_cny_per_million:$('builtin-model-cached-price').value,
       output_cny_per_million:$('builtin-model-output-price').value,

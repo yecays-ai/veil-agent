@@ -252,7 +252,7 @@ test('pending decisions can be approved directly above the composer', async () =
 
 test('settings page has a workbench switch with folder picker, and the chat log shows no scrollbar', async () => {
   const [html, js, main, preload, css] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-preload.cjs'), read('desktop-visual-system.css')]);
-  assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-on"[\s\S]*?id="workbench-off"[\s\S]*?id="workbench-add"/);
+  assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-toggle" type="checkbox" role="switch"[\s\S]*?id="workbench-add"/);
   assert.match(js, /api\('\/api\/workbench'/);
   assert.match(js, /window\.veilDesktop\.chooseFolder\(\)/);
   assert.match(preload, /chooseFolder: \(\) => ipcRenderer\.invoke\('chat:choose-folder'\)/);

@@ -108,13 +108,15 @@
   </section>
 
   <section id="activity-view" class="page" data-page-view="activity" hidden>
-    <div class="page-heading activity-heading workspace-activity-heading"><div><h2><span data-identity-text="{character_name} · 活动记录">角色 · 活动记录</span></h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
+    <div class="page-heading activity-heading workspace-activity-heading"><div><h2>活动记录</h2></div><div class="activity-heading-actions"><span id="activity-state" class="state-pill">读取中…</span><button id="merge-activity" type="button" hidden>合并回主窗口</button></div></div>
     <section id="pending-approvals-block" class="surface activity-pending" hidden><div class="section-heading"><div><h3>需要你决定</h3></div><span id="pending-approvals-count" class="muted"></span></div><div id="pending-approvals-list"></div></section>
     <div class="workspace-activity-split">
       <div class="workspace-activity-controls">
-        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">自主活动</span><strong id="activity-status">状态同步中</strong></div><div><span class="label">下次唤醒</span><strong id="next-wake">正在读取…</strong><span id="next-wake-reason" hidden></span></div><button id="activity-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
-        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">今天已醒</span><strong id="wakes-today">正在读取…</strong></div><div><span class="label">夜间安静</span><strong id="quiet-status">正在读取…</strong></div><button id="quiet-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
-        <article class="activity-switch-card"><div class="activity-runtime"><div><span class="label">主动瞄一眼</span><strong id="glance-status">状态同步中</strong></div><div><span class="label">下次瞄一眼</span><strong id="glance-next">等待同步…</strong></div><button id="glance-toggle" type="button" aria-pressed="false" disabled>读取中…</button></div></article>
+        <section class="surface settings-group" aria-label="主动活动设置">
+          <div class="settings-switch-row"><div><label for="activity-toggle">自主活动</label><div class="activity-setting-meta"><span id="activity-status" role="status">状态同步中</span><span>下次唤醒 <span id="next-wake">读取中…</span><span id="next-wake-reason" hidden></span></span><span>今天 <span id="wakes-today">读取中…</span></span></div></div><label class="mcp-switch"><input id="activity-toggle" type="checkbox" role="switch" aria-label="自主活动" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
+          <div class="settings-switch-row"><div><label for="glance-toggle">主动瞄一眼</label><div class="activity-setting-meta"><span id="glance-status" role="status">状态同步中</span><span>下次 <span id="glance-next">等同步…</span></span></div></div><label class="mcp-switch"><input id="glance-toggle" type="checkbox" role="switch" aria-label="主动瞄一眼" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
+          <div class="settings-switch-row"><div><label for="quiet-toggle">夜间安静</label><div class="activity-setting-meta"><span id="quiet-status" role="status">读取中…</span></div></div><label class="mcp-switch"><input id="quiet-toggle" type="checkbox" role="switch" aria-label="夜间安静" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
+        </section>
         <div class="activity-service-card"><span id="service-status-detail">服务：连接中…</span><span id="service-status" hidden>服务：连接中…</span><button id="exit-service" disabled>退出 Agent 服务</button></div>
       </div>
       <article class="veil-card workspace-feed">
@@ -218,7 +220,11 @@
     <article class="surface models-card"><div class="section-heading"><div><h3>功能设置</h3></div></div>
       <div class="tool-row"><button type="button" data-setting-page="brain-home">P7 经验注入与认知巩固</button><button type="button" data-setting-page="workspace-budget">预算与自主活动上限</button><button type="button" data-setting-page="activity">自主活动与瞄一眼</button><button type="button" data-setting-page="mcp">MCP 工具</button><button type="button" data-setting-page="instructions">提示词</button></div>
     </article>
-    <article class="surface models-card" id="phone-web-push" hidden><div class="settings-switch-row"><label for="phone-push-toggle">手机网页通知</label><label class="mcp-switch"><input id="phone-push-toggle" type="checkbox" disabled role="switch" aria-label="手机网页通知"><span class="mcp-switch-track" aria-hidden="true"></span></label></div><p class="setting-hint" id="phone-push-status" role="status" hidden></p></article>
+    <article class="surface settings-group" aria-label="聊天与通知"><h3>聊天与通知</h3>
+      <div class="settings-group-item"><div class="settings-switch-row"><div><label for="chat-auto-translate">自动翻译</label><details class="setting-help"><summary aria-label="自动翻译的说明">ⓘ</summary><p>外语气泡发送给硅基流动翻译，译文显示在原文下方。</p></details></div><label class="mcp-switch"><input id="chat-auto-translate" type="checkbox" role="switch" aria-label="自动翻译"><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
+      <p id="chat-translation-status" class="wb-note" role="status" hidden>翻译服务还没接通。</p></div>
+      <div class="settings-group-item" id="phone-web-push" hidden><div class="settings-switch-row"><label for="phone-push-toggle">手机网页通知</label><label class="mcp-switch"><input id="phone-push-toggle" type="checkbox" disabled role="switch" aria-label="手机网页通知"><span class="mcp-switch-track" aria-hidden="true"></span></label></div><p class="setting-hint" id="phone-push-status" role="status" hidden></p></div>
+    </article>
     <article class="surface models-card" id="config-overview-card">
       <div class="section-heading"><div><div class="settings-title"><h3>配置总览 · 模型</h3><details class="setting-help"><summary aria-label="配置总览的说明">ⓘ</summary><p class="muted">只读：对照配置选择与运行证据，不会探测供应商或启动任务。</p></details></div></div><button type="button" id="config-overview-refresh">读取配置总览</button></div>
       <p id="config-overview-status" class="setting-hint" role="status"></p>
@@ -258,7 +264,8 @@
         <label>模型名<input id="builtin-model-name" maxlength="200" required></label>
         <label>API 地址<input id="builtin-model-url" maxlength="300" required></label>
         <details class="setting-help"><summary aria-label="API 地址的说明">ⓘ</summary><p class="setting-hint">改地址后，此模型现有的 API Key 会用于新地址。</p></details>
-        <div class="setting-row"><label>最长输入（tokens）<input id="builtin-model-max-input" type="number" min="4096" max="2000000" step="1" required></label><label>该模型输出上限（tokens）<input id="builtin-model-max-output" type="number" min="1" max="65536" step="1" placeholder="使用上方普通回复上限"></label><label>思考模式<select id="builtin-model-thinking"><option value="enabled">开启</option><option value="disabled">关闭</option></select></label></div>
+        <div class="setting-row"><label>最长输入（tokens）<input id="builtin-model-max-input" type="number" min="4096" max="2000000" step="1" required></label><label>该模型输出上限（tokens）<input id="builtin-model-max-output" type="number" min="1" max="65536" step="1" placeholder="使用上方普通回复上限"></label></div>
+        <div class="settings-switch-row"><label for="builtin-model-thinking">思考模式</label><label class="mcp-switch"><input id="builtin-model-thinking" type="checkbox" role="switch" aria-label="思考模式"><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
         <div class="setting-row"><label>推理返回字段<select id="builtin-model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
         <div class="setting-row"><label>输入 ¥/百万 tokens<input id="builtin-model-input-price" type="number" min="0" max="10000" step="any" required></label><label>缓存输入 ¥/百万 tokens<input id="builtin-model-cached-price" type="number" min="0" max="10000" step="any" required></label><label>输出 ¥/百万 tokens<input id="builtin-model-output-price" type="number" min="0" max="10000" step="any" required></label></div>
         <div class="tool-row"><button type="submit">保存内置模型</button><button id="builtin-model-reset" type="button">恢复参数默认（保留 Key）</button><button id="builtin-model-cancel" type="button">取消</button></div>
@@ -279,7 +286,7 @@
         <label data-billing-field="tokens">缓存输入 ¥/百万 tokens<input id="model-cached-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <label data-billing-field="tokens">输出 ¥/百万 tokens<input id="model-output-price" type="number" min="0" step="any" inputmode="decimal"></label>
         <div class="setting-row"><label>最长输入（tokens）<input id="model-max-input" type="number" min="4096" max="2000000" step="1" value="32768"></label><label>推理返回字段<select id="model-reasoning-field"><option value="">默认 reasoning_content</option><option value="reasoning_content">reasoning_content</option><option value="reasoning">reasoning</option></select></label></div>
-        <label class="check-row"><input id="model-thinking" type="checkbox" checked>思考模式</label><details class="setting-help"><summary aria-label="思考模式的说明">ⓘ</summary><p>DeepSeek 必开。</p></details>
+        <div class="settings-switch-row"><div><label for="model-thinking">思考模式</label><details class="setting-help"><summary aria-label="思考模式的说明">ⓘ</summary><p>DeepSeek 必开。</p></details></div><label class="mcp-switch"><input id="model-thinking" type="checkbox" role="switch" aria-label="思考模式" checked><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
         <div class="tool-row"><button type="submit">保存模型</button><button type="button" id="model-cancel">取消</button></div>
       </form>
       <div class="settings-title"><h4>按用途设置高级参数</h4><details class="setting-help"><summary aria-label="高级参数的说明">ⓘ</summary><p class="setting-hint">只影响选定用途的下一次请求。接口是否支持这些参数，需按供应商说明核对。</p></details></div>
@@ -291,23 +298,21 @@
       <div class="setting-row" data-desktop-model-settings><label>参数预设<select id="model-advanced-presets"><option value="">选择预设</option></select></label><button id="model-advanced-apply" type="button">应用并保存</button><button id="model-advanced-delete" type="button">删除预设</button></div>
       <div class="setting-row" data-desktop-model-settings><label>新预设名称<input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"></label><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div>
     </article>
-    <article class="surface models-card workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
-      <div class="segmented" role="group" aria-label="工作台开关"><button type="button" id="workbench-on" aria-pressed="false">开</button><button type="button" id="workbench-off" aria-pressed="true">关</button></div></div>
+    <article class="surface settings-group desktop-settings-group" aria-label="工具与权限"><section class="models-card settings-group-item workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
+      <label class="mcp-switch"><input id="workbench-toggle" type="checkbox" role="switch" aria-label="工作台" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
       <div id="workbench-folders" class="model-list"></div>
       <button id="workbench-add" type="button">添加项目文件夹</button>
       <h4>工作台里能上的网站</h4>
       <div id="workbench-hosts" class="model-list"></div>
       <form id="workbench-host-form" class="tool-row"><input id="workbench-host-input" type="text" placeholder="例如 github.com" aria-label="网站地址"><button type="submit">添加网站</button></form>
       <p id="workbench-note" class="wb-note" role="status" hidden></p>
-    </article>
-    <article class="surface models-card" id="windows-apps-card"><div class="section-heading"><div><h3>可操作的软件</h3></div></div>
+    </section>
+    <section class="models-card settings-group-item" id="windows-apps-card"><div class="section-heading"><div><h3>可操作的软件</h3></div></div>
       <div id="windows-apps-list" class="model-list"></div>
       <div class="settings-title"><h4>现在打开着的软件</h4><details class="setting-help"><summary aria-label="正在运行的软件的说明">ⓘ</summary><p class="wb-note">先在电脑上打开它，再添加</p></details></div>
       <div id="windows-apps-candidates" class="model-list"></div>
-    </article>
+    </section></article>
     <article class="surface appearance-card"><div class="section-heading"><div><h3>外观</h3></div><button id="reset-appearance" class="quiet-button">恢复默认</button></div>
-      <div class="settings-switch-row"><div><label for="chat-auto-translate">自动翻译</label><details class="setting-help"><summary aria-label="自动翻译的说明">ⓘ</summary><p>外语气泡发送给硅基流动翻译，译文显示在原文下方。</p></details></div><label class="mcp-switch"><input id="chat-auto-translate" type="checkbox" role="switch" aria-label="自动翻译"><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
-      <p id="chat-translation-status" class="wb-note" role="status" hidden>翻译服务还没接通。</p>
       <label class="setting-row range-row" for="window-opacity"><span>整体透明度</span><input id="window-opacity" type="range" min="20" max="100" step="1"><output id="window-opacity-value"></output></label>
       <div class="opacity-settings" aria-label="各页面透明度"><p>单独调整页面</p>
         <label class="setting-row range-row" for="chat-opacity"><span>聊天</span><input id="chat-opacity" type="range" min="20" max="100" step="1"><output id="chat-opacity-value"></output></label>

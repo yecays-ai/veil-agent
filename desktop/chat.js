@@ -10,7 +10,6 @@ const displayedErrorRequests=new Set();
 const displayedEventIds=new Set();
 // Ticket P3-3: browse by memory lifecycle, not by legacy tags/domains.
 let pendingQuote=null;
-let quietEnabled=false;
 let activityFilter='all',toolActivity=[],autonomyActivity=[],glanceActivity=[],detachedViews=new Set();
 const activityRowNodes=new Map();
 const pageQuery=new URLSearchParams(location.search),detachedView=pageQuery.get('detached')==='1'?pageQuery.get('view'):null;
@@ -1402,23 +1401,22 @@ async function poll(){
       ?nextDate.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'未确定';
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
-    $('activity-status').textContent='自主活动'+state;
+    $('activity-status').textContent=state;
     renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);
     renderModels(s.models);
-    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';$('activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
+    $('activity-toggle').checked=activityEnabled;
     $('activity-toggle').disabled=stopping||stopped||exiting;
     $('wakes-today').textContent=Number.isInteger(s.wakes_today)&&Number.isInteger(s.daily_max_runs)?s.wakes_today+' / '+s.daily_max_runs+' 次':'未提供';
-    quietEnabled=s.quiet_enabled===true;
-    $('quiet-status').textContent=!s.quiet_hours?'未配置':(quietEnabled?'已开启（'+s.quiet_hours+'）':'已关闭（'+s.quiet_hours+' 也会醒）');
-    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';$('quiet-toggle').setAttribute('aria-pressed',String(quietEnabled));
+    $('quiet-status').textContent=s.quiet_hours||'未配置';
+    $('quiet-toggle').checked=s.quiet_enabled===true;
     $('quiet-toggle').disabled=!s.quiet_hours||stopping||stopped||exiting;
     const glanceEnabled=s.glance_enabled===true;
     $('glance-status').textContent=!glanceEnabled?'已暂停':s.autonomy_busy?'正在瞄一眼':'已开启（15–40 分钟）';
     const glanceNext=s.glance_next_at?new Date(s.glance_next_at):null;
     $('glance-next').textContent=glanceNext&&Number.isFinite(glanceNext.getTime())?glanceNext.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):(!glanceEnabled?'未排定':'等待电脑前活动');
-    $('glance-toggle').textContent=glanceEnabled?'暂停瞄一眼':'开启瞄一眼';$('glance-toggle').setAttribute('aria-pressed',String(glanceEnabled));
+    $('glance-toggle').checked=glanceEnabled;
     $('glance-toggle').disabled=stopping||stopped||exiting;
     $('exit-service').disabled=stopping||stopped||exiting;
     applyIdentity(s);document.title=characterName();$('title').textContent=characterName();$('header-model-name').textContent=characterName();
@@ -1726,37 +1724,24 @@ box.addEventListener('input',()=>{
 });
 $('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>send(b.dataset.cmd));
-$('activity-toggle').onclick=async()=>{
-  $('activity-toggle').disabled=true;
-  try{
-    const r=await api('/api/activity',{enabled:!activityEnabled});
-    if(!r.ok)throw new Error(r.status);
-    activityEnabled=!activityEnabled;
-    $('activity-status').textContent='自主活动'+(activityEnabled?'已开启':'已暂停');
-    $('activity-toggle').textContent=activityEnabled?'暂停自主活动':'开启自主活动';$('activity-toggle').setAttribute('aria-pressed',String(activityEnabled));
-  }catch(e){$('activity-status').textContent='状态没存上，检查 Agent 连接';add('error','状态没存上，检查连接')}
-  finally{$('activity-toggle').disabled=stopping||stopped||exiting}
-};
-$('quiet-toggle').onclick=async()=>{
-  $('quiet-toggle').disabled=true;
-  try{
-    const enabled=!quietEnabled;
-    const r=await api('/api/quiet-hours',{enabled});
-    if(!r.ok)throw new Error(r.status);
-    quietEnabled=enabled;
-    $('quiet-toggle').textContent=quietEnabled?'关闭夜间安静':'开启夜间安静';$('quiet-toggle').setAttribute('aria-pressed',String(quietEnabled));
-  }catch(e){$('quiet-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
-  finally{$('quiet-toggle').disabled=stopping||stopped||exiting}
-};
-$('glance-toggle').onclick=async()=>{
-  $('glance-toggle').disabled=true;
-  try{
-    const enabled=$('glance-toggle').textContent==='开启瞄一眼';
-    const r=await api('/api/glance',{enabled});
-    if(!r.ok)throw new Error(r.status);$('glance-toggle').setAttribute('aria-pressed',String(enabled));
-  }catch(e){$('glance-status').textContent='保存失败，检查 Agent 连接';add('error','保存失败，检查连接')}
-  finally{$('glance-toggle').disabled=stopping||stopped||exiting}
-};
+function bindActivitySwitch(id,path,status,apply){
+  const toggle=$(id);
+  toggle.onchange=async()=>{
+    const enabled=toggle.checked;
+    toggle.disabled=true;
+    try{
+      const r=await api(path,{enabled});
+      if(!r.ok)throw new Error(r.status);
+      toggle.checked=enabled;apply?.(enabled);
+    }catch(e){toggle.checked=!enabled;$(status).textContent='保存失败，检查连接';add('error','保存失败，检查连接')}
+    finally{toggle.disabled=stopping||stopped||exiting}
+  };
+}
+bindActivitySwitch('activity-toggle','/api/activity','activity-status',enabled=>{
+  activityEnabled=enabled;$('activity-status').textContent=enabled?'已开启':'已暂停';
+});
+bindActivitySwitch('quiet-toggle','/api/quiet-hours','quiet-status');
+bindActivitySwitch('glance-toggle','/api/glance','glance-status',enabled=>{$('glance-status').textContent=enabled?'已开启':'已暂停'});
 $('exit-service').onclick=async()=>{
   if(exiting||stopped||!confirm(('确定退出 '+characterName()+' 网页服务吗？')))return;
   exiting=true;$('exit-service').disabled=true;$('activity-toggle').disabled=true;
@@ -1856,7 +1841,7 @@ const workbench={state:null,changed:false};
 function workbenchNote(text){const note=$('workbench-note');note.textContent=text||'';note.hidden=!text}
 function renderWorkbench(){
   const s=workbench.state;if(!s)return;
-  $('workbench-on').setAttribute('aria-pressed',String(s.enabled));$('workbench-off').setAttribute('aria-pressed',String(!s.enabled));
+  $('workbench-toggle').checked=Boolean(s.enabled);$('workbench-toggle').disabled=false;
   const list=$('workbench-folders');list.textContent='';
   for(const folder of s.project_roots){
     const row=document.createElement('div');row.className='wb-folder';
@@ -1886,8 +1871,11 @@ async function loadWorkbench(){
   try{const r=await api('/api/workbench');const data=await r.json();if(r.ok){workbench.state=data;renderWorkbench()}else workbenchNote(data.error||'读不到工作台设置，查 workbench.json')}catch(error){workbenchNote('读不到工作台设置。')}
 }
 $('workbench-host-form').onsubmit=async event=>{event.preventDefault();const input=$('workbench-host-input');const value=input.value.trim();if(!value)return;await saveWorkbench({add_host:value});input.value=''};
-$('workbench-on').onclick=()=>saveWorkbench({enabled:true});
-$('workbench-off').onclick=()=>saveWorkbench({enabled:false});
+$('workbench-toggle').onchange=async event=>{
+  const toggle=event.currentTarget;toggle.disabled=true;
+  try{await saveWorkbench({enabled:toggle.checked})}
+  finally{toggle.checked=Boolean(workbench.state?.enabled);toggle.disabled=false}
+};
 $('workbench-add').onclick=async()=>{
   try{const folder=await window.veilDesktop.chooseFolder();if(folder)await saveWorkbench({add:folder})}
   catch(error){notify(error.message||'没选上','error')}
