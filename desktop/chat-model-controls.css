@@ -36,7 +36,7 @@
 .model-parameter-track .noUi-handle::before,.model-parameter-track .noUi-handle::after{display:none}
 .model-parameter-track.uses-default .noUi-handle{border-color:var(--line)}
 .model-parameter-head .veil-select{min-width:0;max-width:68%;flex:1 1 0}
-html.mobile #model-picker{width:100%;max-width:none;height:min(560px,calc(var(--picker-height,100dvh) - max(12px,env(safe-area-inset-top))));margin:0;top:calc(var(--picker-top,0px) + var(--picker-height,100dvh));bottom:auto;transform:translateY(-100%);border-radius:22px 22px 0 0;padding-bottom:max(16px,env(safe-area-inset-bottom))}
+html.mobile #model-picker{width:100%;max-width:none;--picker-inset:max(12px,env(safe-area-inset-top,0px));height:min(560px,calc(var(--picker-height,100dvh) - var(--picker-inset)));max-height:none;margin:0;inset-inline:0;top:calc(var(--picker-top,0px) + max(var(--picker-inset),var(--picker-height,100dvh) - 560px));bottom:auto;border-radius:22px 22px 0 0;padding-bottom:max(16px,env(safe-area-inset-bottom,0px))}
 .model-json-grid:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
 .model-json-grid .settings-title{height:32px}
 .model-json-grid textarea{display:block;box-sizing:border-box;width:100%;margin:0}

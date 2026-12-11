@@ -6,7 +6,7 @@ self.addEventListener('push', event => {
   event.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
     data: { approval: data.kind === 'approval', approvalId: data.approval },
-    icon: '/mobile/assets/pep.png'
+    icon: '/mobile/assets/notification-icon'
   }));
 });
 

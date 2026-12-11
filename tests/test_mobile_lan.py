@@ -106,6 +106,27 @@ class MobileLanTest(TestCase):
         finally:
             connection.close()
 
+    def test_phone_install_and_push_share_notification_icon_without_changing_chat_avatar(self):
+        with TemporaryDirectory() as folder, self.phone(folder) as (port, _):
+            status, _, page = self.request(port, '/mobile/?t=' + KEY)
+            self.assertEqual(status, 200)
+            asset = '/mobile/assets/notification-icon'
+            self.assertIn(('rel="apple-touch-icon" href="' + asset + '"').encode(), page)
+            self.assertIn(b'class="mobile-header-avatar" src="assets/pep.png"', page)
+            status, _, worker = self.request(port, '/mobile/mobile-push-sw.js')
+            self.assertEqual(status, 200)
+            self.assertIn(("icon: '" + asset + "'").encode(), worker)
+            status, headers, default = self.request(port, asset, key=None)
+            self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
+            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+            custom = Path(folder) / 'fixture' / 'mobile-notification-icon.jpg'
+            custom.parent.mkdir(exist_ok=True)
+            custom.write_bytes(bytes.fromhex('ffd8ffe0ffd9'))
+            status, headers, icon = self.request(port, asset, key=None)
+            self.assertEqual((status, headers['Content-Type'], icon),
+                             (200, 'image/jpeg', custom.read_bytes()))
+            self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
+
     def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
         import base64
         from types import SimpleNamespace

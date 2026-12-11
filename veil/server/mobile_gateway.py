@@ -167,7 +167,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         path = url.path
         if not post and (path == '/mobile' or path.startswith('/mobile/')):
             item = path.removeprefix('/mobile').lstrip('/')
-            if item not in ('', 'assets/pep.png', 'ui-styles.json') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
+            if item not in ('', 'assets/pep.png', 'assets/notification-icon', 'ui-styles.json') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
                 self._send(404, {'error':'asset not available'})
                 return
             self._get_mobile(url, query)

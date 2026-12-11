@@ -689,12 +689,16 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     const desktopClosed = !sheet.open && document.activeElement === trigger;
     root.classList.add('mobile');
     const vp = window.visualViewport;
-    Object.defineProperties(vp, { offsetTop:{configurable:true,value:48}, height:{configurable:true,value:308} });
     trigger.click();
     input.focus();
-    vp.dispatchEvent(new Event('resize'));
-    const button = close.getBoundingClientRect(), panel = sheet.getBoundingClientRect();
-    const fitsPhone = button.top >= 48 && button.bottom <= 356 && panel.bottom <= 357;
+    const fitsPhone = [[48, 308], [35.5, 204.5]].every(([top, height]) => {
+      Object.defineProperties(vp, { offsetTop:{configurable:true,value:top}, height:{configurable:true,value:height} });
+      vp.dispatchEvent(new Event('resize'));
+      const button = close.getBoundingClientRect(), panel = sheet.getBoundingClientRect();
+      if (!(button.top >= top && button.bottom <= top + height && Math.abs(panel.bottom - top - height) <= 1)) throw new Error(
+        'picker escaped the keyboard viewport: ' + JSON.stringify({top,height,button:button.toJSON(),panel:panel.toJSON()}));
+      return true;
+    });
     close.click();
     root.classList.remove('mobile');
     delete vp.offsetTop; delete vp.height;
