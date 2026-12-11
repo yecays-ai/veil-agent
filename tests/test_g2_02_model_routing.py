@@ -602,6 +602,9 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
         _, store, _, chat, _ = self._make_chat(harness)
+        # The recall window in production uses real time; the fake clock must be near it so the
+        # stored row time (ticket 597 writes the request clock) is inside the two-minute window.
+        self.now_dt = datetime.now().astimezone()
         with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
             chat.send(marker, message_id='recall-test')
         hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))

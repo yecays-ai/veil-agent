@@ -101,7 +101,7 @@ class InjectionTests(unittest.TestCase):
         chat.send('hello')
         chat.send("how's May doing?")
         request = self.contents(self.sent[-1])
-        history_end = request.index('reply')
+        history_end = next(i for i, content in enumerate(request) if content.endswith('reply'))
         background = next(i for i, c in enumerate(request) if c.startswith('[background]'))
         self.assertGreater(background, history_end)
         self.assertLess(background, request.index('recalled: blue'))
@@ -170,9 +170,17 @@ class InjectionTests(unittest.TestCase):
     def test_old_channel_prefix_does_not_trigger_background_recall(self):
         self.library.write_text('Lan made a drawing.\nKeywords: Lan', encoding='utf-8')
         old = '[Lan sent this on QQ; she is away from the computer.]\nhello'
-        history = [{'role': 'user', 'content': old}]
-        _, details = background_context(self.library, 'hi', history)
-        self.assertFalse(details['paragraphs'])
+        self.store.append('fake/chat.jsonl', {'role': 'user', 'content': old,
+                                            'time': '2026-10-25T08:30:00+08:00'})
+        chat = Chat(self.cfg, self.store, self.budget, self.model)
+        chat.send('hi')
+        sent = self.contents(self.sent[-1])
+        self.assertTrue(any(line.endswith('] hello') for line in sent))
+        self.assertFalse(any('sent this on QQ' in line for line in sent))
+        self.assertFalse(self.store.read('fake/context-log.jsonl')[-1]['background']['paragraphs'])
+        self.assertEqual(self.store.read('fake/chat.jsonl')[0]['content'], old)
+        chat.send('Lan')
+        self.assertTrue(self.store.read('fake/context-log.jsonl')[-1]['background']['paragraphs'])
 
     def test_glance_does_not_recall_long_term_memory(self):
         memory = Mock()

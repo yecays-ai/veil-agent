@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
+from tests.timeline_support import timeline_texts, without_time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -571,8 +572,8 @@ output_cny_per_million = "8"
         self.assertNotIn('base64', json.dumps(saved))
         sent_user = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertIsInstance(sent_user['content'], list)
-        self.assertEqual(sent_user['content'][0]['text'], '[from desktop] What do you see in this photo?')
-        self.assertEqual(sent_user['content'][1], {
+        self.assertEqual(timeline_texts(sent_user['content'])[0], '[from desktop] What do you see in this photo?')
+        self.assertEqual(sent_user['content'][-1], {
             'type': 'image_url', 'image_url': {
                 'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}})
         reopened_chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
@@ -591,7 +592,7 @@ output_cny_per_million = "8"
         (self.store.root / 'test' / 'media' / media['filename']).unlink()
         degraded = Chat(self.cfg, self.store, Budget(self.store), self.model)
         degraded_user = next(row for row in reversed(degraded.history) if row['role'] == 'user')
-        self.assertEqual(degraded_user['content'], '[from desktop] [Lan sent a photo]')
+        self.assertEqual(without_time(degraded_user['content']), '[from desktop] [Lan sent a photo]')
 
     def test_expired_pending_upload_is_reclaimed_before_capacity_check(self):
         media_root = self.store.root / 'test' / 'expiring-media'
@@ -832,7 +833,7 @@ output_cny_per_million = "8"
         self.assertEqual(saved['content'], '[voice message] hello Peter')
         self.assertEqual(saved['media']['kind'], 'voice')
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
-        self.assertEqual(sent['content'], '[from desktop] [voice message] hello Peter')
+        self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
 
     def test_voice_upload_keeps_the_existing_synchronous_web_response_by_default(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
@@ -1308,7 +1309,7 @@ output_cny_per_million = "8"
         self.assertEqual((result['first'], result['duplicate'], result['conflict'], result['second'],
                           result['late_duplicate'], result['retry']), (200, 200, 409, 200, 200, 200))
         self.assertEqual(self.model.call_count, 2)
-        self.assertEqual([p['text'] for p in self.model.call_args.args[0][-1]['content']],
+        self.assertEqual(timeline_texts(self.model.call_args.args[0][-1]['content']),
                          ['[from desktop] one', '[from desktop] two'])
         self.assertEqual([(m['role'], m['content']) for m in self.store.read('test/chat.jsonl')],
                          [('user', 'one'), ('user', 'two'), ('assistant', 'answer to both')])

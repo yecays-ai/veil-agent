@@ -111,6 +111,26 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(self.chat.user_notices.pending(), [])
         self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
 
+    def test_system_event_is_a_timed_timeline_row(self):
+        from veil.life.life_state import local_time_label
+        notice_time = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+        earlier = (notice_time - timedelta(minutes=30)).isoformat()
+        self.store.append(self.chat.path, {'role': 'user', 'content': 'earlier', 'message_id': 'u1',
+                                           'time': earlier})
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        with patch('veil.tools.user_notices._now', return_value=notice_time - timedelta(minutes=1)):
+            self.chat.user_notices.add('Saved a setting.')
+        with patch('veil.tools.user_notices._now', return_value=notice_time):
+            self.wake_once()
+        messages = self.model.call_args.args[0]
+        entry = self.chat.user_notices._read()['items'][-1]['timeline']
+        prefix = f'[{local_time_label(entry["time"])}]'
+        content = messages[-1]['content']
+        self.assertTrue(content.startswith('— about 30 minutes later'))
+        self.assertIn(prefix, content)
+        self.assertIn('System notice', content)
+        self.assertEqual(sum(prefix in str(message.get('content')) for message in messages), 1)
+
     def test_deepseek_notice_opens_approval_and_keeps_it_in_same_tool_turn(self):
         self.chat.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-flash')
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
@@ -133,6 +153,7 @@ class UserNoticeTests(NoticeFixture):
                 first_messages.extend(dict(row) for row in messages)
                 self.assertEqual(messages[-1]['role'], 'user')
                 self.assertIn('not a user message', messages[-1]['content'])
+                self.assertRegex(messages[-1]['content'], r'\[VEIL runtime wake at \d{4}-\d{2}-\d{2} \d{2}:\d{2}; not a user message\.\]')
                 self.assertEqual(messages[-2]['role'], 'system')
                 self.assertIn('printer', messages[-2]['content'])
                 names = [row['function']['name'] for row in kwargs['tools']]
@@ -167,9 +188,11 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn('瞄一眼', visible[0])
         self.assertEqual(self.chat.user_notices.claim_wake(), ('', ()))
         restored = Chat(self.cfg, self.store, self.budget, self.model)
-        self.assertIn({'role': 'system', 'content': visible[0]}, restored.history)
+        self.assertTrue(any(row['role'] == 'system' and row['content'].endswith(visible[0])
+                            for row in restored.history))
         restored.send('What just changed?')
-        self.assertEqual(sum(row.get('content') == visible[0] for row in self.model.call_args.args[0]), 1)
+        self.assertEqual(sum(str(row.get('content')).endswith(visible[0])
+                             for row in self.model.call_args.args[0]), 1)
         self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])

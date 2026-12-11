@@ -77,6 +77,90 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         self.assertEqual(effective(row, today='2026-12-05')['state'], 'active')
 
 
+    def test_history_rows_carry_one_absolute_minute_per_group(self):
+        from veil.chat.request_context import autonomy_message_facts, model_history_messages
+        events = [
+            {'role': 'user', 'content': '我要睡了', 'time': '2026-12-11T09:13:36+08:00', 'message_id': 'u1'},
+            {'role': 'assistant', 'content': '晚安', 'time': '2026-12-11T09:13:54+08:00', 'message_id': 'a1'},
+            {'role': 'user', 'content': '再见', 'time': '2026-12-11T09:14:10+08:00', 'message_id': 'u2'},
+            {'role': 'system', 'content': 'System notice: settings saved.', 'time': '2026-12-11T18:43:21+08:00',
+             'origin': 'system_notice', 'message_id': 'n1'},
+            {'role': 'assistant', 'content': 'Hey, baby', 'time': '', 'message_id': 'a2'},
+        ]
+        contents = [row['content'] for row in model_history_messages(None, events, '[photo]', autonomy_message_facts(events))]
+        self.assertEqual(contents[:3], [f'[{local_time_label("2026-12-11T09:13:36+08:00")}] 我要睡了', '晚安',
+                                        f'[{local_time_label("2026-12-11T09:14:10+08:00")}] 再见'])
+        self.assertTrue(contents[3].startswith('— about 9 hours later'))
+        self.assertIn(f'[{local_time_label("2026-12-11T18:43:21+08:00")}] System notice: settings saved.',
+                      contents[3])
+        self.assertEqual(contents[4], 'Hey, baby')  # old rows without a stored time stay untouched
+
+    def test_photo_history_keeps_the_time_before_the_image(self):
+        from veil.chat.request_context import model_history_messages
+        content = [{'type': 'text', 'text': 'caption'},
+                   {'type': 'image_url', 'image_url': {'url': TINY_DATA_URI}}]
+        row = model_history_messages(None, [{'role': 'user', 'content': content,
+            'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'}], '[photo]', autonomy_facts={})[0]
+        self.assertEqual(row['content'][0], {'type': 'text',
+                                             'text': f'[{local_time_label("2026-12-11T09:13:00+08:00")}]'})
+        self.assertEqual(row['content'][1], {'type': 'text', 'text': 'caption'})
+        self.assertEqual(row['content'][2]['type'], 'image_url')
+
+    def test_history_text_does_not_depend_on_request_time(self):
+        from veil.chat.request_context import model_history_messages
+        events = [{'role': 'user', 'content': '早', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
+                  {'role': 'assistant', 'content': '早呀', 'time': '2026-12-11T15:46:00+08:00', 'message_id': 'a1'}]
+        first = model_history_messages(None, events, '[photo]', autonomy_facts={})
+        self.assertEqual(first, model_history_messages(None, events, '[photo]', autonomy_facts={}))
+        self.assertNotIn('today', json.dumps(first, ensure_ascii=False))
+
+    def test_ps_is_written_once_per_wake_with_the_fixed_silence_facts(self):
+        from veil.chat.request_context import autonomy_message_facts, model_history_messages
+        rows = [
+            {'role': 'user', 'content': 'bye', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
+            {'role': 'assistant', 'content': 'one', 'time': '2026-12-11T15:46:00+08:00',
+             'message_id': 'w1', 'autonomy_run_id': 'run1'},
+            {'role': 'assistant', 'content': 'two', 'time': '2026-12-11T15:46:05+08:00',
+             'message_id': 'w2', 'autonomy_run_id': 'run1'},
+            {'role': 'assistant', 'content': 'three', 'time': '2026-12-11T17:40:00+08:00',
+             'message_id': 'w3', 'autonomy_run_id': 'run2'},
+        ]
+        facts = autonomy_message_facts(rows)
+        out = model_history_messages(None, rows, '[photo]', autonomy_facts=facts)
+        self.assertIn(f'she had not written since {local_time_label("2026-12-11T09:13:00+08:00")}; '
+                      'you had woken and messaged her 1 time since', out[1]['content'])
+        self.assertIn('you sent this on your own during an autonomous wake', out[1]['content'])
+        self.assertNotIn('p.s.', out[2]['content'])
+        self.assertIn('messaged her 2 times since', out[3]['content'])
+
+    def test_ps_does_not_change_when_the_history_window_rolls(self):
+        from veil.chat.request_context import autonomy_message_facts, model_history_messages
+        rows = [
+            {'role': 'user', 'content': 'bye', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
+            {'role': 'assistant', 'content': 'one', 'time': '2026-12-11T15:46:00+08:00',
+             'message_id': 'w1', 'autonomy_run_id': 'run1'},
+            {'role': 'assistant', 'content': 'two', 'time': '2026-12-11T15:46:05+08:00',
+             'message_id': 'w2', 'autonomy_run_id': 'run1'},
+            {'role': 'assistant', 'content': 'three', 'time': '2026-12-11T17:40:00+08:00',
+             'message_id': 'w3', 'autonomy_run_id': 'run2'},
+        ]
+        facts = autonomy_message_facts(rows)
+        def ps_of(content):
+            return [line for line in str(content).splitlines() if line.startswith('[p.s.')]
+
+        full = model_history_messages(None, rows, '[photo]', autonomy_facts=facts)
+        without_user = model_history_messages(None, rows[1:], '[photo]', autonomy_facts=facts)
+        self.assertEqual(ps_of(full[1]['content']), ps_of(without_user[0]['content']))
+        without_first_wake = model_history_messages(None, rows[2:], '[photo]', autonomy_facts=facts)
+        self.assertNotIn('p.s.', without_first_wake[0]['content'])
+        self.assertIn('p.s.', without_first_wake[1]['content'])
+        appended = [*rows, {'role': 'user', 'content': 'back', 'time': '2026-12-11T19:00:00+08:00',
+                            'message_id': 'u2'}]
+        later = model_history_messages(None, appended, '[photo]',
+                                       autonomy_facts=autonomy_message_facts(appended))
+        self.assertEqual(later[1]['content'], full[1]['content'])
+
+
 class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
     setUp = test_chat.ChatTests.setUp
 
@@ -131,7 +215,7 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
                 has_img = any(p.get('type') == 'image_url' for p in msg['content'])
                 texts = [p.get('text', '') for p in msg['content'] if p.get('type') == 'text']
                 if has_img:
-                    photo_captions.append(' '.join(texts))
+                    photo_captions.append(test_chat.without_time(' '.join(texts)).strip())
         self.assertEqual(photo_captions, ['batch A first photo', 'batch A second photo', 'batch B new photo'])
 
     def test_tight_budget_degrades_oldest_photo_before_dropping_text_or_newer_photo(self):
@@ -469,7 +553,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('chat:u-rel-1', chat_joined)
         self.assertNotIn('Before replying', chat_joined)
         self.assertNotIn('Then reply normally', chat_joined)
-        self.assertIn(f'[p.s. sent on your own at {local_time_label(auto_ts)}', chat_joined)
+        self.assertIn('[p.s. you sent this on your own during an autonomous wake, after: the garden]', chat_joined)
         self.assertIn('Tell Lan about the new post.', chat_joined)
         self.assertIn('Take a break!', chat_joined)
 

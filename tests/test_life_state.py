@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.life.life_state import gap_text, state_brief, state_text, time_separator, return_window
+from veil.life.life_state import gap_text, local_time_label, state_brief, state_text, time_separator
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 state_brief = partial(state_brief, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
@@ -61,7 +61,7 @@ class GapTextTests(unittest.TestCase):
         text = gap_text(chat_rows('2026-11-12T06:00:00+08:00'), NOW)
         self.assertIn('about 3 hours', text)
         self.assertIn('her last message was today at 06:00', text)
-        self.assertIn('Her activity after that message is unknown.', text)
+        self.assertIn('She has not replied since then', text)
 
     def test_two_days(self):
         text = gap_text(chat_rows('2026-11-10T08:30:00+08:00'), NOW)
@@ -85,7 +85,7 @@ class GapTextTests(unittest.TestCase):
         text = gap_text(rows, NOW)
         self.assertIn('about 6 hours', text)
         self.assertIn('on your own 5 time(s)', text)
-        self.assertIn('Her activity after that message is unknown', text)
+        self.assertIn('She has not replied since then', text)
 
     def test_current_message_is_excluded(self):
         rows = chat_rows('2026-11-10T08:30:00+08:00') + [
@@ -103,30 +103,17 @@ class GapTextTests(unittest.TestCase):
         self.assertIn('about 2 days', gap_text(rows, NOW))
         self.assertNotIn('hidden', gap_text(rows, NOW))
 
+    def test_proactive_count_is_distinct_wakes_not_messages(self):
+        rows = chat_rows('2026-11-12T03:00:00+08:00', ['2026-11-12T04:00:00+08:00'])
+        rows.append({'time': '2026-11-12T04:10:00+08:00', 'role': 'assistant', 'content': '又一条',
+                     'message_id': 'p1b', 'autonomy_run_id': 'run0'})
+        self.assertIn('on your own 1 time(s), the latest at 2026-11-12 04:10',
+                      gap_text(rows, NOW))
+
     def test_history_boundary_uses_actual_gap(self):
         self.assertIn('about 3 hours later', time_separator('2026-11-12T06:00:00+08:00', NOW))
-        self.assertEqual(time_separator('2026-11-12T08:30:00+08:00', NOW), '')
-
-    def test_return_window_keeps_two_followups_and_then_expires(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00')
-        self.assertEqual(return_window(rows, NOW), ('2026-11-12T03:00:00+08:00', NOW))
-        for minute in range(3):
-            rows.extend([{'role': 'user', 'content': '话', 'time': f'2026-11-12T09:0{minute}:00+08:00'},
-                         {'role': 'assistant', 'content': '答', 'time': f'2026-11-12T09:0{minute}:10+08:00'}])
-            found = return_window(rows, f'2026-11-12T09:0{minute + 1}:00+08:00')
-            if minute < 2:
-                self.assertEqual(found, ('2026-11-12T03:00:00+08:00', NOW))
-            else:
-                self.assertIsNone(found)
-
-    def test_return_window_counts_silent_requests_but_groups_a_batch(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00')
-        rows.extend([{'role': 'user', 'time': '2026-11-12T09:00:00+08:00', 'request_id': 'one'},
-                     {'role': 'user', 'time': '2026-11-12T09:00:01+08:00', 'request_id': 'one'},
-                     {'role': 'user', 'time': '2026-11-12T09:01:00+08:00', 'request_id': 'two'},
-                     {'role': 'user', 'time': '2026-11-12T09:02:00+08:00', 'request_id': 'three'}])
-        self.assertIsNone(return_window(rows, '2026-11-12T09:03:00+08:00'))
-        self.assertIsNotNone(return_window(rows[:-1], '2026-11-12T09:02:00+08:00'))
+        self.assertIn('about 20 minutes later', time_separator('2026-11-12T08:40:00+08:00', NOW))
+        self.assertEqual(time_separator('2026-11-12T08:50:00+08:00', NOW), '')
 
     def test_failed_activity_separates_failure_from_plan(self):
         from veil.autonomy.autonomy import activities_since
@@ -327,8 +314,10 @@ class ChatPlacementTests(unittest.TestCase):
         chat.send('我回来了')
         messages = self.sent[-1]
         tail = messages[-2]['content']
-        self.assertEqual(messages[-1], {'role': 'user', 'content': '我回来了'})
-        self.assertIn('about 2 days', tail)
+        self.assertEqual(messages[-1]['role'], 'user')
+        self.assertIn('— about 2 days later', messages[-1]['content'])
+        self.assertIn('我回来了', messages[-1]['content'])
+        self.assertIn('整理实验室旧文件', tail)
         self.assertIn('整理实验室旧文件', tail)
         for message in messages[:-2]:
             self.assertNotIn('Time since Lan last wrote', message['content'])
@@ -361,6 +350,49 @@ class ChatPlacementTests(unittest.TestCase):
         chat.send('我回来了')
         self.assertIn('later ·', json.dumps(self.sent[-1], ensure_ascii=False))
         self.assertNotIn('later ·', (Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(encoding='utf-8'))
+
+    def test_current_message_renders_like_its_next_history_row(self):
+        chat = self.chat('2026-11-12T06:00:00+08:00')
+        chat.send('我回来了')
+        current = self.sent[-1][-1]['content']
+        self.assertTrue(current.startswith('— about 3 hours later'))
+        self.assertIn(f'[{local_time_label("2026-11-12T09:00:00+08:00")}] 我回来了', current)
+        chat.send('然后呢')
+        self.assertIn(current, [message['content'] for message in self.sent[-1]])
+
+    def test_batched_phone_rows_keep_their_own_minute_next_turn(self):
+        chat = self.chat('2026-11-12T08:30:00+08:00')
+        phone_time = '2026-11-12T09:00:00+08:00'
+        desktop_time = '2026-11-12T09:30:00+08:00'
+        for message_id, stamp, content in (('p1', phone_time, 'from phone'),
+                                           ('d1', desktop_time, 'from desktop')):
+            self.store.append('fake/incoming-submissions.jsonl', {
+                'state': 'received', 'time': stamp, 'content': content, 'message_id': message_id})
+        chat.send('ignored', user_events=[
+            {'content': 'from phone', 'message_id': 'p1'},
+            {'content': 'from desktop', 'message_id': 'd1', 'source': 'desktop'}])
+        current = self.sent[-1][-1]['content']
+        self.assertIn(f'[{local_time_label(phone_time)}]', json.dumps(current, ensure_ascii=False))
+        chat.send('next')
+        history = [message['content'] for message in self.sent[-1]]
+        phone = next(content for content in history if 'from phone' in str(content))
+        desktop = next(content for content in history if 'from desktop' in str(content))
+        # The first row keeps exactly the block start the current turn saw; the second gains its
+        # own row minute now that it is a separate history row.
+        self.assertTrue(str(phone).startswith('— about 30 minutes later'))
+        self.assertIn(f'[{local_time_label(phone_time)}]', str(phone))
+        self.assertIn(f'[{local_time_label(desktop_time)}]', str(desktop))
+
+    def test_time_ledger_keeps_the_facts_on_the_timeline(self):
+        chat = self.chat('2026-11-10T08:30:00+08:00')
+        chat.send('我回来了')
+        messages = self.sent[-1]
+        self.assertNotIn('Time since Lan last wrote', messages[-2]['content'])
+        self.assertIn('Local time:', messages[-2]['content'])
+        self.assertIn('about 2 days later', messages[-1]['content'])
+        self.assertIn(f'[{local_time_label("2026-11-12T09:00:00+08:00")}] 我回来了', messages[-1]['content'])
+        self.assertIn(f'[{local_time_label("2026-11-10T08:30:00+08:00")}] 我去睡了',
+                      json.dumps(messages[:-2], ensure_ascii=False))
 
     def test_regeneration_uses_original_return_time_and_activity_window(self):
         chat = self.chat('2026-11-12T03:00:00+08:00')
@@ -395,9 +427,9 @@ class ChatPlacementTests(unittest.TestCase):
         self.clock[0] = '2026-11-12T09:02:00+08:00'
         chat.send('我不是回来了么？')
         prompt = json.dumps(self.sent[-1], ensure_ascii=False)
-        self.assertIn('Earlier in this conversation, when she returned', prompt)
-        self.assertIn('about 6 hours', prompt)
-        self.assertIn('Her activity after that message is unknown', prompt)
+        self.assertIn('about 6 hours later', prompt)
+        self.assertNotIn('Earlier in this conversation, when she returned', prompt)
+        self.assertNotIn('Her activity after that message is unknown', prompt)
 
     def test_queued_message_uses_received_time_even_after_long_lock_wait(self):
         chat = self.chat('2026-11-12T08:50:00+08:00')
@@ -473,14 +505,16 @@ class ChatPlacementTests(unittest.TestCase):
     def test_next_turn_keeps_return_gap_without_claiming_a_new_absence(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')
         chat.send('我回来了')
-        self.assertIn('Time since Lan last wrote', self.sent[-1][-2]['content'])
+        self.assertIn('about 2 days later', json.dumps(self.sent[-1], ensure_ascii=False))
         # Store.append stamps real time; move the fake clock to just after that real time.
         last = json.loads((Path(self.store.root) / 'fake' / 'chat.jsonl').read_text(
             encoding='utf-8').splitlines()[-2])['time']
         from datetime import datetime, timedelta
         self.clock[0] = (datetime.fromisoformat(last) + timedelta(minutes=10)).isoformat()
         chat.send('刚才在忙')
-        self.assertIn('Earlier in this conversation, when she returned', self.sent[-1][-2]['content'])
+        # The old absence stays in history as a boundary; the 10-minute follow-up adds no new one.
+        self.assertIn('about 2 days later', json.dumps(self.sent[-1], ensure_ascii=False))
+        self.assertNotIn('later ·', self.sent[-1][-1]['content'])
 
     def test_cached_prefix_is_unchanged_by_the_note(self):
         chat = self.chat('2026-11-12T08:55:00+08:00')

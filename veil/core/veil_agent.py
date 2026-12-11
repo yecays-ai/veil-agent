@@ -23,7 +23,7 @@ from veil.chat.request_context import (
     MIN_TOKEN_CALIBRATION_BYTES, CacheUsage, InitialRequest, copy_reasoning,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
-    model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
+    autonomy_message_facts, model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
     request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
@@ -870,19 +870,11 @@ class Chat(MessageDelivery):
         return [{**row, 'message_id': self._message_id(row, index)} for index, row in enumerate(rows)]
 
 
-    def life_state_context(self, exclude_ids=(), stamp=None):
-        """Ticket 352: program-computed time gap and current task/life state for ordinary chat."""
-        from veil.life.life_state import MAX_FINISHED, gap_text, state_brief
+    def life_state_context(self, stamp=None):
+        """Ticket 352/597: the current task/life state for ordinary chat; time lives on the timeline."""
+        from veil.life.life_state import MAX_FINISHED, state_brief
         stamp = stamp or self.budget.clock()
         parts = []
-        try:
-            rows = self.history_events
-            excluded = set(exclude_ids)
-            if not any(row.get('role') == 'user' and row.get('message_id') not in excluded for row in rows):
-                rows = self.store.read(self.path)  # a new conversation keeps no history rounds
-            parts.append(gap_text(rows, stamp, exclude_ids, cfg=self.cfg))
-        except (OSError, UserError, AttributeError):
-            pass
         # Ticket 427: plans live in the shared calendar now (kind "plan"), so life_state reads them from
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
@@ -999,7 +991,11 @@ class Chat(MessageDelivery):
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
             key=lambda row: timeline_time(row.get('time')))
         self.model_history_events = [row for row in self.history_events if not row.get('notice_pending')]
-        model_history = model_history_messages(self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg))
+        # Ticket 597: the silence facts for each wake's one-time p.s. come from the whole conversation
+        # log, so they do not change when the visible window rolls forward.
+        model_history = model_history_messages(
+            self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
+            autonomy_facts=autonomy_message_facts(events[self.session_start:], id_for=self._message_id))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
     @staticmethod
@@ -1711,7 +1707,7 @@ class Chat(MessageDelivery):
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
-              system_event=False, paused_task_id=None):
+              system_event=False, event_time=None, paused_task_id=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
         if paused_task_id and self.model_router.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
@@ -1727,10 +1723,11 @@ class Chat(MessageDelivery):
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
-                         user_events=user_events, transient_images=transient_images, system_event=system_event)
+                         user_events=user_events, transient_images=transient_images, system_event=system_event,
+                         event_time=event_time)
         context.fit(autonomy=autonomy, persist_user=persist_user)
         spend_before = settings_notices.turn_spend_marker(self)
-        request_id, processing_batch = self._commit_send_input(context, incoming_times, autonomy, persist_user)
+        request_id, processing_batch = self._commit_send_input(context, incoming_times, stamp, autonomy, persist_user)
         self._turn_recall_request_id = context.bind_recall_request(request_id)
         if self.last_send_persisted and callable(on_input_committed):
             on_input_committed(True)
@@ -1854,11 +1851,10 @@ class Chat(MessageDelivery):
         self.long_tasks.begin_tool_run()
 
     def _turn_life_facts(self, autonomy, skip_recall, message_id, user_events):
-        return_gap = ''
         incoming_times = {}
         stamp = self.budget.clock()
         if not autonomy:
-            from veil.life.life_state import _time, return_window
+            from veil.life.life_state import _time
             current_ids = {item for item in (message_id, self.regeneration_parent_message_id) if item}
             current_ids.update(row.get('message_id') for row in (user_events or [])
                                if isinstance(row, dict) and row.get('message_id'))
@@ -1875,14 +1871,6 @@ class Chat(MessageDelivery):
                     stamp = parent['time']
             elif incoming_times:
                 stamp = min(incoming_times.values(), key=_time)
-            chat_rows = self.store.read(self.path)
-            window = return_window(chat_rows, stamp, current_ids)
-            if window:
-                return_ids = [r.get('message_id') for r in chat_rows if isinstance(r, dict)
-                              and r.get('role') == 'user' and _time(r.get('time'))
-                              and _time(r['time']) >= _time(window[1])]
-                from veil.life.life_state import gap_text
-                return_gap = gap_text(chat_rows, window[1], [*current_ids, *return_ids], cfg=self.cfg)
         stable, changing = self_facts(self.cfg, self.budget, memory_mode(self.memory), self.tools,
                                       self.voice is not None and self.tools is not None,
                                       self.maintenance.active_summary() if self.maintenance else '')
@@ -1891,10 +1879,9 @@ class Chat(MessageDelivery):
         if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
             changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
-            # Ticket 352: gap since Lan last wrote and the saved task/life state, in the per-turn tail.
-            current_ids = [row.get('message_id') for row in user_events if isinstance(row, dict)] \
-                if isinstance(user_events, list) else []
-            life_note = self.life_state_context([message_id, self.regeneration_parent_message_id, *current_ids], stamp)
+            # Ticket 352: the saved task/life state sits in the per-turn tail; time and silence are on
+            # the timeline now, so no gap narration is recomputed here (ticket 597).
+            life_note = self.life_state_context(stamp)
             if life_note:
                 changing += '\n' + life_note
             notice_text = ''
@@ -1911,16 +1898,9 @@ class Chat(MessageDelivery):
             else: self.note_context_read_failure('待审批记录', None)
             if approvals_text:
                 changing += '\n' + approvals_text
-            if return_gap and identity_text('Time since {user_name} last wrote', self.cfg) not in life_note:
-                changing += '\nEarlier in this conversation, when she returned: ' + return_gap
-            from veil.life.life_state import time_separator
-            past = [row for row in self.history_events if row.get('message_id') not in {message_id, *current_ids,
-                    self.regeneration_parent_message_id} and _time(row.get('time')) and _time(row['time']) < _time(stamp)]
-            if past and (boundary := time_separator(past[-1]['time'], stamp)):
-                changing += '\nTime before the current message: ' + boundary
         return stable, changing, stamp, incoming_times
 
-    def _commit_send_input(self, context, incoming_times, autonomy, persist_user):
+    def _commit_send_input(self, context, incoming_times, stamp, autonomy, persist_user):
         processing_batch = None
         with saving():
             tool_cfg = (replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
@@ -1934,8 +1914,9 @@ class Chat(MessageDelivery):
                 for row in rows:
                     event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
                              'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
-                    if event['message_id'] in incoming_times:
-                        event['time'] = incoming_times[event['message_id']]
+                    # The row keeps the exact time this turn rendered, so the next request reads the
+                    # same minute back from the log instead of recomputing it (cached prefix stays valid).
+                    event['time'] = incoming_times.get(event['message_id']) or stamp
                     row_media = row.get('media')
                     if isinstance(row_media, dict):
                         event['media'] = self._compact_media(row_media)
