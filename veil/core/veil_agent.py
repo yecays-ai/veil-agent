@@ -2413,14 +2413,12 @@ class Chat(MessageDelivery):
             })
 
         def stopped():
-            if self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()):
-                return True
+            if self.user_stop.is_set():
+                return 'user_stopped'
+            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
+                return 'autonomy_interrupted'
             if maintenance and self.maintenance is not None:
-                try:
-                    current = self.maintenance.store.load(task_id)
-                    return current is None or current['stage'] == 'stopped'
-                except Exception:
-                    return True
+                return ex.maintenance_stop_reason(self.maintenance.store, task_id)
             return False
         try:
             journal = (self.cfg.tools or {}).get('persistent_append_file')

@@ -514,11 +514,7 @@ class StickerLibrary:
         complete directory when a name was typed wrong; this can.
         """
         with self.lock:
-            try:
-                packs = self._load()['packs']
-            except StickerError:
-                return []
-        return [(pack['name'], [sticker['name'] for sticker in pack['stickers']]) for pack in packs]
+            return [(pack['name'], len(pack['stickers'])) for pack in self._load()['packs']]
 
 
 def not_found_hint(library, pack_ref, name=None):
@@ -527,18 +523,20 @@ def not_found_hint(library, pack_ref, name=None):
     Both the stickers tool and send_message use this, so the same failure cannot describe the
     library differently depending on which entry point the model called.
     """
-    pack_name, names = library.names(pack_ref) if library is not None else (None, [])
-    if pack_name is None:
-        try:
-            listing = ', '.join(f'{pack} ({len(items)})' for pack, items in library.catalog())
-        except Exception:
-            listing = ''
-        return 'No such pack. Packs: ' + (listing or '(the pack list could not be read)') + '.'
-    if name is None:
-        return f'Pack {pack_name} has {len(names)} stickers.'
-    shown = (', '.join(f'{pack_name}/{item}' for item in names[:MAX_NAMES_LISTED])
-             if names else '(this pack is empty)')
-    return f'No sticker "{name}" in pack {pack_name}. Names: {shown}'
+    try:
+        pack_name, names = library.names(pack_ref)
+        if pack_name is None:
+            listing = ', '.join(f'{pack} ({count})' for pack, count in library.catalog())
+            return 'No such pack. Packs: ' + (listing or '(no sticker packs yet)') + '.'
+    except (StickerError, OSError):
+        return 'The sticker library could not be read.'
+    shown = ', '.join(f'{pack_name}/{item}' for item in names[:MAX_NAMES_LISTED])
+    problem = f'No sticker "{name}" in pack {pack_name}.' if name else f'No sticker name given in pack {pack_name}.'
+    return f'{problem} Names: {shown or "(this pack is empty)"}' + _more_names(names, MAX_NAMES_LISTED)
+
+
+def _more_names(names, end):
+    return f'\n{len(names) - end} more names. Call stickers with the same pack and offset: {end}.' if end < len(names) else ''
 
 
 # ── Peter's tool ──
@@ -561,6 +559,7 @@ def tool_schema(library):
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX},
             'look': {'type': 'string', 'maxLength': NAME_MAX},
+            'offset': {'type': 'integer', 'minimum': 0, 'description': 'Start listing at this offset.'},
             'add': {'type': 'string', 'maxLength': NAME_MAX},
             'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
             'file': {'type': 'string', 'maxLength': 240},
@@ -585,7 +584,7 @@ def run_tool(library, args, lab_reader=None, *, send_tool='send_message'):
     """Returns (result_text_or_StickerImageResult, state). Never raises for bad input."""
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
-    if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file'}:
+    if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file', 'offset'}:
         return 'Give pack, and optionally look or add.', '被拒绝'
     pack_ref = args.get('pack')
     if not isinstance(pack_ref, str) or not pack_ref.strip():
@@ -634,8 +633,11 @@ def run_tool(library, args, lab_reader=None, *, send_tool='send_message'):
         pack_name, names = library.names(pack_ref)
         if pack_name is None:
             return not_found_hint(library, pack_ref), '被拒绝'
-        shown = names[:MAX_NAMES_LISTED]
-        extra = f'\n(+{len(names) - len(shown)} more not listed)' if len(names) > len(shown) else ''
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝'
+        shown = names[offset:offset + MAX_NAMES_LISTED]
+        extra = _more_names(names, offset + len(shown))
         hint = f' Send one with {send_tool} sticker: "{pack_name}/name".' if send_tool else ''
         return (f'Pack {pack_name}, {len(names)} stickers.{hint}\n' + '\n'.join(shown) + extra), '成功'
     except StickerError as exc:

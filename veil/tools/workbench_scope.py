@@ -15,7 +15,9 @@ import stat
 import subprocess
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 MARKERS = ('.git', 'pyproject.toml', 'package.json', 'requirements.txt', 'Cargo.toml', 'go.mod', 'pom.xml')
@@ -321,3 +323,30 @@ def safe_permission_display(value, limit=300):
     text = re.sub(r'(?i)(--?(?:token|password|passwd|secret|api[-_]?key)\s*[= ]\s*)(\S+)',
                   r'\1[redacted]', text)
     return text[:limit]
+
+
+class ExecutorResult(NamedTuple):
+    text: str
+    state: str
+    cost: Decimal = Decimal(0)
+    steps: int = 0
+    reason: str = ''
+
+
+def maintenance_stop_reason(store, task_id):
+    try:
+        task = store.load(task_id)
+    except Exception:
+        return 'maintenance_read_failed'
+    if task is None:
+        return 'maintenance_missing'
+    return 'user_stopped' if task['stage'] == 'stopped' else False
+
+
+def stop_reason(signal):
+    return 'user_stopped' if signal is True else signal
+
+
+def stopped_result(reason, text=None, cost=Decimal(0), steps=0):
+    return ExecutorResult(text or f'[workbench=stopped; reason={reason}]',
+                          '已停止' if reason == 'user_stopped' else '出错', cost, steps, reason)

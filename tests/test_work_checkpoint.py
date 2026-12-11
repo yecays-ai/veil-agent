@@ -50,6 +50,12 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertEqual(self.checkpoint.capture_work()['confirmed'][0]['state'], '部分完成')
         self.assertIn('run_lab_python report.py (部分完成;', self.checkpoint.work_context('day', 0))
 
+    def test_user_stop_is_not_failed_work_but_lab_failure_is(self):
+        self.make([evidence(tool='workbench', state='已停止'),
+                   evidence(tool='run_lab_python', path='report.py', state='出错')])
+        saved = self.checkpoint.capture_work()
+        self.assertEqual([row['tool'] for row in saved['failed']], ['run_lab_python'])
+
     def test_a_read_only_turn_is_not_carried_forward(self):
         self.make([evidence(tool='read_text_file', read_only=True)])
         self.assertIsNone(self.checkpoint.capture_work())
