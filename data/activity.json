@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-11T13:57:07+00:00",
+  "generated_at": "2026-12-11T14:11:44+00:00",
   "repository": "yecays-ai/veil-agent",
   "window_weeks": 12,
-  "history_status": "partial",
+  "history_status": "ok",
   "history_error": null,
   "weeks": [
     {
@@ -33,7 +33,7 @@
     }
   ],
   "samples": 7,
-  "missed_job_reads": 1,
+  "missed_job_reads": 0,
   "sampled_runs": 12,
   "activity": {
     "runs": [

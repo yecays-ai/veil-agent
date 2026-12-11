@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-11T13:57:02+00:00",
+  "generated_at": "2026-12-11T14:11:40+00:00",
   "repository": "https://github.com/yecays-ai/veil-agent",
   "revision": {
-    "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
-    "short": "356fc67a3603",
-    "date": "2026-12-11T21:55:10+08:00",
-    "subject": "Add repository maintenance dashboard and weekly deep scans"
+    "hash": "8ed0f123c65042d72405032e15f1a9c74977f162",
+    "short": "8ed0f123c650",
+    "date": "2026-12-11T22:11:11+08:00",
+    "subject": "Document the repository maintenance process"
   },
   "methodology": {
     "line_unit": "按 Git 跟踪文本文件的物理行统计，包含空行与注释，不按字节或 token。",
@@ -17,20 +17,20 @@
     "structure": "2026-11 的仓库目录重构会让模块名前后不一致；跨重构只比较总体积，不把“新模块”误写成新增代码。"
   },
   "totals": {
-    "tracked_files": 996,
+    "tracked_files": 999,
     "counted_files": 949,
     "excluded_files": 13,
-    "lines": 169738,
-    "code_lines": 147626,
+    "lines": 169745,
+    "code_lines": 147629,
     "production_lines": 83981,
     "production_files": 207,
     "test_lines": 58612,
     "test_files": 183,
-    "doc_lines": 22112,
+    "doc_lines": 22116,
     "doc_files": 517,
-    "current_doc_lines": 2042,
+    "current_doc_lines": 2046,
     "archive_lines": 20070,
-    "automation_lines": 5033
+    "automation_lines": 5036
   },
   "categories": [
     {
@@ -54,8 +54,8 @@
       "label": "现行文档",
       "note": "docs/ 与根目录的 Markdown，不含历史工单与报告。",
       "files": 101,
-      "lines": 2042,
-      "delta_7d": -1777
+      "lines": 2046,
+      "delta_7d": -1773
     },
     {
       "id": "archive",
@@ -70,8 +70,8 @@
       "label": "维护脚本",
       "note": "scripts/、CI 工作流、根目录启动与更新脚本；不属于 Peter 运行时。",
       "files": 42,
-      "lines": 5033,
-      "delta_7d": -2735
+      "lines": 5036,
+      "delta_7d": -2732
     }
   ],
   "week": {
@@ -79,17 +79,17 @@
     "start": "2026-12-07",
     "end": "2026-12-11",
     "base": "2353299bafac0089f07e4dc41a2810528c58b3d1",
-    "added": 35581,
+    "added": 35588,
     "deleted": 32361,
-    "net": 3220,
+    "net": 3227,
     "production_added": 22241,
     "production_deleted": 24171,
     "production_net": -1930
   },
   "rolling_7d": {
-    "added": 53561,
-    "deleted": 62379,
-    "net": -8818,
+    "added": 53567,
+    "deleted": 62378,
+    "net": -8811,
     "production_net": -5835
   },
   "comparison": {
@@ -871,10 +871,10 @@
       "start": "2026-12-07",
       "end": "2026-12-11",
       "commit": {
-        "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
-        "short": "356fc67a3603",
-        "date": "2026-12-11T21:55:10+08:00",
-        "subject": "Add repository maintenance dashboard and weekly deep scans"
+        "hash": "8ed0f123c65042d72405032e15f1a9c74977f162",
+        "short": "8ed0f123c650",
+        "date": "2026-12-11T22:11:11+08:00",
+        "subject": "Document the repository maintenance process"
       },
       "categories": {
         "production": {
@@ -887,7 +887,7 @@
         },
         "docs": {
           "files": 101,
-          "lines": 2042
+          "lines": 2046
         },
         "archive": {
           "files": 416,
@@ -895,12 +895,12 @@
         },
         "automation": {
           "files": 42,
-          "lines": 5033
+          "lines": 5036
         }
       },
-      "added": 35581,
+      "added": 35588,
       "deleted": 32361,
-      "net": 3220,
+      "net": 3227,
       "top_changes": [
         {
           "path": "veil/brain/memory_weights.py",
@@ -984,6 +984,18 @@
   ],
   "recent_commits": [
     {
+      "hash": "8ed0f123c65042d72405032e15f1a9c74977f162",
+      "short": "8ed0f123c650",
+      "date": "2026-12-11T22:11:11+08:00",
+      "subject": "Document the repository maintenance process"
+    },
+    {
+      "hash": "9113c596f664c23be3dd74c26a4f10b4b912ffc8",
+      "short": "9113c596f664",
+      "date": "2026-12-11T22:06:07+08:00",
+      "subject": "Add initial maintenance snapshot data"
+    },
+    {
       "hash": "356fc67a3603ba4e1d29ef81f45a321ba5846887",
       "short": "356fc67a3603",
       "date": "2026-12-11T21:55:10+08:00",
@@ -1030,18 +1042,6 @@
       "short": "238ad72aaa65",
       "date": "2026-12-11T06:53:45+08:00",
       "subject": "修复静默丢事件与读取失败伪装为空 (#589)"
-    },
-    {
-      "hash": "502e3e582d5f60da2b2e2d5fa75785ff19639bf7",
-      "short": "502e3e582d5f",
-      "date": "2026-12-11T05:25:22+08:00",
-      "subject": "G1 遗留 CSS 债收口：逐声明删除被真实覆盖的样式与失效规则 (#588)"
-    },
-    {
-      "hash": "701c56334182534cd8587cdc008cc9cc83b26a8a",
-      "short": "701c56334182",
-      "date": "2026-12-11T03:56:03+08:00",
-      "subject": "Keep core interactive tools always-on and clarify send_message voice guidance (#587)"
     }
   ],
   "modules": [

@@ -2,7 +2,7 @@
 
 开发者维护设施，不是 Peter 的运行时功能。只读取 Git 与 GitHub API，不访问 `data/peter/`、聊天记录、人设、记忆或密钥。
 
-- 页面：`https://yecays-ai.github.io/veil-agent/`（GitHub Pages 尚未启用，正式启用前需 Lan 确认）
+- 页面：`https://yecays-ai.github.io/veil-agent/`（Lan 已确认启用 GitHub Pages；源为 `gh-pages` 分支根目录）
 - 构建：GitHub Actions `Repository maintenance`（`.github/workflows/repo-health.yml`）
 - 数据：全部在 `maintenance/data/*.json`，没有数据库和常驻后端。
 
@@ -61,9 +61,9 @@ python -m http.server 8765 --bind 127.0.0.1 --directory maintenance
 - 部署方式：构建产物推到 `gh-pages` 分支；Pages 源设置为该分支根目录。历史扫描摘要累计在该分支的 `data/health.json` 中。
 - 成本：公开仓库的 Actions 分钟免费；不引入付费模型、数据库或常驻服务器。普通 push 约 1–2 分钟，周检约 2 分钟，主要耗时在 GitHub API 读取 CI 详情。
 
-## 启用 Pages 前需要 Lan 同意
+## Pages 设置
 
-需要改一项仓库平台设置：Settings → Pages → Deploy from a branch → `gh-pages` / root。工作流需要 `contents: write` 来创建和更新 `gh-pages`；不会修改 `main`、分支保护、审查机器人或必需检查。未启用 Pages 时，页面仍可在本地生成，但这不满足“固定网址可打开”。
+Lan 已确认启用。Settings → Pages → Deploy from a branch → `gh-pages` / root；URL 为 https://yecays-ai.github.io/veil-agent/。工作流用 `contents: write` 创建和更新 `gh-pages`；不会修改 `main`、分支保护、审查机器人或必需检查。`gh-pages` 是生成分支，不接收手工产品代码。
 
 ## 边界
 
