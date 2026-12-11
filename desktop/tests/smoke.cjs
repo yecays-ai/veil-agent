@@ -638,6 +638,21 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
   await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
+  const settings = await chat.webContents.executeJavaScript(`(() => {
+    const info = document.querySelector('[aria-label="自动翻译的说明"]');
+    const toggle = document.querySelector('#chat-auto-translate');
+    const seen = () => !!info.nextElementSibling.getClientRects().length;
+    const start = toggle.checked, closed = !seen();
+    info.click();
+    const opened = seen() && toggle.checked === start;
+    info.click();
+    return {
+      closed, opened, closedAgain: !seen(),
+      noPhoneSwitch: !document.querySelector('#phone-web-push').getClientRects().length,
+      sharedPhotoStack: typeof window.veilCreatePhotoStack === 'function',
+    };
+  })()`);
+  assert.deepEqual(settings, {closed:true, opened:true, closedAgain:true, noPhoneSwitch:true, sharedPhotoStack:true});
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 
