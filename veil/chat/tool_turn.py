@@ -1096,7 +1096,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             if not autonomy and chat.user_stop.is_set():
                 raise RequestNotSent('已停止：本轮没有发送模型请求。')
         except RequestNotSent:
-            chat.budget.release_not_sent(reservation)
+            if reservation is not None:
+                chat.budget.release_not_sent(reservation)
             raise
         def prepare(_cand_cfg):
             nonlocal step, sent_bytes
@@ -1137,5 +1138,5 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', chat.cfg))
         if attempt:
             raise RequestFailed('已保留补充，没有发送旧回复。')
-        reservation = chat.budget.reserve(active_cfg, messages=messages)[0]
+        reservation = None
     return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status, active_cfg)

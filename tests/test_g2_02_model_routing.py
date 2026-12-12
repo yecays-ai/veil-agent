@@ -16,8 +16,9 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserEr
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.model_routing import ModelRouter
-from veil.core.veil_agent import Chat, make_model
+from veil.core.veil_agent import ActivityState, Chat, make_model
 from veil.server import settings_notices
+from veil.server.web_agent import Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
 
@@ -188,7 +189,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _advance(self, seconds):
         self.now_dt += timedelta(seconds=seconds)
 
-    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None):
+    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
             cfg.models.set_authorized_models(list(authorized))
@@ -200,7 +201,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             clients, model = make_model(self.root, cfg)
             self.addCleanup(clients.close)
-            chat = Chat(cfg, store, budget, model, tools=tools or FakeTools(), output=lambda *_: None)
+            chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
@@ -252,6 +253,36 @@ class G202ModelRoutingTests(unittest.TestCase):
         request_id = next(r['id'] for r in costs if r['type'] == 'dispatch')
         reserve = next(Decimal(r['amount']) for r in costs if r['id'] == request_id and r['type'] == 'reserve')
         self.assertLessEqual(reserve, Decimal('0.03'))
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_plain_chat_supplement_refits_output_after_first_attempt_settles(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 9000\n').split('[tools]')[0],
+                          encoding='utf-8')
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                hub.submit('One more detail.', 'supplement')
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Old draft.', completion_tokens=250))
+            self.assertIn('One more detail.', str(request['messages'][-1]['content']))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Updated reply.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[], plain=True)
+        self.assertFalse(chat.tool_mode)
+        hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
+        hub.chat = chat
+        chat.claim_prepared_input = hub.claim_prepared_input
+        with patch.object(hub, '_wait_for_complete_expression'), patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
+        first, second = harness.calls
+        self.assertFalse(first['tools'] or second['tools'])
+        self.assertGreater(first['max_tokens'], second['max_tokens'])
+        self.assertGreater(second['max_tokens'], 128)
+        self.assertEqual([row['content'] for row in store.read(chat.path) if row['role'] == 'assistant'],
+                         ['Updated reply.'])
+        self.assertLessEqual(budget.totals()[0], Decimal('0.03'))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_autonomous_output_honors_wake_amount_without_using_the_old_tool_ceiling(self):
