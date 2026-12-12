@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-11T17:44:06+00:00",
+  "generated_at": "2026-12-12T01:11:53+00:00",
   "repository": "yecays-ai/veil-agent",
   "window_weeks": 12,
   "history_status": "partial",
@@ -21,8 +21,8 @@
       "modes": {
         "并行": {
           "samples": 3,
-          "wait_median_seconds": 598.0,
-          "usage_median_seconds": 1618.0
+          "wait_median_seconds": 588.0,
+          "usage_median_seconds": 1470.0
         },
         "串行": {
           "samples": 1,
@@ -47,15 +47,45 @@
     },
     "open_prs": [
       {
-        "number": 596,
-        "title": "统一记忆维护的读取与原子写入，接通 Peter 视角闭环",
+        "number": 602,
+        "title": "生活页：每周待办、经期日历与静默便签",
         "draft": false,
-        "created_at": "2026-12-11T13:36:20Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/596",
-        "branch": "fix/memory-maintenance-loop"
+        "created_at": "2026-12-12T00:11:09Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/602",
+        "branch": "feat/life-weekly"
       }
     ],
     "recent_merged": [
+      {
+        "number": 601,
+        "title": "维护页默认只显示待复核线索",
+        "merged_at": "2026-12-12T01:06:53Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/601"
+      },
+      {
+        "number": 600,
+        "title": "接通 Peter 与 Lan 的同一条时间线",
+        "merged_at": "2026-12-11T22:30:31Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/600"
+      },
+      {
+        "number": 599,
+        "title": "收拢梦境写入、移除旧认知入口并修复关系历史显示",
+        "merged_at": "2026-12-11T20:24:14Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/599"
+      },
+      {
+        "number": 598,
+        "title": "修复选模、窗口截图、自主续跑和 iPhone 图标",
+        "merged_at": "2026-12-11T18:56:25Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/598"
+      },
+      {
+        "number": 596,
+        "title": "统一记忆维护的读取与原子写入，接通 Peter 视角闭环",
+        "merged_at": "2026-12-11T18:13:52Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/596"
+      },
       {
         "number": 597,
         "title": "建立仓库维护中心与每周自动体检",
@@ -73,36 +103,6 @@
         "title": "修复 13 个聊天恢复、定时与手机交付故障",
         "merged_at": "2026-12-11T10:51:25Z",
         "url": "https://github.com/yecays-ai/veil-agent/pull/594"
-      },
-      {
-        "number": 593,
-        "title": "接通 iPhone 网页推送与通知点击",
-        "merged_at": "2026-12-11T09:40:39Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/593"
-      },
-      {
-        "number": 592,
-        "title": "接齐记忆卡理由与手机/电脑来源，清理退役文档",
-        "merged_at": "2026-12-11T02:05:23Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/592"
-      },
-      {
-        "number": 591,
-        "title": "工单 481：贴纸失败给出可复制名字；用户叫停不再算出错",
-        "merged_at": "2026-12-11T00:26:59Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/591"
-      },
-      {
-        "number": 590,
-        "title": "修复重启恢复与交付收尾的静默失败",
-        "merged_at": "2026-12-10T23:08:11Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/590"
-      },
-      {
-        "number": 589,
-        "title": "修复静默丢事件与读取失败伪装为空",
-        "merged_at": "2026-12-10T22:53:46Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/589"
       }
     ],
     "errors": []
