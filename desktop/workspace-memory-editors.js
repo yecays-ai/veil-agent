@@ -305,7 +305,7 @@ window.createVeilMemoryEditors = function ({
     const bMeta = el('div', 'inline-controls');
     bMeta.append(el('span', 'muted', `最后更新：${formatTime(learned.updated_at || (learned.relationship && learned.relationship.updated_at)) || '未知'}`));
     const bSections = el('div', 'layer-list');
-    for (const [key, label] of [['facts', '习得认知'], ['growth', '成长记录'], ['relationship', '关系底座'], ['ongoing', '进行中事项']]) {
+    for (const [key, label] of [['facts', '他记的你'], ['growth', '成长记录'], ['relationship', '关系底座'], ['ongoing', '进行中事项']]) {
       const budget = learned.budgets?.sections?.[key];
       if (!budget) continue;
       const row = el('div', 'layer-item');
@@ -437,7 +437,7 @@ window.createVeilMemoryEditors = function ({
       if (section && drafts.has(key)) edit(false);
       return card;
     }
-    const factsCard = sectionCard('facts', '习得认知');
+    const factsCard = sectionCard('facts', '他记的你');
 
     // Ongoing
     const ongoingCard = el('article', 'veil-card');

@@ -1,7 +1,7 @@
 """Ticket 394 / P6-S3: Learned Context for Peter.
 
 Four sections with independent UTF-8 byte budgets:
-- facts (1800B): what he knows about Lan
+- facts: durable personal context learned from conversation
 - growth (3000B): what he learned from real experience, especially conflict repair
 - relationship (1500B): shared agreements, boundaries, and relationship consensus
 - ongoing (900B): things not finished yet, as items with a lifecycle
@@ -39,9 +39,9 @@ from veil.core.character_config import identity_fields
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 
-# P6-S3 / AB-A3: independent UTF-8 byte budgets per section (total 7200B).
+# Independent UTF-8 byte budgets per section.
 SECTION_BUDGETS = {
-    'facts': 1800,
+    'facts': 3000,
     'growth': 3000,
     'relationship': 1500,
     'ongoing': 900,
@@ -61,7 +61,7 @@ EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted
 # can read, reopen or delete them, but only active/uncertain reach the model and count toward budget.
 ONGOING_STATUSES = ('active', 'uncertain', 'completed')
 ONGOING_LEGACY = {'archived': 'completed'}
-DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())  # 7200
+DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())
 VERSION = 1
 
 # A semantic request judges at most this many unique counters. At or below the limit every
@@ -493,11 +493,11 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         text = json.dumps(self._identity_storage_projection(data), ensure_ascii=False, indent=2) + '\n'
         atomic_write_bytes(self.path, text.encode('utf-8'))
 
-    def _record(self, tool, before, after):
+    def _record(self, tool, before, after, *, sources=()):
         row = {
             'time': _now(), 'tool': tool,
             'before': json.dumps(before, ensure_ascii=False) if before is not None else None,
-            'after': json.dumps(after, ensure_ascii=False),
+            'after': json.dumps(after, ensure_ascii=False), **({'sources': sources} if sources else {}),
         }
         encoded = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
         self.versions.parent.mkdir(parents=True, exist_ok=True)
@@ -560,7 +560,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise UserError('笔记正文与版本历史的上次保存无法自动恢复；已暂停保存，请保留数据目录并检查磁盘。') from exc
 
-    def _commit_with_version(self, tool, before, data):
+    def _commit_with_version(self, tool, before, data, *, sources=()):
         """Commit a body snapshot and a history append using the prepared/committed protocol."""
         with self.lock:
             if self._journal.exists():
@@ -576,7 +576,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                           'versions_size': size}
                 atomic_write_bytes(self._journal, json.dumps(record).encode('utf-8'))
                 self._write(data)
-                self._record(tool, before, data)
+                self._record(tool, before, data, **({'sources': sources} if sources else {}))
                 atomic_write_bytes(self._journal, b'{"state":"committed"}')
             except Exception as exc:
                 if self._recover_storage_transaction() == 'committed':

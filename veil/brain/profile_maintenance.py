@@ -376,7 +376,15 @@ class ProfileMaintenance:
                 return plan['approval_message'], '被拒绝', 'profile_edit'
             before = json.loads(json.dumps(data, ensure_ascii=False))
             result = self._edit_receipt(plan, allow_protected)
-            self._commit_with_version('profile_edit', before, plan['data'])
+            sources = ()
+            if section == 'facts':
+                refs = [ref for op in args['ops'] for ref in (op.get('sources') or [])
+                        if isinstance(ref, str) and ref.startswith('chat:')]
+                if refs:
+                    sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
+                    if set(refs) - set(sources):
+                        return 'Use a chat reference from a real user message. Nothing was changed.', '被拒绝', 'profile_edit'
+            self._commit_with_version('profile_edit', before, plan['data'], sources=sources)
             return result
 
     # ---------------------------------------------------------------- planning
