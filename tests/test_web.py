@@ -118,9 +118,9 @@ output_cny_per_million = "8"
         records = [r for r in self.store.read('test/message-processing.jsonl') if r.get('viewed_message_ids')]
         self.assertEqual([r['viewed_message_ids'] for r in records], [sorted(seen)])
 
-        def marked():
+        def marked(prefix='Read by Lan at '):
             return [msg['content'] for msg in self.model.call_args.args[0]
-                    if msg['role'] == 'assistant' and '[Read by Lan at ' in msg['content']]
+                    if msg['role'] == 'assistant' and f'[{prefix}' in msg['content']]
 
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model, output=lambda _: None)
         self.model.return_value = ('A new fictional reply', 100, 20, 10)
@@ -128,10 +128,27 @@ output_cny_per_million = "8"
         self.assertEqual(len(marked()), 2)
         self.assertIn('Another fictional reply', marked()[0])
         self.assertIn('Another bubble from Peter.', marked()[1])
+        self.assertEqual(len(marked('Unread by Lan')), 1)
+        self.assertIn('Not yet viewed.', marked('Unread by Lan')[0])
+
+        for i in range(3):
+            self.store.append(chat.path, {'role': 'assistant', 'origin': 'reply',
+                                          'content': f'New batch {i}', 'message_id': f'new-batch-{i}'})
+        reopened.history, reopened.rounds = reopened.recent()
+        self.hub.chat = reopened
+        reopened.send('Another synthetic wake', autonomy=True, persist_user=False)
+        self.assertEqual(len(marked()), 2)
+        self.assertEqual(sum('New batch' in text for text in marked('Unread by Lan')), 3)
+
+        self.assertEqual(self.call(path, {'action': 'read', 'message_ids': ['new-batch-1']})[0], 200)
+        reopened.send('Third synthetic wake', autonomy=True, persist_user=False)
+        self.assertEqual(sum('New batch' in text for text in marked()), 1)
+        self.assertEqual(sum('New batch' in text for text in marked('Unread by Lan')), 2)
+
         reopened.send('Lan replies')
-        self.assertEqual(marked(), [])
+        self.assertEqual(marked() + marked('Unread by Lan'), [])
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
-        self.assertEqual(marked(), [])
+        self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
         from veil.system import request_snapshots

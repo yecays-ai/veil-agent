@@ -22,16 +22,16 @@ def project_open_read_receipts(chat, history, events):
     """A new human reply closes the earlier run of outgoing messages."""
     from veil.life.life_state import local_time_label
     receipts = read_receipts(chat) if events else {}
-    if not receipts:
-        return
+    reader = user_name(chat.cfg)
     for event, message in reversed(list(zip(events, history))):
         if event.get('recalled'):
             continue
         if event['role'] == 'user':
             break
-        if (event['role'] == 'assistant' and event.get('origin') == 'reply'
-                and (seen := receipts.get(event.get('message_id')))):
-            message['content'] += f'\n[Read by {user_name(chat.cfg)} at {local_time_label(seen)}]'
+        if event['role'] == 'assistant' and event.get('origin') == 'reply':
+            seen = receipts.get(event.get('message_id'))
+            status = f'Read by {reader} at {local_time_label(seen)}' if seen else f'Unread by {reader}'
+            message['content'] += f'\n[{status}]'
 
 
 def record_read_receipts(chat, message_ids):
