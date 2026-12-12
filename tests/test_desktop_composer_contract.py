@@ -48,25 +48,29 @@ class DesktopComposerContract(unittest.TestCase):
         const functions = script.slice(script.indexOf('function reportComposing'), script.indexOf('let voiceRecorder=null'));
         assert.ok(vars && functions, 'composing state block');
         let attempts = 0;
+        const timers = new Map();
+        let timerId = 0;
         const ctx = vm.createContext({
-          api: async () => { attempts += 1; return attempts === 1 ? {ok: false} : {ok: true}; },
-          setTimeout: (fn, delay) => setTimeout(fn, delay),
+          api: async () => { attempts += 1; return {ok: attempts > 1}; },
+          Date: { now: () => 1000 },
+          setTimeout: (fn, delay) => { timers.set(++timerId, {fn, delay}); return timerId; },
+          clearTimeout: id => timers.delete(id),
           syncComposing: () => vm.runInContext('reportComposing(true)', ctx),
         });
         vm.runInContext(vars + '\n' + functions, ctx);
-        ctx.reportComposing(true);
-        setTimeout(() => {
-          try {
-            assert.equal(attempts, 2, 'the failed sync is retried once');
-            ctx.reportComposing(true);
-            setTimeout(() => {
-              try {
-                assert.equal(attempts, 2, 'a confirmed state is not sent again');
-                assert.equal(vm.runInContext('composingState', ctx), true);
-              } catch (error) { console.error(error); process.exitCode = 1; }
-            }, 50);
-          } catch (error) { console.error(error); process.exitCode = 1; }
-        }, 1200);
+        (async () => {
+          ctx.reportComposing(true);
+          await Promise.resolve();
+          const retries = [...timers.values()].filter(timer => timer.delay === 1000);
+          assert.equal(retries.length, 1, 'the failed sync schedules one retry');
+          assert.equal(vm.runInContext('composingState', ctx), null);
+          retries[0].fn();
+          await Promise.resolve();
+          assert.equal(attempts, 2, 'the failed sync is retried once');
+          ctx.reportComposing(true);
+          assert.equal(attempts, 2, 'a confirmed state is not sent again');
+          assert.equal(vm.runInContext('composingState', ctx), true);
+        })().catch(error => { console.error(error); process.exitCode = 1; });
         """
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
                                 text=True, encoding='utf-8', errors='replace', timeout=15)
@@ -405,10 +409,11 @@ class DesktopComposerContract(unittest.TestCase):
           appendChild() {},
         };
         const timers = [];
+        const now = Date.parse('2026-01-01T12:00:00Z');
         let micCalls = 0;
         const replyButton={dataset:{},setAttribute(){}};
         const ctx = vm.createContext({
-          revealQueue: [], revealTimer: null, roundStartedAt: Date.now(), roundHasReply: false,
+          revealQueue: [], revealTimer: null, roundStartedAt: now, roundHasReply: false,
           displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
           messageReceipt: null, replyDotsReady: () => true,
           busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null, stopReplyPending: false, stopReplyInFlight: false,
@@ -448,7 +453,7 @@ class DesktopComposerContract(unittest.TestCase):
           api: async () => ({ ok: true }),
           setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({ id, fn, delay, cleared: false }); return id; },
           clearTimeout: id => { const t = timers.find(item => item.id === id); if (t) t.cleared = true; },
-          Date, console,
+          Date: { now: () => now, parse: Date.parse }, console,
         });
         vm.runInContext([
           section('function applyRevealedEvent(', 'function esc('),
@@ -491,7 +496,7 @@ class DesktopComposerContract(unittest.TestCase):
           await ctx.startVoice();
           assert.equal(micCalls, 1, 'startVoice proceeds while busy');
 
-          ctx.receiveEvent({ id: 2, kind: 'user', text: 'steer message', time: new Date().toISOString() }, false);
+          ctx.receiveEvent({ id: 2, kind: 'user', text: 'steer message', time: new Date(now).toISOString() }, false);
           assert.equal(ctx.revealQueue.length, 0);
           assert.deepEqual(rendered.map(r => r.text), ['delayed reply', 'steer message']);
 
