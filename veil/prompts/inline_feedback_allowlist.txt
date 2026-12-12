@@ -39,3 +39,4 @@ f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1224 Internal recall candi
 eaff14068bdb feedback:runtime veil/core/veil_agent.py:2461 . Host Git metadata is intentionally hidden; the container has a disposable snap
 41590b0a0670 feedback:runtime veil/tools/executor_opencode.py:1060 set -eu; mkdir -p /tmp/home; export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/tmp
 2bd781f4790b feedback:runtime veil/tools/executor_opencode.py:1159 The workbench image lacks the network-isolation tools. Rebuild veil-workbench fr
+821c779790f1 feedback:runtime veil/chat/tool_turn.py:935 Unsent draft receipt, only following a successful hold without a delivered reply.

@@ -659,11 +659,11 @@ class NativeMemoryTools:
             return (f'The current memory already differs from this story. Compare memory_read with '
                     f'memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary)
         if patch:
-            before = args['old_str']
-            if story.count(before) != 1:
+            before, full = ' '.join(args['old_str'].split()), ' '.join(story.split())
+            if full.count(before) != 1:
                 return (f'The passage must appear exactly once in the full story. Read memory_timeline '
                         f'with event_id {event_id}, then retry; nothing was changed.', '被拒绝', summary)
-            text = story.replace(before, args['new_str'], 1)
+            text = full.replace(before, args['new_str'], 1)
         else:
             if story.split() != (seen_body or '').split():
                 return (f'This memory is a view of a longer or different story. Read memory_timeline '
@@ -677,7 +677,7 @@ class NativeMemoryTools:
         if callable(should_stop) and should_stop():
             return 'Stopped before revision; nothing was changed.', '被拒绝', summary
         if not self.events.revise(event_id, text, args.get('title'), seen=seen_body,
-                                  why=why or 'trace', seen_story=story):
+                                  why=why or 'trace', seen_story=story, archive_raw=True):
             return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
         reply = MemoryToolResult('Experience story and its memory view revised together; old version saved.',
                                  memory_id, edited=True)

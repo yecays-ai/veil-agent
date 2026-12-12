@@ -658,7 +658,7 @@ class EventMemory(EventStory):
 
 
     @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None, source=None, seen_story=None):
+    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None, source=None, seen_story=None, archive_raw=False):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
         self.last_revise_status = ''
         event = self.events().get(event_id)
@@ -707,7 +707,7 @@ class EventMemory(EventStory):
                 projection=projection if memory_id else None,
                 title=explicit_title,
                 embedder=embedder,
-                old_story=old_story, merge_sources=merge_sources, archive_raw=bool(explicit_title),
+                old_story=old_story, merge_sources=merge_sources, archive_raw=archive_raw or bool(explicit_title),
                 operation_reason='事件故事修订',
                 # P6-S2 review: the body checked above may have changed since; re-check inside the
                 # transaction so a draft based on the old text can never overwrite a newer save.

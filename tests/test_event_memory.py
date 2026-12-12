@@ -111,6 +111,32 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(versions[0]['title'], 'The morning text')
         self.assertEqual(versions[0]['body'], 'She was waiting for the morning text.')
 
+    def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
+        self.save('First sentence.', 'Original title')
+        event = next(iter(self.native.events.events().values()))
+        memory_id = event['memory_id']
+        self.native._search({'query': 'First sentence'})
+        story = 'First sentence.\nSecond sentence.'
+        with patch.object(self.native.events, 'model', return_value=(json.dumps({'story': story}), 1, 1, 0, 'stop')):
+            result, state, _ = self.native.invoke('hold', {
+                'title': 'Original title', 'content': 'Second sentence.', 'link_to': memory_id})
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(self.native.events.detail(event['event_id'])['story'], story)
+        visible = self.memory.content_for(memory_id, refresh=True)
+        self.assertEqual(visible, 'First sentence. Second sentence.')
+        result, state, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'old_str': visible, 'new_str': 'Corrected sentence.'})
+        self.assertEqual(state, '成功', result)
+        old_version = self.native.panel_versions(memory_id)[0]
+        self.assertEqual((old_version['title'], old_version['body']), ('Original title', visible))
+        result, state, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'content': 'Corrected sentence.', 'title': 'New title'})
+        self.assertEqual(state, '成功', result)
+        chosen = next(row for row in self.native.panel_versions(memory_id) if row['body'] == visible)
+        self.assertTrue(self.native.panel_restore_version(memory_id, chosen['index'])[0])
+        self.assertEqual(self.memory.title_for(memory_id), 'Original title')
+        self.assertEqual(self.memory.content_for(memory_id, refresh=True), visible)
+
     def test_keep_existing_story_still_commits_new_timeline_stage(self):
         old = 'I got absorbed in the workshop before texting. She felt forgotten.'
         self.save(old, 'The morning text')
