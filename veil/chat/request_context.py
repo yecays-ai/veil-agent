@@ -183,6 +183,13 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 # A missing historical file must not make the whole
                 # conversation (including text-only turns) unusable.
                 content = fallback
+        if message['role'] == 'assistant' and not message.get('recalled'):
+            names = [item['name'] for item in message.get('attachments') or []
+                     if isinstance(item, dict) and isinstance(item.get('name'), str)]
+            if names:
+                content = (content + '\n' if content else '') + '[Sent files: ' + json.dumps(names, ensure_ascii=False) + ']'
+            if message.get('reply_to'):
+                content = '[Quoted a user message] ' + content
         if message['role'] == 'assistant' and isinstance(message.get('capture_source'), dict) and not message.get('recalled'):
             capture_source = message['capture_source']
             parts = [str(capture_source.get(key) or '').strip() for key in ('summary', 'source')]
@@ -861,6 +868,7 @@ class InitialRequest:
 
         self.rows = user_events if isinstance(user_events, list) and user_events else [
             {'content': text, 'message_id': message_id, 'media': media}]
+        self.quote_targets = self.add_quote_targets(self.auxiliary_context, self.rows) if self.tool_schema else None
         self.relationship_capture = self.capture_relationship([row.get('message_id') for row in self.rows
                                                      if isinstance(row, dict)])
         if self.relationship_capture is not None:
@@ -1071,12 +1079,30 @@ class InitialRequest:
         self.messages = [*self.head, *self.history, *tail, self.user]
         # Ticket 403: the source label of every block, for the request snapshot.
 
+    def add_quote_targets(self, messages, rows, index=None):
+        from veil.chat.chat_search import _evidence_prefix
+
+        candidates = {row['message_id']: row for row in [*self.chat.history_events[-8:], *rows]
+                      if row.get('role', 'user') == 'user' and row.get('message_id') and not row.get('recalled')}
+        if not candidates:
+            return None
+        lines = [_evidence_prefix({**row, 'role': 'user'}) + json.dumps(row.get('content', '')[:120], ensure_ascii=False)
+                 for row in candidates.values()]
+        block = {'role': 'system', 'content': 'User messages you can quote with send_message.reply_to:\n' + '\n'.join(lines)}
+        self.labels[id(block)] = 'quote_targets'
+        messages.insert(len(messages) if index is None else index, block)
+        return block
+
     def refresh_input(self, sent_messages, item, processing_batch):
         chat = self.chat
         self.current_text += '\n' + str(item)
         new_ids = [row.get('message_id') for row in (getattr(item, 'user_events', None) or [])
                    if row.get('message_id') and row.get('message_id') not in self.mids]
         self.mids.extend(new_ids)
+        if new_ids and self.tool_schema:
+            self.rows = [*self.rows, *item.user_events]
+            sent_messages[:] = [m for m in sent_messages if m is not self.quote_targets]
+            self.quote_targets = self.add_quote_targets(sent_messages, self.rows, len(sent_messages)-1)
         if new_ids and self.can_capture_relationship:
             updated_capture = self.capture_relationship(self.mids)
             if self.relationship_capture in sent_messages:

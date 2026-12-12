@@ -250,3 +250,38 @@ function revealNext(){
   };
   if(delay)revealTimer=setTimeout(reveal,delay);else reveal();
 }
+
+function setMessageQuote(node,id,text){
+  node.dataset.replyTo=id;
+  if(text!=null)node.dataset.quoteText=text;
+  drawMessageQuote(node)
+}
+function drawMessageQuote(node){
+  const id=node.dataset.replyTo;
+  if(!id||node.classList.contains('recalled'))return;
+  node.querySelector(':scope > .chat-message-quote')?.remove();
+  const source=findMessageBubble(id),visible=source&&!source.classList.contains('recalled');
+  const excerpt=source?(visible?source.dataset.messageText:undefined):node.dataset.quoteText;
+  const view=document.createElement('button');
+  view.type='button';view.className='chat-quote-preview chat-message-quote';view.disabled=!visible;
+  const who=document.createElement('strong'),text=document.createElement('span');
+  who.textContent=excerpt==null?'原消息不可用':userName();
+  text.textContent=excerpt==null?'':excerpt.slice(0,200)||'附件';
+  if(visible)view.onclick=()=>source.scrollIntoView({block:'center'});
+  view.append(who,text);node.prepend(view);
+}
+function refreshMessageQuotes(id,text){
+  for(const node of document.querySelectorAll('.msg[data-reply-to]')){
+    if(node.dataset.replyTo!==id)continue;
+    if(text===null)delete node.dataset.quoteText;
+    else node.dataset.quoteText=text.slice(0,200);
+    drawMessageQuote(node)
+  }
+}
+function quoteMessage(node){
+  const who=node.classList.contains('assistant')?($('title').textContent||(characterName())):'我';
+  pendingQuote={who,text:node.dataset.messageText||''};
+  $('quote-author').textContent=who;$('quote-text').textContent=pendingQuote.text;$('quote-bar').hidden=false;
+  box.focus();box.setSelectionRange(box.value.length,box.value.length);
+}
+function clearQuote() {pendingQuote=null;$('quote-bar').hidden=true;}

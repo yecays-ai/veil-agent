@@ -32,7 +32,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.server.chat_timeline import restore_chat_timeline
+from veil.server.chat_timeline import project_timeline_quotes, restore_chat_timeline, timeline_attachments
 from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
@@ -1302,7 +1302,7 @@ class Hub(ScreenPopMixin):
 
     def _publish_output(self, text):
         media = getattr(text, 'media', None)
-        attachments = getattr(text, 'attachments', None)
+        attachments, reply_to = getattr(text, 'attachments', None), getattr(text, 'reply_to', None)
         message_id = getattr(text, 'message_id', None)
         request_id = getattr(text, 'request_id', None)
         memory_refs = getattr(text, 'memory_refs', None)
@@ -1328,14 +1328,11 @@ class Hub(ScreenPopMixin):
             self.push('reset', text)
         elif text.startswith(prefix):
             voice = self.register_voice_media(media)
-            safe_attachments = []
-            for item in attachments if isinstance(attachments, list) else []:
-                attachment = self.attachment_info(item.get('id')) if isinstance(item, dict) else None
-                if attachment:
-                    safe_attachments.append(attachment)
+            safe_attachments = timeline_attachments(self, attachments)
             settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
+                      **({'reply_to': reply_to} if reply_to else {}),
                       **({'message_id': message_id} if isinstance(message_id, str) else {}),
                       **({'request_id': request_id} if isinstance(request_id, str) else {}),
                       **({'memory_refs': memory_refs} if isinstance(memory_refs, list) and memory_refs else {}),
@@ -1979,7 +1976,7 @@ class Hub(ScreenPopMixin):
         activity_enabled = self.activity.enabled()
         status = settings_notices.chat_status(self)
         with self.cond:
-            return {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
+            data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
                     'transcribing_voice': self.transcribing_voice,
                     'user_typing': self.user_typing,
                     'stopping': self.stopping and not self.stopped, 'stopped': self.stopped,
@@ -1992,6 +1989,8 @@ class Hub(ScreenPopMixin):
                     'live_context': live_context,
                     'memory_available': self.memory_tools is not None,
                     'models': self.models_view, **autonomy, **glance}
+        data['events'] = project_timeline_quotes(self.chat, data['events'])
+        return data
 
 
 def make_handler(hub, token):

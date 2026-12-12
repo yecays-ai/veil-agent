@@ -363,6 +363,151 @@ output_cny_per_million = "8"
             self.assertEqual(response.headers['Content-Type'], 'text/plain; charset=utf-8')
             self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
 
+    def _run_one_chat_input(self, chat):
+        from veil.server.web_agent import ChatAction
+        queued = self.hub.inbox.get_nowait()
+        received = queued if isinstance(queued, ChatAction) else self.hub._chat_batch(queued)
+        steps = iter((received, '/quit'))
+        run_chat(chat, input_fn=lambda _: next(steps), output=self.hub.output,
+                 start_notes=False, drop=lambda: 0)
+        self.hub.busy = False  # serve_chat's loop normally owns this flag
+
+    def test_quote_file_and_regeneration_round_trip(self):
+        from veil.chat.attachment_utils import inspect_attachment
+        from tests.test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8})
+        requests = []
+
+        def model(messages, **kwargs):
+            requests.append(str(messages))
+            if len(requests) == 1:
+                quote = next(m['content'] for m in messages if str(m.get('content', '')).startswith(
+                    'User messages you can quote'))
+                target = next(line.split(']')[0][1:] for line in quote.splitlines()[1:]
+                              if 'Fictional original' in line)
+                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
+                self.assertIn('reply_to', tool['parameters']['properties'])
+                return _tool_message(('file', 'send_message',
+                                      {'text':'Old reply unique phrase.', 'file':'lab/proof.html',
+                                       'reply_to':target,'done':True})), 100, 20, 0
+            if len(requests) == 2:
+                return _tool_message(('silent', 'stay_silent', {})), 100, 20, 0
+            return _text_message('Fresh reply.'), 100, 20, 0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self.hub.chat = chat
+        from veil.server.chat_timeline import restore_chat_timeline
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
+        raw = b'<html><body>Fictional</body></html>'
+        chat.attachment_reader = lambda _: {**inspect_attachment('proof.html',raw), 'data':raw}
+        chat.attachment_saver = self.hub.save_attachment
+        self.assertEqual(self.call('/api/send', {'text':'Fictional original'})[0], 200)
+        self._run_one_chat_input(chat)
+        events = self.call('/api/events?after=0')[1]['events']
+        original = next(e for e in events if e['kind']=='user')
+        reply = next((e for e in events if e.get('attachments')), None)
+        self.assertIsNotNone(reply, [(e['kind'], e['text']) for e in events])
+        self.assertEqual((reply['reply_to'], reply['quote_text']), (original['message_id'], 'Fictional original'))
+        path = self.hub.media_root / reply['attachments'][0]['filename']
+        self.assertTrue(path.is_file())
+        reopened = Chat(cfg, self.store, Budget(self.store), model)
+        self.assertTrue(any('Sent files: ["proof.html"]' in str(m['content']) for m in reopened.history))
+        replay = Hub('Test', ActivityState(self.store.root / 'test/replay-state.json'), media_root=self.hub.media_root)
+        restore_chat_timeline(replay, reopened)
+        self.assertEqual(next(e for e in replay.events if e.get('attachments'))['reply_to'], original['message_id'])
+        receipt = {'role':'assistant', 'content':'Fictional page really printed.',
+                   'message_id':'printed', 'request_id':reply['request_id'], 'print_receipt':True}
+        self.store.append(chat.path, receipt)
+        chat.history, chat.rounds = chat.recent()
+        self.assertEqual(self.call('/api/message/action', {'action':'regenerate','message_id':reply['message_id']})[0], 200)
+        self._run_one_chat_input(chat)
+        self.assertTrue(path.is_file(), 'a regeneration that sends no replacement must keep the old file')
+        self.store.append(chat.path, {**receipt, 'message_id':'printed-during-retry',
+                                      'request_id':'retry-receipt', 'content':'Fictional retry receipt.'})
+        chat.history, chat.rounds = chat.recent()
+        self.assertTrue(any(r.get('message_id')==reply['message_id'] for r in self.store.read(chat.path)))
+        self.assertEqual(self.call('/api/message/action', {'action':'regenerate','message_id':reply['message_id']})[0], 200)
+        self._run_one_chat_input(chat)
+        self.assertIn('Fictional original', requests[2])
+        self.assertNotIn('Old reply unique phrase.', requests[1])
+        self.assertNotIn('proof.html', requests[1])
+        self.assertIn('Fictional page really printed.', requests[1])
+        self.assertTrue(any(row.get('message_id')=='printed' for row in self.store.read(chat.path)))
+        self.assertFalse(path.exists())
+        latest = self.call('/api/events?after=0')[1]['events']
+        self.assertTrue(any(e['kind']=='message_removed' and e['message_id']==reply['message_id'] for e in latest))
+        self.assertEqual(self.call('/api/message/action', {'action':'delete','message_id':original['message_id']})[0], 200)
+        replayed = next(e for e in self.call('/api/events?after=0')[1]['events'] if e.get('reply_to'))
+        self.assertIsNone(replayed['quote_text'], 'deleted source must not survive in the replay buffer')
+
+    def test_seven_withdrawals_report_success_only_when_they_land(self):
+        from tests.test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
+        seen = []
+
+        def model(messages, **kwargs):
+            seen.append(str(messages))
+            if len(seen) == 1:
+                return _text_message('\n'.join(f'Fictional bubble {i}.' for i in range(7))), 100, 20, 0
+            if len(seen) == 2:
+                candidates = next(m['content'] for m in messages if str(m.get('content', '')).startswith('Internal recall candidates'))
+                ids = [line.split(': ',1)[0].removeprefix('- message_id=') for line in candidates.splitlines()
+                       if line.startswith('- message_id=')]
+                self.assertEqual(len(ids), 7)
+                return _tool_message(*( (f'recall-{i}','recall_message',{'message_id':mid}) for i,mid in enumerate(ids))), 100, 20, 0
+            results = [m['content'] for m in messages if m['role']=='tool']
+            if len(seen) == 3:
+                self.assertEqual(len(results),7)
+                self.assertTrue(all('Message withdrawn.' in str(r) for r in results))
+            return _text_message('Done.'), 100, 20, 0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self.hub.chat = chat
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
+        for text in ('Send a few messages', 'Take those back', 'What just happened?'):
+            self.assertEqual(self.call('/api/send', {'text':text})[0],200)
+            self._run_one_chat_input(chat)
+        events = self.call('/api/events?after=0')[1]['events']
+        self.assertEqual(sum(e['kind']=='message_recalled' for e in events),7)
+        self.assertNotIn('Fictional bubble', seen[-1])
+        self.assertEqual(sum(bool(r.get('recalled')) for r in self.store.read(chat.path)),7)
+        from veil.server.chat_timeline import restore_chat_timeline
+        replay = Hub('Test', ActivityState(self.store.root / 'test/replay-state.json'))
+        restore_chat_timeline(replay, chat)
+        self.assertEqual(sum(e.get('recalled') is True for e in replay.events), 7)
+
+    def test_tool_can_withdraw_its_own_new_messages_before_the_turn_ends(self):
+        from tests.test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True,'max_steps': 8})
+
+        def model(messages, **kwargs):
+            results = [str(m['content']) for m in messages if m['role']=='tool']
+            if not results:
+                return _tool_message(('first','send_message',{'text':'Fictional first bubble.\nFictional second bubble.','done':False})),100,20,0
+            if len(results)==1:
+                ids = results[0].split('message_ids=',1)[1].split()[0].split(',')
+                self.assertEqual(len(ids), 2)
+                return _tool_message(*[(f'withdraw-{i}','recall_message',{'message_id':mid})
+                                       for i,mid in enumerate(ids)]),100,20,0
+            self.assertTrue(all('Message withdrawn.' in result for result in results[-2:]))
+            return _text_message('Done.'),100,20,0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self.hub.chat = chat
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
+        self.assertEqual(self.call('/api/send', {'text':'Test the bubble.'})[0],200)
+        self._run_one_chat_input(chat)
+        withdrawn = [r for r in self.store.read(chat.path) if r.get('recalled')]
+        self.assertEqual([row['content'] for row in withdrawn], ['[Message recalled]'] * 2)
+        self.assertEqual({e['message_id'] for e in self.hub.events if e['kind']=='message_recalled'},
+                         {row['message_id'] for row in withdrawn})
+
     def test_chat_history_replays_the_same_attachment_after_restart(self):
         raw = b'The first poem version.'
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model,
