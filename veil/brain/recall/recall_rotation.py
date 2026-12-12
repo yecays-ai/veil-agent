@@ -9,9 +9,8 @@ decides which of the retrieved candidates are shown this turn, and how much of e
   different stages of one experience, not repeats. Each may be recalled within the shared memory budget.
 - Rotation (opening and autonomous wakes, whose query does not name a topic): candidates are
   ordered by importance, and among equal importance the one shown longest ago comes first.
-- Long memories: the whole body is shown by default. ``excerpt_chars`` is 0 (no per-memory cap);
-  an old config that still sets a number keeps that limit, but the cut now lands on a paragraph or
-  sentence boundary and always says how to read the rest.
+- Recall budgets reuse these passage boundaries for long previews. Old ``excerpt_chars`` settings
+  still use their configured cut and explicit read pointer.
 """
 import re
 from datetime import datetime, timezone
@@ -203,6 +202,32 @@ def sentence_parts(text):
     tail = text[start:].strip()
     if tail:
         yield tail
+
+
+# Shared with the native reader: automatic recall offers a preview of records
+# that would need paging anyway, without introducing another size setting.
+MEMORY_READ_PAGE_CHARS = 1000
+
+
+def bookends(text, fits):
+    """Keep complete passages from both ends, clearly marking the omitted middle."""
+    paragraphs = [part.strip() for part in re.split(r'\n\s*\n', text) if part.strip()]
+    if not paragraphs:
+        return ''
+    opening = paragraphs[0] if len(paragraphs) > 1 else ''
+    ending = '\n\n'.join(paragraphs[-2:] if len(paragraphs) > 2 else paragraphs[-1:])
+    end = list(sentence_parts(paragraphs[-1]))
+    start = next(iter(sentence_parts(paragraphs[0])), '')
+    separator = '\n\n[…]\n\n'
+
+    def pair(first, last):
+        return first + separator + last
+
+    candidates = ([pair(opening, ending), pair(opening, paragraphs[-1])] if len(paragraphs) > 2 else [])
+    if start and end and start != end[-1]:
+        candidates.append(pair(start, end[-1]))
+    candidates.extend((ending, paragraphs[-1], end[-1] if end else '', start))
+    return next((part for part in candidates if part and len(part) < len(text) and fits(part)), '')
 
 
 def _cut_on_boundary(text, limit):

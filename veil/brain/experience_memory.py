@@ -1546,7 +1546,7 @@ class ExperienceMemory:
         return {event['memory_id'] for event in self._events()
                 if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
 
-    def context(self):
+    def context(self, *, entry_ids=None, read_tool=None):
         """Recent entries for the per-turn block after chat history; None when off or empty.
 
         Read current bodies so edits and deletions take effect on the next request.
@@ -1584,25 +1584,21 @@ class ExperienceMemory:
                 prefix = f'- {title}: ' if title else '- '
                 body = ' '.join(text.split())
                 line = f'{prefix}{body}'
-                if len(line) > remaining:
-                    # Trim an overlong note within budget so one entry does not crowd out the rest.
+                from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
+                if len(line) > remaining or (read_tool and len(body) > MEMORY_READ_PAGE_CHARS):
                     entry_cap = min(remaining, max(min(budget, 480), budget // 2))
-                    if entry_cap <= len(prefix) + 12:
-                        if not lines and remaining > len(prefix) + 4:
-                            entry_cap = remaining
-                        elif remaining <= 24:
-                            break
-                        else:
-                            continue
-                    body_limit = entry_cap - len(prefix) - 1
-                    if body_limit <= 0:
+                    pointer = f' ({read_tool} with memory_id "{memory_id}")' if read_tool else ''
+                    body_limit = min(MEMORY_READ_PAGE_CHARS, entry_cap - len(prefix) - len(pointer)) if read_tool else entry_cap - len(prefix)
+                    snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
+                               if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
+                    if body_limit < 0 or not (snippet or pointer):
                         continue
-                    line = f'{prefix}{body[:body_limit].rstrip()}…'
-                lines.append(line)
+                    line = prefix + (' '.join(snippet.split()) + pointer).strip()
+                lines.append((memory_id, line))
                 used += sep + len(line)
-            message = ({'role': 'system', 'content': prompts.text('memory.experience.heading') + '\n' + '\n'.join(reversed(lines))}
-                       if lines else None)
-            return message
+            lines.reverse()
+            if entry_ids is not None: entry_ids.extend(key for key, _ in lines)
+            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(line for _, line in lines)))} if lines else None
         except Exception:
             return None
 

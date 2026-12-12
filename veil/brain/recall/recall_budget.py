@@ -29,7 +29,7 @@ step so a later change to one estimator cannot silently drift from the other.
 import json
 import re
 
-from veil.brain.recall.recall_rotation import sentence_parts
+from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends, sentence_parts
 
 # Same framing reserve as veil_agent.message_request_bytes.
 MESSAGE_FRAMING_BYTES = 16
@@ -68,8 +68,10 @@ def protected_recent_tokens(history_events, calibration):
     just complained about, what he answered, what "she" refers to. It is measured from the actual
     history, so a long or short exchange protects exactly itself instead of a guessed number.
     """
-    if not history_events:
-        return 0
+    return tokens_for_messages(recent_exchange(history_events), calibration)
+
+
+def recent_exchange(history_events):
     picked = []
     seen_assistant = False
     for row in reversed(history_events):
@@ -82,7 +84,7 @@ def protected_recent_tokens(history_events, calibration):
             seen_assistant = True
         elif seen_assistant:
             break   # the user message that prompted that reply closes the protected exchange
-    return tokens_for_messages(list(reversed(picked)), calibration)
+    return list(reversed(picked))
 
 
 def split(space, history_need, memory_need, protected, auxiliary_need=0):
@@ -187,6 +189,75 @@ def not_shown_text(block):
             'does not fit the memory budget. ' + pointer + ')').strip()
 
 
+def project(block, already_visible):
+    """Project for an ordinary turn. The stored story and the read tools never change."""
+    header, sep, body = block['text'].partition('\n')
+    if not sep or block.get('pinned') or block.get('partial'):
+        return block
+    paragraphs = _paragraphs(body)
+    unique = [part for part in paragraphs if part.strip(' \t"“”「」') not in already_visible]
+    deduped = len(unique) != len(paragraphs)
+    body = '\n\n'.join(unique) if deduped else body
+    long = len(body) > MEMORY_READ_PAGE_CHARS
+    if not long and not deduped:
+        return block
+    pointer = block['pointer']
+    if long:
+        preview = bookends(body, lambda part: len(part) <= MEMORY_READ_PAGE_CHARS)
+    else:
+        preview = body
+    text = '\n'.join(part for part in (header, preview, pointer) if part)
+    return {**block, 'text': text, 'partial': True, 'not_shown': not preview,
+            'preview_body': preview}
+
+
+def reading_tools(schemas, aliases):
+    offered = {tool.get('function', {}).get('name') for tool in schemas}
+    return {name: actual for name in ('memory_read', 'memory_timeline')
+            if (actual := (aliases or {}).get(name, name)) in offered}
+
+
+def read_pointer(key, event_id, tools):
+    where = [f'{tools["memory_read"]} with memory_id "{key}"'] if 'memory_read' in tools else []
+    if event_id and 'memory_timeline' in tools:
+        where.append(f'{tools["memory_timeline"]} with event_id "{event_id}"')
+    return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
+
+
+def project_blocks(blocks, space, protected, overhead, recent, tools):
+    seen = {row['content'].strip(' \t"“”「」') for row in recent} if (
+        space is not None and space >= protected + overhead) else set()
+    projected = []
+    for block in blocks:
+        directory = block.get('directory', '')
+        if space is not None and 'pointer' in block:
+            pointer = read_pointer(block['id'], block.get('event_id'), tools)
+            block = {**block, 'pointer': ' '.join(filter(None, (pointer, directory)))}
+            if pointer:
+                block = project(block, seen)
+        if directory and 'preview_body' not in block:
+            block = {**block, 'text': block['text'] + '\n' + directory}
+        projected.append(block)
+    return projected
+
+
+def recall_preview_cost(blocks, calibration):
+    """Reserve room for the best usable recall preview, above the newest exchange."""
+    preview = min((block for block in blocks if block.get('preview_body')),
+                  key=lambda block: block['priority'], default=None)
+    return tokens_for(preview['text'], calibration) if preview else 0
+
+
+def without_recalled_notes(content, ids, items):
+    head, _, body = content.partition('\n')
+    lines = body.splitlines()
+    if len(ids) != len(lines):
+        return content
+    shown = {item['id'] for item in items if item.get('covers_current') and not item.get('not_shown')}
+    kept = [line for key, line in zip(ids, lines) if key not in shown]
+    return '\n'.join((head, *kept)) if kept else ''
+
+
 def fit(blocks, allowance, calibration):
     """Pick blocks in priority order until ``allowance`` tokens are used.
 
@@ -205,14 +276,20 @@ def fit(blocks, allowance, calibration):
         text = block.get('text') or ''
         cost = tokens_for(text, calibration)
         if cost <= remaining:
-            chosen[index] = {**block, 'tokens': cost, 'complete': True}
+            chosen[index] = {**block, 'tokens': cost, 'complete': not block.get('partial')}
             remaining -= cost
         else:
             oversize.append((index, block, cost))
     if oversize:
         for index, block, cost in oversize:
             pointer = block.get('pointer') or ''
-            body, pieces, _ = partial_text(block.get('text') or '', remaining, calibration, pointer)
+            if 'preview_body' in block:
+                header = _first_line(block['text'])
+                snippet = bookends(block['preview_body'], lambda part:
+                                   tokens_for('\n'.join((header, part, pointer)), calibration) <= remaining)
+                body, pieces = (header + '\n' + snippet if snippet else ''), None
+            else:
+                body, pieces, _ = partial_text(block.get('text') or '', remaining, calibration, pointer)
             if body:
                 text = body + (('\n' + pointer) if pointer else '')
                 chosen[index] = {**block, 'text': text, 'tokens': tokens_for(text, calibration),
