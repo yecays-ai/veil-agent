@@ -313,3 +313,35 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertEqual(persisted['_revision'], 3)
             state = json.loads((role_dir / 'cognitive-consolidation-state.json').read_text(encoding='utf-8'))
             self.assertEqual(state['experience_candidates'][0]['id'], 'exp-1')
+
+
+class OfficialStoryThinkingScopeTests(unittest.TestCase):
+    def test_only_verified_official_flash_story_disables_thinking(self):
+        from dataclasses import dataclass
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from veil.brain.event_story import EventStory
+
+        @dataclass
+        class Config:
+            provider: dict
+            max_output_tokens: int = 100
+
+        cases = (
+            ('deepseek-flash', 'https://api.deepseek.com', True),
+            ('deepseek-flash', 'https://api.deepseek.com/v1/', True),
+            ('deepseek-flash', 'https://relay.invalid/v1', False),
+            ('deepseek-v4-pro', 'https://api.deepseek.com', False),
+            ('deepseek-flash', 'https://api.deepseek.com.evil.invalid', False),
+            ('fictional', 'https://api.deepseek.com', False),
+        )
+        for model_name, url, scoped in cases:
+            with self.subTest(model=model_name, base_url=url):
+                model = Mock(return_value=('{"story":"The story was written."}', 5, 6, 0, 'stop'))
+                cfg = Config(provider={'model': model_name, 'base_url': url, 'thinking': 'enabled'})
+                stub = SimpleNamespace(cfg=cfg, model=model, budget=None, _reserve_model=Mock(return_value=(None, 0)))
+                messages = [{'role': 'user', 'content': 'identical input'}]
+                EventStory._call_story_model(stub, messages, 1200)
+                options = {'thinking': 'disabled'} if scoped else {}
+                model.assert_called_once_with(messages, max_tokens=1200, detail=True, **options)
+                self.assertEqual(cfg.provider['thinking'], 'enabled')

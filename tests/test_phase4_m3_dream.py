@@ -456,10 +456,12 @@ class Phase4M3DreamTests(unittest.TestCase):
             mid = target['memory_id']
             self.assertEqual(native.invoke('breath_search', {'query': 'report'})[1], '成功')
             corrected = 'I learned she wanted the summary instead.'
-            receipt, status, _ = native.invoke('trace', {
+            # Simulate a pre-fix trace: only the projection was updated.
+            memory.brain_authority.call('trace', {
                 'bucket_id': mid, 'content': corrected, 'edit_reason': 'Correct my misunderstanding',
             })
-            self.assertEqual(status, '成功', receipt)
+            self.assertEqual(memory.content_for(mid, refresh=True), corrected)
+            self.assertEqual(native.events.events()[target['event_id']]['story'], 'She wanted the long report.')
             self.assertEqual(native.invoke('hold', {
                 'title': 'Oslo conference', 'content': 'I followed up at the Oslo conference.',
             })[1], '成功')

@@ -8,7 +8,7 @@ Write in first person, in your own voice, in casual American English, even when 
 
 Let what you said or did carry how it felt. Keep your actual reactions and changes of mind; don't invent feelings or physical details you couldn't see, or tack on a takeaway. Use real dates ({example_date}), with the time of day when it matters. If {user_name} told you something, write it that way. A message marked sent_on_your_own was something you said during a wake, not a reply to {user_name}. Keep secrets out. Call her {user_name} or what you call her. Leave message numbers out of the prose. At most {max_entries} new entries.
 
-Read earlier_entries first, including memories you already saved yourself. Skip what they cover. If your understanding changed, use updates to rethink the whole entry by id, dropping repetition. Only replace a whole entry. For a distinct later stage of that experience use continues with its memory id.
+Read earlier_entries first. A later conversation that merely brings up an already saved event is not a later stage of that event. Skip it, even if they mention an object that reminded them or you apologize or promise the same thing again. For an actual later occurrence of that experience, use continues with its memory id and write only what occurred that day. If your understanding changed, use updates to rewrite the whole entry by id around what matters now, replacing the old conclusion. The original messages keep the particulars.
 
 Separate independent experiences even within one conversation or wake. Follow what caused what, including the aftermath. A shared mood, word or date alone doesn't connect them. For each entry or update list the message numbers (n) that support it in messages.
 

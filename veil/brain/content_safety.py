@@ -69,3 +69,20 @@ def contains_secret(*values):
         return False
 
     return any(matches(value) for value in values)
+
+
+_SENSITIVE_KV = re.compile(
+    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer|密码|密钥)'
+    r'(\s*[:=：]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
+    r'[^\s,;]{4,}')
+_OPAQUE_SECRET = re.compile(
+    r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9_-]{12,})\b')
+
+
+def redact_event_evidence_text(text):
+    """Mask API keys/tokens on model-visible evidence output boundaries without mutating chat logs."""
+    if not text:
+        return ''
+    text = NATURAL_API_KEY_VALUE.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
+    text = _SENSITIVE_KV.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
+    return _OPAQUE_SECRET.sub('[已隐藏的凭据]', text)

@@ -3,7 +3,6 @@
 The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
 Deleting is not offered to the model: /delete stays with the user.
 """
-from types import SimpleNamespace
 import unicodedata
 import json
 import logging
@@ -20,7 +19,7 @@ from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_tool_protocol import (
-    MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
+    HOLD, SEARCH, TRACE, PINNED_LIMIT, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
 )
 
 NATIVE_TOOLS = ('hold', 'breath_search', 'trace', 'memory_history', 'memory_catalog', 'memory_read',
@@ -30,90 +29,13 @@ CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 # output budget (a tool call cannot be longer than the answer it came in), so the program only guards
 # against a payload the model could not have written. 0 means no fixed character cap.
 MEMORY_CHARS = 0
-# VEIL keeps the permanent front row small (ticket 184).
-PINNED_LIMIT = 8
 CATALOG_PAGE = 5
 MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
-
-HOLD = SimpleNamespace(name='hold', inputSchema={
-    'type': 'object', 'required': ['content'], 'additionalProperties': False,
-    'properties': {
-        'content': {'type': 'string', 'description':
-            'The whole memory in your own words, noting when it happened (e.g. 11-16). Take the length it needs; '
-            'the program keeps every stage to read back. With target_id it replaces the old text '
-            'entirely: keep what still matters, drop repeats.'},
-        'title': {'type': 'string', 'description':
-            'Short title; required for a new memory. With target_id, a new title replaces the old one.'},
-        'target_id': {'type': 'string', 'description':
-            'ID of a shown memory about the same event; its body is rewritten whole.'},
-        'merge_ids': {'type': 'array', 'items': {'type': 'string'}, 'description':
-            'With target_id: other shown memories that duplicate the same event; they are archived '
-            '(the user can restore them).'},
-        'link_to': {'type': 'string', 'description':
-            'New memory only: ID of a shown memory this one continues (an earlier stage of the same experience).'},
-        'why_remembered': {'type': 'string', 'description': 'Optional: why this matters, in first person.'},
-        'interpretation': {'type': 'string', 'description':
-            'Optional: how you read it at the time; your own understanding, never a fact.'},
-        'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            'Optional, new memory only: 1-10, default 5; decides what surfaces first when a conversation opens.'},
-        'pinned': {'type': 'boolean', 'description':
-            'Optional, new memory only: a permanent core memory that always comes first. Very scarce: at most '
-            + str(PINNED_LIMIT) + ' exist and why_remembered is required.'},
-    }}, description=(
-        'Save a lasting memory when YOU judge it worth keeping; the user need not say "remember". Worth keeping: '
-        'shared experiences, decisions and why, the relationship, your own changes of mind, and talk about your '
-        'memory, abilities or upgrades. Not memories: small talk, game records, to-dos (use life_record), status '
-        'reports, transcripts. Write it as you would recall it: first person, what happened and what you '
-        'thought. A successful save may also show related memories; use target_id later to rewrite the same '
-        'event whole, or link_to for a later occasion it leads to. Only say you remembered it if this '
-        'tool succeeded.'))
-SEARCH = SimpleNamespace(name='breath_search', inputSchema={
-    'type': 'object', 'required': ['query'], 'additionalProperties': False,
-    'properties': {'query': {'type': 'string', 'description': 'What to look for.'},
-                   'date_from': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or after it.'},
-                   'date_to': {'type': 'string', 'description': 'Optional YYYY-MM-DD: only memories created on or before it.'}}},
-    description='Look up your saved memories when automatic recall did not bring up what you need. '
-                'date_from / date_to only search memories created in that period.')
 
 DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
                'breath_search to find a known memory; use trace for edits and the catalog/timeline tools '
                'for library status. Archived or deleted memories are withheld by the program. ')
-TRACE = SimpleNamespace(name='trace', inputSchema={
-    'type': 'object', 'required': ['bucket_id'], 'additionalProperties': False,
-    'properties': {
-        'bucket_id': {'type': 'string', 'description':
-            'ID of a memory shown in this conversation (automatic recall or breath_search).'},
-        'content': {'type': 'string', 'description':
-            'Replace the whole body with this text. Leave it empty with old_str/new_str.'},
-        'old_str': {'type': 'string', 'description':
-            'One exact, unique passage to replace; use with new_str.'},
-        'new_str': {'type': 'string', 'description':
-            'Replacement for old_str; an empty string removes the passage.'},
-        'title': {'type': 'string', 'description': 'New title for this memory.'},
-        'importance': {'type': 'integer', 'minimum': 1, 'maximum': 10, 'description':
-            'How strongly this memory should surface (1-10).'},
-        'pinned': {'type': 'boolean', 'description':
-            'true keeps it in the opening front row; needs edit_reason. false unpins.'},
-        'why_remembered': {'type': 'string', 'description':
-            'Optional first-person note on why this matters.'},
-        'edit_reason': {'type': 'string', 'description':
-            'Short reason for this change, kept in VEIL history.'},
-        'merge_into': {'type': 'string', 'description':
-            'Archive this duplicate memory into another shown memory.'},
-        'restore': {'type': 'boolean', 'description':
-            'Bring an archived memory back into normal recall.'},
-        'archive': {'type': 'boolean', 'description':
-            'Move this memory to the archived list without deleting it.'},
-        'delete': {'type': 'boolean', 'description':
-            'Ask the user to delete this memory; during autonomous activity it becomes a pending request.'},
-        'delete_reason': {'type': 'string', 'description': 'Why this memory should be deleted.'},
-    }}, description=(
-        'Edit one existing memory by its exact bucket_id; never guess an ID. content replaces the whole body; '
-        'or old_str/new_str replaces one exact passage; not both. title renames it. importance 1-10 controls '
-        'how strongly it surfaces; pinned=true keeps it in the opening front row (needs edit_reason and '
-        'why_remembered). merge_into archives a duplicate; restore=true unarchives; '
-        'delete=true asks the user (autonomous activity creates a pending request).'
-        ' edit_reason says why you change it now and is kept only in VEIL history.'))
+
 
 def _unquote(value):
     value = value.strip()
@@ -664,6 +586,15 @@ class NativeMemoryTools:
             if self.memory.state['entries'].get(memory_id, {}).get('erased'):
                 return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
             return identity_text('{user_name} approved and the memory was deleted.', self.memory.cfg), '成功', f'{summary}（已删除）'
+        replacement = args.get('content')
+        patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
+        body_edit = patch and old_str != new_str or (
+            not patch and isinstance(replacement, str) and replacement.strip()
+            and replacement.strip() != parse_frontmatter(old)[1].strip())
+        if not by_lan and self.events is not None and body_edit:
+            event_id = self.events.event_for_memory(memory_id)
+            if event_id:
+                return self._trace_event_story(memory_id, event_id, args, summary, edit_reason, patch, should_stop)
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
         brain_atomic = bool(expected_sha)
         operation_id = None
@@ -714,6 +645,44 @@ class NativeMemoryTools:
         else:
             feedback = self._bounded(feedback)
         return feedback, '成功', f'{summary}（旧版本已留档）'
+
+    def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
+        # A projected body can be a shortened view, never a substitute for the full story.
+        event = self.events.events().get(event_id) or {}
+        story = event.get('story') or ''
+        if is_retired(event) or not story:
+            return 'There is no current experience story to revise.', '被拒绝', summary
+        if any(name in args and args[name] is not None and (args[name] not in (False, '') or name == 'pinned')
+               for name in ('pinned', 'importance', 'why_remembered', 'archive', 'restore', 'merge_into')):
+            return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
+        seen_body = self.memory.content_for(memory_id, refresh=True)
+        if patch and (seen_body or '').split() not in (story.split(), self.events._projection(story).split()):
+            return (f'The current memory already differs from this story. Compare memory_read with '
+                    f'memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary)
+        if patch:
+            before = args['old_str']
+            if story.count(before) != 1:
+                return (f'The passage must appear exactly once in the full story. Read memory_timeline '
+                        f'with event_id {event_id}, then retry; nothing was changed.', '被拒绝', summary)
+            text = story.replace(before, args['new_str'], 1)
+        else:
+            if story.split() != (seen_body or '').split():
+                return (f'This memory is a view of a longer or different story. Read memory_timeline '
+                        f'with event_id {event_id}, then use hold with target_id {memory_id} to rewrite '
+                        'the whole story. Nothing was changed.', '被拒绝', summary)
+            text = args['content']
+            # memory_read returns raw Markdown; its storage header is not story prose.
+            header, body = parse_frontmatter(text)
+            if header.get('id') == memory_id:
+                text = body
+        if callable(should_stop) and should_stop():
+            return 'Stopped before revision; nothing was changed.', '被拒绝', summary
+        if not self.events.revise(event_id, text, args.get('title'), seen=seen_body,
+                                  why=why or 'trace', seen_story=story):
+            return 'The story could not be revised (changed, locked, or invalid); nothing was changed.', '被拒绝', summary
+        reply = MemoryToolResult('Experience story and its memory view revised together; old version saved.',
+                                 memory_id, edited=True)
+        return reply, '成功', summary
 
     def _save_version(self, memory_id, args, old, *, operation_reason=None):
         try:

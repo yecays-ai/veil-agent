@@ -106,8 +106,9 @@ class EventStory:
         review = not existing or event.get('story_pending') or len(stages) % 8 == 0
         covered = set(event.get('story_coverage') or ())
         fresh = stages if review else [row for row in stages if row.get('stage_id') not in covered]
+        rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
         story, pending, through = self._merge_many(
-            fresh or stages, existing, self._story_budget(len(existing)), review=review)
+            rows, existing, self._story_budget(len(existing)), review=review)
         if pending or not story:
             return existing or fallback, event.get('story_source') or 'composed', event.get('story_through'), True
         return story, 'model+merge' if existing else 'model', through, False
@@ -215,6 +216,7 @@ class EventStory:
     def _story_messages(self, previous, chunk, *, review=False, earlier_stage_draft=''):
         prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
+            **({'memory_topic': chunk[0]['_story_topic']} if chunk and chunk[0].get('_story_topic') else {}),
             'existing_story': previous,
             'review_all_stages': review,
             **({'earlier_stage_draft': earlier_stage_draft} if earlier_stage_draft else {}),
@@ -244,6 +246,8 @@ class EventStory:
         if finish not in (None, 'stop'):
             return None
         result = parse_json_object(output)
+        if previous and not review and isinstance(result, dict) and 'story' in result and result['story'] is None:
+            return previous
         story = result.get('story') if isinstance(result, dict) else None
         return story.strip() if isinstance(story, str) else None
 
@@ -254,7 +258,11 @@ class EventStory:
             reservation, amount = self._reserve_model(request_cfg, 'event-story', messages=messages)
             if reservation is not None and callable(getattr(self.budget, 'mark_dispatched', None)):
                 self.budget.mark_dispatched(reservation)
-            result = self.model(messages, max_tokens=max_tokens, detail=True)
+            provider = request_cfg.provider
+            thinking = ({'thinking': 'disabled'} if provider.get('model') == 'deepseek-flash'
+                        and (provider.get('base_url') or '').rstrip('/') in
+                        ('https://api.deepseek.com', 'https://api.deepseek.com/v1') else {})
+            result = self.model(messages, max_tokens=max_tokens, detail=True, **thinking)
             output = result[0] if isinstance(result, tuple) else result
             finish = result[4] if isinstance(result, tuple) and len(result) > 4 else None
             if reservation is not None:
