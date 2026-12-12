@@ -400,6 +400,31 @@ if (document.documentElement.classList.contains('mobile')) {
       status.hidden = !message;
     };
     panel.hidden = false;
+    const changeIcon = document.querySelector('#phone-icon-change');
+    const iconStatus = document.querySelector('#phone-icon-status');
+    if (changeIcon) changeIcon.onclick = async () => {
+      changeIcon.disabled = true;
+      let url;
+      try {
+        const selected = await window.veilDesktop.chooseBackground();
+        if (!selected) return;
+        url = URL.createObjectURL(selected.file);
+        const saved = await window.chooseWallpaperCrop(url, {width: 1, height: 1, label: '图标'}, async dataUrl => {
+          const result = await window.veilDesktop.request('/api/mobile/notification-icon', {data: dataUrl.split(',')[1]});
+          if (!result.ok) throw new Error('图标没保存，请重试。');
+        });
+        if (saved) {
+          iconStatus.textContent = '图标已保存。要换主屏幕图标，请回 Safari 重新添加。';
+          iconStatus.hidden = false;
+        }
+      } catch (error) {
+        iconStatus.textContent = error.message;
+        iconStatus.hidden = false;
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+        changeIcon.disabled = false;
+      }
+    };
     toggle.disabled = true;
     if (!isSecureContext || !('serviceWorker' in navigator) || !('PushManager' in window)) {
       showStatus('请用受信任的 HTTPS 手机入口。');
