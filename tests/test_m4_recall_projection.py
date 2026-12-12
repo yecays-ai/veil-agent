@@ -19,16 +19,17 @@ STORY = '\n\n'.join([START, QUOTE, MIDDLE, 'Details of each old argument. ' * 14
 
 
 class RecallProjectionTests(ChatAssemblyBudgetTests):
-    def setup_story(self, limit=32768, *, native_tools=True, stale=False, story=STORY):
+    def setup_story(self, limit=32768, *, native_tools=True, stale=False, story=STORY, history=True):
         self.rows = {
             'observatory': {'content': story if not stale else story + '\n\nNew user correction in the saved note.',
                             'title': 'The observatory'},
             'other': {'content': 'An unrelated handmade ceramic figure.', 'title': 'Ceramic figure'},
         }
-        self.seed_history()
-        self.store.append('peter/chat.jsonl', {'role': 'user', 'content': QUOTE, 'message_id': 'quote'})
-        self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': 'Which part?',
-                                              'message_id': 'reply-to-quote'})
+        if history:
+            self.seed_history()
+            self.store.append('peter/chat.jsonl', {'role': 'user', 'content': QUOTE, 'message_id': 'quote'})
+            self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': 'Which part?',
+                                                  'message_id': 'reply-to-quote'})
         chat, model, memory = self.build(limit)
         self.addCleanup(memory.__exit__, None, None, None)
         memory.judge.close()
@@ -191,3 +192,22 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         model.side_effect = respond
         chat.send('observatory', message_id='text-only')
         self.assertEqual(2, model.call_count)
+
+    def test_non_opening_pinned_memory_is_not_shortened(self):
+        chat, model, memory = self.setup_story()
+        memory.brain_authority.call('trace', {'bucket_id': 'observatory', 'pinned': True})
+        self.assertFalse(chat.opening_pending)
+        chat.send('observatory', message_id='pinned')
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(STORY, sent)
+        self.assertTrue(next(item for item in memory.last_recall_debug['items'] if item['id'] == 'observatory')['complete'])
+
+    def test_roomy_wake_keeps_auxiliary_context_with_a_preview(self):
+        chat, model, memory = self.setup_story(history=False)
+        chat.send('wake', autonomy=True, memory_query='observatory',
+                  extra_context='A moth is on the porch. AUXILIARY_WAKE_FACT')
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(UNDERSTANDING, sent)
+        self.assertNotIn(STORY, sent)
+        self.assertIn('AUXILIARY_WAKE_FACT', sent)
+        self.assertEqual('fits', memory.last_memory_budget['reason'])

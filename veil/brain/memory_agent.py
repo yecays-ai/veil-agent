@@ -1270,9 +1270,10 @@ class Memory(RecallDelivery):
                 'candidates': 0, 'from_importance': len({key for key, _ in breath_blocks}),
                 'from_drift': 0, 'picked': [], 'dropped': [],
                 'reason': 'no_candidates' if not breath_blocks else 'not_applicable'}
+        pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
+                       or str(metas.get(key, {}).get('pinned', '')).lower() == 'true'}
         if opening_visible:
-            pinned = [item for item in opening_visible if '核心准则' in item[1].split('\n', 1)[0]
-                      or str(metas.get(item[0], {}).get('pinned', '')).lower() == 'true']
+            pinned = [item for item in opening_visible if item[0] in pinned_keys]
             # Ordinary opening memories already had their chance in the relevance pool.
             judged_chat = not wake and self.last_recall_debug['judge'].get('status') in ('chosen', 'empty')
             rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
@@ -1283,9 +1284,7 @@ class Memory(RecallDelivery):
                 if key not in recalled_keys and not duplicate(key, kept + opening_shown):
                     opening_shown.append((key, body))
         else:
-            pinned = []
             opening_shown = []
-        pinned_keys = {key for key, _ in pinned}
         for key, _ in opening_shown:
             kinds[key] = 'opening'
         directories = (self._experience_directories(kept, metas, adjacency, recall_cfg['directory_members'])
@@ -1388,7 +1387,7 @@ class Memory(RecallDelivery):
             plan['memory_need'] = memory_need + overhead
             plan['memory'] += overhead
             plan['fixed_overhead'] = overhead
-            floor = min(max(0, space - overhead - protected_tokens),
+            floor = min(memory_need, max(0, space - overhead - protected_tokens),
                         recall_budget.recall_preview_cost(blocks_out, calibration))
             increase = max(0, overhead + floor - plan['memory'])
             from_history = min(increase, max(0, plan['history'] - protected_tokens))
