@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
-from veil.brain.recall.recall_rotation import (Cooldown, directory_line, excerpt, experience_chain,
+from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
                              front_matter, rotate, settings)
 from veil.core.veil_agent import Budget, Character, Store, memory_ref_fields
 
@@ -385,11 +385,10 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(meta['importance'], 7)
         self.assertEqual(meta['links'], [('y', 'same_event')])
 
-    def test_rotate_and_excerpt(self):
+    def test_rotate(self):
         metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
         order = rotate([('a', ''), ('b', ''), ('c', '')], metas, {'a': 3})
         self.assertEqual([key for key, _ in order], ['c', 'b', 'a'])
-        self.assertEqual(excerpt('k', '[bucket_id:k]\nshort', {}, 600), '[bucket_id:k]\nshort')
 
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})

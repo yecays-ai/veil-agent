@@ -152,12 +152,11 @@ def created_key(created):
     return (0, moment.timestamp(), '')
 
 
-def directory_line(key, entries, size, event_id=''):
+def directory_line(key, entries, size):
     """One line listing the other memories of the experience `key` belongs to: date and title only, oldest first,
     at most `size` of them around `key`. `entries` are (memory_id, created, title). Empty when `key` stands alone.
 
-    Ticket 419: when the memory is part of an event, the line also names the event id and says how to
-    read the whole experience, so a story glimpsed through one stage can be recovered on demand."""
+    Reading instructions are added when the request's actual tools are known."""
     if len(entries) < 2:
         return ''
     year = next((created[:4] for memory_id, created, _ in entries if memory_id == key and created), '')
@@ -171,12 +170,8 @@ def directory_line(key, entries, size, event_id=''):
         parts.append(f'{label} (this one)' if memory_id == key else f'{label} [{memory_id}]')
     more = '…' if start else ''
     after = ' → …' if start + size < len(ordered) else ''
-    line = ('(This memory is one stage of a longer experience, oldest first: ' + more
-            + ' → '.join(parts) + after + '. Titles and dates only; memory_read an ID to read that stage.')
-    if event_id:
-        line += (f' The whole experience can be read with memory_timeline, event_id "{event_id}";'
-                 ' read it before answering about what came later.')
-    return line + ')'
+    return ('(This memory is one stage of a longer experience, oldest first: ' + more
+            + ' → '.join(parts) + after + '. Titles and dates only.)')
 
 
 def rotate(candidates, metas, history):
@@ -214,76 +209,33 @@ def bookends(text, fits):
     paragraphs = [part.strip() for part in re.split(r'\n\s*\n', text) if part.strip()]
     if not paragraphs:
         return ''
-    opening = paragraphs[0] if len(paragraphs) > 1 else ''
-    ending = '\n\n'.join(paragraphs[-2:] if len(paragraphs) > 2 else paragraphs[-1:])
-    end = list(sentence_parts(paragraphs[-1]))
-    start = next(iter(sentence_parts(paragraphs[0])), '')
     separator = '\n\n[…]\n\n'
+    if len(paragraphs) > 2:
+        for count in (2, 1):
+            preview = paragraphs[0] + separator + '\n\n'.join(paragraphs[-count:])
+            if len(preview) < len(text) and fits(preview):
+                return preview
 
-    def pair(first, last):
-        return first + separator + last
-
-    candidates = ([pair(opening, ending), pair(opening, paragraphs[-1])] if len(paragraphs) > 2 else [])
-    if start and end and start != end[-1]:
-        candidates.append(pair(start, end[-1]))
-    candidates.extend((ending, paragraphs[-1], end[-1] if end else '', start))
-    return next((part for part in candidates if part and len(part) < len(text) and fits(part)), '')
-
-
-def _cut_on_boundary(text, limit):
-    """The longest run of whole paragraphs (or, when the first paragraph is too long, whole
-    sentences) that is not over ``limit`` characters. Never cuts mid-sentence. Chinese sentence
-    punctuation splits on its own; English punctuation still needs the following whitespace."""
-    if limit <= 0:
-        return ''
-    kept = []
-    used = 0
-    for paragraph in re.split(r'\n\s*\n', text):
-        if not paragraph.strip():
-            continue
-        cost = len(paragraph) + (2 if kept else 0)
-        if used + cost <= limit:
-            kept.append(paragraph)
-            used += cost
-            continue
-        if not kept:
-            for sentence in sentence_parts(paragraph):
-                if not sentence.strip():
-                    continue
-                cost = len(sentence) + (1 if kept else 0)
-                if used + cost > limit:
-                    break
-                kept.append(sentence)
-                used += cost
-        break
-    return '\n\n'.join(kept).rstrip()
-
-
-def excerpt(key, body, meta, limit, event_id=''):
-    """The whole memory by default; a legacy character limit still cuts, but only on a boundary.
-
-    ``limit`` 0 means no per-memory cap. When a number is set (an old config), the opening is kept
-    only up to that many characters, at a paragraph or sentence boundary, followed by a pointer to
-    the read tools so the rest is never lost. If not even one whole sentence fits, no original text
-    is sent: the block carries only the header, a plain "not shown" note and the exact read pointer.
-    """
-    if not limit or len(body) <= limit:
-        return body
-    header, _, text = body.partition('\n')
-    title = meta.get('title') or meta.get('name') or ''
-    created = (meta.get('created') or '')[:10]
-    label = ' · '.join(part for part in (title, created) if part)
-    cut = _cut_on_boundary(text, max(1, limit - len(header) - len(label) - 1))
-    where = 'memory_read with memory_id "%s"' % key
-    if event_id:
-        where += ' (or memory_timeline with event_id "%s" for the whole experience)' % event_id
-    label_line = f'{header}{(" " + label) if label else ""}'
-    if not cut:
-        return (f'{label_line}\n(The full text was not shown: even one complete sentence does not '
-                f'fit the configured character limit. Use {where} to read it.)')
-    return (f'{label_line}\n{cut}\n'
-            f'(Only the beginning is shown because of the configured character limit. Use {where} '
-            'for the rest.)')
+    # A long final paragraph can contain many short sentences. Grow the
+    # suffix backwards without cutting a sentence or repeating the opening.
+    start = next(sentence_parts(paragraphs[0]), '')
+    sentences = list(sentence_parts(paragraphs[-1]))
+    if len(paragraphs) == 1:
+        sentences = sentences[1:]
+    if not sentences:
+        return start if fits(start) else ''
+    prefix = start + separator if fits(start + separator + sentences[-1]) else ''
+    tail = ''
+    end = len(paragraphs[-1])
+    for sentence in reversed(sentences):
+        end = paragraphs[-1].rindex(sentence, 0, end)
+        candidate = paragraphs[-1][end:]
+        if not fits(prefix + candidate):
+            break
+        tail = candidate
+    if tail:
+        return prefix + tail
+    return start if fits(start) else ''
 
 
 class Cooldown:

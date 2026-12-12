@@ -777,8 +777,8 @@ class InitialRequest:
         self.tool_schema = chat.current_request_tool_schemas()
         from veil.brain.recall.recall_budget import reading_tools
         self.read_tools = reading_tools(self.tool_schema, chat.tool_aliases)
-        self.experience_ids = []
-        experience_message = (chat.experience.context(entry_ids=self.experience_ids, read_tool=self.read_tools.get('memory_read'))
+        self.experience_entries = []
+        experience_message = (chat.experience.context(entries=self.experience_entries, read_tool=self.read_tools.get('memory_read'))
                               if getattr(chat, 'experience', None) and not self.skip_recall else None)
         self.experience_message = self.experience_original = experience_message
         if experience_message:
@@ -945,9 +945,7 @@ class InitialRequest:
 
     def fit(self, *, autonomy, persist_user):
         chat = self.chat
-        # Ticket 422 review: the relationship base is a required block, so it must not be what makes a
-        # turn exceed the provider limit. Whole entries are dropped (lowest priority first) and the
-        # diagnostic says so; the recent exchange and the user's own message are never touched here.
+        # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
             if estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
                                        self.calibration, image_tokens=self.image_tokens) <= self.limit:
@@ -1084,11 +1082,11 @@ class InitialRequest:
         return block
 
     def dedup_experience(self, messages, *, insert_at=None):
-        if not self.experience_ids:
+        if not self.experience_entries:
             return
         from veil.brain.recall.recall_budget import without_recalled_notes
-        items = self.chat.memory.last_recall_debug.get('items', [])
-        content = without_recalled_notes(self.experience_original['content'], self.experience_ids, items)
+        pending = self.chat.memory._pending_recall
+        content, plain = without_recalled_notes(self.experience_original['content'], self.experience_entries, pending)
         previous = self.experience_message
         index = next((i for i, row in enumerate(messages) if row is previous), insert_at)
         if index is not None:
@@ -1096,6 +1094,8 @@ class InitialRequest:
                 messages.pop(index)
             self.experience_message = {'role': 'system', 'content': content} if content else None
             if self.experience_message:
+                if pending and plain != content:
+                    pending['experience'] = self.experience_message, content, plain
                 messages.insert(index, self.experience_message)
                 self.labels[id(self.experience_message)] = 'memory.experience'
 

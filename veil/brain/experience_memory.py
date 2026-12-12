@@ -1546,7 +1546,7 @@ class ExperienceMemory:
         return {event['memory_id'] for event in self._events()
                 if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
 
-    def context(self, *, entry_ids=None, read_tool=None):
+    def context(self, *, entries=None, read_tool=None):
         """Recent entries for the per-turn block after chat history; None when off or empty.
 
         Read current bodies so edits and deletions take effect on the next request.
@@ -1583,6 +1583,7 @@ class ExperienceMemory:
                     break
                 prefix = f'- {title}: ' if title else '- '
                 body = ' '.join(text.split())
+                pointer = ''
                 line = f'{prefix}{body}'
                 from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
                 if len(line) > remaining or (read_tool and len(body) > MEMORY_READ_PAGE_CHARS):
@@ -1593,12 +1594,14 @@ class ExperienceMemory:
                                if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
                     if body_limit < 0 or not (snippet or pointer):
                         continue
-                    line = prefix + (' '.join(snippet.split()) + pointer).strip()
-                lines.append((memory_id, line))
+                    body = ' '.join(snippet.split())
+                    line = prefix + (body + pointer).strip()
+                lines.append((memory_id, body, line, pointer))
                 used += sep + len(line)
             lines.reverse()
-            if entry_ids is not None: entry_ids.extend(key for key, _ in lines)
-            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(line for _, line in lines)))} if lines else None
+            if entries is not None:
+                entries.extend(lines)
+            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(line for _, _, line, _ in lines)))} if lines else None
         except Exception:
             return None
 

@@ -18,9 +18,9 @@ STORY = '\n\n'.join([START, QUOTE, MIDDLE, 'Details of each old argument. ' * 14
 
 
 class RecallProjectionTests(ChatAssemblyBudgetTests):
-    def setup_story(self, limit=32768, *, native_tools=True, stale=False):
+    def setup_story(self, limit=32768, *, native_tools=True, stale=False, story=STORY):
         self.rows = {
-            'observatory': {'content': STORY if not stale else STORY + '\n\nNew user correction in the saved note.',
+            'observatory': {'content': story if not stale else story + '\n\nNew user correction in the saved note.',
                             'title': 'The observatory'},
             'other': {'content': 'An unrelated handmade ceramic figure.', 'title': 'Ceramic figure'},
         }
@@ -42,7 +42,7 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
                                          consume_capability_event=Mock())
         memory.brain_authority.commit_event_bundle(
             event={'event_id': 'star-night', 'memory_id': 'observatory', 'title': 'The observatory',
-                   'story': STORY, 'status': 'open', 'first_at': '2026-10-03T00:00:00',
+                   'story': story, 'status': 'open', 'first_at': '2026-10-03T00:00:00',
                    'last_at': '2026-10-04T00:00:00'},
             stage={'event_id': 'star-night', 'stage_id': 'star-stage', 'at': '2026-10-03T00:00:00',
                    'text': MIDDLE, 'state': 'committed'})
@@ -107,12 +107,74 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         self.assertEqual(STORY, memory.content_for('observatory', refresh=True))
 
     def test_missing_read_tool_does_not_intentionally_shorten_a_fitting_story(self):
-        chat, model, _ = self.setup_story(native_tools=False)
+        chat, model, memory = self.setup_story(native_tools=False)
+        memory.recall_settings['excerpt_chars'] = 240
         chat.send('observatory', message_id='read')
-        self.assertIn(STORY, self.contents(model.call_args_list[0].args[0]))
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(STORY, sent)
+        self.assertNotIn('memory_read with', sent)
+        self.assertNotIn('memory_timeline with', sent)
 
     def test_a_newer_note_is_not_deduped_against_an_older_event_body(self):
         chat, model, memory = self.setup_story(stale=True)
         self.add_recent_notes(chat, model, memory)
         chat.send('observatory', message_id='ask')
         self.assertIn('New user correction in the saved note.', self.contents(model.call_args_list[0].args[0]))
+
+    def test_long_final_paragraph_keeps_the_penultimate_sentence(self):
+        story = START + '\n\n' + 'The roof was green. ' * 100 + UNDERSTANDING + ' ' + RESULT
+        chat, model, _ = self.setup_story(story=story)
+        chat.send('wake', autonomy=True, memory_query='observatory')
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(UNDERSTANDING, sent)
+        self.assertIn(RESULT, sent)
+        self.assertNotIn(story, sent)
+
+    def test_legacy_cap_does_not_hide_a_more_informative_recent_preview(self):
+        story = START + '\n\n' + 'The roof was green. ' * 100 + UNDERSTANDING + ' ' + 'I waited. ' * 25 + RESULT
+        chat, model, memory = self.setup_story(story=story)
+        memory.recall_settings['excerpt_chars'] = 240
+        self.add_recent_notes(chat, model, memory)
+        chat.send('observatory', message_id='limited')
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(UNDERSTANDING, sent)
+        self.assertNotIn(story, sent)
+
+    def test_history_trim_restores_quote_in_the_short_story(self):
+        from test_free_reply import _text_message, _tool_message
+        chat, model, memory = self.setup_story(8000, story='\n\n'.join((START, QUOTE, RESULT)))
+        chat.cfg.tools['max_steps'] = 4
+        def respond(messages, **kwargs):
+            self.assertEqual(1, self.contents(messages).count(QUOTE))
+            recalled = self.contents([row for row in messages if row['role'] == 'system'])
+            self.assertIn(START, recalled)
+            if len(model.call_args_list) == 1:
+                self.assertNotIn(QUOTE, recalled)
+                self.assertIn('memory_catalog', {tool['function']['name'] for tool in kwargs['tools']})
+                return _tool_message(('catalog', 'memory_catalog', {})), 7400, 20, 0
+            self.assertIn(QUOTE, recalled)
+            self.assertTrue(memory.last_recall_debug['items'][0]['complete'])
+            return _text_message('Done.'), 100, 10, 0
+        model.side_effect = respond
+        chat.send('observatory', message_id='trim')
+        self.assertEqual(2, model.call_count)
+
+    def test_text_only_step_withdraws_read_pointers_from_recall_and_recent_notes(self):
+        from test_free_reply import _text_message, _tool_message
+        chat, model, memory = self.setup_story(stale=True)
+        self.add_recent_notes(chat, model, memory)
+        chat.cfg.tools['max_steps'] = 2
+        def respond(messages, **kwargs):
+            sent = self.contents(messages)
+            self.assertIn('New user correction', sent)
+            if len(model.call_args_list) == 1:
+                self.assertIn('memory_read with', sent)
+                return _tool_message(('catalog', 'memory_catalog', {})), 100, 20, 0
+            self.assertFalse(kwargs.get('tools'))
+            self.assertNotIn('memory_read with', sent)
+            self.assertNotIn('memory_timeline with', sent)
+            self.assertEqual([], memory.last_recall_debug['read_tools'])
+            return _text_message('Done.'), 100, 10, 0
+        model.side_effect = respond
+        chat.send('observatory', message_id='text-only')
+        self.assertEqual(2, model.call_count)
