@@ -97,7 +97,6 @@ _STOP = {
     '昨天', '今天', '晚上', '早上', '下午', '事情', '东西', '时候', '因为', '所以', '然后', '我们', '你们',
     '这个', '那个', '一个', '没有', '还是', '就是', '什么', '自己', '可以',
 }
-_DATE = re.compile(r'\b(?:\d{1,2}[-/月]\d{1,2}日?|\d{4}[-/]\d{2}[-/]\d{2})\b')
 
 
 def entities(text):
@@ -1095,7 +1094,6 @@ class EventMemory(EventStory):
         return {'event_id': chosen, 'confidence': confidence, 'reason': str(payload.get('reason') or '')[:200]}
 
     def _attach(self, stage, title, evidence=None):
-        now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
         scores = self._candidate_scores(stage, title, evidence or [])
         if not scores:
             return self._new_event(stage, title, [], 'open'), False, 0.4

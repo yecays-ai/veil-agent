@@ -73,6 +73,24 @@ function harness(request) {
   return { window, document, request };
 }
 
+test('Brain Home distinguishes a failed growth read from an empty or dated one', async () => {
+  for (const [ok, summary, expected] of [
+    [false, {}, '无法读取更新记录'],
+    [true, {}, '暂无更新记录'],
+    [true, { last_updated_at: '2026-01-02T03:04:05' }, '最后更新 2026-01-02 03:04:05'],
+  ]) {
+    const { window, document, request } = harness(async url => ({
+      ok: !url.includes('/growth?') || ok,
+      json: async () => url.endsWith('/overview') ? { counts: {} } : { summary, days: [] },
+    }));
+    const host = document.createElement('section');
+    await window.veilBrain.renderPage('brain-home', host, request);
+    const output = texts(host);
+    assert.ok(output.includes(expected), output.join(' | '));
+    assert.equal(output.includes('无法读取记忆增长数据'), !ok);
+  }
+});
+
 test('Brain Cognition renders historical experience rows without retired provenance controls', async () => {
   const candidate = {
     id: 'exp-abc', kind: 'tool_lesson', experience_type: 'success',

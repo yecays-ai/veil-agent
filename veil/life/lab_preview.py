@@ -133,7 +133,7 @@ def _csp():
             "sandbox allow-scripts allow-same-origin")
 
 
-def _make_handler(lab: Path, origin_port: list[int], failed: list[str], legacy_lab_name='lab'):
+def _make_handler(lab: Path, failed: list[str], legacy_lab_name='lab'):
     budget = {"requests": 0, "bytes": 0}
     budget_lock = threading.Lock()
 
@@ -211,18 +211,16 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
     errors = []
     blocked = []
     server_failures = []
-    port_holder = [0]
     server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), _make_handler(lab, port_holder, server_failures, legacy_lab_name))
+        ("127.0.0.1", 0), _make_handler(lab, server_failures, legacy_lab_name))
     server.daemon_threads = True
-    port_holder[0] = server.server_address[1]
     server_thread = threading.Thread(target=server.serve_forever, name="veil-lab-preview-http", daemon=True)
     server_thread.start()
     browser = context = None
     page_loaded = False
     load_reason = ""
     screenshot = None
-    page_url = f"http://127.0.0.1:{port_holder[0]}/{entry.relative_to(lab).as_posix()}"
+    page_url = f"http://127.0.0.1:{server.server_address[1]}/{entry.relative_to(lab).as_posix()}"
 
     def record_error(value):
         if len(errors) < MAX_DIAGNOSTICS:
@@ -243,7 +241,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
             def route_request(route):
                 parts = urlsplit(route.request.url)
-                if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == port_holder[0]:
+                if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == server.server_address[1]:
                     route.continue_()
                 else:
                     if len(blocked) < MAX_DIAGNOSTICS:

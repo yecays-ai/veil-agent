@@ -174,10 +174,9 @@
 
       <div class="tool-grid" id="tool-grid"><p class="muted">正在读取体检结果。</p></div>
 
-      <div class="grid-3 health-summary">
+      <div class="grid-2 health-summary">
         <article class="card summary-card"><span class="section-kicker">实际错误</span><strong id="count-error">—</strong><p>错误类判定由现有测试、CI 与运行诊断负责；本站不把未覆盖写成 0。</p></article>
-        <article class="card summary-card"><span class="section-kicker">潜在问题</span><strong id="count-potential">—</strong><p>CodeQL 待核实线索。未运行或失败时不写 0。</p></article>
-        <article class="card summary-card"><span class="section-kicker">维护建议</span><strong id="count-advice">—</strong><p>死代码、未使用形参和高复杂度函数，不增加合并门槛。</p></article>
+        <article class="card summary-card"><span class="section-kicker">待复核线索</span><strong id="count-potential">—</strong><p>未审或需要重审的 CodeQL 线索，不等于已确认错误。</p></article>
       </div>
 
       <section class="card">
@@ -190,7 +189,7 @@
         <div class="card-head"><div><span class="section-kicker">发现明细</span><h2>可以定位到源码</h2></div><span class="hint">点击行打开 GitHub</span></div>
         <div class="table-tools">
           <input id="finding-search" class="search" type="search" placeholder="搜索文件、规则或说明…" aria-label="搜索体检发现">
-          <div class="filter-pills" id="finding-filters"><button class="is-active" data-finding-tool="all">全部工具</button><button data-finding-tool="vulture">Vulture</button><button data-finding-tool="radon">Radon</button><button data-finding-tool="codeql">CodeQL</button></div>
+          <div class="filter-pills" id="finding-filters"><button class="is-active" data-finding-filter="pending">待复核</button><button data-finding-filter="deferred">已审暂缓</button><button data-finding-filter="dismissed">已审排除</button><button data-finding-filter="advice">维护建议</button><button data-finding-filter="all">全部</button></div>
         </div>
         <div class="table-wrap"><table class="data-table" id="finding-table"><thead><tr><th>类型</th><th>工具</th><th>文件</th><th class="num">行</th><th>说明</th></tr></thead><tbody></tbody></table></div>
         <p class="fineprint" id="finding-note">未执行或失败的扫描不会显示为 0 条。</p>

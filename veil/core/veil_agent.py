@@ -41,9 +41,9 @@ from contextlib import nullcontext
 from veil.server import chat_timeline, settings_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
-                         TooLong, UserError, _ToolExecution, format_cny, now, timeline_time)
+                         TooLong, UserError, _ToolExecution, now, timeline_time)
 from veil.chat.chat_search import (
-    interrupted_tool_action_context, nowhere_activity_metadata, recent_tool_facts_context,
+    interrupted_tool_action_context, nowhere_activity_metadata,
     safe_tool_activity_detail,
 )
 from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
@@ -2842,7 +2842,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if text == '/quit':
                 break
             if text in ('/new', '/new-en'):
-                notes_result = chat.start_new_conversation()
+                chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
                 output(notice)
                 continue

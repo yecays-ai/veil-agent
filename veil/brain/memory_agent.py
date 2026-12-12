@@ -1086,7 +1086,6 @@ class Memory(RecallDelivery):
         with self.mutex:
             self.rotation.turn += 1
         self._turn_query_vector = None
-        opening = []
         normal = []
         pool = []
         # Weak association uses the bounded importance/opening pool (already fetched and cached
@@ -1204,11 +1203,7 @@ class Memory(RecallDelivery):
                     normal = list(pool)
         kinds = {key: 'search' for key, _ in normal}
         combined = self.context_visible(normal, failure_stage='recall_visibility')
-        try:
-            opening_candidates = breath_blocks if include_opening else []
-        except Exception as exc:
-            self.retrieval_failure('opening', exc)
-            opening_candidates = []
+        opening_candidates = breath_blocks if include_opening else []
         opening_visible = self.context_visible(opening_candidates, failure_stage='opening_visibility')
         metas = self._recall_meta([key for key, _ in combined + opening_visible + breath_blocks])
         if wake:

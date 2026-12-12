@@ -14,7 +14,6 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError
 
-ID = re.compile(r'^[a-z][a-z0-9]*(?:[._][a-z0-9_]+)*$')
 MAX_BYTES = 40000
 BASE = '.base.json'
 

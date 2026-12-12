@@ -9,7 +9,6 @@ import os
 import re
 import socket
 import threading
-import time
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
