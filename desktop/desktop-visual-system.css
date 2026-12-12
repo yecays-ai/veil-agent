@@ -137,6 +137,10 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .calendar-day-number{display:grid;width:32px;height:32px;place-items:center;border-radius:50%}
 .life-calendar-days button.today .calendar-day-number{box-shadow:inset 0 0 0 1px var(--veil-accent)}
 .life-calendar-days button.selected .calendar-day-number{background:var(--veil-accent);color:var(--veil-paper);box-shadow:none}
+.life-calendar-days button.calendar-period-day{background:color-mix(in srgb,#bd5576 18%,transparent)}
+.life-period-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;font-size:12px}
+.wall-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.wall-reply{padding:8px 0 0 12px;border-left:2px solid var(--veil-rule-strong)}
 .life-calendar-days button .calendar-day-marker{display:block;box-sizing:border-box;width:5px;height:5px;min-height:5px;flex:0 0 5px;padding:0;border-radius:50%;background:var(--veil-accent)}
 .life-calendar-days button.has-record::after{display:none!important;content:none!important}
 .life-agenda{min-width:0;width:100%;max-height:min(68vh,480px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--veil-rule-strong) transparent;scrollbar-gutter:stable;padding:2px 8px 4px 0;border:0;border-radius:0;background:transparent;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;animation:agenda-in .2s ease-out}

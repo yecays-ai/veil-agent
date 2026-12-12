@@ -61,6 +61,44 @@ daily_budget_cny = "2"
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
 
+    def test_weekly_todos_reach_peter_on_the_right_day_and_reset_next_week(self):
+        clock = ['2026-11-13T12:00:00+08:00']
+        self.budget.clock = lambda: clock[0]
+        self.activity.set(True)
+        with patch('veil.life.life_records.now', side_effect=lambda: clock[0]), \
+                patch('veil.autonomy.autonomy.datetime', wraps=datetime) as wake_clock:
+            wake_clock.now.side_effect = lambda *args: datetime.fromisoformat(clock[0])
+            records = self.chat.life_records
+            records.ensure_checks_started()
+            pack = records.write({'kind': 'note', 'date': '2026-11-13', 'repeat': 'weekly',
+                                  'title': 'Pack orders'}, 'user')
+            records.write({'kind': 'note', 'date': '2026-11-14', 'repeat': 'weekly',
+                           'title': 'Ship orders'}, 'user')
+
+            self.controller.run()
+            request = json.dumps(self.model.call_args.args[0], ensure_ascii=False)
+            self.assertIn('Pack orders [today]', request)
+            self.assertNotIn('Ship orders', request)
+
+            records.write({'id': pack['id'], 'state': 'completed'}, 'user')
+            self.controller.run()
+            request = json.dumps(self.model.call_args.args[0], ensure_ascii=False)
+            self.assertIn('checked today by Lan: Pack orders', request)
+            self.assertNotIn('Pack orders [today]', request)
+
+            clock[0] = '2026-11-14T12:00:00+08:00'
+            self.controller.run()
+            request = json.dumps(self.model.call_args.args[0], ensure_ascii=False)
+            self.assertIn('Ship orders [today]', request)
+            self.assertNotIn('Pack orders', request)
+            with self.assertRaisesRegex(ValueError, 'not scheduled for today'):
+                records.write({'id': pack['id'], 'state': 'completed'}, 'user')
+
+            clock[0] = '2026-11-20T12:00:00+08:00'
+            self.controller.run()
+            self.assertIn('Pack orders [today]', json.dumps(self.model.call_args.args[0], ensure_ascii=False))
+            self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
+
     def test_deferred_workbench_approval_returns_on_one_successful_wake(self):
         from veil.core.agent_types import RequestNotSent
         from veil.tools import executor_opencode as executor

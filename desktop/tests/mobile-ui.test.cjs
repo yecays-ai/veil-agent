@@ -174,12 +174,14 @@ test('phone push opens the existing app on approval and opens chat from cold sta
 });
 
 test('first enable requests iPhone permission and removing a stale subscription stays off', async () => {
-  const settings = {public_key: 'BAE', subscribed: false};
+  const settings = {public_key: 'BAE', subscribed: false, binding: null};
   const calls = [], element = () => ({});
   const panel = element(), toggle = element(), status = element();
   const elements = {'#phone-web-push': panel, '#phone-push-toggle': toggle,
     '#phone-push-status': status};
-  const subscription = {toJSON: () => ({endpoint: 'fixture'}), unsubscribe: async () => calls.push('unsubscribe')};
+  const endpoint = 'https://web.push.apple.com/fixture', binding = require('node:crypto').createHash('sha256').update(endpoint).digest('hex');
+  const subscription = {endpoint, options: {applicationServerKey: Uint8Array.of(4,1)},
+    toJSON: () => ({endpoint}), unsubscribe: async () => calls.push('unsubscribe')};
   const registration = {pushManager: {
     getSubscription: async () => null,
     subscribe: async () => { calls.push('subscribe'); return subscription; },
@@ -188,7 +190,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
     calls.push('permission'); Notification.permission = 'granted'; return Notification.permission;
   }};
   const context = {
-    URL, URLSearchParams, Uint8Array, Notification, atob, Response,
+    URL, URLSearchParams, Uint8Array, Notification, atob, Response, TextEncoder, crypto: {subtle: {digest: async (_, raw) => require('node:crypto').createHash('sha256').update(raw).digest()}},
     addEventListener() {}, isSecureContext: true, matchMedia: () => ({matches: true}),
     location: {origin: 'https://phone.example', search: '?t=local', href: 'https://phone.example/mobile/?t=local'},
     navigator: {serviceWorker: {addEventListener() {}, register: async () => {}, ready: Promise.resolve(registration)}},
@@ -197,7 +199,9 @@ test('first enable requests iPhone permission and removing a stale subscription 
     window: {PushManager: true, veilDesktop: {request: async (_, body) => {
       if (!body) return {ok: true, data: settings};
       calls.push(body.subscription ? 'register' : 'remove');
-      return {ok: true, data: {}};
+      settings.binding = body.subscription ? binding : null;
+      settings.subscribed = Boolean(settings.binding);
+      return {ok: true, data: settings};
     }}},
   };
   const bridge = fs.readFileSync(path.join(__dirname, '../mobile-bridge.js'), 'utf8');
@@ -213,11 +217,15 @@ test('first enable requests iPhone permission and removing a stale subscription 
   assert.deepEqual(calls.slice(-3), ['remove', 'clear', 'unsubscribe']);
   assert.equal(toggle.checked, false);
   settings.subscribed = true;
-  Notification.permission = 'denied';
+  settings.binding = 'a'.repeat(64);
+  registration.pushManager.getSubscription = async () => subscription;
   vm.runInNewContext(bridge, context);
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toggle.checked, false, 'a different server binding is not this phone');
+  assert.equal(calls.at(-1), 'unsubscribe', 'opening another installation does not rebind it');
   await toggle.onchange();
-  assert.deepEqual(calls.slice(-2), ['remove', 'clear']);
+  assert.equal(calls.at(-1), 'register');
+  assert.equal(toggle.checked, true);
   assert.equal(calls.filter(call => call === 'permission').length, 1);
 
   settings.subscribed = false; // Apple invalidated the endpoint; only the browser still has it.
@@ -234,6 +242,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
   assert.equal(toggle.checked, true);
 
   settings.subscribed = true;
+  settings.binding = 'a'.repeat(64);
   registration.pushManager.getSubscription = async () => ({
     options: {applicationServerKey: null},
     unsubscribe: async () => calls.push('drop-keyless'),
@@ -242,7 +251,7 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1), 'drop-keyless');
   assert.equal(toggle.disabled, false);
-  await toggle.onchange();
+  assert.equal(toggle.checked, false);
   await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });

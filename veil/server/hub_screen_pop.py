@@ -12,7 +12,25 @@ from veil.core.agent_types import UserError, now
 
 
 class ScreenPopMixin:
-    def request_screen_pop(self, command, *, request_id=None, call_id=None, autonomy_run_id=None):
+    def request_screen_pop(self, command, *, request_id=None, call_id=None, autonomy_run_id=None,
+                           desktop_unavailable=None):
+        result = ({'state': 'failed', 'reason': desktop_unavailable} if desktop_unavailable else
+                  self._show_desktop_pop(command, request_id=request_id, call_id=call_id,
+                                         autonomy_run_id=autonomy_run_id))
+        if (result.get('reason') not in {'locked', 'unavailable', 'platform'} or not self.chat
+                or self.stopping or self.stopped):
+            return result
+        chat = self.chat
+        style = command['style']
+        if not phone_push.send_screen_notice(chat.cfg, style, chat.store):
+            return result
+        label = {'popup': '弹窗', 'danmaku': '弹幕'}[style]
+        row = chat.user_notices.record_timeline(f'{label}已发手机通知：{command["text"]}', kind='phone_screen_pop')
+        if row:
+            self.push('system', row['content'], time=row['time'], message_id=row['message_id'])
+        return {'state': 'phone'}
+
+    def _show_desktop_pop(self, command, *, request_id, call_id, autonomy_run_id):
         """Wait for the desktop shell to confirm the requested message was shown."""
         start = time.monotonic()
         shell_deadline = start + 2.0

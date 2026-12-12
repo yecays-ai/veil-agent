@@ -92,6 +92,9 @@ class ApiRoutes:
                 after = max(0, int((query.get('after') or ['0'])[0]))
             except ValueError:
                 after = 0
+            if (view := self.headers.get('X-Veil-Phone-View')) and self.chat_device() == 'phone':
+                from veil.autonomy.phone_push import record_phone_view
+                record_phone_view(self.hub, view, after)
             if after == 0:
                 self.hub.models_reload_pending = True
             if self.hub.models_reload_pending and not self.hub.busy:

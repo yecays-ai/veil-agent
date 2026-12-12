@@ -15,10 +15,7 @@ HARNESS = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync('desktop/chat.js', 'utf8');
-const start = source.indexOf('const LIFE_LABEL=');
-const end = source.indexOf('async function approve(', start);
-assert.ok(start >= 0 && end > start, 'locate the Life Records renderer and its bindings');
+const source = fs.readFileSync('desktop/chat-life.js', 'utf8');
 
 class Element {
   constructor(tagName) {
@@ -102,7 +99,8 @@ const records = [
   row('future', 'event', 'Future fictional event', '2026-01-16'),
 ];
 const payloads = [];
-const snapshot = () => ({records, daily_checks: {started: '2026-01-14', days: {
+let periods = [{start: '2026-01-11', end: '2026-01-12'}];
+const snapshot = () => ({records, periods, daily_checks: {started: '2026-01-14', days: {
   '2026-01-14': {daily: {state: 'completed', at: '2026-01-14T16:00:00', by: 'Lan'}},
 }}});
 const api = async (url, body) => {
@@ -111,6 +109,11 @@ const api = async (url, body) => {
   if (body !== undefined) {
     const request = JSON.parse(JSON.stringify(body));
     payloads.push(request);
+    if (request.period) {
+      const {previous, start, end} = request.period;
+      periods = periods.filter(row => row.start !== previous).concat({start, end});
+      return {status: 200, ok: true, json: async () => ({periods})};
+    }
     const existing = records.findIndex(record => record.id === request.id);
     const record = existing === -1 ? row('new', request.kind, request.title, request.date, request)
       : {...records[existing], ...request};
@@ -135,7 +138,7 @@ const sandbox = {
   },
 };
 const context = vm.createContext(sandbox);
-vm.runInContext(source.slice(start, end), context, {filename: 'desktop/chat.js (Life Records)'});
+vm.runInContext(source + '\nbindLife();', context, {filename: 'desktop/chat-life.js'});
 const selectDay = (value) => {
   const label = new Date(value + 'T12:00:00').toLocaleDateString('zh-CN', {year: 'numeric', month: 'long', day: 'numeric'});
   const button = withClass(host, 'calendar-day-number').map(number => number.parent)
@@ -190,6 +193,18 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(payloads.at(-1).kind, 'note');
   assert.equal(payloads.at(-1).create_id, 'a'.repeat(32));
   assert.ok(titles().includes('New fictional todo'));
+  await button('＋ 写一条待办').click();
+  detail.querySelector('#lf-title').value = 'Pack orders each Wednesday';
+  detail.querySelector('#lf-repeat').value = 'weekly';
+  await detail.querySelector('#lf-save').click();
+  await drain();
+  assert.equal(payloads.at(-1).repeat, 'weekly');
+  await selectDay('2026-01-21').click();
+  assert.ok(titles().includes('Pack orders each Wednesday'));
+  assert.equal(button('还没到这一天：Pack orders each Wednesday').disabled, true);
+  await selectDay('2026-01-22').click();
+  assert.ok(!titles().includes('Pack orders each Wednesday'));
+
 
   await selectDay('2026-01-16').click();
   assert.ok(titles().includes('Future fictional event'));
@@ -202,10 +217,47 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(payloads.at(-1), {id: 'daily', state: 'completed'});
   assert.ok(button('改回未完成：Daily fictional todo'));
 
+  assert.ok(selectDay('2026-01-12').classList.contains('calendar-period-day'));
+  assert.match(withClass(host, 'life-period-summary')[0].children[0].textContent, /周期第 5 天/);
+  await selectDay('2026-01-12').click();
+  await button('编辑经期').click();
+  detail.querySelector('#lp-end').value = '2026-01-13';
+  await detail.querySelector('#lp-save').click();
+  assert.deepEqual(payloads.at(-1), {period:{previous:'2026-01-11',start:'2026-01-11',end:'2026-01-13'}});
+  assert.ok(selectDay('2026-01-13').classList.contains('calendar-period-day'));
+
+  await selectDay('2026-01-16').click();
+  await button('＋ 截止日').click();
+  assert.equal(detail.querySelector('#lf-kind').value, 'deadline');
+  assert.equal(detail.querySelector('#lf-date').value, '2026-01-16');
+  assert.equal(detail.querySelector('#lf-remind-field').hidden, true);
+  detail.querySelector('#lf-title').value = 'Draft due';
+  detail.querySelector('#lf-date').value = '2026-02-04';
+  await detail.querySelector('#lf-save').click();
+  await drain();
+  assert.equal(payloads.at(-1).kind, 'deadline');
+  assert.equal(payloads.at(-1).date, '2026-02-04');
+  assert.equal(payloads.at(-1).remind, false);
+  assert.ok(withClass(host, 'life-card').some(card => card.children[0].textContent === 'Draft due'
+    && card.children[1].textContent === '还剩 20 天'));
+  assert.ok(selectDay('2026-02-04').classList.contains('has-record'));
+
+  await kindTabs.find(item => item.dataset.lifeKind === 'sticky').click();
+  await button('＋ 贴一张便签').click();
+  detail.querySelector('#ls-content').value = 'A note without a push';
+  await detail.querySelector('#ls-save').click();
+  assert.equal(payloads.at(-1).content, 'A note without a push');
+  assert.equal(withClass(host, 'wall-text')[0].textContent, 'A note without a push');
+  records.at(-1).replies = [{at:'2026-01-15T12:05:00',content:'A quiet reply'}];
+  await vm.runInContext('loadLife()', context);
+  assert.equal(withClass(host, 'wall-reply')[0].children[1].textContent, 'A quiet reply');
+
+  await kindTabs.find(item => item.dataset.lifeKind === 'all').click();
+  await button('今天').click();
   // The calendar still exists under 日程; 待办 retains its dedicated sticky-note view.
   await kindTabs.find(item => item.dataset.lifeKind === 'event').click();
   assert.equal(withClass(host, 'life-calendar').length, 1);
-  assert.equal(withClass(host, 'life-card').length, 1);
+  assert.equal(withClass(host, 'life-card').filter(card => card.parent === host).length, 1);
   await kindTabs.find(item => item.dataset.lifeKind === 'note').click();
   assert.ok(withClass(host, 'life-sticky').length > 0);
   await kindTabs.find(item => item.dataset.lifeKind === 'all').click();

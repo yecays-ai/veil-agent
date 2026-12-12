@@ -157,9 +157,10 @@ def connect_approval_timeline(hub, chat, publish_removed=None):
 
 
 def publish_assistant(hub, text, *, is_error, **metadata):
-    hub.push('assistant', text, **metadata)
+    event_id = hub.push('assistant', text, **metadata)
     if metadata.get('message_id') and not is_error and not metadata.get('virtual_card_event'):
-        phone_push.notify(getattr(hub.chat, 'cfg', None), 'chat', store=getattr(hub.chat, 'store', None))
+        phone_push.notify(getattr(hub.chat, 'cfg', None), 'chat', store=getattr(hub.chat, 'store', None),
+                          view=(hub, event_id))
 
 
 def publish_approval_request(hub, row=None):

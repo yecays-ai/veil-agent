@@ -158,6 +158,108 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_shared_deadline_from_life_page_and_chat_without_reminders(self):
+        from datetime import timedelta
+        from tests.test_tools import ToolLoopTests
+        from veil.core.agent_types import now
+
+        fixture = ToolLoopTests()
+        cfg = replace(self.cfg, id='peter', provider={**self.cfg.provider, 'max_input_tokens': 32000},
+                      tools={'enabled': True, 'max_steps': 8})
+        files = FilesystemTools(self.store.root.parent, cfg, self.store)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files, output=self.hub.output)
+        self.hub.chat = chat
+        today = datetime.fromisoformat(now()).date()
+        date_at = lambda days: (today + timedelta(days=days)).isoformat()
+        status, result = self.call('/api/life', {'kind': 'deadline', 'title': 'Draft due', 'date': date_at(20)})
+        self.assertEqual(status, 200)
+        self.assertFalse(result['record']['remind'])
+
+        def model(messages, **kwargs):
+            receipts = [json.loads(m['content']) for m in messages if m['role'] == 'tool']
+            if not receipts:
+                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'life_record')
+                self.assertIn('deadline', tool['parameters']['properties']['kind']['enum'])
+                self.assertNotIn('Draft due', str(messages))
+                args = {'action': 'list', 'kind': 'deadline'}
+            elif len(receipts) == 1:
+                record, = receipts[0]
+                self.assertEqual((record['title'], record['days_left']), ('Draft due', 20))
+                args = {'action': 'update', 'id': record['id'], 'date': date_at(21)}
+            elif len(receipts) == 2:
+                self.assertEqual(receipts[-1]['date'], date_at(21))
+                args = {'action': 'create', 'kind': 'deadline', 'title': 'Dispose of opened bottle', 'date': date_at(15)}
+            else:
+                self.assertEqual(receipts[-1]['kind'], 'deadline')
+                self.assertFalse(receipts[-1]['remind'])
+                return fixture.message([], 'Saved both dates.'), 100, 20, 0
+            return fixture.message([fixture.tool_call('life_record', json.dumps(args), str(len(receipts)))]), 100, 20, 0
+
+        self.model.side_effect = model
+        chat.send('Read the draft deadline, move it by one day, and mark disposal in 15 days.')
+        self.assertEqual(self.model.call_count, 4)
+        rows = self.call('/api/life')[1]['records']
+        self.assertEqual({r['title']: r['date'] for r in rows},
+                         {'Draft due': date_at(21), 'Dispose of opened bottle': date_at(15)})
+        self.assertIsNone(chat.life_records.claim_due_reminder(at=datetime.fromisoformat(now()) + timedelta(days=22)))
+
+    def test_life_page_period_and_sticky_replies_through_real_chat_tools(self):
+        from tests.test_tools import ToolLoopTests
+
+        fixture = ToolLoopTests()
+        cfg = replace(self.cfg, id='peter', provider={**self.cfg.provider, 'max_input_tokens': 32000},
+                      tools={'enabled': True, 'max_steps': 8})
+        files = FilesystemTools(self.store.root.parent, cfg, self.store)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files, output=self.hub.output)
+        self.hub.chat = chat
+        period = {'start': '2025-12-31', 'end': None}
+        self.assertEqual(self.call('/api/life', {'period': {'previous': None, **period}}),
+                         (200, {'periods': [period]}))
+        self.assertEqual(self.call('/api/life', {'period': {'previous': None, 'start': '2026-01-01', 'end': None}})[0], 400)
+        period['end'] = '2026-01-03'
+        self.assertEqual(self.call('/api/life', {'period': {'previous': period['start'], **period}}),
+                         (200, {'periods': [period]}))
+        self.assertEqual(self.call('/api/life', {'kind': 'sticky', 'content': 'A message on the fridge'})[0], 200)
+        payload = self.call('/api/life')[1]
+        self.assertEqual(payload['periods'], [period])
+        self.assertEqual(payload['records'][0]['content'], 'A message on the fridge')
+
+        def call(args, key):
+            return fixture.tool_call('life_record', json.dumps(args), key)
+
+        def model(messages, **kwargs):
+            responses = [str(m.get('content', '')) for m in messages if m.get('role') == 'tool']
+            if not responses:
+                self.assertNotIn(period['start'], str(messages))
+                self.assertNotIn('A message on the fridge', str(messages))
+                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'life_record')
+                self.assertIn('sticky', tool['parameters']['properties']['kind']['enum'])
+                self.assertIn('reply', tool['parameters']['properties']['action']['enum'])
+                self.assertIn('period', tool['parameters']['properties']['kind']['enum'])
+                calls = [call({'action': 'list', 'kind': 'sticky'}, 'wall'),
+                         call({'action': 'list', 'kind': 'period'}, 'period')]
+            elif len(responses) == 2:
+                self.assertIn(period, json.loads(next(r for r in responses if period['start'] in r)))
+                notes = json.loads(next(r for r in responses if 'A message on the fridge' in r))
+                self.assertEqual(len(notes), 1)
+                calls = [call({'action': 'reply', 'id': notes[0]['id'], 'content': 'I found your note.'}, 'reply')]
+            else:
+                self.assertTrue(any('I found your note.' in r for r in responses))
+                calls = []
+            return fixture.message(calls, None if calls else 'Done.'), 100, 20, 0
+
+        self.model.side_effect = model
+        chat.send('Read my calendar and leave a reply on the sticky note.')
+        self.assertEqual(self.model.call_count, 3)
+        payload = self.call('/api/life')[1]
+        sticky, = payload['records']
+        self.assertEqual(sticky['replies'][0]['content'], 'I found your note.')
+        self.assertEqual(payload['periods'], [period])
+        self.assertFalse(any(e['kind'] == 'notice' for e in self.hub.events))
+        self.assertEqual(self.call('/api/life', {'period': {'previous': period['start'], 'delete': True}}),
+                         (200, {'periods': []}))
+        self.assertEqual(self.call('/api/life')[1]['records'][0]['replies'], sticky['replies'])
+
     def test_health_does_not_wait_for_chat_snapshot_and_requires_token(self):
         self.hub.ready = True
         with patch.object(self.hub, 'snapshot', side_effect=AssertionError('snapshot should not run')):
@@ -1579,6 +1681,90 @@ output_cny_per_million = "8"
         self.assertEqual(self.run_loop(scenario)['messages'], texts)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')][1:], texts)
         self.assertEqual(self.model.call_count, 1)
+
+    def test_phone_push_suppresses_only_a_message_the_paired_foreground_chat_received(self):
+        from tests.test_mobile_lan import KEY, MobileLanTest, serve
+        from tests.test_phone_push import subscription
+        from veil.autonomy import phone_push
+        from veil.core.agent_types import ChatOutput
+        from veil.server.local_http import save_endpoint
+        from veil.server.mobile_gateway import create_server
+        from http.client import HTTPConnection
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        self.hub.ready = True
+        save_endpoint(self.store.root / 'web_service.json', self.port, TOKEN,
+                      self.server.RequestHandlerClass.gateway_token)
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
+        gateway.scheme = 'https'
+
+        def poll(port, after, view, binding):
+            connection = HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                connection.request('GET', '/api/events?after=' + str(after),
+                                   headers={'X-Token': KEY, 'X-Veil-Phone-View': binding + ':' + view})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return json.loads(response.read())
+            finally:
+                connection.close()
+
+        completed = threading.Event()
+        original = phone_push._deliver_web
+
+        def deliver(*args):
+            try:
+                return original(*args)
+            finally:
+                completed.set()
+
+        with serve(gateway) as port, patch.object(phone_push, '_deliver_web', side_effect=deliver), \
+                patch.object(phone_push, '_send_web', return_value=201) as send:
+            client = MobileLanTest()
+            status, _, body = client.request(port, '/api/mobile/push', {'subscription': subscription()})
+            self.assertEqual(status, 200)
+            binding = json.loads(body)['binding']
+            poll(port, 0, 'chat', binding)
+            self.hub.output(ChatOutput('Test: foreground message', message_id='foreground'))
+            messages = poll(port, 0, 'chat', binding)['events']
+            current = next(row['id'] for row in messages if row.get('message_id') == 'foreground')
+            poll(port, current, 'chat', binding)
+            self.assertTrue(completed.wait(3))
+            send.assert_not_called()
+
+            completed.clear()
+            self.hub.output(ChatOutput('Test: message as the app closes', message_id='closing'))
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[2], '给你发了一条新消息')
+
+            for value, view in [(binding, 'other'), ('a' * 64, 'chat')]:
+                completed.clear()
+                poll(port, current, view, value)
+                self.hub.output(ChatOutput('Test: still push', message_id=value + view))
+                self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 3)
+
+    def test_locked_desktop_screen_pop_can_send_phone_without_claiming_windows_display(self):
+        from tests.test_phone_push import subscription
+        from veil.autonomy import phone_push
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        files = FilesystemTools(self.store.root.parent, self.cfg, self.store)
+        files.screen_pop_enabled = True
+        phone_push.web_push_settings(self.store.root, self.cfg.id, {'subscription': subscription()})
+        with patch('veil.tools.tools_agent.screen_state', return_value=(False, False, 'locked')), \
+                patch.object(phone_push, '_send_web', return_value=201) as send:
+            for style in ('popup', 'danmaku'):
+                result, state, _ = files.invoke_screen_pop({'text': 'A private fixture', 'style': style},
+                                                            handler=self.hub.request_screen_pop)
+                self.assertEqual(state, '成功')
+                self.assertIn('Nothing was displayed on Windows', result)
+            self.assertEqual([c.args[1] for c in send.call_args_list], ['popup', 'danmaku'])
+            self.assertFalse(self.hub.screen_pop_requests)
+            self.assertEqual(len([e for e in self.hub.events if 'A private fixture' in e.get('text', '')]), 2)
 
     def test_first_chat_uses_live_tools_without_old_release_notes(self):
         from veil.autonomy.autonomy import AutonomyController

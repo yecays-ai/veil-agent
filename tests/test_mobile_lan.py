@@ -119,12 +119,31 @@ class MobileLanTest(TestCase):
             status, headers, default = self.request(port, asset, key=None)
             self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
             self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
-            custom = Path(folder) / 'fixture' / 'mobile-notification-icon.jpg'
-            custom.parent.mkdir(exist_ok=True)
-            custom.write_bytes(bytes.fromhex('ffd8ffe0ffd9'))
-            status, headers, icon = self.request(port, asset, key=None)
-            self.assertEqual((status, headers['Content-Type'], icon),
-                             (200, 'image/jpeg', custom.read_bytes()))
+            from base64 import b64encode
+            from io import BytesIO
+            import re
+            from PIL import Image
+
+            upload = '/api/mobile/notification-icon'
+            version = None
+            for color in ['red', 'blue']:
+                jpeg = BytesIO()
+                Image.new('RGB', (8, 8), color).save(jpeg, 'JPEG')
+                data = {'data': b64encode(jpeg.getvalue()).decode()}
+                self.assertEqual(self.request(port, upload, data, key=None)[0], 403)
+                self.assertEqual(self.request(port, upload, data)[0], 200)
+                status, _, updated = self.request(port, '/mobile/?t=' + KEY)
+                self.assertEqual(status, 200)
+                link = re.search(rb'rel="apple-touch-icon" href="([^"]+)"', updated)[1].decode()
+                self.assertTrue(link.startswith(asset + '?v='))
+                self.assertNotEqual(link, version)
+                version = link
+                status, headers, icon = self.request(port, link, key=None)
+                self.assertEqual((status, headers['Content-Type'], icon),
+                                 (200, 'image/jpeg', jpeg.getvalue()))
+            garbage = {'data': b64encode(bytes.fromhex('ffd8ffe0ffd9')).decode()}
+            self.assertEqual(self.request(port, upload, garbage)[0], 400)
+            self.assertEqual(self.request(port, asset, key=None)[2], jpeg.getvalue())
             self.assertEqual(self.request(port, '/mobile/assets/pep.png')[2], default)
 
     def test_web_push_uses_paired_gateway_and_existing_notification_events(self):
