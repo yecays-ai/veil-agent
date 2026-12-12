@@ -1,5 +1,6 @@
 """Authorize, account for and report runtime spending."""
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -432,6 +433,32 @@ class Budget:
             est_in = max_in
         return (est_in * p['input_cny_per_million']
                 + cfg.max_output_tokens * p['output_cny_per_million']) / MILLION
+
+    @synchronized
+    def fit_output(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), wake_room=None,
+                   context_window=None):
+        """Translate the existing monetary room to tokens for this exact request."""
+        room = min(self.headroom()) + reserved
+        category, character = self._reserve_category(Decimal(0))
+        if category in ('autonomy', 'glance'):
+            cap = self.glance_daily if category == 'glance' else self.autonomy_daily
+            used, pending = self.category_totals(character, category=category)
+            room = min(room, cap + getattr(self.local, 'grant', Decimal(0)) - used - pending + reserved)
+        if wake_room is not None:
+            room = min(room, wake_room)
+        calibration = conservative_token_ratio(self.input_token_ratio(cfg))
+        input_tokens = estimate_request_tokens(messages, tools=tools, calibration=calibration,
+                                               image_tokens=image_tokens_for_provider(cfg.provider))
+        if context_window is not None:
+            ceiling = max(0, min(ceiling, context_window - input_tokens))
+        input_cost = self.estimate_reserve_amount(replace(cfg, max_output_tokens=0),
+                                                  estimated_input_tokens=input_tokens)
+        if room < input_cost:
+            return 0
+        price = cfg.provider['output_cny_per_million']
+        if not price or cfg.provider.get('cny_per_call'):
+            return ceiling
+        return min(ceiling, int((room - input_cost) * MILLION / price))
 
     @synchronized
     def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,

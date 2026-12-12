@@ -16,8 +16,9 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserEr
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.model_routing import ModelRouter
-from veil.core.veil_agent import Chat, make_model
+from veil.core.veil_agent import ActivityState, Chat, make_model
 from veil.server import settings_notices
+from veil.server.web_agent import Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
 
@@ -126,7 +127,8 @@ class FakeProviderHarness:
         body = json.loads(request.content.decode('utf-8'))
         model = body['model']
         entry = {'url': str(request.url), 'model': model, 'messages': body['messages'],
-                 'tools': body.get('tools'), 'auth': request.headers.get('authorization', '')}
+                 'tools': body.get('tools'), 'max_tokens': body['max_tokens'],
+                 'auth': request.headers.get('authorization', '')}
         self.calls.append(entry)
         handler = self.handlers[model]
         return handler(entry)
@@ -187,7 +189,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _advance(self, seconds):
         self.now_dt += timedelta(seconds=seconds)
 
-    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None):
+    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
             cfg.models.set_authorized_models(list(authorized))
@@ -199,9 +201,109 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             clients, model = make_model(self.root, cfg)
             self.addCleanup(clients.close)
-            chat = Chat(cfg, store, budget, model, tools=tools or FakeTools(), output=lambda *_: None)
+            chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
+
+    def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')
+                          .replace('[providers.primary]\n', '[providers.primary]\nmax_output_tokens = 9000\n')
+                          .replace('[providers.backup]\n', '[providers.backup]\nmax_output_tokens = 12000\n'), encoding='utf-8')
+
+        def backup(request):
+            if request['tools']:
+                return httpx.Response(200, json=_completion_json('fake-backup', tool_calls=[
+                    _tool_call('write', 'write_file', {'path': 'note.txt', 'content': 'result'}),
+                ]))
+            return httpx.Response(200, json=_completion_json('fake-backup', 'Saved after switching.'))
+
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(429, json={'error': {'message': 'rate limited'}}),
+            'fake-backup': backup,
+        })
+        tools = FakeTools()
+        _, store, budget, chat, _ = self._make_chat(harness, tools=tools)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write the note.'), 'Saved after switching.')
+        self.assertEqual([(c['model'], c['max_tokens'], bool(c['tools'])) for c in harness.calls], [
+            ('fake-primary', 9000, True), ('fake-backup', 12000, True), ('fake-backup', 12000, False),
+        ])
+        self.assertEqual(len(tools.invocations), 1)
+        costs = store.read('costs.jsonl')
+        reserves = {r['id']: Decimal(r['amount']) for r in costs if r['type'] == 'reserve'}
+        for request, dispatch in zip(harness.calls, (r for r in costs if r['type'] == 'dispatch'), strict=True):
+            rate = Decimal(8 if request['model'] == 'fake-primary' else 4)
+            self.assertGreater(reserves[dispatch['id']], rate * request['max_tokens'] / Decimal(1_000_000))
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_automatic_output_shrinks_to_amount_left_before_dispatch(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 9000\n'), encoding='utf-8')
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'Done.')),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Hello.'), 'Done.')
+        self.assertGreater(harness.calls[0]['max_tokens'], 128)
+        self.assertLess(harness.calls[0]['max_tokens'], 9000)
+        costs = store.read('costs.jsonl')
+        request_id = next(r['id'] for r in costs if r['type'] == 'dispatch')
+        reserve = next(Decimal(r['amount']) for r in costs if r['id'] == request_id and r['type'] == 'reserve')
+        self.assertLessEqual(reserve, Decimal('0.03'))
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_plain_chat_supplement_refits_output_after_first_attempt_settles(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 9000\n').split('[tools]')[0],
+                          encoding='utf-8')
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                hub.submit('One more detail.', 'supplement')
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Old draft.', completion_tokens=250))
+            self.assertIn('One more detail.', str(request['messages'][-1]['content']))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Updated reply.'))
+
+        harness = FakeProviderHarness({'fake-primary': primary})
+        _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[], plain=True)
+        self.assertFalse(chat.tool_mode)
+        hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
+        hub.chat = chat
+        chat.claim_prepared_input = hub.claim_prepared_input
+        with patch.object(hub, '_wait_for_complete_expression'), patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
+        first, second = harness.calls
+        self.assertFalse(first['tools'] or second['tools'])
+        self.assertGreater(first['max_tokens'], second['max_tokens'])
+        self.assertGreater(second['max_tokens'], 128)
+        self.assertEqual([row['content'] for row in store.read(chat.path) if row['role'] == 'assistant'],
+                         ['Updated reply.'])
+        self.assertLessEqual(budget.totals()[0], Decimal('0.03'))
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_autonomous_output_honors_wake_amount_without_using_the_old_tool_ceiling(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
+                                                 '[providers.primary]\nmax_output_tokens = 16000\n'), encoding='utf-8')
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'No new work.')),
+        })
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
+        chat.autonomy_run_id = 'fixture-wake'
+        chat.autonomy_run_budget = Decimal('0.04')
+        with budget.autonomous(cfg.id, daily=Decimal('0.10')), patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Continue the wake.', autonomy=True), 'No new work.')
+        self.assertGreater(harness.calls[0]['max_tokens'], 128)
+        self.assertLess(harness.calls[0]['max_tokens'], 16000)
+        costs = store.read('costs.jsonl')
+        request_id = next(r['id'] for r in costs if r['type'] == 'dispatch')
+        reserve = next(r for r in costs if r['id'] == request_id and r['type'] == 'reserve')
+        self.assertEqual(reserve['category'], 'autonomy')
+        self.assertLessEqual(Decimal(reserve['amount']), Decimal('0.04'))
 
     def test_schema_rejection_wrapped_as_429_does_not_retry_same_route(self):
         def rejected(_req):

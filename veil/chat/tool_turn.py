@@ -142,6 +142,7 @@ class ToolTurn:
             'empty_memory_notices_omitted': self.empty_memory_notices_omitted,
             'model': self.active_cfg.provider['model'],
             'model_input_limit': self.active_cfg.provider['max_input_tokens'],
+            'model_output_limit': self.active_cfg.max_output_tokens,
             'estimated_input_tokens': estimated_tokens,
             'estimated_input_bytes': self.context.request_bytes(offered),
             'actual_input_tokens': actual_tokens, 'actual_input_bytes': actual_bytes,
@@ -227,11 +228,11 @@ class ToolTurn:
         if isinstance(override, dict) and isinstance(override.get('provider'), dict):
             base_cfg = replace(base_cfg, provider=dict(override['provider']),
                                provider_name=override.get('channel') or base_cfg.provider_name)
-        if text_only:
-            return chat.budget.reserve(base_cfg, messages=messages)[0], base_cfg
-        tools = None if step + 1 >= self.max_steps - 1 else chat.tool_schemas()
+        tools = None if text_only or step + 1 >= self.max_steps - 1 else chat.tool_schemas()
         cfg = replace(base_cfg, max_output_tokens=base_cfg.tools.get('max_output_tokens', base_cfg.max_output_tokens)) if tools is not None else base_cfg
-        return chat.budget.reserve(cfg, messages=messages, tools=tools)[0], cfg
+        role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
+        plan = chat.model_router.planning_output(cfg, role, tool_turn=True)
+        return chat.budget.reserve(plan, messages=messages, tools=tools)[0], plan
 
     def run(self):
         """Send model steps and execute complete tool batches until the turn ends."""
@@ -317,7 +318,7 @@ class ToolTurn:
                 chat, role=role, messages=self.loop_messages, tools=self.offered,
                 initial_reservation=reservation, has_images=has_images, autonomy=self.autonomy,
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
-                detail=True, message_output=True,
+                detail=True, message_output=True, tool_turn=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
                 precomputed_tokens=estimated_input_tokens,
             )
@@ -1095,7 +1096,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             if not autonomy and chat.user_stop.is_set():
                 raise RequestNotSent('已停止：本轮没有发送模型请求。')
         except RequestNotSent:
-            chat.budget.release_not_sent(reservation)
+            if reservation is not None:
+                chat.budget.release_not_sent(reservation)
             raise
         def prepare(_cand_cfg):
             nonlocal step, sent_bytes
@@ -1136,5 +1138,5 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             raise ModelStopped(identity_text('已停止：{character_name} 这一轮还没有发出消息。', chat.cfg))
         if attempt:
             raise RequestFailed('已保留补充，没有发送旧回复。')
-        reservation = chat.budget.reserve(active_cfg, messages=messages)[0]
+        reservation = None
     return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status, active_cfg)

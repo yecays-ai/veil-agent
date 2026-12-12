@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from veil.chat.request_context import (
     conservative_token_ratio, estimate_request_tokens, image_tokens_for_provider,
@@ -422,7 +423,8 @@ class ModelRouter:
                 return False, 'context_too_long', None
         # 7. Budget check (shared daily/monthly + active category).
         if not (candidate.get('is_default') and precomputed_tokens is not None):
-            needed = chat.budget.estimate_reserve_amount(cand_cfg, messages=messages, tools=tools)
+            planned = self.planning_output(cand_cfg, role, tool_turn=tools is not None or role == 'autonomy')
+            needed = chat.budget.estimate_reserve_amount(planned, messages=messages, tools=tools)
             if needed > day_room or needed > month_room:
                 return False, 'budget_insufficient', None
             category, character = chat.budget._reserve_category(needed)
@@ -592,6 +594,46 @@ class ModelRouter:
         expected_key = token_calibration_key(getattr(cand_cfg, 'provider_name', ''), cand_cfg.provider)
         return reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key
 
+    @staticmethod
+    def _output_capacity(cfg, role, tool_turn):
+        models = getattr(cfg, 'models', None)
+        if models is None:
+            return None, None
+        key = 'tools' if tool_turn else 'chat'
+        explicit = models.data['output_limits'].get(key)
+        provider_cap = cfg.provider.get('max_output_tokens') or cfg.provider.get('provider_output_tokens')
+        official_deepseek = (cfg.provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+                             and urlsplit(cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com')
+        if official_deepseek:
+            provider_cap = min(provider_cap or 393_216, 393_216)
+        request_cap = models.data['request_options'].get(role, {}).get('max_tokens')
+        values = [value for value in (explicit, provider_cap, request_cap) if value]
+        return (min(values) if values else None), (1_048_576 if official_deepseek else None)
+
+    def planning_output(self, cfg, role, *, tool_turn):
+        # Reserve this provisional minimum before fitting the finalized request.
+        ceiling, _ = self._output_capacity(cfg, role, tool_turn)
+        return replace(cfg, max_output_tokens=1) if ceiling else cfg
+
+    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation):
+        ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
+        if ceiling is None:
+            return cfg
+        wake_room = None
+        start = getattr(chat, 'autonomy_run_spend_start', None)
+        run_budget = getattr(chat, 'autonomy_run_budget', None)
+        if role == 'autonomy' and run_budget is not None and start:
+            today, spent = chat.budget.clock()[:10], chat.budget.category_totals(cfg.id)[0]
+            wake_room = run_budget - (spent - (start[1] if start[0] == today else 0))
+        reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
+                         if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
+        tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,
+                                        reserved=reserved, wake_room=wake_room,
+                                        context_window=window)
+        if tokens < 1:
+            raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
+        return replace(cfg, max_output_tokens=tokens)
+
     def _call_with_candidate(self, chat, cand_cfg, model_messages, *, tools, detail, message_output):
         options = {'_candidate_provider': cand_cfg.provider, '_candidate_max_tokens': cand_cfg.max_output_tokens}
         if tools is not None or message_output or detail:
@@ -638,10 +680,11 @@ class ModelRouter:
 
     def reserve_for_turn(self, chat, tool_cfg, context, *, autonomy):
         """Reserve initial turn budget, falling back to an authorized candidate if default exceeds budget."""
+        role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+        planned = self.planning_output(tool_cfg, role, tool_turn=context.tool_schema is not None)
         try:
-            return chat.budget.reserve(tool_cfg, messages=context.messages, tools=context.tool_schema)[0]
+            return chat.budget.reserve(planned, messages=context.messages, tools=context.tool_schema)[0]
         except BudgetExceeded:
-            role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
             fallback = self.reserve_initial_candidate(
                 chat, role=role, messages=context.messages, tools=context.tool_schema)
             if fallback is None:
@@ -662,7 +705,8 @@ class ModelRouter:
             if not ok:
                 continue
             try:
-                req_id, _ = chat.budget.reserve(cand_cfg, messages=messages, tools=tools)
+                plan = self.planning_output(cand_cfg, role, tool_turn=tools is not None)
+                req_id, _ = chat.budget.reserve(plan, messages=messages, tools=tools)
                 return req_id
             except BudgetExceeded:
                 continue
@@ -670,7 +714,7 @@ class ModelRouter:
 
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, precomputed_tokens=None):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -720,14 +764,13 @@ class ModelRouter:
 
             # Reserve independently for this specific attempt on cand_cfg.
             try:
-                if unused_reservation and self._same_reservation(chat, unused_reservation, cand_cfg):
-                    attempt_res = chat.budget.ensure_reserve(
-                        unused_reservation, cand_cfg, messages=model_messages, tools=tools)
-                    unused_reservation = None
-                else:
+                if unused_reservation and not self._same_reservation(chat, unused_reservation, cand_cfg):
                     release_unused()
-                    attempt_res = chat.budget.reserve(
-                        cand_cfg, messages=model_messages, tools=tools)[0]
+                cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
+                                                    tool_turn=tool_turn, reservation=unused_reservation)
+                attempt_res = (chat.budget.ensure_reserve(unused_reservation, cand_cfg, messages=model_messages, tools=tools)
+                               if unused_reservation else chat.budget.reserve(cand_cfg, messages=model_messages, tools=tools)[0])
+                unused_reservation = None
             except BudgetExceeded as exc:
                 failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
                 last_exc = exc
