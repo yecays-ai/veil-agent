@@ -87,10 +87,6 @@ def _fingerprint(value):
     return sha256(encoded.encode('ascii')).hexdigest()
 
 
-def _text_bytes(value):
-    return len(str(value or '').encode('utf-8'))
-
-
 def _resolve_section_budgets(settings):
     budgets = dict(SECTION_BUDGETS)
     if not isinstance(settings, dict):
@@ -302,63 +298,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     f'relationship 第 {index + 1} 条 sources 里有不认识的引用：'
                     f'只接受 chat:/memory:/event:/long_task: 加编号。'
                 )
-
-    # ---------- evidence ----------
-
-    def _section_bytes(self, data, section):
-        if section in SECTIONS:
-            return _text_bytes((data.get(section) or {}).get('text', ''))
-        if section == 'ongoing':
-            items = (data.get('ongoing') or {}).get('items') or []
-            return sum(_text_bytes(item.get('text', '')) for item in items
-                       if isinstance(item, dict) and item.get('status') in ('active', 'uncertain'))
-        if section == 'relationship':
-            items = (data.get('relationship') or {}).get('items') or []
-            return sum(_text_bytes(item.get('text', '')) for item in items
-                       if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
-        return 0
-
-    def section_budget_status(self, data=None):
-        if data is None:
-            data = self._load()
-        sections = {}
-        degraded = []
-        total_used = 0
-        for sec in ALL_SECTIONS:
-            used = self._section_bytes(data, sec)
-            limit = self.section_budgets[sec]
-            over = max(0, used - limit)
-            is_over = over > 0
-            if is_over:
-                degraded.append(sec)
-            total_used += used
-            sections[sec] = {
-                'used_bytes': used,
-                'max_bytes': limit,
-                'remaining_bytes': max(0, limit - used),
-                'over_bytes': over,
-                'degraded': is_over,
-            }
-        return {
-            'sections': sections,
-            'used_bytes': total_used,
-            'max_bytes': self.max_bytes,
-            'degraded_sections': degraded,
-            'capacity_degraded': bool(degraded),
-        }
-
-    def _check_section_budget(self, data, section, before_bytes=None):
-        after = self._section_bytes(data, section)
-        limit = self.section_budgets[section]
-        if after <= limit:
-            return
-        if before_bytes is not None and after <= before_bytes:
-            return
-        over = after - limit
-        raise UserError(
-            f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
-            f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。'
-        )
 
     def read(self):
         return self._load()
@@ -576,7 +515,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                           'versions_size': size}
                 atomic_write_bytes(self._journal, json.dumps(record).encode('utf-8'))
                 self._write(data)
-                self._record(tool, before, data, **({'sources': sources} if sources else {}))
+                self._record(tool, before, data, sources=sources)
                 atomic_write_bytes(self._journal, b'{"state":"committed"}')
             except Exception as exc:
                 if self._recover_storage_transaction() == 'committed':
