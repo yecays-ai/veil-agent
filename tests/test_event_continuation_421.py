@@ -683,7 +683,10 @@ class BackgroundFlowTests(Fixture):
     def test_tidy_updates_a_visible_hold_and_separates_two_other_scenes(self):
         clock = ['2026-11-20T09:00:00+08:00']
         feature = self.make_feature(clock)
+        old_story = 'I mistook the lantern for a star.\n\n' + 'I watched it flicker. ' * 300 + 'Then it dimmed.'
+        self.events.model = lambda *a, **k: (json.dumps({'story': old_story}), 1, 1, 0, 'stop')
         receipt, status, _ = self.save('I mistook the lantern for a star.', 'Lantern')
+        self.events.model = self.model
         self.assertEqual(status, '成功', receipt)
         for i, scene in enumerate(('lantern reflection', 'garden path', 'ocean swim')):
             self.chat_row(f'2026-11-20T10:0{i}:00+08:00', (scene + ' ') * 75, f'm{i}')
@@ -707,6 +710,8 @@ class BackgroundFlowTests(Fixture):
         shown = requests[0]['earlier_entries'][0]
         self.assertIn(shown['event_id'], receipt)
         self.assertEqual(shown['stage_count'], 1)
+        self.assertGreater(len(shown['text']), 6000)
+        self.assertTrue(shown['text'].endswith('Then it dimmed.'))
         self.assertEqual(self.rows()[shown['id']]['content'], 'I saw a lantern reflection.')
         revisions = self.store.read('fake/event-revisions.jsonl')
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])

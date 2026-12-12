@@ -801,7 +801,7 @@ class ExperienceMemory:
                     return None
                 item.update(event_id=eid, written=event.get('last_saved_at') or '',
                             stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-                if event.get('story_pending') or self.events._projection(event.get('story')) != event.get('story'):
+                if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
                     item['whole'] = False
         return item
 
