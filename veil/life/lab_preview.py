@@ -241,7 +241,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
             def route_request(route):
                 parts = urlsplit(route.request.url)
-                if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == port_holder[0]:
+                if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == server.server_address[1]:
                     route.continue_()
                 else:
                     if len(blocked) < MAX_DIAGNOSTICS:
