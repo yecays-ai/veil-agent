@@ -134,8 +134,8 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   // Ticket 385: the form has no owner or mood; who wrote it is automatic, and events may take a time.
   assert.match(life, /id="lf-kind"[\s\S]*?id="lf-time"[\s\S]*?id="lf-repeat"/);
   assert.doesNotMatch(life, /id="lf-owner"|id="lf-mood"/);
-  // Dots only for days someone wrote an event, a one-off todo or a mood; daily todos never add one.
-  assert.match(life, /x\.state!=='cancelled'&&\(\(x\.kind==='event'\|\|x\.kind==='deadline'\|\|lifeOneOffNote\(x\)\)&&x\.date===key\|\|x\.repeat==='weekly'&&lifeWeeklyDue\(x,key\)\)/);
+  // Calendar dots count date-specific schedule/todos; countdowns live beside repeated todos.
+  assert.match(life, /x\.state!=='cancelled'&&\(\(x\.kind==='event'\|\|lifeOneOffNote\(x\)\)&&x\.date===key\|\|x\.repeat==='weekly'&&lifeWeeklyDue\(x,key\)\)/);
   assert.match(life, /lifeAutoRecordEnabled=d\.auto_record_enabled;lifeRevision\+\+/);
   assert.match(visual, /\.life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none/);
   assert.match(css, /\.life-detail\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)!important/);
@@ -187,11 +187,12 @@ test('life overview uses a balanced month grid, round record markers, and a sele
   assert.match(js, /calendar-day-marker/);
   assert.match(js, /agenda-owner/);
   assert.match(css, /life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none[^}]*border:0;[^}]*background:transparent/);
-  assert.match(css, /@container \(min-width:800px\)\{\.life-records\.life-overview\{grid-template-columns:minmax\(360px,460px\) minmax\(0,1fr\);gap:26px\}\}/);
-  assert.match(css, /\.life-agenda\{[^}]*max-height:[^}]*overflow:auto[^}]*grid-template-columns:minmax\(0,1fr\)/);
-  assert.match(css, /@container \(min-width:1120px\)\{\.life-agenda\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\);grid-template-rows:auto 1fr;column-gap:28px\}/);
+  assert.match(css, /grid-template-areas:'calendar' 'notes' 'agenda'/);
+  assert.match(css, /grid-template-areas:'calendar agenda' 'notes agenda'/);
+  assert.match(css, /\.life-overview \.life-agenda\{[^}]*max-height:none;overflow:visible[^}]*grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css, /@container \(min-width:940px\)\{\.life-overview \.life-agenda\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   assert.match(css, /\.life-agenda-row\{[^}]*border:0;border-radius:9px/);
-  assert.match(css, /\.life-calendar-days button\{display:flex;[^}]*height:56px/);
+  assert.match(css, /\.life-calendar-days button\{display:flex;[^}]*height:44px/);
   assert.match(css, /\.calendar-day-number\{[^}]*width:32px;height:32px;[^}]*border-radius:50%/);
   assert.match(css, /\.life-calendar-days button \.calendar-day-marker\{display:block;box-sizing:border-box;width:5px;height:5px;min-height:5px;flex:0 0 5px;padding:0;border-radius:50%/);
   assert.match(css, /\.life-calendar-days button\.has-record::after\{display:none!important;content:none!important\}/);
@@ -280,7 +281,8 @@ test('life calendar shares records, shows two moods a day, and keeps daily todos
   assert.match(js, /更多 emoji/);
   assert.match(js, /veil-life-recent-emoji/);
   assert.match(js, /if\(lifePicker\)\{lifeRenderDeferred=true;return\}/);
-  assert.match(js, /panel\.append\(agenda,lifeDailySection\(dailies,lifeDay,today\)\)/);
+  assert.match(js, /panel\.append\(agenda,lifeDailySection\(dailies,lifeDay,today\),lifeDeadlineSection\(relevant,today\)\)/);
+  assert.match(js, /host\.append\(wall,panel\)/);
   assert.match(js, /note\.textContent='没有记录'/);
   assert.match(await read('chat.js'), /line\.onclick=\(\)=>openLifeRecord\(e\.life_id\)/);
   assert.match(js, /window\.veilDesktop\.openLifeRecord\?\.\(id\)/);

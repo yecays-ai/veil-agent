@@ -1,4 +1,5 @@
 import base64
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,6 +51,20 @@ class PhonePushTests(unittest.TestCase):
             self.assertNotIn(sub['endpoint'], raw)
             self.assertNotIn('a' * 12, raw)
 
+
+    def test_chat_and_danmaku_notify_with_one_title_and_no_body(self):
+        with TemporaryDirectory() as folder:
+            cfg = SimpleNamespace(id='fixture')
+            store = Store(Path(folder))
+            phone_push.web_push_settings(store.root, cfg.id, {'subscription': subscription()})
+            with patch('pywebpush.webpush', return_value=SimpleNamespace(status_code=201)) as send:
+                self.assertTrue(phone_push.send_screen_notice(cfg, 'danmaku', store))
+                self.assertEqual(json.loads(send.call_args.kwargs['data']),
+                                 {'kind': 'danmaku', 'title': '给你发了一条弹幕', 'body': ''})
+                path = phone_push._web_state_path(store.root, cfg.id)
+                self.assertTrue(phone_push._deliver_web(path, subscription(), cfg, 'chat', store, None))
+                self.assertEqual(json.loads(send.call_args.kwargs['data']),
+                                 {'kind': 'chat', 'title': '给你发了一条新消息', 'body': ''})
 
     def test_web_push_encrypts_payload_and_never_follows_redirects(self):
         from cryptography.hazmat.primitives.asymmetric import ec

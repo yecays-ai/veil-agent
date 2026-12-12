@@ -114,13 +114,20 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .life-main{container-type:inline-size;width:100%;max-width:1320px;margin-inline:auto;box-sizing:border-box}
 .life-date[hidden]{display:none!important}
 .life-header,.life-toolbar{width:100%}
-.life-header{border-bottom:0;padding-bottom:12px}
+.life-header{border-bottom:0;padding-bottom:5px}
+.life-toolbar{justify-content:flex-end}
+#life-view .life-main{padding-block-start:18px}
 .life-add{min-height:42px;border:0;border-radius:999px;background:var(--veil-accent);padding:0 19px;color:var(--veil-paper);font-size:13px;font-weight:650;box-shadow:none;transition:background .15s,transform .15s}
 .life-add:hover{background:color-mix(in srgb,var(--veil-accent) 86%,var(--veil-ink));transform:translateY(-1px)}
-.life-records.life-overview{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:24px;width:100%;max-width:none;margin:10px auto 0;padding:0;border:0;border-radius:0;background:transparent;overflow:visible}
-@container (min-width:800px){.life-records.life-overview{grid-template-columns:minmax(360px,460px) minmax(0,1fr);gap:26px}}
+.life-records.life-overview{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:'calendar' 'notes' 'agenda';align-items:start;gap:24px;width:100%;max-width:none;margin:10px auto 0;padding:0;border:0;border-radius:0;background:transparent;overflow:visible}
+.life-overview>.life-calendar{grid-area:calendar}
+.life-overview>.life-day-panel{grid-area:agenda}
+.life-overview>.life-note-wall{grid-area:notes}
+@container (min-width:690px){.life-records.life-overview{grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);grid-template-areas:'calendar agenda' 'notes agenda';grid-template-rows:auto 1fr;column-gap:30px}}
 .life-calendar{width:100%;max-width:none;margin:0;padding:18px 18px 14px;border:1px solid var(--veil-rule-strong);border-radius:18px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)))!important;box-shadow:0 6px 20px rgb(65 63 58 / 4%)}
-.life-calendar-heading{gap:10px;padding:0 2px 15px}
+.life-calendar-heading{gap:10px;padding:0 2px 11px}
+@container (max-width:440px){.life-calendar{padding:12px 10px}}
+@container (max-width:325px){.calendar-month-nav{gap:3px}.calendar-month-nav strong{min-width:86px}}
 .calendar-month-nav{display:flex;align-items:center;gap:8px}
 .calendar-month-nav button,.calendar-today{display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:50%;background:transparent;color:var(--veil-soft);transition:background .16s,color .16s,transform .16s}
 .life-calendar-heading .calendar-today{display:inline-flex;min-width:48px;width:auto;justify-content:center;white-space:nowrap;font:12px/1 "Segoe UI","Microsoft YaHei",sans-serif}
@@ -130,7 +137,7 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .calendar-today{width:auto;padding:0 12px;border-radius:999px;background:var(--veil-accent-soft);color:var(--veil-accent);font-size:12px}
 .life-calendar-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
 .life-calendar-days>span{padding:7px 2px;color:var(--veil-soft);font-size:11px;text-align:center}
-.life-calendar-days button{display:flex;min-width:0;height:56px;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:2px;border:0;border-radius:11px;background:transparent;color:var(--veil-ink);font-size:12px;line-height:1.2;transition:background .16s,color .16s,transform .16s}
+.life-calendar-days button{display:flex;min-width:0;height:44px;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:2px;border:0;border-radius:11px;background:transparent;color:var(--veil-ink);font-size:12px;line-height:1.2;transition:background .16s,color .16s,transform .16s}
 .life-calendar-days button:hover{background:color-mix(in srgb,var(--veil-accent) 9%,var(--veil-paper))}
 .life-calendar-days button.outside{color:var(--veil-soft);opacity:.48}
 .life-calendar-days button.selected{background:transparent;color:var(--veil-accent)}
@@ -138,9 +145,36 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .life-calendar-days button.today .calendar-day-number{box-shadow:inset 0 0 0 1px var(--veil-accent)}
 .life-calendar-days button.selected .calendar-day-number{background:var(--veil-accent);color:var(--veil-paper);box-shadow:none}
 .life-calendar-days button.calendar-period-day{background:color-mix(in srgb,#bd5576 18%,transparent)}
-.life-period-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;font-size:12px}
-.wall-text{white-space:pre-wrap;overflow-wrap:anywhere}
-.wall-reply{padding:8px 0 0 12px;border-left:2px solid var(--veil-rule-strong)}
+.life-period-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:12px 0 0;border-top:1px solid var(--veil-rule)}
+.life-period-summary:empty{display:none}
+.life-period-copy{display:grid;gap:4px;color:var(--veil-ink);font-size:13px}
+.life-period-copy span{color:var(--veil-soft);font-size:12px}
+.life-period-summary .agenda-add{flex:none;margin:0}
+.life-overview .life-agenda{max-height:none;overflow:visible;overscroll-behavior:auto;padding:0;grid-template-columns:minmax(0,1fr)}
+@container (min-width:940px){.life-overview .life-agenda{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}.life-overview :is(.agenda-date,.agenda-moods,.agenda-plans){grid-column:1/-1}}
+.life-overview .agenda-date{position:static;background:transparent;align-items:baseline;gap:10px;padding:1px 0 12px}
+.life-overview .agenda-date strong{font:600 22px/1.25 "Segoe UI","Microsoft YaHei",sans-serif}
+.life-overview .agenda-group{padding:13px 0;border-top:1px solid var(--veil-rule)}
+.life-overview .agenda-add{margin-inline-start:0}
+.life-deadlines .agenda-group-heading,.wall-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.life-deadlines h3,.wall-heading h3{margin:0}
+.life-deadlines .agenda-add,.wall-heading .agenda-add{flex:none;margin:0}
+.deadline-row{align-items:baseline;justify-content:space-between;gap:12px}
+.deadline-row strong{overflow-wrap:anywhere}
+.deadline-count{flex:none;font-variant-numeric:tabular-nums;color:var(--veil-accent)}
+.wall-heading{margin-bottom:10px}
+.wall-heading h3{font-size:17px;color:var(--veil-ink)}
+.wall-sheets{display:grid;gap:13px}
+.wall-note{position:relative;min-width:0;margin:0;padding:15px 16px 14px;border:1px solid var(--veil-rule);border-radius:5px 5px 16px 5px;background:color-mix(in srgb,var(--veil-accent) 12%,var(--veil-paper));color:var(--veil-ink);box-shadow:0 4px 10px rgb(65 63 58 / 8%)}
+.wall-note:not(.wall-blank)::after{content:'';position:absolute;right:0;bottom:0;width:16px;height:16px;border-radius:4px 0 15px 0;background:color-mix(in srgb,var(--veil-accent) 25%,var(--veil-paper));clip-path:polygon(0 0,100% 0,0 100%);pointer-events:none}
+.wall-note>header{display:flex;align-items:center;gap:4px;color:var(--veil-soft);font-size:12px}
+.wall-note time{margin-inline-end:auto}
+.wall-note .agenda-add{margin:0;padding:6px 8px;background:transparent}
+.wall-note .agenda-add:hover{background:var(--veil-accent-soft)}
+.wall-text{margin:8px 0 2px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+.wall-reply{margin-top:12px;padding-top:9px;border-top:1px dashed var(--veil-rule-strong)}
+.wall-reply small,.wall-blank{color:var(--veil-soft);font-size:13px;line-height:1.55}
+.wall-reply .wall-text{margin-top:5px}
 .life-calendar-days button .calendar-day-marker{display:block;box-sizing:border-box;width:5px;height:5px;min-height:5px;flex:0 0 5px;padding:0;border-radius:50%;background:var(--veil-accent)}
 .life-calendar-days button.has-record::after{display:none!important;content:none!important}
 .life-agenda{min-width:0;width:100%;max-height:min(68vh,480px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--veil-rule-strong) transparent;scrollbar-gutter:stable;padding:2px 8px 4px 0;border:0;border-radius:0;background:transparent;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;animation:agenda-in .2s ease-out}
@@ -201,9 +235,9 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .detail-mood{margin:0 0 14px;color:var(--veil-soft);font-size:11px}
 .notice.life-notice{cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}.notice.life-notice:hover,.notice.life-notice:focus-visible{color:var(--veil-accent)}
 @keyframes agenda-in{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
-@container (max-width:799px){.life-records.life-overview{gap:22px}.life-calendar{max-width:560px}.life-calendar-days button{height:56px}.life-agenda{max-height:min(46vh,360px);padding:0}}
+@container (max-width:799px){.life-records.life-overview{gap:22px}.life-calendar{max-width:560px}.life-agenda{max-height:min(46vh,360px);padding:0}}
 @container (min-width:1120px){.life-agenda{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr;column-gap:28px}.agenda-date{grid-column:1/-1}}
-@container (max-width:500px){.calendar-day-count{font-size:9px}.life-calendar-days{gap:3px}.life-calendar-days button{height:50px;padding-inline:0}.life-calendar-days>span{padding-inline:0}}
+@container (max-width:500px){.calendar-day-count{font-size:9px}.life-calendar-days{gap:3px}.life-calendar-days button{height:44px;padding-inline:0}.life-calendar-days>span{padding-inline:0}}
 @media(prefers-reduced-motion:reduce){.life-calendar-days button,.calendar-month-nav button,.agenda-add,.life-agenda{animation:none;transition:none}}
 #log,.page{scrollbar-width:none}
 #log::-webkit-scrollbar,.page::-webkit-scrollbar{display:none;width:0;height:0}
