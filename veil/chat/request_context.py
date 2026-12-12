@@ -1080,15 +1080,11 @@ class InitialRequest:
         # Ticket 403: the source label of every block, for the request snapshot.
 
     def add_quote_targets(self, messages, rows, index=None):
-        from veil.chat.chat_search import _evidence_prefix
-
-        candidates = {row['message_id']: row for row in [*self.chat.history_events[-8:], *rows]
-                      if row.get('role', 'user') == 'user' and row.get('message_id') and not row.get('recalled')}
-        if not candidates:
+        ids = [row['message_id'] for row in rows if row.get('message_id') and row.get('persisted')]
+        if not ids:
             return None
-        lines = [_evidence_prefix({**row, 'role': 'user'}) + json.dumps(row.get('content', '')[:120], ensure_ascii=False)
-                 for row in candidates.values()]
-        block = {'role': 'system', 'content': 'User messages you can quote with send_message.reply_to:\n' + '\n'.join(lines)}
+        block = {'role': 'system', 'content': 'Current user message IDs in order (send_message.reply_to): '
+                 + ', '.join('chat:' + mid for mid in ids)}
         self.labels[id(block)] = 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)
         return block

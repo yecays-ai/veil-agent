@@ -383,9 +383,9 @@ output_cny_per_million = "8"
             requests.append(str(messages))
             if len(requests) == 1:
                 quote = next(m['content'] for m in messages if str(m.get('content', '')).startswith(
-                    'User messages you can quote'))
-                target = next(line.split(']')[0][1:] for line in quote.splitlines()[1:]
-                              if 'Fictional original' in line)
+                    'Current user message IDs'))
+                target = quote.split('): ', 1)[1]
+                self.assertIn('Fictional original', str(messages[-1]['content']))
                 tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
                 self.assertIn('reply_to', tool['parameters']['properties'])
                 return _tool_message(('file', 'send_message',
