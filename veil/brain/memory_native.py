@@ -530,14 +530,14 @@ class NativeMemoryTools:
             return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'
         if offset > len(raw):
             return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'memory_read'
-        end = min(len(raw), offset + 1000)
+        from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
+        end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
         while True:
             if end == offset and offset < len(raw):
                 return 'The result limit is too small to return any memory text.', '出错', 'memory_read'
             result = json.dumps({'memory_id': key, 'offset': offset, 'text': raw[offset:end],
                                  'next_offset': end if end < len(raw) else None, 'version': version}, ensure_ascii=False)
             if len(result.encode('utf-8')) <= self.max_result_bytes:
-                # Ticket 188: a memory Peter has just read is a memory he was shown; hold(target_id) may extend it.
                 self.memory.mark_surfaced([key])
                 return result, '成功', f'{title[:80]}（{key}）'
             if end <= offset:

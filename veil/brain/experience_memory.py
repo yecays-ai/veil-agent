@@ -1546,23 +1546,19 @@ class ExperienceMemory:
         return {event['memory_id'] for event in self._events()
                 if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
 
-    def context(self):
-        """Recent entries for the per-turn block after chat history; None when off or empty.
-
-        Read current bodies so edits and deletions take effect on the next request.
-        """
+    def context(self, *, entries=None, read_tool=None):
+        """Read current bodies for the recent experience block, including edits and deletions."""
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
             events = self._events()
-            now = self._now()
-            cutoff = now - timedelta(days=self.settings['recent_days'])
+            cutoff = self._now() - timedelta(days=self.settings['recent_days'])
+            pending = getattr(self.memory, '_pending_recall', None) or {}
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
             budget = int(self.settings['recent_chars'])
             title_lookup = getattr(self.memory, 'title_for', None)
             for event in reversed(events):
-                # An entry counts as recent from when it was written or last added to.
                 memory_id = event.get('memory_id')
                 stamp = _when(event.get('time'))
                 origin = titles.get(memory_id)
@@ -1583,26 +1579,30 @@ class ExperienceMemory:
                     break
                 prefix = f'- {title}: ' if title else '- '
                 body = ' '.join(text.split())
+                pointer = ''
                 line = f'{prefix}{body}'
-                if len(line) > remaining:
-                    # Trim an overlong note within budget so one entry does not crowd out the rest.
+                from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends
+                if len(line) > remaining or (read_tool and len(body) > MEMORY_READ_PAGE_CHARS):
                     entry_cap = min(remaining, max(min(budget, 480), budget // 2))
-                    if entry_cap <= len(prefix) + 12:
-                        if not lines and remaining > len(prefix) + 4:
-                            entry_cap = remaining
-                        elif remaining <= 24:
-                            break
-                        else:
-                            continue
-                    body_limit = entry_cap - len(prefix) - 1
-                    if body_limit <= 0:
+                    pointer = f' ({read_tool} with memory_id "{memory_id}")' if read_tool else ''
+                    body_limit = min(MEMORY_READ_PAGE_CHARS, entry_cap - len(prefix) - len(pointer)) if read_tool else entry_cap - len(prefix)
+                    # The search projection flattens paragraphs. Reuse only an equivalent story.
+                    story = next((b['text'].partition('\n')[2] for b in pending.get('blocks', ())
+                                  if b['id'] == memory_id and b.get('covers_current')), '')
+                    if story and ' '.join(story.split()) == body:
+                        text = story
+                    snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
+                               if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
+                    if body_limit < 0 or not (snippet or pointer):
                         continue
-                    line = f'{prefix}{body[:body_limit].rstrip()}…'
-                lines.append(line)
+                    body = ' '.join(snippet.split())
+                    line = prefix + (body + pointer).strip()
+                lines.append((memory_id, body, line, pointer))
                 used += sep + len(line)
-            message = ({'role': 'system', 'content': prompts.text('memory.experience.heading') + '\n' + '\n'.join(reversed(lines))}
-                       if lines else None)
-            return message
+            lines.reverse()
+            if entries is not None:
+                entries.extend(lines)
+            return {'role': 'system', 'content': '\n'.join((CONTEXT_HEADING, *(line for _, _, line, _ in lines)))} if lines else None
         except Exception:
             return None
 

@@ -702,8 +702,6 @@ class InitialRequest:
         chat.regeneration_release_refs = []
         recall_query = memory_query if autonomy and isinstance(memory_query, str) else text
         self.recall_mode = {'wake': True} if autonomy and isinstance(memory_query, str) else {'rotate': bool(autonomy)}
-        # Ticket 419: retrieve now, but decide how much memory the request can carry once the
-        # required blocks and the conversation are measured (finish_recall below).
         self.defer_recall = bool(chat.memory and not self.skip_recall
                             and getattr(chat.memory, 'budgets_recall', None) is True)
         self.recall_context_kwargs = {'defer': True} if self.defer_recall else {}
@@ -776,17 +774,16 @@ class InitialRequest:
                 self.labels[id(self.relationship_base_message)] = 'relationship_base'
         self.head.append({'role': 'system', 'content': stable})
         self.labels[id(self.head[-1])] = 'system.facts'
-        # Recent notes change independently of chat history, so place them after the reusable history prefix.
-        experience_message = (chat.experience.context()
+        self.tool_schema = chat.current_request_tool_schemas()
+        from veil.brain.recall.recall_budget import reading_tools
+        self.read_tools = reading_tools(self.tool_schema, chat.tool_aliases)
+        self.experience_entries = []
+        experience_message = (chat.experience.context(entries=self.experience_entries, read_tool=self.read_tools.get('memory_read'))
                               if getattr(chat, 'experience', None) and not self.skip_recall else None)
+        self.experience_message = self.experience_original = experience_message
         if experience_message:
             self.labels[id(experience_message)] = 'memory.experience'
-        self.tool_schema = chat.current_request_tool_schemas()
         chat._active_capability_schemas = self.tool_schema
-        # Tool definitions already tell the model what it can use; Peter reads the dated
-        # capability record himself through capability_history when he needs it.
-        # Ticket 121: background paragraphs that match this moment sit after the history, before
-        # recalled memories. The file is read again on every request.
         background_current = text if isinstance(text, str) else ''
         if autonomy and extra_context:
             background_current += '\n' + extra_context
@@ -948,9 +945,7 @@ class InitialRequest:
 
     def fit(self, *, autonomy, persist_user):
         chat = self.chat
-        # Ticket 422 review: the relationship base is a required block, so it must not be what makes a
-        # turn exceed the provider limit. Whole entries are dropped (lowest priority first) and the
-        # diagnostic says so; the recent exchange and the user's own message are never touched here.
+        # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
             if estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
                                        self.calibration, image_tokens=self.image_tokens) <= self.limit:
@@ -987,7 +982,7 @@ class InitialRequest:
         auxiliary_allowance = None
         self.memory_space = None
         if self.defer_recall and chat.memory:
-            from veil.brain.recall.recall_budget import protected_recent_tokens
+            from veil.brain.recall.recall_budget import protected_recent_tokens, recent_exchange
             required = estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
                                                self.calibration, image_tokens=self.image_tokens)
             space = max(0, self.limit - required)
@@ -997,7 +992,8 @@ class InitialRequest:
             auxiliary_tokens = estimate_message_tokens(self.auxiliary_context, self.calibration, image_tokens=self.image_tokens)
             self.recalled_memories = chat.memory.finish_recall(
                 space=space, history_tokens=history_tokens, protected_tokens=protected,
-                auxiliary_tokens=auxiliary_tokens, calibration=self.calibration)
+                auxiliary_tokens=auxiliary_tokens, calibration=self.calibration,
+                recent=recent_exchange(model_events), read_tools=self.read_tools)
             budget_used = getattr(chat.memory, 'last_memory_budget', {}) or {}
             history_allowance = budget_used.get('history_allowance')
             auxiliary_allowance = budget_used.get('auxiliary_allowance')
@@ -1016,9 +1012,6 @@ class InitialRequest:
         surviving_text = '\n'.join(message.get('content') for message in self.recalled_memories
                                    if isinstance(message.get('content'), str))
         if len(self.recalled_memories) != len(budgeted_messages) and chat.memory is not None:
-            # Ticket 391/419: say plainly that these were dropped only for length, not because they
-            # were irrelevant. Name only what the final request no longer carries, remove it from
-            # last_injected_refs (so a follow-up cannot carry an unsent story) and release its cooldown.
             dropped_keys = [key for key in self.recalled_memory_refs
                             if key not in set(re.findall(r'\[bucket_id:([\w-]+)\]', surviving_text))]
             note = getattr(chat.memory, 'note_budget_dropped', None)
@@ -1029,9 +1022,8 @@ class InitialRequest:
             chat.turn_memory_refs = list(self.recalled_memory_refs)
         chat.turn_memory_refs = (self.recalled_memory_refs if len(self.recalled_memories) == len(budgeted_messages)
                                  else list(getattr(chat.memory, 'last_context_refs', []) or []))
-        # Optional history, memories and relationship entries yield first. Only when the request
-        # is still over the provider limit do the tool names yield, keeping the permission groups
-        # and counts; the attached schemas still carry every name and parameter.
+        if self.defer_recall and chat.memory:
+            self.dedup_experience(self.runtime_required)
         if (self.capability_state is not None
                 and self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit):
             self.capability_state['content'] = chat.current_capability_snapshot(self.tool_schema, include_names=False)
@@ -1089,6 +1081,24 @@ class InitialRequest:
         messages.insert(len(messages) if index is None else index, block)
         return block
 
+    def dedup_experience(self, messages, *, insert_at=None):
+        if not self.experience_entries:
+            return
+        from veil.brain.recall.recall_budget import without_recalled_notes
+        pending = self.chat.memory._pending_recall
+        content, plain = without_recalled_notes(self.experience_original['content'], self.experience_entries, pending)
+        previous = self.experience_message
+        index = next((i for i, row in enumerate(messages) if row is previous), insert_at)
+        if index is not None:
+            if index < len(messages) and messages[index] is previous:
+                messages.pop(index)
+            self.experience_message = {'role': 'system', 'content': content} if content else None
+            if self.experience_message:
+                if pending and plain != content:
+                    pending['experience'] = self.experience_message, content, plain
+                messages.insert(index, self.experience_message)
+                self.labels[id(self.experience_message)] = 'memory.experience'
+
     def refresh_input(self, sent_messages, item, processing_batch):
         chat = self.chat
         self.current_text += '\n' + str(item)
@@ -1132,11 +1142,18 @@ class InitialRequest:
                 self.current_text, include_opening=self.opening_turn, recent=chat.history[-8:],
                 **self.recall_context_kwargs, **self.recall_mode))
             if self.defer_recall:
+                from veil.brain.recall.recall_budget import recent_exchange
+                # Reserve the unfiltered recent block: a previously-covered note may return.
+                reserved_messages = [message for message in sent_messages if message is not self.experience_message]
+                if self.experience_original:
+                    reserved_messages.append(self.experience_original)
                 space = max(0, self.limit - estimate_request_tokens(
-                    sent_messages, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
+                    reserved_messages, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
                 self.recalled_memories = chat.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                    calibration=self.calibration)
+                    calibration=self.calibration, read_tools=self.read_tools, recent=recent_exchange(
+                        [message for message in sent_messages if self.labels.get(id(message)) == 'history']))
+                self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
             self.bind_recall_request(chat._turn_recall_request_id)
             for message in self.recalled_memories:
                 self.labels[id(message)] = 'memory.recalled'
