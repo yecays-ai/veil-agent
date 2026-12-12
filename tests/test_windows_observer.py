@@ -14,6 +14,7 @@ from veil.windows.desktop_access import IdleClock, desktop_access, program_input
 from veil.tools.tools_agent import tool_policy
 from veil.chat.request_context import model_tool_result
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.core.agent_types import RequestFailed
 from veil.windows.windows_discovery import SENSITIVE_LABEL
 from veil.windows.windows_observer import (
     ObservationError,
@@ -524,21 +525,31 @@ enabled = true
 
         def model(messages, **kwargs):
             requests.append([dict(message) for message in messages])
-            response = first if len(requests) == 1 else final
+            if len(requests) == 2:
+                raise RuntimeError('fictional provider outage')
+            response = first if len(requests) in (1, 3) else final
             return response, 100, 20, 0, 'stop'
 
         chat = Chat(cfg, store, Budget(store), Mock(side_effect=model),
                     tools=Tools(), output=lambda _: None)
 
-        reply = chat.send('Please read the open Notepad window.')
+        with self.assertRaises(RequestFailed):
+            chat.send('Please read the open Notepad window.')
+        original_request = next(row['request_id'] for row in store.read(chat.path) if row['role'] == 'user')
+        backend.controls = [{'type': 'TextControl', 'name': 'New visible label', 'value': '',
+                             'enabled': True, 'offscreen': False}]
+        reply = chat.send('Please reply now.', persist_user=False, force_reply=True,
+                          retry_of_request_id=original_request)
 
         self.assertEqual(reply, 'The note is visible.')
-        self.assertEqual(len(requests), 2)
-        image_messages = [message for message in requests[1]
+        self.assertEqual(len(requests), 4)
+        image_messages = [message for message in requests[3]
                           if message.get('role') == 'user' and isinstance(message.get('content'), list)
                           and any(item.get('type') == 'image_url' for item in message['content'])]
         self.assertEqual(len(image_messages), 1)
-        self.assertEqual(backend.capture_calls, 1)
+        self.assertEqual(backend.read_calls, 2)
+        self.assertEqual(backend.capture_calls, 2)
+        self.assertIn('New visible label', str(requests[3]))
         self.assertNotIn(PNG_DATA_URI, str(store.read('test/chat.jsonl')))
         activity = store.read('test/tools.jsonl')
         self.assertTrue(any(item.get('state') == '进行中' for item in activity))

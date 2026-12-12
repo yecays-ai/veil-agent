@@ -26,6 +26,7 @@ from veil.core.agent_types import (identity_text,
 from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
+from veil.tools.tool_access import replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
 
 
@@ -744,11 +745,12 @@ class ToolTurn:
                         else call.function.name if call.function.name.startswith('mcp__') else None)
             mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
             side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            replay_side_effect = replay_has_side_effect(checkpoint_name, mcp_side_effect)
             if self.autonomy and side_effect and chat.tools and isinstance(args, dict) and not mcp_name:
                 summary = chat.tools.preview_summary(checkpoint_name, args)
             target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
             replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
-                                             side_effect if self.autonomy else mcp_side_effect, target)
+                                             replay_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
@@ -760,7 +762,7 @@ class ToolTurn:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id,
@@ -771,12 +773,12 @@ class ToolTurn:
                                                   '结果未知', summary,
                                                   chat._internal_note(call.function.name, exc, args),
                                                   self.checkpoint_resuming,
-                                                  mcp_side_effect, checkpoint_name)
+                                                  replay_side_effect, checkpoint_name)
                     raise
                 if not self.autonomy:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               execution.state, execution.summary, execution.result,
-                                              self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
             if execution.state == '成功' and chat.sent_messages:
                 self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
                 sent_in_this_step = True
@@ -836,11 +838,12 @@ class ToolTurn:
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             record_investigation = not (self.autonomy or private_print)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
+            replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
             # Sticker saves match by exact arguments, not a shared tool summary.
             target = chat.long_tasks.checkpoint_target(
                 checkpoint_name, args, checkpoint_name if checkpoint_name == 'stickers' else summary)
             replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
-                                             side_effect if self.autonomy else classified_side_effect, target)
+                                             replay_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
@@ -853,7 +856,7 @@ class ToolTurn:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, classified_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id,
@@ -866,12 +869,12 @@ class ToolTurn:
                     if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
-                                                  self.checkpoint_resuming, classified_side_effect, checkpoint_name)
+                                                  self.checkpoint_resuming, replay_side_effect, checkpoint_name)
                     raise
             if record_investigation and not replay_block:
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
-                                          self.checkpoint_resuming, classified_side_effect, checkpoint_name)
+                                          self.checkpoint_resuming, replay_side_effect, checkpoint_name)
             args_hash = tool_arguments_hash(call.function.arguments)
             result_hash = stable_hash(execution.result)
             result_key = (canonical_name or call.function.name, args_hash)

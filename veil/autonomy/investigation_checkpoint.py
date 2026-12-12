@@ -10,6 +10,7 @@ from veil.core.facts import stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
 from veil.chat.stickers import sticker_write_requested
+from veil.tools.tool_access import replay_has_side_effect
 from veil import prompts
 
 
@@ -150,8 +151,7 @@ class InvestigationCheckpoint:
                 side_effect = sticker_write_requested(arguments)
                 if not side_effect:
                     return None
-            if side_effect is None:
-                side_effect = canonical_name not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'}
+            side_effect = replay_has_side_effect(canonical_name, side_effect)
             if not side_effect:
                 return None
             if autonomy and side_effect:
@@ -243,8 +243,8 @@ class InvestigationCheckpoint:
             from veil.chat.chat_search import safe_tool_activity_detail
             from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:
-                side_effect = (sticker_write_requested(arguments) if canonical == 'stickers'
-                               else canonical not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'})
+                side_effect = replay_has_side_effect(canonical, sticker_write_requested(arguments)
+                                                     if canonical == 'stickers' else None)
                 if canonical in WINDOWS_INTERACTION_TOOL_NAMES and canonical not in READ_ONLY_TOOLS:
                     side_effect = True
                 if canonical.startswith('mcp__'):

@@ -83,3 +83,7 @@ def tools_with(flag):
 
 SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
+
+
+def replay_has_side_effect(name, explicit=None):
+    return explicit if explicit is not None else name not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'}
