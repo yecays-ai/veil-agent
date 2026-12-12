@@ -120,10 +120,15 @@ class EventStory:
         return max(1000, budget)
 
     def _merge_many(self, stages, previous, budget=None, *, review=False):
-        story, through = previous, None
-        for chunk in self._story_batches(stages, budget):
-            story = self._merge_story_chunk(story, chunk, review=review)
-            review = False
+        batches = self._story_batches(stages, budget)
+        # Rebuild from retained stages first. Only the last batch can judge the old revision
+        # against the retained material instead of dropping a correction before its stage arrives.
+        story, through = ('' if review else previous), None
+        for index, chunk in enumerate(batches):
+            if review and previous and index == len(batches) - 1:
+                story = self._merge_story_chunk(previous, chunk, review=True, earlier_stage_draft=story)
+            else:
+                story = self._merge_story_chunk(story, chunk)
             if not story:
                 return '', True, None
             through = chunk[-1].get('at') or chunk[-1].get('saved_at') or through
@@ -192,16 +197,17 @@ class EventStory:
             parts.append(current)
         return parts or [text[:budget]]
 
-    def _story_tokens(self, chunk, previous):
-        material = len(previous) + sum(len(str(stage.get('text') or '')) for stage in chunk)
+    def _story_tokens(self, chunk, prior_chars):
+        material = prior_chars + sum(len(str(stage.get('text') or '')) for stage in chunk)
         return max(1200, min(8000, _tokens_for_chars(material)))
 
-    def _merge_story_chunk(self, previous, chunk, *, review=False):
+    def _merge_story_chunk(self, previous, chunk, *, review=False, earlier_stage_draft=''):
         """Let the model narrate one bounded batch; stored stages remain the factual authority."""
         prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
             'existing_story': previous,
             'review_all_stages': review,
+            **({'earlier_stage_draft': earlier_stage_draft} if earlier_stage_draft else {}),
             'stages': [{'at': stage.get('at'), 'text': stage.get('text'),
                         'his_reading': stage.get('interpretation'),
                         **({'part': stage['part']} if stage.get('part') else {})} for stage in chunk],
@@ -217,7 +223,8 @@ class EventStory:
         limit = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
         if limit and estimate_request_tokens(messages) > limit:
             return None
-        output, finish = self._call_story_model(messages, self._story_tokens(chunk, previous))
+        prior_chars = max(len(previous), len(earlier_stage_draft))
+        output, finish = self._call_story_model(messages, self._story_tokens(chunk, prior_chars))
         if finish not in (None, 'stop'):
             return None
         result = parse_json_object(output)

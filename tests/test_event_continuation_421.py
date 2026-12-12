@@ -505,6 +505,57 @@ class ContinuationTests(Fixture):
         self.assertEqual(set(event.get('story_coverage') or []),
                          {stage['stage_id'] for stage in self.events.stages(event_id)})
 
+    def test_multibatch_split_rebuild_reviews_original_revision_with_all_retained_material(self):
+        opening = 'The lantern was bright. ' * 33
+        later = 'The window moved. ' * 43 + 'The lantern moved with the glass.'
+        unrelated = 'A separate account argument. ACCOUNT-ONLY.'
+        result, status, _ = self.save(opening, 'The lantern')
+        self.assertEqual(status, '成功', result)
+        search, status, _ = self.native.invoke('breath_search', {'query': 'lantern'})
+        self.assertEqual(status, '成功', search)
+        mid = search.split('[Memory ID: ')[1].split(' |')[0]
+        eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
+        for text in (later, unrelated):
+            receipt, status, _ = self.save(text, link_to=mid)
+            self.assertEqual(status, '成功', receipt)
+
+        correction = 'I no longer blame her: the lantern was just a reflection.'
+        revision = correction + ' ' + unrelated
+        _, status, _ = self.native.invoke('breath_search', {'query': 'lantern'})
+        self.assertEqual(status, '成功')
+        receipt, status, _ = self.save(revision, target_id=mid)
+        self.assertEqual(status, '成功', receipt)
+        moved = next(stage for stage in self.events.stages(eid) if stage['text'] == unrelated)
+        requests = []
+
+        def compose(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            requests.append(payload)
+            text = ' '.join(stage['text'] for stage in payload['stages'])
+            if payload.get('earlier_stage_draft'):
+                text = payload['earlier_stage_draft'] + ' ' + text
+                if correction in payload['existing_story'] and later.strip() in text:
+                    text = 'The lantern moved with the window. ' + correction
+            return json.dumps({'story': text}), 1, 1, 0, 'stop'
+
+        self.events.model = compose
+        new_id = self.events.split_event(eid, [moved['stage_id']], 'The account argument')
+        self.assertIsNotNone(new_id)
+        self.assertEqual(len(requests), 3)  # Two batches for the old event, one for the moved stage.
+        first, final = [payload for payload in requests
+                        if all(stage['text'] != unrelated for stage in payload['stages'])]
+        self.assertFalse(first['review_all_stages'])
+        self.assertEqual(first['existing_story'], '')
+        self.assertTrue(final['review_all_stages'])
+        self.assertEqual(final['existing_story'], revision)
+        self.assertEqual(final['earlier_stage_draft'], opening.strip())
+        self.assertEqual(final['stages'][0]['text'], later)
+        read, status, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        self.assertEqual(status, '成功', read)
+        self.assertIn(correction, json.loads(read)['text'])
+        self.assertNotIn('ACCOUNT-ONLY', json.loads(read)['text'])
+        self.assertIn('ACCOUNT-ONLY', self.events.detail(new_id)['story'])
+
     def test_a_wrong_group_can_be_split_with_stories_indexes_and_sources_rebuilt(self):
         source = {'kind': 'chat', 'from': '2026-11-20T10:00:00+08:00',
                   'to': '2026-11-20T10:05:00+08:00', 'message_ids': ['u1', 'a1'], 'count': 2}
