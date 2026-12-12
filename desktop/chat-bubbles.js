@@ -128,6 +128,45 @@ async function fetchBubbleTranslation(text,job){
   }
 }
 
+let readBubbleObserver, readBubbleBatch;
+const viewedBubbles=new Set(), pendingBubbleReads=new Set();
+function observeReadBubble(node,preview){
+  if(preview||!node.dataset.messageId||node.classList.contains('recalled'))return;
+  if(!readBubbleObserver){
+    readBubbleObserver=new IntersectionObserver(entries=>{
+      for(const {target,intersectionRatio} of entries){
+        if(!target.isConnected){readBubbleObserver.unobserve(target);continue}
+        if(intersectionRatio<=0||document.hidden||!document.hasFocus()||log.hidden||
+            target.classList.contains('recalled')||viewedBubbles.has(target.dataset.messageId))continue;
+        viewedBubbles.add(target.dataset.messageId);
+        pendingBubbleReads.add(target.dataset.messageId);
+        readBubbleObserver.unobserve(target);
+      }
+      if(pendingBubbleReads.size&&!readBubbleBatch)readBubbleBatch=setTimeout(sendBubbleReads,80);
+    },{root:log});
+    const refresh=()=>{
+      if(document.hidden||!document.hasFocus())return;
+      for(const target of col.querySelectorAll('.msg.assistant[data-message-id]:not(.recalled)')){
+        if(viewedBubbles.has(target.dataset.messageId))continue;
+        readBubbleObserver.unobserve(target);
+        readBubbleObserver.observe(target);
+      }
+    };
+    document.addEventListener('visibilitychange',refresh);
+    window.addEventListener('focus',refresh);
+  }
+  if(!viewedBubbles.has(node.dataset.messageId))readBubbleObserver.observe(node);
+}
+async function sendBubbleReads(){
+  readBubbleBatch=null;
+  const ids=[...pendingBubbleReads].slice(0,100);
+  for(const id of ids)pendingBubbleReads.delete(id);
+  try{
+    if(!(await api('/api/message/action',{action:'read',message_ids:ids})).ok)throw Error('read receipt');
+  }catch(_){for(const id of ids)viewedBubbles.delete(id)}
+  if(pendingBubbleReads.size&&!readBubbleBatch)readBubbleBatch=setTimeout(sendBubbleReads,80);
+}
+
 let stopReplyPending=false, stopReplyInFlight=false;
 function phoneComposerOpen(){
   return window.veilMobile&&(composerPanel||window.veilMobile.isEditingDraft?.()||document.documentElement.classList.contains('phone-keyboard-open'));

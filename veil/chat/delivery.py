@@ -10,6 +10,25 @@ from veil.chat.bubble_split import split_bubbles
 from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, UserError, now
 
 
+def read_receipts(chat):
+    receipts = {}
+    for row in chat.store.read_incremental(f'{chat.cfg.id}/message-processing.jsonl'):
+        for message_id in row.get('viewed_message_ids', ()):
+            receipts.setdefault(message_id, row['time'])
+    return receipts
+
+
+def record_read_receipts(chat, message_ids):
+    if (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
+            or any(not isinstance(mid, str) or not 1 <= len(mid) <= 100 for mid in message_ids)):
+        raise UserError('无效的已读消息。')
+    visible = {row.get('message_id') for row in chat.history_events
+               if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')}
+    new = (set(message_ids) & visible) - read_receipts(chat).keys()
+    if new:
+        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {'viewed_message_ids': sorted(new)})
+
+
 @contextmanager
 def saving():
     # Once a reply is available, finish saving before honoring Ctrl+C.

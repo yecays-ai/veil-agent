@@ -503,7 +503,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   }
   if(d.parentNode!==col||d.nextSibling!==end)col.insertBefore(d,end);
   if(d.dataset.photoGroup)refreshPhotoStack(d.dataset.photoGroup);
-  if(kind==='user')syncMessageReceipt();
+  if(kind==='user')syncMessageReceipt();else if(kind==='assistant')observeReadBubble(d,preview);
   return d;
 }
 function traceBlock(requestId){

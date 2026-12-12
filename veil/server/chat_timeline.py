@@ -8,6 +8,43 @@ from veil.core.agent_types import ChatOutput, UserError, now
 PROCESSING_LOG = 'message-processing.jsonl'
 
 
+def post_message_action(handler, body):
+    action, message_id = body.get('action'), body.get('message_id')
+    if action == 'read':
+        from veil.chat.delivery import record_read_receipts
+        if handler.hub.chat is None:
+            handler._send(409, {'ok': False})
+            return
+        try:
+            with handler.hub.cond:
+                record_read_receipts(handler.hub.chat, body.get('message_ids'))
+        except UserError as exc:
+            handler._send(400, {'ok': False, 'error': str(exc)})
+        except OSError:
+            handler._send(503, {'ok': False, 'error': '已读未能保存。'})
+        else:
+            handler._send(200, {'ok': True})
+        return
+    if action == 'memory':
+        try:
+            items = handler.hub.message_memory(message_id)
+        except UserError as exc:
+            handler._send(409, {'ok': False, 'message': str(exc)})
+        else:
+            handler._send(200, {'ok': True, 'items': items,
+                             'kinds': handler.hub.message_memory_kinds(message_id, items)})
+        return
+    result = handler.hub.message_action(action, message_id, message_ids=body.get('message_ids'),
+                                content=body.get('content'), favorite=body.get('favorite'),
+                                card=body.get('card'))
+    accepted = result in ('已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。',
+                          '消息已更新。', '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。',
+                          '虚拟卡片状态已更新。')
+    handler._send(200 if accepted else 409,
+               {'ok': accepted, 'message': result, 'action': action if accepted else None})
+    return
+
+
 def _chat_processing(chat):
     """Project ordinary batches onto surviving user messages in the current conversation."""
     users = {row['message_id']: row.get('request_id') for row in chat.history_events

@@ -92,6 +92,40 @@ output_cny_per_million = "8"
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_lan_read_receipt_reaches_chat_and_next_autonomous_turn(self):
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        self.hub.ready = True
+        chat.send('First', message_id='user-first')
+        self.model.return_value = ('Another fictional reply', 100, 20, 10)
+        chat.send('Second', message_id='user-second')
+        from veil.server.chat_timeline import restore_chat_timeline
+        restore_chat_timeline(self.hub, chat)
+        by_text = {e['text']: e['message_id'] for e in self.call('/api/events')[1]['events']
+                   if e['kind'] == 'assistant'}
+        visible_id = by_text['Another fictional reply']
+        report = {'action': 'read', 'message_ids': [visible_id, 'user-first', 'unknown']}
+        path = '/api/message/action'
+        self.assertEqual(self.call(path, report, token='wrong')[0], 403)
+        calls = self.model.call_count
+        self.assertEqual(self.call(path, report)[0], 200)
+        self.assertEqual(self.call(path, report)[0], 200)
+        self.assertEqual(self.model.call_count, calls)
+        records = [r for r in self.store.read('test/message-processing.jsonl') if r.get('viewed_message_ids')]
+        self.assertEqual([r['viewed_message_ids'] for r in records], [[visible_id]])
+
+        for autonomy in (True, False):
+            with self.subTest(autonomy=autonomy):
+                reopened = Chat(self.cfg, self.store, Budget(self.store), self.model, output=lambda _: None)
+                self.model.return_value = ('A new fictional reply', 100, 20, 10)
+                reopened.send('A synthetic wake' if autonomy else 'An unrelated question',
+                              autonomy=autonomy, persist_user=not autonomy)
+                messages = self.model.call_args.args[0]
+                read_bubbles = [msg['content'] for msg in messages
+                                if msg['role'] == 'assistant' and '[Read by Lan at ' in msg['content']]
+                self.assertEqual(len(read_bubbles), 1)
+                self.assertIn('Another fictional reply', read_bubbles[0])
+
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
         from veil.system import request_snapshots
         self.assertEqual(self.call('/api/request-snapshots')[0], 503)
