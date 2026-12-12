@@ -473,6 +473,50 @@ test('model settings fetch relay models without a text-only input dropdown', asy
 });
 
 
+test('catalog sizing preserves manual input and ignores a cancelled endpoint edit', async () => {
+  const vm = require('node:vm');
+  const script = (await read('chat-model-settings.js')).replace('  return renderModels;', `
+    return { setup(view){modelsView=view}, openEndpointForm, openModelForm };
+  `);
+  const node = ()=>({value:'',dataset:{},children:[],append(x){this.children.push(x)},
+    replaceChildren(...items){this.children=items},setAttribute(){},focus(){}});
+  const nodes=new Map();
+  const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id)};
+  const saved=[];
+  const endpoint={id:'e1',name:'Relay',base_url:'https://saved.invalid/v1'};
+  const ctx={window:{},document:{createElement:node,querySelectorAll:()=>[]}};
+  vm.runInNewContext(script,ctx);
+  const settings=ctx.window.createVeilModelSettings({$,syncVeilSelect(){},isStopping:()=>false,add(){},
+    api:async(path,body)=>{
+      if(path==='/api/models/fetch'){
+        const models=body.base_url?[{id:'unknown',max_output_tokens:1}]:
+          [{id:'unknown'},{id:'sized',max_input_tokens:480000,max_output_tokens:25000}];
+        return {ok:true,json:async()=>({ok:true,models})};
+      }
+      saved.push(JSON.parse(JSON.stringify(body)));
+      return {ok:false,json:async()=>({})};
+    }});
+  settings.setup({endpoints:[endpoint],models:[],use:{},output_limit_overrides:{}});
+  settings.openEndpointForm(endpoint);
+  $('endpoint-url').value='https://unsaved.invalid/v1';
+  await $('endpoint-fetch').onclick();
+  $('endpoint-cancel').onclick();
+  settings.openModelForm(null);
+  $('model-name').value='unknown';
+  $('model-max-input').value='120000';
+  await $('model-form').onsubmit({preventDefault(){}});
+  assert.equal(saved.at(-1).models[0].max_input_tokens,120000);
+  assert.equal(saved.at(-1).models[0].provider_output_tokens,undefined);
+  await $('model-fetch-btn').onclick();
+  $('model-fetch-list').children[0].onclick();
+  assert.equal($('model-max-input').value,'120000');
+  $('model-fetch-list').children[1].onclick();
+  $('model-max-input').value='';
+  await $('model-form').onsubmit({preventDefault(){}});
+  assert.equal(saved.at(-1).models[0].max_input_tokens,480000);
+  assert.equal(saved.at(-1).models[0].provider_output_tokens,25000);
+});
+
 test('two different requests with the same error text both stay visible, and a repeated event renders once', async () => {
   const vm = require('node:vm');
   const script = await read('chat.js');
