@@ -1,6 +1,6 @@
 // Approval alerts: a desktop notification only for decisions waiting on the user.
 (function(){
-  let approvalsPrimed=false, requestedApproval=''; const seenApprovalIds=new Set();
+  let approvalsPrimed=false, requestedApproval='', lookupApproval=null; const seenApprovalIds=new Set();
   function notifyNewApprovals(pending){
     const fresh=pending.filter(item=>!seenApprovalIds.has(item.id));
     pending.forEach(item=>seenApprovalIds.add(item.id));
@@ -64,7 +64,7 @@
   function openChat(approvalId){
     window.setPage('chat');
     requestedApproval=typeof approvalId==='string'?approvalId:'';
-    if(requestedApproval)focusRequested();
+    if(requestedApproval){focusRequested();if(requestedApproval&&!requestedApproval.startsWith('live-'))void lookupApproval?.(requestedApproval);}
     else document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});
   }
   function renderTimeline(d,kind,text,time){
@@ -127,6 +127,14 @@
       yes.disabled=no.disabled=false;
     }
   }
+      lookupApproval=async id=>{
+      await loadPendingApprovals(true);
+      if(pendingApprovalError||requestedApproval!==id)return;
+      requestedApproval='';
+      const state=pendingApprovalItems.find(item=>item.id===id)?.status;
+      const label={approved:'这条申请已经同意。',denied:'这条申请已经拒绝。',expired:'这条申请已过期。',revoked:'这条申请已撤销。'};
+      notify(label[state]||'这条申请已不在待处理列表。');
+    };
     window.decidePending=decidePending;
     return {get items(){return pendingApprovalItems},load:loadPendingApprovals};
   }

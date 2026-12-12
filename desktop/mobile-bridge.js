@@ -32,9 +32,13 @@ if (!window.veilDesktop) {
     if (path === '/api/brain/consolidation/run' || path === '/api/brain/health/scan') timeoutMs = 120000;
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     try {
+      const binding = window.veilMobile.pushBinding;
+      const view = binding && path.startsWith('/api/events?')
+        ? {'X-Veil-Phone-View': binding + (document.visibilityState === 'visible' && document.body.dataset.currentPage === 'chat' ? ':chat' : ':other')}
+        : {};
       const response = await fetch(path, {
         method: body ? 'POST' : 'GET',
-        headers: { 'X-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { 'X-Token': token, ...view, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: controller.signal,
         cache: 'no-store',
@@ -418,14 +422,19 @@ if (document.documentElement.classList.contains('mobile')) {
           await subscription.unsubscribe();
           subscription = null;
         }
-        let enabled = setup.data.subscribed;
-        if (enabled && !subscription) showStatus('这台手机没有有效订阅，请关闭后重新开启。');
+        const localBinding = subscription
+          ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint))),
+            value => value.toString(16).padStart(2, '0')).join('')
+          : null;
+        let enabled = Boolean(localBinding && localBinding === setup.data.binding && Notification.permission === 'granted');
+        if (setup.data.subscribed && !enabled) showStatus('这台手机未接收通知，可在这里开启。');
         const rememberLaunch = async () => {
           const launch = new URL('/mobile/', location.origin);
           launch.searchParams.set('t', new URLSearchParams(location.search).get('t') || '');
           await (await caches.open('veil-phone-push')).put('/mobile/push-launch', new Response(launch.href));
         };
-        if (enabled && subscription) await rememberLaunch();
+        if (enabled) await rememberLaunch();
+        if (window.veilMobile) window.veilMobile.pushBinding = enabled ? localBinding : null;
         const render = () => {
           toggle.disabled = false;
           toggle.checked = enabled;
@@ -442,6 +451,7 @@ if (document.documentElement.classList.contains('mobile')) {
             const next = await api('/api/mobile/push', { subscription: enabled ? null : subscription.toJSON() });
             if (!next.ok) throw new Error(next.data.error || '通知设置没保存。');
             enabled = !enabled;
+            if (window.veilMobile) window.veilMobile.pushBinding = enabled ? next.data.binding : null;
             if (!enabled) {
               await caches.delete('veil-phone-push');
               await subscription?.unsubscribe();

@@ -1,8 +1,10 @@
 """Opt-in lock-screen reminders for messages and requests."""
 import base64
+import hashlib
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Thread
@@ -96,6 +98,35 @@ def _subscription(body):
     return {'endpoint': endpoint, 'keys': {k: keys[k] for k in ('p256dh', 'auth')}}
 
 
+def _binding(subscription):
+    return hashlib.sha256(subscription['endpoint'].encode()).hexdigest() if subscription else None
+
+
+def record_phone_view(hub, value, after):
+    binding, separator, view = value.partition(':')
+    if not separator or view not in {'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
+        return
+    with hub.cond:
+        hub.phone_view = (binding, view == 'chat', min(after, hub.last_event_id), time.monotonic())
+        hub.cond.notify_all()
+
+
+def _phone_saw_message(hub, event_id, binding):
+    # An existing phone poll is the only signal. Wait for its next cursor to confirm this
+    # specific message, rather than dropping a notification because the page was just visible.
+    def current():
+        seen, visible, after, stamp = getattr(hub, 'phone_view', (None, False, 0, 0))
+        return seen == binding and visible and time.monotonic() - stamp < 2, after
+
+    with hub.cond:
+        visible, _ = current()
+        if not visible:
+            return False
+        hub.cond.wait_for(lambda: not current()[0] or current()[1] >= event_id, timeout=2)
+        visible, after = current()
+        return visible and after >= event_id
+
+
 def web_push_settings(root, character, body=None):
     from cryptography.hazmat.primitives import serialization
 
@@ -123,7 +154,7 @@ def web_push_settings(root, character, body=None):
         key = serialization.load_pem_private_key(state['key'].encode('ascii'), password=None)
         public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         return 200, {'public_key': base64.urlsafe_b64encode(public).decode('ascii').rstrip('='),
-                     'subscribed': bool(state['subscription'])}
+                     'subscribed': bool(state['subscription']), 'binding': _binding(state['subscription'])}
 
 
 def _send_web(state, kind, title, approval=None):
@@ -142,8 +173,8 @@ def _send_web(state, kind, title, approval=None):
         with NoRedirect() as session:
             response = webpush(subscription_info=subscription, vapid_private_key=vapid,
                 vapid_claims={'sub': 'https://github.com/yecays-ai/veil-agent'},
-                data=json.dumps({'kind': kind, 'title': title, 'body': KINDS[kind][1]
-                                 if kind != 'test' else '网页通知测试到了。',
+                data=json.dumps({'kind': kind, 'title': title, 'body': '网页通知测试到了。' if kind == 'test' else (
+                                     '' if kind == 'chat' else KINDS[kind][1]),
                                  **({'approval': approval} if approval else {})}, ensure_ascii=False),
                 ttl=180, timeout=5, requests_session=session)
         return response.status_code
@@ -161,22 +192,36 @@ def _send_checked(path, state, kind, title, approval=None):
     return status
 
 
-def _deliver_web(path, previous, cfg, kind, store, approval):
+def _deliver_web(path, previous, cfg, kind, store, approval, view=None):
+    if view and _phone_saw_message(*view, _binding(previous)):
+        return False
     status = 0
     try:
         with exclusive_file_lock(path.with_suffix('.lock')):
             state = _web_state(path)
             if not state or state.get('subscription') != previous:
-                return  # Closed or replaced before this job started.
-            status = _send_checked(path, state, kind, cfg.name, approval)
+                return False  # Closed or replaced before this job started.
+            status = _send_checked(path, state, kind, KINDS[kind][1] if kind == 'chat' else KINDS[kind][0], approval)
             if 200 <= status < 300:
-                return
+                return True
     except (OSError, ValueError, KeyError, TypeError, ImportError):
         pass
     _record_failure(store, cfg.id, kind, 'web_rejected', status)
+    return False
 
 
-def notify(cfg, kind, *, store=None, approval=None):
+def send_screen_notice(cfg, kind, store):
+    path = _web_state_path(store.root, cfg.id)
+    try:
+        state = _web_state(path)
+        if state and state.get('subscription'):
+            return _deliver_web(path, state['subscription'], cfg, kind, store, None)
+    except (OSError, ValueError):
+        _record_failure(store, cfg.id, kind, 'setup')
+    return False
+
+
+def notify(cfg, kind, *, store=None, approval=None, view=None):
     character = getattr(cfg, 'id', None)
     root = getattr(store, 'root', None)
     if not character or root is None:
@@ -185,7 +230,7 @@ def notify(cfg, kind, *, store=None, approval=None):
         path = _web_state_path(root, character)
         state = _web_state(path)
         if state and state.get('subscription'):
-            Thread(target=_deliver_web, args=(path, state['subscription'], cfg, kind, store, approval),
+            Thread(target=_deliver_web, args=(path, state['subscription'], cfg, kind, store, approval, view),
                    daemon=True, name='veil-web-push').start()
     except (OSError, RuntimeError, ValueError):
         _record_failure(store, character, kind, 'setup')

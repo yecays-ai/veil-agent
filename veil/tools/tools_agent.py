@@ -1270,28 +1270,28 @@ class FilesystemTools:
                      'animation, position and duration.'),
                 received=args), '被拒绝', summary
         safe, fullscreen, reason = screen_state()
-        if reason == 'locked':
-            return identity_text("{user_name}'s screen is locked right now; nothing was shown.", self.cfg), '被拒绝', summary
-        if not safe:
-            return 'VEIL Desktop is not available on this platform; nothing was shown.', '出错', summary
-        fullscreen_fallback = command['style'] == 'popup' and fullscreen
-        if fullscreen_fallback:
+        if command['style'] == 'popup' and safe and fullscreen:
             command = {**command, 'style': 'danmaku', 'count': 1}
             summary = 'danmaku (fullscreen fallback)'
-        if not callable(handler):
-            return 'VEIL Desktop shell is not open; nothing was shown.', '出错', summary
-        try:
-            response = handler(command, request_id=request_id, call_id=call_id,
-                               autonomy_run_id=autonomy_run_id)
-        except Exception:
-            return ('The display could not be confirmed; nothing was reported as shown. '
-                    'Check the VEIL Desktop state before retrying.'), '出错', summary
+        response = {'reason': reason if not safe else 'unavailable'}
+        if callable(handler):
+            try:
+                response = handler(command, request_id=request_id, call_id=call_id,
+                                   autonomy_run_id=autonomy_run_id,
+                                   **({'desktop_unavailable': reason or 'platform'} if not safe else {}))
+            except Exception:
+                return ('The display could not be confirmed; nothing was reported as shown. '
+                        'Check the VEIL Desktop state before retrying.'), '出错', summary
+        if isinstance(response, dict) and response.get('state') == 'phone':
+            return 'Accepted for iPhone notification. Nothing was displayed on Windows.', '成功', summary
         if isinstance(response, dict) and response.get('state') == 'shown':
             if response.get('style') == 'danmaku' and command['style'] == 'popup':
                 summary = 'danmaku (fullscreen fallback)'
             return 'shown', '成功', summary
         if isinstance(response, dict) and response.get('reason') == 'locked':
             return identity_text("{user_name}'s screen is locked right now; nothing was shown.", self.cfg), '被拒绝', summary
+        if isinstance(response, dict) and response.get('reason') == 'platform':
+            return 'VEIL Desktop is not available on this platform; nothing was shown.', '出错', summary
         if isinstance(response, dict) and response.get('reason') == 'unavailable':
             return 'VEIL Desktop shell is not open; nothing was shown.', '出错', summary
         return ('The display could not be confirmed; the message may not have appeared. '
