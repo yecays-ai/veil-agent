@@ -1125,7 +1125,6 @@ class AutonomyController:
                     pass
                 answer = self.chat.send(self._context(wake_reason), **send_kwargs)
                 self._mark_missed_reported()
-                self.chat.apply_pending_recall()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
             if isinstance(run_snap, dict):

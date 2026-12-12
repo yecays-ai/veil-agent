@@ -171,16 +171,12 @@ output_cny_per_million = "8"
     def tearDown(self):
         self.directory.cleanup()
 
-    def test_message_that_expired_during_the_turn_is_skipped_without_stopping_the_service(self):
-        self.chat.pending_recall_message_id = 'a_old'
-        self.assertFalse(self.chat.apply_pending_recall())
-        self.assertIsNone(self.chat.pending_recall_message_id)
-        row = next(r for r in self.store.read('test/chat.jsonl') if r['message_id'] == 'a_old')
-        self.assertFalse(row.get('recalled'))
-
-    def test_unknown_message_is_rejected_the_same_way(self):
-        self.chat.pending_recall_message_id = 'missing'
-        self.assertFalse(self.chat.apply_pending_recall())
+    def test_expired_or_missing_assistant_message_is_not_withdrawn(self):
+        from veil.core.veil_agent import RecallRejected
+        for message_id in ('a_old', 'missing'):
+            with self.subTest(message_id=message_id), self.assertRaises(RecallRejected):
+                self.chat.recall_message(message_id, role='assistant')
+        self.assertFalse(self.store.read('test/chat.jsonl')[-1].get('recalled'))
 
     def test_storage_errors_are_not_mistaken_for_a_rejected_recall(self):
         from unittest.mock import patch

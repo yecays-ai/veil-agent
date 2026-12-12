@@ -736,7 +736,6 @@ output_cny_per_million = "8"
         from veil.core.agent_types import BudgetExceeded
         outputs = []
         self.chat.send = Mock(side_effect=[BudgetExceeded('本次费用上限会超过 ¥10/天，未发送。'), 'ok again'])
-        self.chat.apply_pending_recall = Mock()
         self.chat.reply_displayed = True
         run_chat(self.chat, Mock(side_effect=['first request', 'second request', '/quit']), outputs.append)
         self.assertEqual(self.chat.send.call_count, 2)

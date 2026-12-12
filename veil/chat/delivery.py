@@ -50,6 +50,110 @@ def read_reply_later(chat):
 
 class MessageDelivery:
 
+    def is_replaced_reply(self, row):
+        return bool(getattr(self, 'regeneration_parent_message_id', None)
+                    and row.get('message_id') in getattr(self, 'regeneration_replaced_ids', ()))
+
+    def publish_own_recall(self, row):
+        callback = getattr(self, 'message_recalled', None)
+        if callable(callback):
+            callback(row)
+
+    def quote_target(self, reference):
+        if not isinstance(reference, str):
+            return None
+        message_id = reference.removeprefix('chat:')
+        return next((row for row in self._chat_rows()
+                     if row.get('message_id') == message_id and row.get('role') == 'user'
+                     and not row.get('recalled')), None)
+
+    @staticmethod
+    def replaceable_reply(row):
+        return row.get('role') == 'assistant' and not any(
+            row.get(key) for key in ('print_receipt', 'virtual_card', 'virtual_card_event', 'recalled'))
+
+    def regeneration_has_reply(self):
+        return any(self.replaceable_reply(row) and row.get('request_id') == self._turn_recall_request_id
+                   for row in self._chat_rows())
+
+    def prepare_regeneration(self, message_id):
+        rows = self._chat_rows()
+        if message_id not in {row.get('message_id') for row in self.history_events}:
+            raise UserError('这条消息不在当前对话中，请重新打开菜单后再试。')
+        positions = {row['message_id']: index for index, row in enumerate(rows)}
+        selected_index = positions.get(message_id)
+        if selected_index is None:
+            raise UserError('找不到这条消息，请重新打开菜单后再试。')
+        selected = rows[selected_index]
+        request_id = selected.get('request_id')
+        if not self.replaceable_reply(selected) or not isinstance(request_id, str):
+            raise UserError(identity_text('这条 {character_name} 回复无法重新生成。', self.cfg))
+        turn_indexes = [index for index, row in enumerate(rows)
+                        if self.replaceable_reply(row) and row.get('request_id') == request_id]
+        if not turn_indexes or any((row.get('role') == 'user' or self.replaceable_reply(row))
+                                   and index > max(turn_indexes)
+                                   and row.get('request_id') != request_id
+                                   for index, row in enumerate(rows)):
+            raise UserError(identity_text('只能重新生成最近一轮 {character_name} 回复。', self.cfg))
+        first = min(turn_indexes)
+        parent_message_id = selected.get('regeneration_parent_message_id')
+        if parent_message_id is not None:
+            # A recorded parent that is gone (Lan deleted it) must not fall back to an
+            # older turn: finish_regeneration would then replace this reply.
+            user_index = next((index for index, row in enumerate(rows[:first])
+                               if row.get('role') == 'user'
+                               and row.get('message_id') == parent_message_id), None)
+            if user_index is None:
+                raise UserError('这轮回复对应的用户消息已删除，无法重新生成。')
+        else:
+            user_indexes = [index for index, row in enumerate(rows[:first])
+                            if row.get('role') == 'user' and row.get('request_id') == request_id]
+            user_index = user_indexes[-1] if user_indexes else None
+        if user_index is None and any(rows[index].get('autonomy_run_id') for index in turn_indexes):
+            # Autonomous messages answer no user request.
+            raise UserError(identity_text('{character_name} 自己主动发的消息无法重新生成。', self.cfg))
+        if user_index is None:
+            # Regenerated replies written before the parent ID was recorded use
+            # a fresh request ID. The nearest preceding user is the original turn.
+            user_index = next((index for index in range(first - 1, -1, -1)
+                               if rows[index].get('role') == 'user'), None)
+        if user_index is None:
+            raise UserError('找不到这轮回复对应的用户消息。')
+        user = dict(rows[user_index])
+        user['user_events'] = [dict(row) for row in rows
+                               if row.get('role') == 'user'
+                               and (row.get('message_id') == user['message_id']
+                                    or user.get('request_id')
+                                    and row.get('request_id') == user['request_id'])]
+        user['content'] = '\n'.join(row['content'] for row in user['user_events'])
+        removed = [rows[index]['message_id'] for index in turn_indexes]
+        self.regeneration_replaced_ids = frozenset(removed)
+        self.regeneration_release_refs = [ref for index in turn_indexes
+                                          for ref in (rows[index].get('memory_refs') or []) if isinstance(ref, str)]
+        # The user input is re-added once; confirmed receipts and other messages stay visible.
+        expression_ids = {row['message_id'] for row in user['user_events']}
+        if not any(row.get('message_id') in expression_ids for row in self.model_history_events):
+            raise UserError('找不到这轮回复对应的上下文。')
+        omitted = expression_ids | self.regeneration_replaced_ids
+        kept = [(row, message) for row, message in zip(self.model_history_events, self.history)
+                if row.get('message_id') not in omitted]
+        self.model_history_events = [row for row, _ in kept]
+        self.history = [message for _, message in kept]
+        return user, removed
+
+    def finish_regeneration(self, message_ids):
+        rows = self._chat_rows()
+        selected = set(message_ids)
+        indexes = [index for index, row in enumerate(rows) if row['message_id'] in selected]
+        if len(indexes) != len(selected):
+            raise UserError('重新生成的旧回复记录已变化；新回复已保存，旧回复仍保留。')
+        self.store.remove_records(self.path, indexes)
+        self.history, self.rounds = self.recent()
+        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
+            self.profile.invalidate_evidence_cache()
+        by_id = {row['message_id']: row for row in rows if row['message_id'] in selected}
+        return [by_id[message_id] for message_id in message_ids]
+
     def _discard_prepared_message(self, event):
         if event.get('media'):
             self.voice.discard(event['media'])
@@ -65,11 +169,12 @@ class MessageDelivery:
                 raise
             if track:
                 self.sent_messages.append(event['content'])
+                self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event:
                 self.history, self.rounds = self.recent()
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
-                              event.get('attachments')))
+                              event.get('attachments'), reply_to=event.get('reply_to')))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -265,6 +370,7 @@ class MessageDelivery:
             with saving():
                 self.store.append(self.path, event)
                 self.sent_messages.append(content)
+                self.sent_message_ids.append(message_id)
                 self.history, self.rounds = self.recent()
                 output = self.autonomy_message_output if autonomy else None
                 (output or self.output)(ChatOutput(
@@ -410,6 +516,7 @@ class MessageDelivery:
                             break
                     return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
+        allowed.add('reply_to')
         if callable(self.attachment_reader) and callable(self.attachment_saver):
             allowed.add('file')
         if callable(self.attachment_saver):
@@ -418,8 +525,11 @@ class MessageDelivery:
             allowed.add('sticker')
         if not isinstance(args, dict):
             return 'send_message requires non-empty text inside a JSON object.', '被拒绝', 'send_message'
+        quote = self.quote_target(args['reply_to']) if 'reply_to' in args else None
+        if 'reply_to' in args and quote is None:
+            return 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'send_message'
         if 'transfer' in args or 'gift' in args:
-            return self._send_virtual_card_message(args, allowed, request_id, tool_call_id)
+            return self._send_virtual_card_message(args, allowed - {'reply_to'}, request_id, tool_call_id)
         if 'sticker' in args and self.sticker_library is not None:
             # Ticket 222: a sticker is sent as the plain-text marker the chat window draws as a picture.
             if args.get('voice') is True:
@@ -485,9 +595,10 @@ class MessageDelivery:
         if 'file' in args and (not isinstance(args['file'], str) or
                                not args['file'].strip() or len(args['file']) > 240):
             return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload)
+        return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload,
+                                     reply_to=quote['message_id'] if quote else None)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None):
+    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
         if not autonomy and not print_receipt:
@@ -579,6 +690,8 @@ class MessageDelivery:
                 event['media'] = media
             if attachment:
                 event['attachments'] = [attachment]
+            if reply_to:
+                event['reply_to'] = reply_to
             if capture_payload is not None:
                 event['capture_source'] = {
                     'source': capture_payload.source,

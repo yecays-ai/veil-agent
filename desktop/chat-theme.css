@@ -301,3 +301,7 @@ body.detached-window[data-current-page="chat"] #log .msg {
 #wallpaper-crop input{flex:1;min-width:0;min-height:36px}
 #wallpaper-crop footer{display:flex;justify-content:flex-end;gap:8px}
 #wallpaper-crop footer button{min-height:40px}
+
+.chat-message-quote{display:block;max-width:100%;text-align:left;color:inherit;cursor:pointer}
+.chat-message-quote:disabled{color:inherit;cursor:default}
+.chat-message-quote span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

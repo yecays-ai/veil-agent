@@ -1448,7 +1448,6 @@ daily_budget_cny = "2"
         self.activity.set(True)
         self.hub.chat = self.chat
         self.hub.set_typing(True)
-        self.chat.pending_recall_message_id = None
         self.chat.output = self.hub.output
         self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
         self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
@@ -1536,7 +1535,6 @@ daily_budget_cny = "2"
         from veil.brain.recent_experiences import recent_experience_context, record_glance
         self.activity.set(True)
         self.hub.is_user_composing = lambda: True
-        self.chat.pending_recall_message_id = None
         self.chat.output = self.hub.output
 
         def fail_after_defer(*args, **kwargs):

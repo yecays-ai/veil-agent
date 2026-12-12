@@ -108,20 +108,36 @@ def reconcile_reply_later(chat):
     chat.store.replace(path, saved)
 
 
+def timeline_attachments(hub, attachments):
+    return [info for item in attachments or [] if isinstance(item, dict)
+            if (info := hub.attachment_info(item.get('id')))]
+
+
+def project_timeline_quotes(chat, events):
+    references = {row['reply_to'] for row in events if row.get('reply_to')}
+    if not references:
+        return events
+    sources = {row['message_id']: row.get('content', '')[:200] for row in chat._chat_rows()
+               if row['message_id'] in references and row.get('role') == 'user' and not row.get('recalled')}
+    return [{**row, 'quote_text': sources.get(row['reply_to'])} if row.get('reply_to') else row
+            for row in events]
+
+
 def restore_chat_timeline(hub, chat):
     for message in chat.history_events:
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)
         if message['role'] == 'assistant' and isinstance(media, dict):
             media = hub.register_voice_media(media)
-        attachments = [hub.attachment_info(item.get('id')) for item in message.get('attachments', [])
-                       if isinstance(item, dict)]
-        attachments = [item for item in attachments if item]
+        attachments = timeline_attachments(hub, message.get('attachments'))
+
         hub.push(message['role'], message['content'], time=message['time'], history=True,
                  message_id=message['message_id'], request_id=message.get('request_id'),
                  favorite=message.get('favorite') is True,
                  memory_refs=message.get('memory_refs', []),
                  **({'attachments': attachments} if attachments else {}),
+                 **({'recalled': True} if message.get('recalled') else
+                    {'reply_to': message['reply_to']} if message.get('reply_to') else {}),
                  **({'media': media} if media else {}),
                  **({'virtual_card': message['virtual_card']} if isinstance(message.get('virtual_card'), dict) else {}),
                  **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))

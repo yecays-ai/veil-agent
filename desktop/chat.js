@@ -144,12 +144,13 @@ function showEvent(e,motion=false){
     return;
   }
   if(e.kind==='message_removed'){
-    removeMessageBubble(e.message_id);
+    removeMessageBubble(e.message_id);refreshMessageQuotes(e.message_id,null);
     return;
   }
   if(e.kind==='message_recalled'){
     const node=findMessageBubble(e.message_id);
     if(node){discardBubbleTranslation(node);closeMessageActions();moveAssistantHeadToNext(node);node.classList.add('recalled');node.replaceChildren();node.textContent='已撤回这条消息';node.dataset.messageText='[Message recalled]';node.removeAttribute('data-media-id');detachPhotoBubble(node);scrollIfFollowing(syncMessageReceipt)}
+    refreshMessageQuotes(e.message_id,null);
     return;
   }
   if(e.kind==='message_updated'){
@@ -160,10 +161,11 @@ function showEvent(e,motion=false){
         node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');
         if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);
         if(head)node.prepend(head);
-        updateFavoriteBadge(node,node.dataset.favorite==='true');
+        updateFavoriteBadge(node,node.dataset.favorite==='true');drawMessageQuote(node);
         if(!e.virtual_card)queueBubbleTranslation(node,e.text);
       }
-      if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
+      if(e.edited===true&&typeof e.text==='string')refreshMessageQuotes(e.message_id,e.text);
+    if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
       if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
     }
     return;
@@ -194,9 +196,9 @@ function showEvent(e,motion=false){
   }
   const pending=e.kind==='user'&&takePendingText(e.request_id||e.message_id);
   if(pending){
-    scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending));
+    scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending,e));
   }else{
-    renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event)),motion);
+    renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
   }
   if(e.kind==='approval'&&e.id!==pendingApproval){
     const card=col.querySelector('.approval[data-id="'+e.id+'"]');
@@ -428,7 +430,7 @@ function renderVirtualCardEvent(node,event){
   if(avatarHead)node.prepend(avatarHead);
   updateFavoriteBadge(node,favorite);
 }
-function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null){
+function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null){
   if(kind==='error'){
     // 只按事件身份去重：同一请求/同一事件重复送达只显示一次；不同请求相同文案都必须显示。
     if(requestId&&displayedErrorRequests.has(requestId))return;
@@ -471,6 +473,8 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
     if(preview)d.dataset.previewText=text;else delete d.dataset.previewText;
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
+    if(event?.recalled){d.classList.add('recalled');d.textContent='已撤回这条消息'}
+    else if(event?.reply_to)setMessageQuote(d,event.reply_to,event.quote_text);
     updateFavoriteBadge(d,d.dataset.favorite==='true');
     d.classList.toggle('is-selected',selectedMessageIds.has(messageId));
     if(!preview)previousMessage={kind,time:stamp};
@@ -580,13 +584,6 @@ function recallAllowed(node){
   const alreadyAnswered=[...col.querySelectorAll('.msg.assistant[data-message-id]')].some(reply=>reply.dataset.requestId===node.dataset.requestId);
   return node.classList.contains('user')&&!alreadyAnswered&&Number.isFinite(sentAt)&&Date.now()>=sentAt&&Date.now()-sentAt<=120000;
 }
-function quoteMessage(node){
-  const who=node.classList.contains('assistant')?($('title').textContent||(characterName())):'我';
-  pendingQuote={who,text:node.dataset.messageText||''};
-  $('quote-author').textContent=who;$('quote-text').textContent=pendingQuote.text;$('quote-bar').hidden=false;
-  box.focus();box.setSelectionRange(box.value.length,box.value.length);
-}
-function clearQuote() {pendingQuote=null;$('quote-bar').hidden=true;}
 $('quote-cancel').onclick=clearQuote;
 function memoryDisplay(raw){
   const match=raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)([\s\S]*)$/);
