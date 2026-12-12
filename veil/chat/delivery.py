@@ -18,6 +18,22 @@ def read_receipts(chat):
     return receipts
 
 
+def project_open_read_receipts(chat, history, events):
+    """A new human reply closes the earlier run of outgoing messages."""
+    from veil.life.life_state import local_time_label
+    receipts = read_receipts(chat) if events else {}
+    if not receipts:
+        return
+    for event, message in reversed(list(zip(events, history))):
+        if event.get('recalled'):
+            continue
+        if event['role'] == 'user':
+            break
+        if (event['role'] == 'assistant' and event.get('origin') == 'reply'
+                and (seen := receipts.get(event.get('message_id')))):
+            message['content'] += f'\n[Read by {user_name(chat.cfg)} at {local_time_label(seen)}]'
+
+
 def record_read_receipts(chat, message_ids):
     if (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
             or any(not isinstance(mid, str) or not 1 <= len(mid) <= 100 for mid in message_ids)):

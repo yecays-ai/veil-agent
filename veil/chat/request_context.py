@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 
 from veil import prompts
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
-from veil.chat.delivery import read_receipts
+from veil.chat.delivery import project_open_read_receipts
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
-from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now, user_name
+from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
@@ -946,13 +946,8 @@ class InitialRequest:
             self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
-        if model_events:
-            from veil.life.life_state import local_time_label
-            receipts = read_receipts(chat)
-            for event, message in zip(model_events, self.history):
-                if (event.get('role') == 'assistant' and event.get('origin') == 'reply'
-                        and not event.get('recalled') and (seen := receipts.get(event.get('message_id')))):
-                    message['content'] += f'\n[Read by {user_name(chat.cfg)} at {local_time_label(seen)}]'
+        if autonomy or not persist_user:
+            project_open_read_receipts(chat, self.history, model_events)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None
