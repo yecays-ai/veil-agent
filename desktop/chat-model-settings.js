@@ -49,8 +49,8 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     const models=$('model-list');models.replaceChildren();
     for(const m of view.models)models.append(modelItem(modelName(m),m.model+' · '+modelPrice(m)+(m.builtin?' · 最长输入 '+m.max_input_tokens+' · 输出上限 '+(m.max_output_tokens??view.output_limits.chat):' · 思考'+(m.thinking?'开':'关')),
       m.builtin?()=>openBuiltinForm(m):()=>openModelForm(m),m.builtin?null:()=>saveModels({models:modelsPayload().models.filter(x=>x.id!==m.id)},'模型已删除。')));
-    $('model-chat-output-limit').value=view.output_limits.chat;
-    $('model-tools-output-limit').value=view.output_limits.tools;
+    $('model-chat-output-limit').value=view.output_limit_overrides?.chat??'';
+    $('model-tools-output-limit').value=view.output_limit_overrides?.tools??'';
     $('add-model').disabled=!view.endpoints.length;
     renderFallbacks();
     renderAdvanced();
@@ -78,9 +78,9 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     const v=modelsView;
     const use={...v.use};if(!v.use_explicit?.autonomy)delete use.autonomy;
     return {endpoints:v.endpoints.map(e=>({id:e.id,name:e.name,base_url:e.base_url})),
-      models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','reasoning_field','input_modalities'])if(m[k]!==undefined)out[k]=m[k];return out}),
+      models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','provider_output_tokens','reasoning_field','input_modalities'])if(m[k]!==undefined)out[k]=m[k];return out}),
       use,request_options:{...v.request_options},presets:{...v.presets},
-      builtin_overrides:{...v.builtin_overrides},output_limits:{...v.output_limits}};
+      builtin_overrides:{...v.builtin_overrides},output_limits:{...v.output_limit_overrides}};
   }
   function openBuiltinForm(model){
     editingBuiltin=model;
@@ -115,7 +115,15 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     if($('builtin-model-key').value)changes.builtin_keys={[editingBuiltin.endpoint_name]:$('builtin-model-key').value};
     if(await saveModels(changes,'内置模型已保存。'))closeBuiltinForm();
   };
-  $('model-output-limits-form').onsubmit=event=>{event.preventDefault();saveModels({output_limits:{chat:Number($('model-chat-output-limit').value),tools:Number($('model-tools-output-limit').value)}},'回复上限已保存，下次请求生效。')};
+  $('model-output-limits-form').onsubmit=event=>{
+    event.preventDefault();
+    const output_limits={};
+    for(const key of ['chat','tools']){
+      const value=$('model-'+key+'-output-limit').value;
+      if(value) output_limits[key]=Number(value);
+    }
+    saveModels({output_limits},'回复上限已保存，下次请求生效。');
+  };
   function showAdvanced(options={}){
     $('model-advanced-temperature').value=options.temperature??'';
     $('model-advanced-top-p').value=options.top_p??'';
@@ -253,6 +261,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       btn.textContent=item.owned_by?`${item.id}（${item.owned_by}）`:item.id;
       btn.onclick=()=>{
         $('model-name').value=item.id;
+        if(!editingModel) $('model-max-input').value=item.max_input_tokens??32768;
         if(!$('model-label').value.trim())$('model-label').value=item.id.split('/').pop().slice(0,40);
         renderFetchedModelsList(endpointId);
       };
@@ -313,6 +322,10 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     const item={endpoint:$('model-endpoint').value,model:$('model-name').value,label:$('model-label').value,thinking:$('model-thinking').checked,
       billing:modelBilling,max_input_tokens:Number($('model-max-input').value)||32768,
       reasoning_field:$('model-reasoning-field').value};
+    const reported=(fetchedModelsByEndpoint[item.endpoint]||[]).find(model=>model.id===item.model);
+    const same=editingModel?.model===item.model&&editingModel.endpoint===item.endpoint;
+    const output=reported?.max_output_tokens??(same?editingModel.provider_output_tokens:null);
+    if(output) item.provider_output_tokens=output;
     if(modelBilling==='call')item.cny_per_call=$('model-per-call').value;
     else{item.input_cny_per_million=$('model-input-price').value;item.output_cny_per_million=$('model-output-price').value;if($('model-cached-price').value!=='')item.cached_input_cny_per_million=$('model-cached-price').value}
     const models=modelsPayload().models;

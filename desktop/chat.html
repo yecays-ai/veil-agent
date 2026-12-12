@@ -253,7 +253,7 @@
       <h4 data-desktop-model-settings>模型</h4><div id="model-list" data-desktop-model-settings class="model-list"></div>
       <form id="model-output-limits-form" data-desktop-model-settings class="model-form">
         <div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="回复长度上限的说明" popovertarget="setting-help-14"><span data-lucide="info" data-size="16"></span></button><div class="setting-help-panel" popover id="setting-help-14"><p class="setting-hint">这里的上限决定请求与费用预留；下方各用途的输出上限可以再调低。</p></div></div><h4>回复长度上限</h4></div>
-        <div class="setting-row"><label>普通回复上限（tokens）<input id="model-chat-output-limit" type="number" min="1" max="65536" step="1" required></label><label>工具轮次上限（tokens）<input id="model-tools-output-limit" type="number" min="1" max="65536" step="1" required></label></div>
+        <div class="setting-row"><label>普通回复上限（tokens）<input id="model-chat-output-limit" type="number" min="1" max="65536" step="1" placeholder="自动"></label><label>工具轮次上限（tokens）<input id="model-tools-output-limit" type="number" min="1" max="65536" step="1" placeholder="自动"></label></div>
         <div class="tool-row"><button type="submit">保存回复上限</button></div>
       </form>
       <form id="builtin-model-form" data-desktop-model-settings class="model-form" hidden>

@@ -1154,8 +1154,10 @@ model = "sonnet"
             return httpx.Response(200, json={
                 'object': 'list',
                 'data': [
-                    {'id': 'gpt-5-mini', 'owned_by': 'openai'},
-                    {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic'},
+                    {'id': 'gpt-5-mini', 'owned_by': 'openai',
+                     'context_window': 1_048_576, 'max_output_tokens': 48_576},
+                    {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic',
+                     'context_window': 1_000_000},
                     {'id': 'gpt-5-mini', 'owned_by': 'openai'},
                 ],
             })
@@ -1165,7 +1167,10 @@ model = "sonnet"
         self.assertEqual(seen['url'], 'https://relay.invalid/v1/models')
         self.assertEqual(seen['auth'], 'Bearer sk-secret-key-9999')
         self.assertIs(seen['follow_redirects'], False)
-        self.assertEqual([item['id'] for item in models], ['[k]claude-sonnet-5.5', 'gpt-5-mini'])
+        self.assertEqual(models, [
+            {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic'},
+            {'id': 'gpt-5-mini', 'owned_by': 'openai', 'max_input_tokens': 1_000_000, 'max_output_tokens': 48_576},
+        ])
 
         with patch('httpx.get', return_value=httpx.Response(404, text='not found')):
             with self.assertRaisesRegex(SettingsError, '不支持 /models'):

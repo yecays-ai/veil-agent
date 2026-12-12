@@ -535,6 +535,9 @@ class ModelSettings:
         if not 4096 <= max_input <= 2_000_000:
             raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
         model['max_input_tokens'] = max_input
+        advertised_output = item.get('provider_output_tokens')
+        if type(advertised_output) is int and 0 < advertised_output <= 2_000_000:
+            model['provider_output_tokens'] = advertised_output
         reasoning_field = str(item.get('reasoning_field') or '').strip()
         if reasoning_field and reasoning_field not in ('reasoning_content', 'reasoning'):
             raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
@@ -577,6 +580,8 @@ class ModelSettings:
                     'thinking': 'enabled' if model['thinking'] else 'disabled',
                     'max_input_tokens': model['max_input_tokens'],
                     'label': model['label'] or model['model'], 'endpoint_name': endpoint['name']}
+        if model.get('provider_output_tokens'):
+            provider['provider_output_tokens'] = model['provider_output_tokens']
         if model.get('reasoning_field'):
             provider['reasoning_field'] = model['reasoning_field']
         if model.get('input_modalities'):
@@ -791,6 +796,7 @@ class ModelSettings:
                     'request_options': self.data['request_options'], 'presets': self.data['presets'],
                     'builtin_overrides': self.data['builtin_overrides'],
                     'output_limits': self.effective_output_limits(), 'output_ceiling': MAX_OUTPUT_TOKENS,
+                    'output_limit_overrides': dict(self.data['output_limits']),
                     'authorized_models': list(self.data['authorized_models']),
                     'limits': {'daily_cny': format_cny(daily), 'monthly_cny': format_cny(monthly)}}
 
@@ -868,6 +874,8 @@ class ModelSettings:
                     raise SettingsError('两个接口不能使用相同 ID。')
                 endpoint_ids = {item['id'] for item in endpoints}
                 models = []
+                changed_urls = {endpoint['id'] for endpoint in endpoints if endpoint['id'] in known
+                                and known[endpoint['id']]['base_url'] != endpoint['base_url']}
                 previous_models = {item['id']: item for item in self.data['models']}
                 for item in models_in:
                     if not isinstance(item, dict):
@@ -876,7 +884,10 @@ class ModelSettings:
                     if ('input_modalities' not in item and 'input_modalities' in previous
                             and all(item.get(key) == previous.get(key) for key in ('endpoint', 'model'))):
                         item = {**item, 'input_modalities': previous['input_modalities']}
-                    models.append(self._model(item, endpoint_ids))
+                    model = self._model(item, endpoint_ids)
+                    if model['endpoint'] in changed_urls:
+                        model.pop('provider_output_tokens', None)
+                    models.append(model)
                 if len({item['id'] for item in models}) != len(models):
                     raise SettingsError('两个模型不能使用相同 ID。')
             limits = (self._limits(payload.get('limits') or {}) if 'limits' in payload
@@ -1092,6 +1103,16 @@ class ModelSettings:
             item = {'id': model_id}
             if owner and len(owner) <= 60:
                 item['owned_by'] = owner
+            if isinstance(entry, dict):
+                limit, output = entry.get('max_input_tokens'), entry.get('max_output_tokens')
+                if type(output) is int and 0 < output <= 2_000_000:
+                    item['max_output_tokens'] = output
+                if limit is None:
+                    window = entry.get('context_window')
+                    if type(window) is int and type(output) is int and 0 < output < window:
+                        limit = window - output
+                if type(limit) is int and 4096 <= limit <= 2_000_000:
+                    item['max_input_tokens'] = limit
             models.append(item)
             if len(models) >= 500:
                 break
