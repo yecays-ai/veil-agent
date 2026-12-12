@@ -1,25 +1,15 @@
-"""Tolerant parser for model responses that must contain a JSON object."""
+"""Read a complete answer, never an example object embedded in planning text."""
 import json
 
 
 def parse_json_object(output):
     if not isinstance(output, str):
         return None
+    text = output.strip()
+    if text.startswith('```') and text.endswith('```'):
+        text = text.partition('\n')[2][:-3]
     try:
-        return json.loads(output)
+        value = json.loads(text)
     except ValueError:
-        pass
-    first = None
-    start = output.find('{')
-    while start != -1:
-        try:
-            value, _ = json.JSONDecoder().raw_decode(output[start:])
-        except ValueError:
-            start = output.find('{', start + 1)
-            continue
-        if isinstance(value, dict):
-            if 'operations' in value:
-                return value
-            first = first or value
-        start = output.find('{', start + 1)
-    return first
+        return None
+    return value if isinstance(value, dict) else None

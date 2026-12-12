@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from veil import prompts
+from veil.brain.event_story import preview
+from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
@@ -36,7 +38,6 @@ LIBRARY_HITS = 6          # at most this many library memories are added to the 
 LOOKS = 2                # ticket 368: at most this many more asks after the first answer (the 2nd shows the exact problem again)
 STAGE_HITS = 4            # ticket 368: and this many more, the other stages of an experience a hit belongs to
 OWN_SAVES = 3             # ticket 368: and the memories Peter saved or rewrote himself most recently
-CANDIDATE_CHARS = 6000
 FIX_MARGIN = 100          # ticket 386: an overlong draft is asked for about this much under the cap
 RECOVERY_ATTEMPTS = 3     # ticket 478: bounded automatic retries for one recovery item
 RECOVERY_RETRY = timedelta(hours=1)
@@ -177,17 +178,8 @@ class ExperienceMemory:
                     logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
 
     def _event_maintenance(self):
-        """Ticket 407: the existing tidy also repairs event projections and merges provable duplicates."""
-        settings = (getattr(self.cfg, 'memory', None) or {}).get('events')
-        if not isinstance(settings, dict) or not settings.get('enabled'):
-            return 0
         try:
-            from veil.brain.event_memory import EventMemory
-            events = EventMemory(self.memory, settings, model=self._call_experience_model,
-                                 sidecar=self.sidecar, budget=self.budget, cost_category=COST_CATEGORY,
-                                 daily_cap=self._daily_cap)
-            events.locked = self.sidecar.locked
-            return events.dream_pass('tidy')
+            return self.events.dream_pass('tidy') if self.events else 0
         except Exception:
             return 0
 
@@ -643,7 +635,7 @@ class ExperienceMemory:
             if item.get('problem'):
                 return 'needs-review', {'reason': 'draft still fails quality review'}
             saved = self._save_update({'id': memory_id, 'text': draft}, seen,
-                                      source_key=f'{source_key}:{memory_id}')
+                                      source_key=f'{source_key}:{memory_id}', source=item.get('source'))
             if saved is True:
                 return 'recovered', {'memory_id': memory_id}
             if saved == 'locked':
@@ -781,9 +773,7 @@ class ExperienceMemory:
             return ''
 
     def _offer(self, memory_id):
-        """One candidate as the model sees it, read fresh from the library: its text, how often it was rewritten and
-        the other stages it is linked to. None for what is gone, hidden, archived or locked by Lan. A memory too long
-        to rewrite whole is shown clipped and marked: it can be continued but not rewritten."""
+        """Offer the full draft first. Fit the actual request after collecting candidates."""
         try:
             if not self._alive(memory_id) or self.sidecar.locked(memory_id):
                 return None
@@ -799,16 +789,24 @@ class ExperienceMemory:
         titled = getattr(self.memory, 'title_for', None)
         stages = getattr(self.memory, 'experience_stages', None)
         item = {'id': memory_id, 'title': (titled(memory_id) if titled else '') or '', 'written': '',
-                'text': body[:CANDIDATE_CHARS], 'whole': len(body) <= CANDIDATE_CHARS, 'versions': versions,
+                'text': body, 'whole': True, 'rewritten_times': versions,
                 'full_chars': len(body),
-                **({'text_truncated': True} if len(body) > CANDIDATE_CHARS else {}),
                 'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
                            for other in (stages(memory_id) if stages else [])][:4]}
+        if self.events:
+            eid = self.events.event_for_memory(memory_id)
+            if eid:
+                event = self.events.events()[eid]
+                if self.events._lan_edited(event):
+                    return None
+                item.update(event_id=eid, written=event.get('last_saved_at') or '',
+                            stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
+                if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
+                    item['whole'] = False
         return item
 
     def _own_saves(self):
-        """Memories Peter saved or rewrote himself in the last few days, newest first: the sidecar notes them, and the
-        vault's own creation times find the ones saved before the sidecar began noting (ticket 368)."""
+        """Include recent event saves even when they updated an older projection."""
         try:
             since = datetime.fromisoformat(self.budget.clock()) - BACKFILL
         except ValueError:
@@ -816,6 +814,11 @@ class ExperienceMemory:
         found = []
         try:
             rows = []
+            if self.events:
+                for event in self.events.events().values():
+                    stamp = event.get('last_saved_at')
+                    if stamp and event.get('memory_id') and datetime.fromisoformat(stamp) >= since:
+                        rows.append((stamp, event['memory_id']))
             for memory_id, note in self.sidecar.all().items():
                 if note.get('merged_into'):
                     continue
@@ -887,24 +890,27 @@ class ExperienceMemory:
                 break
         return out
 
-    def _fit_candidates(self, candidates):
-        """Keep the whole old text when it fits the real request budget; clip only with an explicit marker,
-        never silently (ticket 421)."""
-        try:
-            total = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
-        except (TypeError, ValueError):
-            total = 0
-        room = max(2000, (total or 30000) - REQUEST_CHARS - 4000)
-        used = 0
+    def _fit_candidates(self, candidates, build):
+        limit = int((self.cfg.provider or {}).get('max_input_tokens') or 30000)
+        fitted = []
         for item in candidates:
-            left = max(0, room - used)
-            text = str(item.get('text') or '')
-            if len(text) > left:
-                item['text'] = text[:left]
-                item['whole'] = False
-                item['text_truncated'] = True
-            used += len(item.get('text') or '')
-        return [item for item in candidates if item.get('text')]
+            if estimate_request_tokens(build(fitted + [item])) > limit:
+                # Keep both ends of the last candidate without allowing a blind replacement.
+                item = dict(item, whole=False, text_truncated=True)
+                low, high = 0, len(item['text'])
+                body = item['text']
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    item['text'] = preview(body, mid)
+                    if estimate_request_tokens(build(fitted + [item])) <= limit:
+                        low = mid
+                    else:
+                        high = mid - 1
+                item['text'] = preview(body, low)
+                if not item['text']:
+                    break
+            fitted.append(item)
+        return fitted
 
     def _candidates(self, events):
         """His latest entries that still exist and are not hidden, newest first."""
@@ -917,7 +923,8 @@ class ExperienceMemory:
             item = self._offer(memory_id)
             if item is None:
                 continue
-            item['title'], item['written'] = event.get('title') or item['title'], str(event.get('time', ''))[:10]
+            item['title'] = event.get('title') or item['title']
+            item['written'] = item['written'] or str(event.get('time', ''))[:10]
             out.append(item)
             if len(out) >= CANDIDATES:
                 break
@@ -935,6 +942,9 @@ class ExperienceMemory:
 
     def _request(self, messages, stage, thinking=None):
         """One model call: (text, finish_reason, completion_tokens)."""
+        limit = int(self.cfg.provider.get('max_input_tokens') or 0)
+        if limit and estimate_request_tokens(messages) > limit:
+            raise UserError('经历整理请求超出当前模型的输入容量；聊天记录不受影响。')
         if self.spent_today() + self._worst_for(messages) > self._daily_cap():
             raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
         request_cfg = self._request_cfg()
@@ -993,11 +1003,14 @@ class ExperienceMemory:
         The invalid text is shown back as data so the model can correct the keys without guessing."""
         raw = str(output or '').strip()
         parts = list(messages)
-        if raw:
-            parts.append({'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
         instruction = prompts.text('memory.experience.format_repair')
         instruction += '\nRequired top-level JSON key(s): ' + ', '.join(expect) + '.'
         parts.append({'role': 'user', 'content': instruction})
+        if raw:
+            parts.insert(-1, {'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
+            limit = int(self.cfg.provider.get('max_input_tokens') or 0)
+            if limit and estimate_request_tokens(parts) > limit:
+                parts.pop(-2)
         return parts
 
     def _call_model(self, messages, stage='first', expect=('entries', 'updates')):
@@ -1078,12 +1091,19 @@ class ExperienceMemory:
         fixes = payload.get('fixes') if isinstance(payload, dict) else None
         if not isinstance(fixes, list):
             raise UserError('经历整理的修改没有返回可用的结果。')
-        return {str(item.get('ref')): str(item.get('text') or '').strip() for item in fixes if isinstance(item, dict)}
+        return {str(item.get('ref')): item['text'].strip() for item in fixes
+                if isinstance(item, dict) and isinstance(item.get('text'), str)}
+
+    @staticmethod
+    def _chat_source(batch, refs=None):
+        if isinstance(refs, list) and refs and all(type(n) is int and 1 <= n <= len(batch) for n in refs):
+            batch = [batch[n - 1] for n in sorted(set(refs))]
+        ids = list(dict.fromkeys(row['id'] for row in batch if row.get('id')))
+        return {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': batch[-1]['time'].isoformat(),
+                'message_ids': ids, 'count': len(ids)}
 
     def _validated(self, output, batch, candidates, final=True):
-        """(entries, updates, dropped, flagged). A text that is too long or copies the chat is not silently lost:
-        when `final` is false it comes back in `flagged` (with its text and its `continues`) so the model can be
-        shown it once and fix it, instead of starting over and losing what was right in it (ticket 368)."""
+        """Keep decisions separate from drafts returned for a correction."""
         payload = parse_json_object(output)
         if not isinstance(payload, dict) or not ({'entries', 'updates'} & set(payload)):
             raise UserError('经历整理没有返回可用的结果；聊天记录不受影响，稍后重试。')
@@ -1097,25 +1117,29 @@ class ExperienceMemory:
 
         for index, item in enumerate(raw_entries[:MAX_ENTRIES]):
             title = ' '.join(str((item or {}).get('title') or '').split())[:TITLE_CHARS] if isinstance(item, dict) else ''
-            text = str(item.get('text') or '').strip() if isinstance(item, dict) else ''
+            text = item.get('text') if isinstance(item, dict) else None
+            text = text.strip() if isinstance(text, str) else ''
+            refs = item.get('messages') if isinstance(item, dict) else None
             continues = item.get('continues') if isinstance(item, dict) else None
             continues = continues if isinstance(continues, str) and continues in known else None
             fault = self._problem(text, ENTRY_CHARS, batch) if title and text else None
             if fault and not final:
                 flagged.append({'kind': 'entry', 'title': title, 'text': text, 'continues': continues,
-                                'entry_index': index, 'problem': fault})
+                                'entry_index': index, 'messages': refs, 'problem': fault})
                 continue
             if not title or not text or fault or SECRET.search(text):
                 dropped += 1
                 continue
-            entries.append({'title': title, 'text': text, 'entry_index': index,
+            entries.append({'title': title, 'text': text, 'entry_index': index, 'messages': refs,
                             **({'continues': continues} if continues else {})})
         for item in raw_updates[:MAX_UPDATES]:
             memory_id = item.get('id') if isinstance(item, dict) else None
-            text = str(item.get('text') or '').strip() if isinstance(item, dict) else ''
+            text = item.get('text') if isinstance(item, dict) else None
+            text = text.strip() if isinstance(text, str) else ''
+            refs = item.get('messages') if isinstance(item, dict) else None
             fault = self._problem(text, UPDATE_CHARS, batch) if memory_id in rewritable and text else None
             if fault and not final and not any(update['id'] == memory_id for update in updates):
-                flagged.append({'kind': 'update', 'id': memory_id, 'text': text,
+                flagged.append({'kind': 'update', 'id': memory_id, 'text': text, 'messages': refs,
                                 'seen': next((c.get('text') for c in candidates if c.get('id') == memory_id), None),
                                 'problem': fault})
                 continue
@@ -1123,7 +1147,7 @@ class ExperienceMemory:
                     or any(update['id'] == memory_id for update in updates)):
                 dropped += 1
                 continue
-            updates.append({'id': memory_id, 'text': text})
+            updates.append({'id': memory_id, 'text': text, 'messages': refs})
         return entries, updates, dropped, flagged
 
     def _apply_deferred(self):
@@ -1157,7 +1181,7 @@ class ExperienceMemory:
                     saved = True
                 else:
                     saved = self._save_update({'id': memory_id, 'text': str(row.get('text') or '')},
-                                              row.get('seen'), source_key=key)
+                                              row.get('seen'), source_key=key, source=row.get('source'))
                 if saved == 'closed':
                     self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
                                                   'deferred_key': key, 'reason': 'target event closed',
@@ -1203,17 +1227,24 @@ class ExperienceMemory:
             if not saved or saved.get('pending'):
                 raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
             memory_id = saved.get('memory_id')
-            if continues and not target_event and memory_id:
-                try:
-                    self.sidecar.link(memory_id, continues)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
-            stored = next((row for row in self.events.stages(saved.get('event_id'))
-                           if row.get('source_key') == event_source_key), None)
+            duplicate = bool(saved.get('duplicate'))
+            if duplicate:
+                # The stage committed before the digest receipt. Its evidence, not
+                # the latest model's selection for this batch slot, owns the receipt.
+                stored = next((row for row in self.events.stages(saved.get('event_id'))
+                               if row.get('source_key') == event_source_key), {})
+                source = stored.get('source')
+                continues = None
+            else:
+                stored = entry
+                if continues and not target_event and memory_id:
+                    try:
+                        self.sidecar.link(memory_id, continues)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id,
-                                          'title': (saved.get('title') if saved.get('duplicate') else entry['title']),
-                                          'text': (((stored or {}).get('text') or entry['text'])
-                                                   if saved.get('duplicate') else entry['text']),
+                                          'title': saved.get('title') if duplicate else entry['title'],
+                                          'text': stored.get('text') or '',
                                           'merged': False, 'covers': span,
                                           'continues': continues, 'event_id': saved.get('event_id'),
                                           'source_key': source_key, 'entry_index': index,
@@ -1253,7 +1284,7 @@ class ExperienceMemory:
                                       'source_key': key, 'reason': reason,
                                       'time': self.budget.clock()})
 
-    def _save_update(self, update, seen=None, source_key=''):
+    def _save_update(self, update, seen=None, source_key='', source=None):
         """Ticket 363: the entry is rewritten whole; the old version goes to the version record. `seen` is the
         text the model rewrote from: if Lan changed the entry meanwhile, her text wins and this rewrite is dropped."""
         memory_id = update['id']
@@ -1278,7 +1309,7 @@ class ExperienceMemory:
             if event_id:
                 if not self.events.revise(event_id, update['text'].strip(),
                                           self.memory.title_for(memory_id) or 'Event',
-                                          seen=previous, why='经历整理：按后来的变化重写'):
+                                          seen=previous, source=source, why='经历整理：按后来的变化重写'):
                     status = getattr(self.events, 'last_revise_status', '')
                     if status == 'locked':
                         return 'locked'
@@ -1287,7 +1318,7 @@ class ExperienceMemory:
                         return 'closed'
                     return False
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
-                                              'time': self.budget.clock(), 'event_id': event_id,
+                                              'time': self.budget.clock(), 'event_id': event_id, 'source': source,
                                               **({'source_key': source_key} if source_key else {})})
                 return True
         text = update['text'].strip()
@@ -1309,7 +1340,7 @@ class ExperienceMemory:
         except Exception as exc:
             logging.getLogger(__name__).warning('experience rewrite metadata failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': text,
-                                      'time': self.budget.clock(),
+                                      'time': self.budget.clock(), 'source': source,
                                       **({'source_key': source_key} if source_key else {})})
         return True
 
@@ -1320,32 +1351,18 @@ class ExperienceMemory:
         if self._daily_cap() > self.spent_today():
             # Searching costs a little embedding money: not once the day's ceiling is reached.
             candidates += self._library(batch, {candidate['id'] for candidate in candidates})
-        candidates = self._fit_candidates(candidates)
         zone = last['time'].tzinfo
-
-        def shown(c):
-            item = {'id': c['id'], 'title': c['title'], 'written': c['written'], 'text': c['text']}
-            if c.get('versions'):
-                item['rewritten_times'] = c['versions']
-            if c.get('stages'):
-                item['stages'] = c['stages']
-            if c.get('full_chars') is not None:
-                item['full_chars'] = c['full_chars']
-            if c.get('text_truncated'):
-                item['text_truncated'] = True
-            if not c.get('whole', True):
-                item['too_long_to_rewrite'] = True   # can be continued, not rewritten
-            return item
 
         def build(candidates):
             data = {
                 'local_time_now': self._now().astimezone(zone).strftime('%Y-%m-%d %H:%M'),
-                'earlier_entries': [shown(c) for c in candidates],
-                'messages': [{'time': item['time'].strftime('%Y-%m-%d %H:%M'),
+                'earlier_entries': [{**c, **({'too_long_to_rewrite': True} if not c['whole'] else {})}
+                                    for c in candidates],
+                'messages': [{'n': n, 'time': item['time'].strftime('%Y-%m-%d %H:%M'),
                           'from': user_name(self.cfg) if item['role'] == 'user' else self.cfg.name, 'text': item['text'],
                           **({'sent_on_your_own': ('after: ' + item['own']) if isinstance(item['own'], str)
                               else 'during one of your autonomous wakes'} if item.get('own') else {})}
-                             for item in batch],
+                             for n, item in enumerate(batch, 1)],
             }
             return [{'role': 'system', 'content': self.cfg.persona},
                     {'role': 'system', 'content': prompt},
@@ -1353,6 +1370,8 @@ class ExperienceMemory:
         first_day = batch[0]['time']
         prompt = prompts.text('memory.experience.prompt').format(entry_chars=ENTRY_CHARS, update_chars=UPDATE_CHARS, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
                                example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
+        candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
+        candidates = self._fit_candidates(candidates, build)
         messages = build(candidates)
         cap = self._daily_cap()
         worst = self._worst_for(messages)
@@ -1384,10 +1403,8 @@ class ExperienceMemory:
         self.store.append(self.path, {'kind': 'attempt', **mark, 'time': self.budget.clock()})
         span = [batch[0]['time'].isoformat(timespec='minutes'), last['time'].isoformat(timespec='minutes')]
         deferred = []
-        message_ids = list(dict.fromkeys(item['id'] for item in batch
-                                         if isinstance(item.get('id'), str) and item['id']))
-        source = {'kind': 'chat', 'from': batch[0]['time'].isoformat(), 'to': last['time'].isoformat(),
-                  'message_ids': message_ids, 'count': len(message_ids)}
+        source = self._chat_source(batch)
+        message_ids = source['message_ids']
         bits = [item['id'] if int(item.get('chunks') or 1) == 1
                 else f"{item['id']}#{int(item.get('chunk') or 0)}"
                 for item in batch if isinstance(item.get('id'), str) and item['id']]
@@ -1401,10 +1418,6 @@ class ExperienceMemory:
         try:
             entries, updates, dropped, flagged = self._validated(
                 self._call_model(messages), batch, candidates, final=False)
-            # Ticket 368: what the first answer decided (update / continue / new, and which memory) is kept as it is.
-            # A draft that is fine is saved at once. One that is too long or copies the chat is shown back with its
-            # problem, and only its text may change (at most LOOKS tries, within the daily ceiling); one that cannot
-            # be fixed is not saved and is reported in the ledger.
             for number, item in enumerate(flagged):
                 item['ref'] = f'd{number}'
             pending, tries = flagged, 0
@@ -1421,10 +1434,10 @@ class ExperienceMemory:
                         if text else 'came back empty'
                     if text and not fault and item['kind'] == 'entry':
                         entries.append({'title': item['title'], 'text': text,
-                                        'entry_index': item['entry_index'],
+                                        'entry_index': item['entry_index'], 'messages': item['messages'],
                                         **({'continues': item['continues']} if item['continues'] else {})})
                     elif text and not fault and not any(u['id'] == item['id'] for u in updates):
-                        updates.append({'id': item['id'], 'text': text})
+                        updates.append({'id': item['id'], 'text': text, 'messages': item['messages']})
                     else:
                         still.append({**item, 'text': text or item['text'], 'problem': fault or 'already rewritten'})
                 pending = still
@@ -1470,25 +1483,10 @@ class ExperienceMemory:
                     except Exception:
                         pass
             for update in updates:
-                if self.sidecar.locked(update['id']):
-                    # Ticket 421: Lan locked the reviewed story; the new development is not dropped.
-                    # It is written down once per batch and applied on a later run after she unlocks it.
-                    seen = next((c['text'] for c in candidates if c['id'] == update['id']), None)
-                    key = f'{source_key}:{update["id"]}'
-                    known = {row.get('deferred_key') for row in self._events()
-                             if row.get('kind') == 'deferred-update'}
-                    if key not in known:
-                        deferred.append({'memory_id': update['id'], 'text': update['text'],
-                                         'reason': 'locked; kept for review'})
-                        self.store.append(self.path, {'kind': 'deferred-update', 'memory_id': update['id'],
-                                                      'text': update['text'], 'seen': seen,
-                                                      'deferred_key': key, 'covers': span,
-                                                      'message_ids': message_ids,
-                                                      'time': self.budget.clock()})
-                    continue
                 update_key = f'{source_key}:{update["id"]}'
                 seen = next((c['text'] for c in candidates if c['id'] == update['id']), None)
-                saved = self._save_update(update, seen, source_key=update_key)
+                evidence = self._chat_source(batch, update.get('messages'))
+                saved = self._save_update(update, seen, source_key=update_key, source=evidence)
                 if saved == 'closed':
                     # Ticket 421 review: a closed experience is a terminal rejection, not a transient
                     # failure. The draft is preserved by _save_update; advance the cursor and keep going.
@@ -1497,7 +1495,7 @@ class ExperienceMemory:
                 if saved == 'locked':
                     # Lan locked it between the check above and the write. Keep the draft once and let
                     # _apply_deferred handle it later; never count it as an applied update.
-                    deferred_key = f'{source_key}:{update["id"]}'
+                    deferred_key = update_key
                     known = {row.get('deferred_key') for row in self._events()
                              if row.get('kind') == 'deferred-update'}
                     if deferred_key not in known:
@@ -1506,9 +1504,8 @@ class ExperienceMemory:
                         self.store.append(self.path, {'kind': 'deferred-update',
                                                       'memory_id': update['id'],
                                                       'text': update['text'],
-                                                      'seen': next((c['text'] for c in candidates
-                                                                    if c['id'] == update['id']), None),
-                                                      'deferred_key': deferred_key, 'covers': span,
+                                                      'seen': seen,
+                                                      'deferred_key': deferred_key, 'covers': span, 'source': evidence,
                                                       'message_ids': message_ids,
                                                       'time': self.budget.clock()})
                     continue
@@ -1521,7 +1518,8 @@ class ExperienceMemory:
                 updated += 1
             for number, entry in enumerate(entries):
                 written += self._save_entry(
-                    entry, span, source, source_key, int(entry.get('entry_index', number))) is not None
+                    entry, span, self._chat_source(batch, entry.get('messages')),
+                    source_key, int(entry.get('entry_index', number))) is not None
         except Exception as exc:
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                           'detail': str(exc)[:300] if isinstance(exc, UserError) else '',

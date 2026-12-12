@@ -177,6 +177,8 @@ class TestLockedRetryPending(LockRecheckFixture):
         self.assertEqual(len(self.events.pending_stages()), 0)
         self.assertEqual(self.events.stages(self.event_id)[-1]['text'],
                          'then we talked about the ferry timetable')
+        self.assertTrue(self.events.events()[self.event_id]['story_pending'])
+        self.events.model = ComposingModel()
         self.events.retry_dirty()
         self.assertIn('ferry timetable', self.memory.content_for(self.memory_id, refresh=True),
                       'the unlocked retry must be able to project the recovered stage')
@@ -201,7 +203,7 @@ class ComposingModel:
             break
         stages = payload.get('stages') if isinstance(payload, dict) else None
         story = ' '.join(str(stage.get('text') or '') for stage in stages or [])
-        return (story, 1, 1, 0, 'stop')
+        return (json.dumps({'story': story}), 1, 1, 0, 'stop')
 
 
 class TestLockedRetryDirty(LockRecheckFixture):

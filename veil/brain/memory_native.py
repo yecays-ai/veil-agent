@@ -998,15 +998,15 @@ class NativeMemoryTools:
                 if not self._editable(link_to):
                     return ('link_to must be a memory you were shown and can still see; nothing was saved.'), '被拒绝', summary
                 try:
-                    self.events.record(content.strip(), title.strip() if isinstance(title, str) else 'Event',
+                    saved = self.events.record(content.strip(), title.strip() if isinstance(title, str) else 'Event',
                                        why=why, event_id=event_id,
                                        interpretation=str(args.get('interpretation') or '')[:300])
                 except Exception:
                     return 'The experience could not be updated; nothing was saved.', '出错', summary
-                return (f'Added to experience {event_id}.'), '成功', summary
-        # Ticket 407: with the event layer on, a save is a stage of an event, not a memory of its own.
-        # target_id/link_to keep the old manual path; a failed event save must NOT fall back to a second
-        # hold (the stage may already be on disk), so the old path is never reached once events are on.
+                if saved.get('pending'):
+                    return 'Stage journaled, awaiting recovery. Do not save again.', '出错', summary
+                note = ' Story revision pending.' if saved.get('story_pending') else ''
+                return f'Added to experience {event_id}.{note}', '成功', summary
         if self.events is not None and target_id is None and link_to is None:
             try:
                 saved = self.events.record(content.strip(), title.strip(), why=why,
@@ -1025,8 +1025,7 @@ class NativeMemoryTools:
                 if not saved.get('changed'):
                     return ('The stage is saved; the story projection will be retried later.'), '出错', summary
                 head = ('Continued the same experience' if saved.get('updated') else 'New experience')
-                note = ('' if saved.get('story_source') != 'composed'
-                        else ' The story is the full stage text for now; the narrative is tidied on a later save.')
+                note = ' Stage saved. Story revision pending.' if saved.get('story_pending') else ''
                 if saved.get('index_pending'):
                     # P2-A three-state feedback must survive the event layer too.
                     note += ' The text is saved, but its search index is pending and will be retried.'

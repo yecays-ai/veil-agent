@@ -40,7 +40,7 @@ button,select{font:inherit;color:inherit}button:disabled,select:disabled{opacity
 .selection-bar button.danger{color:var(--danger)}
 .chat-edit-dialog textarea{display:block;width:100%;min-height:110px;resize:vertical;box-sizing:border-box;margin:0 0 16px;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2);color:var(--text);font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
 .msg.recalled{color:var(--muted);font-style:italic}
-.chat-confirm-layer{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:20px}
+.chat-confirm-layer{position:fixed;inset:0;z-index:90;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;padding:20px}
 .chat-confirm-backdrop{position:absolute;inset:0;width:100%;height:100%;border:0;background:#07070bcc;backdrop-filter:blur(3px)}
 .chat-confirm-dialog{position:relative;width:min(330px,100%);padding:19px;border:1px solid var(--line);border-radius:15px;background:var(--panel);color:var(--text);box-shadow:0 16px 48px #0008}
 .chat-confirm-dialog h2{margin:0 0 8px;font-size:16px;font-weight:650}
