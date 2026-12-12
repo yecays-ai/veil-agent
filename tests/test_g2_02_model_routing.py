@@ -16,9 +16,9 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserEr
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.model_routing import ModelRouter
-from veil.core.veil_agent import ActivityState, Chat, make_model
+from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
 from veil.server import settings_notices
-from veil.server.web_agent import Hub
+from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
 
@@ -722,6 +722,76 @@ class G202ModelRoutingTests(unittest.TestCase):
             settings_notices.paused_task_due(restarted, due, hub.output)
         self.assertEqual(len(harness.calls), attempts)
         self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
+
+    def test_manual_reply_ends_old_automatic_resume(self):
+        from veil.server import chat_timeline
+
+        harness = FakeProviderHarness({})
+        _, store, _, chat, _ = self._make_chat(harness)
+        store.append(chat.path, {'role': 'user', 'request_id': 'original',
+                                 'message_id': 'original', 'content': 'Please reply'})
+        store.append('test/message-processing.jsonl', {
+            'batch_id': 'original', 'message_ids': ['original'], 'state': 'failed',
+            'request_id': 'original', 'at': self.now_dt.isoformat()})
+        chat.history_events = store.read(chat.path)
+        chat.model_router.save_paused_task(
+            chat, role='peter', autonomy=False, request_id='original',
+            goal='Please reply', input_text='Please reply', completed_results=[],
+            failure_reason='provider unavailable',
+            failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        batch = chat_timeline.failed_chat_batch(chat, 'original')
+        self.assertIsNotNone(batch)
+        chat_timeline.settle_chat_reply(chat, batch)
+        self.assertEqual(chat.model_router.paused_task()['status'], 'cancelled')
+        self._advance(3600)
+        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertEqual(harness.calls, [])
+
+        # A task already claimed before the delivery must also stop before dispatch.
+        task = chat.model_router.save_paused_task(
+            chat, role='peter', autonomy=False, request_id='original',
+            goal='Please reply', input_text='Please reply', completed_results=[],
+            failure_reason='provider unavailable',
+            failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
+        self._advance(3600)
+        claimed = chat.model_router.claim_due_paused_task(chat)
+        self.assertIsNotNone(claimed)
+        store.append('test/message-processing.jsonl', {
+            'batch_id': 'original', 'state': 'replied',
+            'at': (datetime.fromisoformat(task['created_at']) + timedelta(seconds=1)).isoformat()})
+        with patch.object(chat, 'send') as send:
+            settings_notices.paused_task_due(chat, claimed, lambda *_: None)
+        send.assert_not_called()
+        self.assertEqual(chat.model_router.paused_task(task['id'])['status'], 'cancelled')
+
+    def test_failed_message_manual_reply_does_not_auto_reply_again(self):
+        ready = {'value': False}
+
+        def provider(req):
+            if not ready['value']:
+                return httpx.Response(503, json={'error': {'message': 'fictional outage'}})
+            return httpx.Response(200, json=_completion_json(req['model'], 'One recovered reply.'))
+
+        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        _, store, _, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+            chat.send('Please answer once.', message_id='original')
+        self.assertEqual(chat.model_router.paused_task()['status'], 'waiting')
+        ready['value'] = True
+        self._advance(3600)
+        replies = []
+        inputs = iter([ChatAction('request_reply', {}), '/quit'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            run_chat(chat, input_fn=lambda _: next(inputs), output=replies.append,
+                     drop=lambda: False, start_notes=False)
+        self.assertEqual(sum(row.get('content') == 'One recovered reply.'
+                             for row in store.read(chat.path)), 1, repr(replies))
+        self.assertEqual(chat.model_router.paused_task()['status'], 'cancelled')
+        calls = len(harness.calls)
+        self._advance(3600)
+        _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
+        self.assertIsNone(reopened.model_router.claim_due_paused_task(reopened))
+        self.assertEqual(len(harness.calls), calls)
 
     def test_resume_rejects_previous_session_input_even_if_task_was_already_claimed(self):
         from veil.server.chat_timeline import resume_input_is_current

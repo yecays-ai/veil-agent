@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -31,10 +32,10 @@ class InvestigationCheckpointTests(unittest.TestCase):
         reopened = InvestigationCheckpoint(self.store, 'test')
         context = reopened.resume_context('继续刚才的调查')
         self.assertIn('Find the fictional answer.', context)
-        self.assertIn('fresh', context)
+        self.assertIn('Recheck read-only evidence', context)
         self.assertIn('Never replay a rejected, stopped, or unknown side effect', context)
         self.assertNotIn('next_step', context)
-        self.assertIn('fresh', checkpoint.resume_guard('read_text_file', {'path': 'notes.txt'}))
+        self.assertIsNone(checkpoint.resume_guard('read_text_file', {'path': 'notes.txt'}))
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'answer.txt'}))
 
     def test_unrelated_chat_does_not_change_an_interrupted_checkpoint(self):
@@ -95,7 +96,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
         saved = checkpoint.read()
         self.assertTrue(saved['evidence'][0]['read_only'])
-        self.assertIn('fresh', checkpoint.resume_guard('read_the_notes', {'path': 'notes.txt'}))
+        self.assertIsNone(checkpoint.resume_guard('read_the_notes', {'path': 'notes.txt'}))
 
         # A stale read-only result must be allowed through for an on-demand recheck.
         with checkpoint.store.mutex:
@@ -159,6 +160,23 @@ class InvestigationCheckpointTests(unittest.TestCase):
             regeneration_parent_message_id=None, retry_of_request_id=None,
         )
         self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+
+    def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
+        from veil.core.facts import tool_arguments_hash
+        for name in ('windows_foreground', 'windows_list', 'windows_observe', 'write_file'):
+            args = {'window_id': 'w-1'} if name == 'windows_observe' else {}
+            self.store.append('test/tools.jsonl', {
+                'request_id': 'original', 'call_id': name, 'tool': name,
+                'canonical_name': name, 'arguments_hash': tool_arguments_hash(json.dumps(args)),
+                'state': '成功', 'detail': 'previous result',
+            })
+        guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
+            autonomy=False, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id='original')
+        for name in ('windows_foreground', 'windows_list', 'windows_observe'):
+            args = {'window_id': 'w-1'} if name == 'windows_observe' else {}
+            self.assertIsNone(guard(name, args, name, None))
+        self.assertIn('earlier attempt', guard('write_file', {}, 'write_file', None))
 
     def test_workbench_reads_env_and_workspace_from_config_root_and_tools(self):
         from types import SimpleNamespace

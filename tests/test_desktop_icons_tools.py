@@ -67,7 +67,12 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertEqual(tool_policy('desktop_icons_read'), 'desktop_read')
         self.assertEqual(tool_policy('desktop_icons_arrange'), 'desktop_control')
         self.assertEqual(tool_policy('desktop_icons_restore'), 'desktop_control')
+        from veil.tools.tool_access import replay_has_side_effect
+
         self.assertNotIn('desktop_icons_read', READ_ONLY_TOOLS)
+        self.assertFalse(replay_has_side_effect('desktop_icons_read'))
+        self.assertTrue(replay_has_side_effect('desktop_icons_arrange'))
+        self.assertTrue(replay_has_side_effect('desktop_icons_restore'))
 
     def test_invoke_desktop_icons_read(self):
         result, state, summary = self.interaction_tools.invoke('desktop_icons_read', {})

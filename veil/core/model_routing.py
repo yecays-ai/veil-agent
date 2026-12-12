@@ -951,10 +951,12 @@ class ModelRouter:
         return next((task for task in tasks if task['status'] == 'resuming'),
                     next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
 
-    def cancel_paused_task(self, reason='user_cancelled', task_id=None):
+    def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None):
         with self.store.mutex, self.lock:
             state = self._read()
-            targets = state['paused_tasks'] if reason == 'new_conversation' else [self._find_task(state, task_id)]
+            targets = (state['paused_tasks'] if reason == 'new_conversation' else
+                       [task for task in state['paused_tasks'] if task.get('request_id') == request_id]
+                       if request_id else [self._find_task(state, task_id)])
             changed = False
             for task in targets:
                 if task and task['status'] in ('waiting', 'resuming'):

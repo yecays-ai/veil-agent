@@ -73,3 +73,29 @@ def tools_with(flag):
 
 SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
+
+
+# Reading again is not evidence that an interrupted long-task write succeeded.
+REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
+    'autonomy_history',
+    'browser',
+    'desktop_find_file',
+    'desktop_icons_read',
+    'desktop_list',
+    'expand_capability',
+    'github_read',
+    'long_task_status',
+    'mcp_status',
+    'memory_timeline',
+    'search_chat_history',
+    'web_fetch',
+    'web_research',
+    'web_search',
+    'windows_foreground',
+    'windows_list',
+    'windows_observe',
+}
+
+
+def replay_has_side_effect(name, explicit=None):
+    return explicit if explicit is not None else name not in REPLAY_READ_ONLY_TOOLS
