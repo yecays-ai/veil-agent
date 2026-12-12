@@ -27,6 +27,7 @@ from pathlib import Path
 from openai import APITimeoutError
 
 from veil import prompts
+from veil.brain.event_story import preview
 from veil.core.facts import autonomy_tool_refs
 from veil.brain.learned_evidence import (
     SOURCE_REF, _EvidenceBudget,
@@ -212,6 +213,8 @@ def parse_consolidation_output(raw_text):
             reason = str(row.get('reason') or '').strip()
             if not reason or any(not value for value in values.values()):
                 continue
+            if key == 'event_moves' and isinstance(row.get('story'), str):
+                values['story'] = row['story'].strip()
             if key == 'event_closures':
                 ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
                 if not isinstance(ref, str) or not ref.startswith('chat:') or not ending_quote(quote):
@@ -630,6 +633,8 @@ class CognitiveConsolidator:
                     rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
                     for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
                         rec[opt] = er[opt] if opt in ev_cols else ''
+                    if rec['status'] == 'uncertain' and 'payload_json' in ev_cols:
+                        rec['candidate_links'] = json.loads(er['payload_json'] or '{}').get('candidate_links') or []
                     events_by_mem[er['memory_id']] = rec
             if 'event_stages' in tables:
                 for sr in conn.execute('SELECT event_id, COUNT(*) AS cnt FROM event_stages GROUP BY event_id'):
@@ -718,6 +723,7 @@ class CognitiveConsolidator:
                     'meaning': str(row['meaning'] or ''),
                     'why_remembered': str(row['why_remembered'] or ''),
                     'event_id': ev_id,
+                    'candidate_links': (ev or {}).get('candidate_links', []),
                     'event_status': str(ev.get('status') or '') if ev else '',
                     'event_title': str(ev.get('title') or '') if ev else '',
                     'event_story': str(ev.get('story') or '') if ev else '',
@@ -886,15 +892,17 @@ class CognitiveConsolidator:
         # Build relevance set to select historical anchors that connect to the new batch.
         new_tokens = set()
         linked_ids = set()
+        linked_events = set()
         for mem in chosen_new:
             new_tokens.update(_lexical_tokens(mem['title'] + ' ' + mem['body'][:240] + ' ' + mem['why_remembered']))
             linked_ids.update(mem.get('links') or ())
+            linked_events.update(mem.get('candidate_links') or ())
         for auto in chosen_auto:
             new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
 
         def anchor_score(mem):
             score = 0.0
-            if mem['id'] in linked_ids:
+            if mem['id'] in linked_ids or mem['event_id'] in linked_events:
                 score += 10.0
             toks = _lexical_tokens(mem['title'] + ' ' + mem['body'][:200] + ' ' + mem['why_remembered'])
             overlap = len(toks & new_tokens)
@@ -913,7 +921,7 @@ class CognitiveConsolidator:
         chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
         # Reserve a small rotating window for quiet open events. Age only decides what
         # the model sees; it never decides whether an event is finished.
-        quiet = sorted((m for m in old_mems if m.get('event_status') == 'open' and m['id'] not in chosen_ids),
+        quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain') and m['id'] not in chosen_ids),
                        key=lambda m: (m['last_active'] or m['created'], m['id']))
         if quiet and anchor_limit:
             start = int((state.get('totals') or {}).get('completed') or 0) % len(quiet)
@@ -921,47 +929,16 @@ class CognitiveConsolidator:
             chosen_anchors = (window + [m for m in chosen_anchors if m not in window])[:anchor_limit]
 
         existing = self._existing_cognition_snapshot()
-        batch_key = _sha([
-            [(m['id'], m['fingerprint']) for m in chosen_new],
-            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in chosen_anchors],
-            [(a['started_at'], a['fingerprint']) for a in chosen_auto],
-            _sha([existing['facts'], existing['growth'], [r['text'] for r in existing['relationship_items']]])[:12],
-        ])[:24]
-
-        # Build exact verified reference universe for anti-hallucination grounding.
-        batch_refs = set()
-        mem_by_id = {}
-        auto_by_id = {}
-        for mem in (*chosen_new, *chosen_anchors):
-            mem_by_id[mem['id']] = mem
-            batch_refs.add('memory:' + mem['id'])
-            if mem['event_id']:
-                batch_refs.add('event:' + mem['event_id'])
-            for cref in mem['chat_refs']:
-                batch_refs.add(cref)
-        for auto in chosen_auto:
-            auto_by_id[auto['id']] = auto
-            batch_refs.add(auto['id'])
-        for ongoing in existing.get('ongoing_items') or ():
-            oid = str(ongoing.get('id') or '').strip()
-            if oid:
-                batch_refs.add('ongoing:' + oid)
-        return {
-            'batch_key': batch_key,
+        return self._build_sent_batch({
             'new_memories': chosen_new,
             'anchor_memories': chosen_anchors,
             'autonomy_items': chosen_auto,
             'existing_cognition': existing,
-            'batch_refs': batch_refs,
-            'mem_by_id': mem_by_id,
-            'auto_by_id': auto_by_id,
             'new_count': len(chosen_new) + len(chosen_auto),
             'autonomy_audit_stats': auto_audit_stats,
             'active_memory_ids': [m['id'] for m in memories],
             'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-            'trimmed_new_count': 0,
-            'trimmed_auto_count': 0,
-        }
+        }, len(chosen_new), len(chosen_anchors), len(chosen_auto))
 
     # ------------------------------------------------------------------ step 2: model analysis
     def _build_payload(self, batch, *, excerpt_chars=260, anchor_limit=None, new_limit=None,
@@ -976,7 +953,8 @@ class CognitiveConsolidator:
                 'deliveries': m['deliveries'],
                 'distinct_days': m['distinct_days'],
                 'title': _clip(m['title'], 100),
-                'excerpt': _clip(m['event_story'] or m['body'], excerpt_chars),
+                'excerpt': preview(m['event_story'] or m['body'], excerpt_chars),
+                'truncated': len(m['event_story'] or m['body']) > excerpt_chars,
             }
             if m['why_remembered']:
                 item['why_remembered'] = _clip(m['why_remembered'], 120)
@@ -985,6 +963,8 @@ class CognitiveConsolidator:
             if m['event_id']:
                 item['event_ref'] = 'event:' + m['event_id']
                 item['stage_count'] = m['stage_count']
+                item['status'] = m.get('event_status')
+                item['locked'] = bool(m.get('locked'))
                 if m.get('ending_evidence'):
                     item['ending_evidence'] = m['ending_evidence']
             if m['chat_refs']:
@@ -1049,6 +1029,7 @@ class CognitiveConsolidator:
                 batch_refs.add('ongoing:' + oid)
         batch_key = _sha([
             [(m['id'], m['fingerprint']) for m in sent_new],
+            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in sent_anc],
             [(a['started_at'], a['fingerprint']) for a in sent_auto],
             _sha([existing['facts'], existing['growth'], [r['text'] for r in existing['relationship_items']]])[:12],
         ])[:24]
@@ -1073,7 +1054,7 @@ class CognitiveConsolidator:
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])
         auto_n = len(batch['autonomy_items'])
-        for excerpt_chars in (260, 180, 120):
+        for excerpt_chars in (max_bytes, 800, 260, 180, 120):
             cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
             for _ in range(16):
                 payload = self._build_payload(
@@ -1090,7 +1071,11 @@ class CognitiveConsolidator:
                 size = request_byte_size(messages)
                 if size <= max_bytes:
                     sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
+                    for mem in sent_batch['mem_by_id'].values():
+                        mem['whole'] = len(mem['event_story'] or mem['body']) <= excerpt_chars
                     return messages, size, '', sent_batch
+                if excerpt_chars > 260:
+                    break
                 if cur_anc > 2:
                     cur_anc = max(2, cur_anc - 2)
                 elif cur_auto > 1:
@@ -1449,16 +1434,22 @@ class CognitiveConsolidator:
             return
         events = self._dream_events()
         batch_refs = batch['batch_refs']
-        new_refs = {'memory:' + mem['id'] for mem in batch['new_memories']}
+        shown = batch['mem_by_id']
+        targets = {'event:' + m['event_id']: m for m in shown.values() if m.get('event_id')}
         for op in moves:
             entry = {'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref']}
-            if (op['memory_ref'] not in new_refs or not op['to_event_ref'].startswith('event:')
-                    or op['to_event_ref'] not in batch_refs):
+            source = shown.get(op['memory_ref'].removeprefix('memory:'))
+            target = targets.get(op['to_event_ref'])
+            if not source or not target or op['memory_ref'] not in batch_refs:
                 summary['rejected_ungrounded'] += 1
                 continue
-            entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
-                op['memory_ref'][len('memory:'):], op['to_event_ref'][len('event:'):],
-                why='梦境整理：' + op['reason']))
+            story = op.get('story')
+            if not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
+                entry['outcome'] = 'needs_full_revision'
+            else:
+                entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
+                    source['id'], target['event_id'], why='梦境整理：' + op['reason'],
+                    story=story, snapshots=(source, target)))
             summary['event_moves'].append(entry)
         for op in closures:
             entry = {'event_ref': op['event_ref']}

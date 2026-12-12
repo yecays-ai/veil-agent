@@ -6,6 +6,8 @@ import logging
 import re
 
 from veil import prompts
+from veil.brain.json_response import parse_json_object
+from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
 from veil.core.agent_types import UserError
 
@@ -67,6 +69,16 @@ def facts(text):
             'files': sorted(set(match.group(0).strip() for match in _FILE.finditer(text)))}
 
 
+def preview(text, limit):
+    """Show the beginning and latest understanding within a shared character budget."""
+    if len(text) <= limit:
+        return text
+    if limit < 3:
+        return ''
+    half = limit // 2
+    return text[:half] + '…' + text[-(limit - half - 1):]
+
+
 class EventStory:
     def _story(self, event_id, extra=None):
         lines = []
@@ -83,84 +95,39 @@ class EventStory:
         return '\n\n'.join(lines)
 
     def _write_story(self, stages, fallback, event=None):
-        """A natural narrative from the stages, checked against every stage's dates/numbers/files.
-
-        Normally this merges only the stages after `story_through` into the existing story (Graphiti's
-        saga watermark). Every eighth stage it re-derives from all stages so an old omission can return.
-        Ticket 421: the material is sent in batches instead of slicing one JSON string, so a long event
-        cannot lose its second half. Returns (story, source, through, pending): `pending` means the
-        narrative is not finished and must be rebuilt later; the stages are already safe on disk.
-        """
+        """Keep the current revision as input even when reviewing all stages."""
         self._model_budget_blocked = False
-        if self.model is None or not stages:
-            return fallback, 'composed', None, False
-        existing = str((event or {}).get('story') or '')
-        through = str((event or {}).get('story_through') or '')
-        through_id = str((event or {}).get('story_through_id') or '')
-        ids = [str(stage.get('stage_id') or '') for stage in stages]
-        if through_id and through_id in ids:
-            # Ticket 421 review: the watermark follows stage identity, so two stages saved in the same
-            # minute still advance it (timestamps can be equal).
-            fresh = stages[ids.index(through_id) + 1:]
-        else:
-            fresh = [stage for stage in stages if not through or str(stage.get('at') or '') > through]
-        if not fresh:
-            fresh = stages
-        full_rederive = bool((event or {}).get('story_pending')) or not existing or len(stages) % 8 == 0
-        merge = bool(existing) and not full_rederive
-        try:
-            max_input = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
-        except (TypeError, ValueError):
-            max_input = 0
-        if merge and max_input and max_input - _tokens_for_chars(len(existing)) - 4000 < 2000:
-            # The existing story is part of the request; when it leaves no room for a batch, re-derive
-            # from the stages instead of sending an oversized request (ticket 421).
-            merge = False
-        # Count the story already in the prompt against the same token budget as the new batch.
-        budget = self._story_budget(len(existing) if merge else 0)
-        if merge:
-            merged, pending, last_through = self._merge_many(fresh, existing, budget)
-            if merged and not pending:
-                return merged, 'model+merge', last_through, False
-            if merged:
-                # Keep the successfully merged prefix for this pass; retry_dirty rebuilds from scratch.
-                return merged, 'model+merge+partial', last_through, True
-        merged, pending, last_through = self._merge_many(stages, '', budget)
-        if merged and not pending:
-            return merged, 'model', last_through, False
-        if merged:
-            return merged, 'model+partial', last_through, True
-        return fallback, 'composed', None, True
+        event = event or {}
+        existing = event.get('story') or ''
+        if not stages or self.model is None:
+            if not existing and not event.get('story_pending'):
+                return fallback, 'composed', None, False
+            return existing or fallback, event.get('story_source'), event.get('story_through'), True
+        review = not existing or event.get('story_pending') or len(stages) % 8 == 0
+        covered = set(event.get('story_coverage') or ())
+        fresh = stages if review else [row for row in stages if row.get('stage_id') not in covered]
+        story, pending, through = self._merge_many(
+            fresh or stages, existing, self._story_budget(len(existing)), review=review)
+        if pending or not story:
+            return existing or fallback, event.get('story_source') or 'composed', event.get('story_through'), True
+        return story, 'model+merge' if existing else 'model', through, False
 
     def _story_budget(self, existing_chars=0):
         budget = int(self.settings.get('story_batch_chars') or 12000)
-        try:
-            max_input = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
-        except (TypeError, ValueError):
-            max_input = 0
+        max_input = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
         if max_input:
-            budget = min(budget, max(1200, max_input - _tokens_for_chars(existing_chars) - 4000))
+            budget = min(budget, max_input - _tokens_for_chars(existing_chars) - 4000)
         return max(1000, budget)
 
-    def _merge_many(self, stages, previous, budget=None):
-        """Weave incremental batches into `previous` when present, or build from scratch in batches."""
+    def _merge_many(self, stages, previous, budget=None, *, review=False):
         story, through = previous, None
-        progressed = pending = False
         for chunk in self._story_batches(stages, budget):
-            if not chunk:
-                continue
-            # P6-S2 review: every accepted merge must still carry the facts already accepted in the
-            # story so far, not just this batch's facts. Otherwise a later batch can replace the
-            # earlier story while the caller treats the result as the complete narrative.
-            carried = [{'text': story, 'facts': facts(story)}] if story else []
-            merged = self._merge_story_chunk(story, chunk, carried=carried)
-            if merged is None:
-                pending = True
-                break
-            story = merged
-            progressed = True
+            story = self._merge_story_chunk(story, chunk, review=review)
+            review = False
+            if not story:
+                return '', True, None
             through = chunk[-1].get('at') or chunk[-1].get('saved_at') or through
-        return (story if progressed else ''), pending, through
+        return story, False, through
 
     def _story_batches(self, stages, budget=None):
         """Stage groups small enough for one request. An oversized stage is split at paragraph/sentence
@@ -225,15 +192,16 @@ class EventStory:
             parts.append(current)
         return parts or [text[:budget]]
 
-    def _story_tokens(self, chunk):
-        material = sum(len(str(stage.get('text') or '')) for stage in chunk)
+    def _story_tokens(self, chunk, previous):
+        material = len(previous) + sum(len(str(stage.get('text') or '')) for stage in chunk)
         return max(1200, min(8000, _tokens_for_chars(material)))
 
-    def _merge_story_chunk(self, previous, chunk, carried=None):
+    def _merge_story_chunk(self, previous, chunk, *, review=False):
         """Let the model narrate one bounded batch; stored stages remain the factual authority."""
         prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
             'existing_story': previous,
+            'review_all_stages': review,
             'stages': [{'at': stage.get('at'), 'text': stage.get('text'),
                         'his_reading': stage.get('interpretation'),
                         **({'part': stage['part']} if stage.get('part') else {})} for stage in chunk],
@@ -246,9 +214,15 @@ class EventStory:
         if persona:
             messages.append({'role': 'system', 'content': persona})
         messages.append({'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)})
-        max_tokens = self._story_tokens(chunk)
-        story, finish = self._call_story_model(messages, max_tokens)
-        return story if story and finish != 'length' else None
+        limit = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
+        if limit and estimate_request_tokens(messages) > limit:
+            return None
+        output, finish = self._call_story_model(messages, self._story_tokens(chunk, previous))
+        if finish not in (None, 'stop'):
+            return None
+        result = parse_json_object(output)
+        story = result.get('story') if isinstance(result, dict) else None
+        return story.strip() if isinstance(story, str) else None
 
     def _call_story_model(self, messages, max_tokens):
         reservation = amount = None

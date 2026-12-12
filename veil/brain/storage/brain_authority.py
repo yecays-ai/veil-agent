@@ -473,6 +473,8 @@ class BrainAuthority:
         stages = [json.loads(row[0]) for row in connection.execute(
             "SELECT payload_json FROM event_stages WHERE event_id=? AND state='committed'", (event_id,))]
         event['stage_count'] = len(stages)
+        if not event.get('story_pending'):
+            event['story_coverage'] = [row['stage_id'] for row in stages]
         event['entities'] = sorted({word for row in stages for word in row.get('entities') or ()})[:80]
         times = sorted(row['at'] for row in stages if row.get('at'))
         if times:

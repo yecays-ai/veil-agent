@@ -360,7 +360,12 @@ class Phase4M3DreamTests(unittest.TestCase):
             profile.save_section('growth', lan_line)
             self.assertEqual(add_note(profile, 'growth', peter_old)[1], '成功')
 
+            revised = 'I had it backwards. She wanted a short summary first so she could follow the report.'
             def dream_model(messages, **kwargs):
+                payload = json.loads(messages[-1]['content'])
+                visible = payload['new_experiences'] + payload['related_past_anchors']
+                old = next(m for m in visible if m['excerpt'] == revised_story)
+                new = next(m for m in visible if 'Oslo' in m['excerpt'])
                 return json.dumps({
                     'cognition_updates': [
                         {
@@ -374,8 +379,9 @@ class Phase4M3DreamTests(unittest.TestCase):
                     ],
                     'event_moves': [
                         {
-                            'memory_ref': f'memory:{new_mid}',
-                            'to_event_ref': f'event:{old_eid}',
+                            'memory_ref': new['ref'],
+                            'to_event_ref': old['event_ref'],
+                            'story': revised,
                             'reason': 'Both are about how Lan wants project updates.',
                         },
                     ],
@@ -410,7 +416,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('long report first', timeline_res)
             self.assertIn('short summary', timeline_res)
             detail = native.events.detail(old_eid)
-            self.assertIn(revised_story, detail['story'])
+            self.assertEqual(revised, detail['story'])
             self.assertIn(revised_story, [version['old_story'] for version in detail['versions']])
             # Duplicate source is archived through the same transaction and is not a cold event.
             old_shell = native.events.events()[new_eid]

@@ -246,10 +246,9 @@ class TestMergeManyPassesStory(unittest.TestCase):
         em = EventMemory.__new__(EventMemory)
         # Track what _merge_story_chunk receives
         calls = []
-        original = getattr(em, '_merge_story_chunk', None)
 
-        def tracking_merge(story, chunk, carried=None):
-            calls.append(('merge', story, chunk, carried))
+        def tracking_merge(story, chunk, *, review=False):
+            calls.append(('merge', story, chunk, review))
             return story + '\n' + chunk[0]['text']
 
         em._merge_story_chunk = tracking_merge

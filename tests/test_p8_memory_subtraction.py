@@ -37,7 +37,8 @@ class P8MemorySubtractionTests(unittest.TestCase):
                                        'event_moves', 'event_closures'})
 
     def test_shared_json_parser_survives_removed_short_notes_module(self):
-        self.assertEqual(parse_json_object('prefix {"operations": []} suffix'), {'operations': []})
+        self.assertIsNone(parse_json_object('draft {"entries": []} then {"entries": [1]}'))
+        self.assertEqual(parse_json_object('```json\n{"entries": []}\n```'), {'entries': []})
         self.assertIsNone(importlib.util.find_spec('veil.brain.short_term_notes'))
 
     def test_removed_programmatic_semantic_modules_stay_removed(self):

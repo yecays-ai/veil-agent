@@ -64,12 +64,12 @@ class RouterModel:
         if isinstance(payload, dict) and 'stages' in payload:
             self.story_calls += 1
             parts = []
-            if payload.get('existing_story'):
+            if payload.get('existing_story') and not payload.get('review_all_stages'):
                 parts.append(str(payload['existing_story']))
             parts += [f"{str(stage.get('at'))[:10]} {stage.get('text')}" for stage in payload['stages']]
             for belief in payload.get('beliefs') or []:
                 parts.append(f"At the time I thought {belief['belief']} ({str(belief['at'])[:10]}).")
-            return ('\n\n'.join(parts), 1, 1, 0, None)
+            return (json.dumps({'story': '\n\n'.join(parts)}), 1, 1, 0, None)
         if isinstance(payload, dict) and ('entries' in payload or 'updates' in payload):
             return (json.dumps({'entries': self.entries, 'updates': self.updates}, ensure_ascii=False), 1, 1, 0, None)
         if isinstance(payload, dict) and 'messages' in payload and 'earlier_entries' in payload:
@@ -131,6 +131,45 @@ class Fixture(unittest.TestCase):
 
 
 class ContinuationTests(Fixture):
+    def test_rebuild_reads_later_revision_and_only_accepts_final_story(self):
+        for i in range(7):
+            receipt, status, _ = self.save(f'Blue lantern observation {i}.', 'Blue lantern')
+            self.assertEqual(status, '成功', receipt)
+        search, status, _ = self.native.invoke('breath_search', {'query': 'Blue lantern'})
+        self.assertEqual(status, '成功', search)
+        mid = search.split('[Memory ID: ')[1].split(' |')[0]
+        eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
+        correction = 'The lantern was a reflection in the window.'
+        receipt, status, _ = self.save(correction, target_id=mid)
+        self.assertEqual(status, '成功', receipt)
+        final = 'I finally saw the reflection move with the window.'
+        seen = []
+
+        def compose(messages, **kwargs):
+            seen.append(messages)
+            return json.dumps({'reasoning': 'draft', 'story': final}), 4, 3, 0, 'stop'
+
+        self.events.model = compose
+        receipt, status, _ = self.save('The glass moved.', link_to=mid)
+        self.assertEqual(status, '成功', receipt)
+        self.assertEqual(len(seen), 1)
+        payload = json.loads(seen[0][-1]['content'])
+        self.assertIn('"story"', seen[0][0]['content'])
+        self.assertEqual(payload['existing_story'], correction)
+        self.assertEqual(len(payload['stages']), 8)
+        read, status, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        self.assertEqual(status, '成功', read)
+        self.assertIn(final, json.loads(read)['text'])
+        self.assertNotIn('draft', json.loads(read)['text'])
+        self.assertIn(correction, [v['old_story'] for v in self.events.detail(eid)['versions']])
+        self.events.model = lambda *a, **k: ('planning then ' + json.dumps({'story': 'draft'}), 1, 1, 0, 'stop')
+        receipt, status, _ = self.save('One last look.', link_to=mid)
+        self.assertIn('pending', receipt)
+        self.assertEqual(self.events.detail(eid)['story'], final)
+        line, status, _ = self.native.invoke('memory_timeline', {'event_id': eid})
+        self.assertEqual(status, '成功', line)
+        self.assertIn('One last look.', line)
+
     def test_the_shared_experience_cap_is_atomic(self):
         provider = self.cfg.provider
         cap = (provider['max_input_tokens'] * provider['input_cny_per_million']
@@ -320,6 +359,10 @@ class ContinuationTests(Fixture):
         self.assertEqual(len(self.events.pending_stages()), 1)
         # Recovery folds the journaled stage into the newer version without losing it.
         self.events.retry_pending()
+        self.assertEqual(self.events.events()[event_id]['story'], 'A newer story from another save.')
+        self.events.retry_dirty()
+        self.assertEqual(json.loads(self.events.model.requests[-1][-1]['content'])['existing_story'],
+                         'A newer story from another save.')
         self.assertEqual(len(self.events.stages(event_id)), 2)
         self.assertIn('desk', self.events.events()[event_id].get('story') or '')
 
@@ -487,7 +530,7 @@ class ContinuationTests(Fixture):
         reopened = self.open_tools().native.events
         self.assertEqual(reopened.stages(new_id)[0]['source']['message_ids'], ['u2', 'a2'])
 
-    def test_a_failed_story_rebuild_uses_the_complete_stage_text_not_a_partial_one(self):
+    def test_failed_story_keeps_revision_and_stage_until_retry(self):
         self.save('She asked me to keep the lamp by the bed. OLD-FACT.', 'The blue lamp')
 
         class BrokenStory(RouterModel):
@@ -503,9 +546,18 @@ class ContinuationTests(Fixture):
         self.assertEqual(state, '成功', result)
         event = next(iter(self.events.events().values()))
         self.assertIn('OLD-FACT', event.get('story') or '')
-        self.assertIn('NEW-FACT', event.get('story') or '')
-        self.assertFalse(event.get('story_pending'))
-        self.assertEqual(event.get('story_source'), 'composed')
+        self.assertNotIn('NEW-FACT', event['story'])
+        self.assertIn('pending', result)
+        self.assertTrue(event['story_pending'])
+        self.assertEqual(self.events.model.story_calls, 1)
+        self.events.retry_dirty()
+        self.assertEqual(self.events.events()[event['event_id']]['story'], event['story'])
+        self.assertIn('NEW-FACT', self.events.timeline(event['event_id'])[0])
+        self.events.model = self.model
+        self.events.retry_dirty()
+        rebuilt = self.events.events()[event['event_id']]
+        self.assertFalse(rebuilt['story_pending'])
+        self.assertIn('NEW-FACT', rebuilt['story'])
 
     def test_a_restart_continues_the_same_experience(self):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
@@ -627,6 +679,45 @@ class BackgroundFlowTests(Fixture):
         self.open_memory(budget)
         return ExperienceMemory(self.cfg, self.store, budget, self.model, 'fake/chat.jsonl', self.memory,
                                 load_settings({'enabled': True}))
+
+    def test_tidy_updates_a_visible_hold_and_separates_two_other_scenes(self):
+        clock = ['2026-11-20T09:00:00+08:00']
+        feature = self.make_feature(clock)
+        receipt, status, _ = self.save('I mistook the lantern for a star.', 'Lantern')
+        self.assertEqual(status, '成功', receipt)
+        for i, scene in enumerate(('lantern reflection', 'garden path', 'ocean swim')):
+            self.chat_row(f'2026-11-20T10:0{i}:00+08:00', (scene + ' ') * 75, f'm{i}')
+        clock[0] = '2026-11-20T11:00:00+08:00'
+        self.model.merge = False
+        requests = []
+
+        def tidy(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            requests.append(payload)
+            prior = next(c for c in payload['earlier_entries'] if 'lantern' in c['text'])
+            light, garden, swim = [m['n'] for m in payload['messages']]
+            return json.dumps({'updates': [{'id': prior['id'], 'messages': [light],
+                                            'text': 'I saw a lantern reflection.'}],
+                               'entries': [{'title': 'Garden', 'messages': [garden], 'text': 'We marked the garden path.'},
+                                           {'title': 'Swim', 'messages': [swim], 'text': 'I remember the ocean swim.'}]}), 4, 3, 0, 'stop'
+
+        feature.model = tidy
+        feature.events.model = self.model
+        self.assertEqual(feature.run_if_due(), 'written')
+        shown = requests[0]['earlier_entries'][0]
+        self.assertIn(shown['event_id'], receipt)
+        self.assertEqual(shown['stage_count'], 1)
+        self.assertEqual(self.rows()[shown['id']]['content'], 'I saw a lantern reflection.')
+        revisions = self.store.read('fake/event-revisions.jsonl')
+        self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
+        self.assertEqual(len(self.rows()), 3)
+        for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
+            found, status, _ = self.native.invoke('breath_search', {'query': word})
+            self.assertEqual(status, '成功', found)
+            event = found.split('memory_timeline event_id: ')[1].split(']')[0]
+            line, status, _ = self.native.invoke('memory_timeline', {'event_id': event})
+            self.assertIn(word, line)
+            self.assertNotIn(other, line)
 
     def test_unconsumed_chat_becomes_one_experience_with_source_and_cursor(self):
         clock = ['2026-11-20T09:00:00+08:00']

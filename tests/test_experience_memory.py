@@ -336,8 +336,8 @@ class WritingTests(Fixture):
 
     def test_a_long_old_memory_is_shown_whole_before_a_rewrite(self):
         # Ticket 421: the tidy must not rewrite the whole memory from its first 1200 characters.
-        body = '11月15日 ' + ('工具抽屉里的旧东西。' * 300) + '旧结尾事实。'
-        self.assertGreater(len(body), 2500)
+        body = '11月15日 ' + ('工具抽屉里的旧东西。' * 700) + '旧结尾事实。'
+        self.assertGreater(len(body), 6000)
         self.ombre.items['long'] = {'title': 'drawers', 'content': body}
         self.ombre.found = ['long']
         self.add(long_talk(DAY1))
@@ -391,7 +391,7 @@ class WritingTests(Fixture):
                 'deferred_key': f'chat:batch:{memory_id}', 'time': self.clock[0]})
         original = self.feature._save_update
 
-        def fail_first(update, seen=None, source_key=''):
+        def fail_first(update, seen=None, source_key='', source=None):
             if update['id'] == 'm1':
                 raise UserError('fictional failure')
             return original(update, seen, source_key)
@@ -436,7 +436,7 @@ class WritingTests(Fixture):
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
         # Ticket 368: a memory too long to be read whole may be continued but never rewritten from a clipped view.
         self.ombre.items['locked'] = {'title': 'a', 'content': '她改过并锁定的一条。'}
-        self.ombre.items['long'] = {'title': 'b', 'content': '账' * 7000}
+        self.ombre.items['long'] = {'title': 'b', 'content': '账' * 70000 + '结尾'}
         self.ombre.found = ['locked', 'long']
         self.feature.sidecar.set_locked('locked', True)
         self.add(long_talk(DAY1))
@@ -447,9 +447,9 @@ class WritingTests(Fixture):
         offered = self.sent()['earlier_entries']
         self.assertEqual([item['id'] for item in offered], ['long'])
         self.assertTrue(offered[0]['too_long_to_rewrite'])
-        self.assertEqual(len(offered[0]['text']), 6000)
+        self.assertTrue(offered[0]['text'].endswith('结尾'))
         self.assertTrue(offered[0]['text_truncated'])
-        self.assertEqual(self.ombre.items['long']['content'], '账' * 7000)   # not rewritten
+        self.assertEqual(self.ombre.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
         new = self.ombre.items['m3']                                         # the continuation was saved
         self.assertEqual(new['title'], '后来')
         self.assertIn('long', self.feature.sidecar.get('m3')['links'])
