@@ -58,6 +58,14 @@ def _record_user_evidence(cons, event_id, message_id, text):
 
 
 class Phase4M3DreamTests(unittest.TestCase):
+    def test_dream_accepts_observed_json_mode_marker_only(self):
+        from veil.brain.cognitive_consolidation import parse_consolidation_output
+        response = {'type': 'json_object', 'cognition_updates': [], 'event_moves': [], 'event_closures': []}
+        self.assertEqual(parse_consolidation_output(json.dumps(response))['cognition_updates'], [])
+        for unexpected in ({'type': 'other'}, {'unknown': True}):
+            with self.assertRaisesRegex(ValueError, 'unexpected_or_missing_top_keys'):
+                parse_consolidation_output(json.dumps({**response, **unexpected}))
+
     def test_dream_learns_a_routine_from_separate_experiences(self):
         with tempfile.TemporaryDirectory() as tmp:
             store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
