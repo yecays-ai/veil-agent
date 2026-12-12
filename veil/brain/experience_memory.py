@@ -1221,17 +1221,24 @@ class ExperienceMemory:
             if not saved or saved.get('pending'):
                 raise UserError('经历整理的事件还在等待恢复，没有推进游标。')
             memory_id = saved.get('memory_id')
-            if continues and not target_event and memory_id:
-                try:
-                    self.sidecar.link(memory_id, continues)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
-            stored = next((row for row in self.events.stages(saved.get('event_id'))
-                           if row.get('source_key') == event_source_key), None)
+            duplicate = bool(saved.get('duplicate'))
+            if duplicate:
+                # The stage committed before the digest receipt. Its evidence, not
+                # the latest model's selection for this batch slot, owns the receipt.
+                stored = next((row for row in self.events.stages(saved.get('event_id'))
+                               if row.get('source_key') == event_source_key), {})
+                source = stored.get('source')
+                continues = None
+            else:
+                stored = entry
+                if continues and not target_event and memory_id:
+                    try:
+                        self.sidecar.link(memory_id, continues)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning('experience continuation link failed (%s)', type(exc).__name__)
             self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id,
-                                          'title': (saved.get('title') if saved.get('duplicate') else entry['title']),
-                                          'text': (((stored or {}).get('text') or entry['text'])
-                                                   if saved.get('duplicate') else entry['text']),
+                                          'title': saved.get('title') if duplicate else entry['title'],
+                                          'text': stored.get('text') or '',
                                           'merged': False, 'covers': span,
                                           'continues': continues, 'event_id': saved.get('event_id'),
                                           'source_key': source_key, 'entry_index': index,
@@ -1305,7 +1312,7 @@ class ExperienceMemory:
                         return 'closed'
                     return False
                 self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
-                                              'time': self.budget.clock(), 'event_id': event_id,
+                                              'time': self.budget.clock(), 'event_id': event_id, 'source': source,
                                               **({'source_key': source_key} if source_key else {})})
                 return True
         text = update['text'].strip()
@@ -1327,7 +1334,7 @@ class ExperienceMemory:
         except Exception as exc:
             logging.getLogger(__name__).warning('experience rewrite metadata failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': text,
-                                      'time': self.budget.clock(),
+                                      'time': self.budget.clock(), 'source': source,
                                       **({'source_key': source_key} if source_key else {})})
         return True
 

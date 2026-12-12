@@ -719,6 +719,29 @@ class BackgroundFlowTests(Fixture):
             self.assertIn(word, line)
             self.assertNotIn(other, line)
 
+    def test_digest_retry_retains_source_of_already_committed_stage(self):
+        feature = self.make_feature(['2026-11-20T11:00:00+08:00'])
+        first = '2026-11-20T10:00:00+08:00'
+        last = '2026-11-20T10:03:00+08:00'
+        garden = {'kind': 'chat', 'from': first, 'to': first,
+                  'message_ids': ['garden-source'], 'count': 1}
+        swim = {**garden, 'from': last, 'to': last, 'message_ids': ['swim-source']}
+        # A process interruption after the Brain write leaves no digest entry receipt.
+        saved = feature.events.record('I remember the garden path.', 'Garden', at=first,
+                                      source=garden, source_key='recovery-check:entry:0')
+        self.assertEqual(feature._events(), [])
+        feature._save_entry({'title': 'Ocean', 'text': 'I remember swimming.',
+                             'continues': 'unrelated-memory'},
+                            [first, last], swim, 'recovery-check')
+        stage, = feature.events.stages(saved['event_id'])
+        entry = feature._events()[-1]
+        self.assertEqual(entry['memory_id'], saved['memory_id'])
+        self.assertEqual(entry['text'], stage['text'])
+        self.assertEqual(stage['source']['message_ids'], ['garden-source'])
+        self.assertEqual(entry['source'], stage['source'])
+        self.assertIsNone(entry['continues'])
+        self.assertNotIn('unrelated-memory', (feature.sidecar.all().get(saved['memory_id']) or {}).get('links', ()))
+
     def test_unconsumed_chat_becomes_one_experience_with_source_and_cursor(self):
         clock = ['2026-11-20T09:00:00+08:00']
         feature = self.make_feature(clock)

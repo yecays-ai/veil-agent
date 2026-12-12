@@ -891,7 +891,7 @@ class RealMemoryTests(unittest.TestCase):
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):
         clock = ['2026-11-20T16:00:00+08:00']
         budget = Budget(self.store, clock=lambda: clock[0])
-        reply = json.dumps({'entries': [], 'updates': [{'id': 'mem001', 'text': '后来觉得还不错。'}]},
+        reply = json.dumps({'entries': [], 'updates': [{'id': 'mem001', 'messages': [2], 'text': '后来觉得还不错。'}]},
                            ensure_ascii=False)
         feature = ExperienceMemory(self.cfg, self.store, budget, lambda messages, **kw: (reply, 2000, 100, 0),
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
@@ -905,6 +905,8 @@ class RealMemoryTests(unittest.TestCase):
         stored = self.memory.content_for('mem001', refresh=True)
         self.assertEqual('后来觉得还不错。', stored)
         self.assertIn('old memory body', self.memory.store.read('fake/memory-versions.jsonl')[0]['old_content'])
+        receipt = next(r for r in feature._events() if r.get('kind') == 'update')
+        self.assertEqual(receipt['source']['message_ids'], ['20-a0'])
         self.assertIn('后来觉得还不错', feature.context()['content'])
 
 
