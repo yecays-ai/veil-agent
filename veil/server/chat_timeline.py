@@ -39,6 +39,13 @@ def settle_chat_reply(chat, batch):
     if batch:
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}',
                           {'batch_id': batch['batch_id'], 'state': 'replied', 'at': now()})
+        chat.model_router.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
+
+
+def reply_delivered_since(chat, task):
+    created = datetime.fromisoformat(task['created_at'])
+    return any(row['request_id'] == task.get('request_id') and row['state'] == 'replied'
+               and datetime.fromisoformat(row['at']) >= created for row in _chat_processing(chat))
 
 
 def resume_input_is_current(chat, task):

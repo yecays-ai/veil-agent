@@ -818,6 +818,9 @@ def paused_task_due(chat, task, output, *, runner=None):
     if chat.user_stop.is_set() or router.is_paused_task_cancelled(task_id):
         router.cancel_paused_task('user_stop', task_id=task_id)
         return
+    if not task.get('autonomy') and chat_timeline.reply_delivered_since(chat, task):
+        router.cancel_paused_task('reply_delivered', task_id=task_id)
+        return
     if not task.get('autonomy') and not chat_timeline.resume_input_is_current(chat, task):
         router.cancel_paused_task('input_removed', task_id=task_id)
         return
