@@ -16,7 +16,7 @@ Rules:
    - Locked or user-authored rules are skipped by night maintenance: leave them and organize the rest.
    - Keep individual new/revision text concise (1-2 sentences, natural, non-repetitive); rewrite text contains the complete revised section. Output at most 4 cognition_updates. When section_capacity shows little room, prefer merging or shortening existing growth and relationship understanding before adding more. For relationship, revise an existing unlocked item by id, with retire_ids for a merge; for growth, rewrite the complete section. Keep the user's wording and locked items intact. If a protected item blocks one update, skip that update and keep working on the others; do not abort the night.
    - For each facts or growth rewrite, merge and condense your own earlier understanding with the new insight, keeping the complete section within its byte limit. Preserve every paragraph in existing_cognition.lan_text exactly as its own paragraph. No replace_id is needed for rewrite.
-4. event_moves: memory_ref is a new_experiences memory with stage_count 1; to_event_ref is the event_ref of an older memory in the input. Only when it continues the same matter (same cause, people, object and what came next); a similar topic is not enough. The older event keeps all its stages and the original wording; only this memory's own stage is added to it.
+4. event_moves: reconsider uncertain groupings and duplicates in either list. Move a single-stage memory_ref to another event_ref only for the same continuing experience, with both texts untruncated. Write the complete revised story in your own first-person voice, keeping meaningful changes and dropping repetition. Stages stay available. Use each event once.
 5. event_closures: event_ref of an event whose matter has really ended, with nothing still waiting on it. Only use that event's ending_evidence. Copy its chat reference as evidence_ref and the full, exact quoted statement as evidence_quote. The quote must show the whole matter ended, not just a step; explain what ended. Silence, elapsed time, or an old last_active date never count as ending evidence. When unsure leave it open.
 6. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
 
@@ -35,7 +35,7 @@ Return ONLY strict JSON with exact top-level keys:
     }
   ],
   "event_moves": [
-    {"memory_ref": "memory:...", "to_event_ref": "event:...", "reason": "why this continues that matter"}
+    {"memory_ref": "memory:...", "to_event_ref": "event:...", "story": "complete revised memory", "reason": "why this continues that matter"}
   ],
   "event_closures": [
     {"event_ref": "event:...", "evidence_ref": "chat:...", "evidence_quote": "The issue is completely resolved.", "reason": "what evidence shows this matter ended"}

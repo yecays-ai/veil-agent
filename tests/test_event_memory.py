@@ -18,6 +18,10 @@ class StubModel:
     """Deterministic stand-in for the grouping model: same words -> first candidate, unrelated -> null."""
     def __call__(self, messages, **kwargs):
         payload = json.loads(messages[-1]['content'])
+        if 'stages' in payload:
+            parts = [payload['existing_story']] if payload['existing_story'] else []
+            parts.extend(stage['text'] for stage in payload['stages'])
+            return json.dumps({'story': ' '.join(parts)}), 1, 1, 0, 'stop'
         stage = payload['new_stage']['text'].lower()
         candidates = payload.get('candidates') or []
         if not candidates or any(word in stage for word in ('oslo', 'quantum', 'conference')):
@@ -50,7 +54,7 @@ class StoryModel(StubModel):
             parts.extend(f"{str(stage.get('at'))[:10]} {stage['text']}" for stage in payload['stages'])
             for belief in payload.get('beliefs') or []:
                 parts.append(f"At the time I thought {belief['belief']} ({str(belief.get('at'))[:10]}).")
-            return ('\n\n'.join(parts), 1, 1, 0, None)
+            return (json.dumps({'story': '\n\n'.join(parts)}), 1, 1, 0, None)
         return super().__call__(messages, **kwargs)
 
 
@@ -373,6 +377,8 @@ class EventMemoryTests(unittest.TestCase):
                                            'The charcoal note', event_id=event_id)
         self.assertEqual(second['event_id'], event_id)
         self.native.events.retry_pending()
+        self.assertTrue(self.native.events.events()[event_id]['story_pending'])
+        self.native.events.retry_dirty()
         event = self.native.events.events()[event_id]
         self.assertNotEqual(event.get('memory_id'), 'stale-id')
         self.assertIn('Evening', event.get('story') or '')
@@ -392,7 +398,7 @@ class EventMemoryTests(unittest.TestCase):
         event = self.native.events.events()[event_id]
         self.assertEqual(event['memory_id'], key)
         self.assertEqual(len(self.rows()), 1)
-        self.assertTrue(any(row.get('old_content') == before
+        self.assertTrue(any(row.get('old_story') == before
                             for row in self.store.read('fake/event-versions.jsonl')))
         self.assertFalse(event.get('dirty'))
 

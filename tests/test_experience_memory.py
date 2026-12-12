@@ -336,8 +336,8 @@ class WritingTests(Fixture):
 
     def test_a_long_old_memory_is_shown_whole_before_a_rewrite(self):
         # Ticket 421: the tidy must not rewrite the whole memory from its first 1200 characters.
-        body = '11月15日 ' + ('工具抽屉里的旧东西。' * 300) + '旧结尾事实。'
-        self.assertGreater(len(body), 2500)
+        body = '11月15日 ' + ('工具抽屉里的旧东西。' * 700) + '旧结尾事实。'
+        self.assertGreater(len(body), 6000)
         self.ombre.items['long'] = {'title': 'drawers', 'content': body}
         self.ombre.found = ['long']
         self.add(long_talk(DAY1))
@@ -391,7 +391,7 @@ class WritingTests(Fixture):
                 'deferred_key': f'chat:batch:{memory_id}', 'time': self.clock[0]})
         original = self.feature._save_update
 
-        def fail_first(update, seen=None, source_key=''):
+        def fail_first(update, seen=None, source_key='', source=None):
             if update['id'] == 'm1':
                 raise UserError('fictional failure')
             return original(update, seen, source_key)
@@ -436,7 +436,7 @@ class WritingTests(Fixture):
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
         # Ticket 368: a memory too long to be read whole may be continued but never rewritten from a clipped view.
         self.ombre.items['locked'] = {'title': 'a', 'content': '她改过并锁定的一条。'}
-        self.ombre.items['long'] = {'title': 'b', 'content': '账' * 7000}
+        self.ombre.items['long'] = {'title': 'b', 'content': '账' * 70000 + '结尾'}
         self.ombre.found = ['locked', 'long']
         self.feature.sidecar.set_locked('locked', True)
         self.add(long_talk(DAY1))
@@ -447,9 +447,9 @@ class WritingTests(Fixture):
         offered = self.sent()['earlier_entries']
         self.assertEqual([item['id'] for item in offered], ['long'])
         self.assertTrue(offered[0]['too_long_to_rewrite'])
-        self.assertEqual(len(offered[0]['text']), 6000)
+        self.assertTrue(offered[0]['text'].endswith('结尾'))
         self.assertTrue(offered[0]['text_truncated'])
-        self.assertEqual(self.ombre.items['long']['content'], '账' * 7000)   # not rewritten
+        self.assertEqual(self.ombre.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
         new = self.ombre.items['m3']                                         # the continuation was saved
         self.assertEqual(new['title'], '后来')
         self.assertIn('long', self.feature.sidecar.get('m3')['links'])
@@ -671,6 +671,19 @@ class WritingTests(Fixture):
                          [('first', 'cut_off', 'length', 3000)])
         self.assertEqual(self.feature.status()['last']['retried_without_thinking'], 1)
 
+    def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
+        from veil.core.facts import estimate_request_tokens
+
+        messages = [{'role': 'user', 'content': '{"messages": []}'}]
+        repair = self.feature._format_repair_messages(messages, '', ('entries', 'updates'))
+        limit = estimate_request_tokens(repair)
+        self.cfg.provider['max_input_tokens'] = limit
+        self.replies.append('unusable draft. ' * 130)
+        self.reply()
+        self.assertEqual(json.loads(self.feature._call_model(messages)), {'entries': [], 'updates': []})
+        self.assertEqual(self.requests, [messages, repair])
+        self.assertLessEqual(estimate_request_tokens(self.requests[-1]), limit)
+
     def test_a_reply_cut_off_twice_says_so_keeps_both_and_waits_longer_each_time(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
@@ -891,7 +904,7 @@ class RealMemoryTests(unittest.TestCase):
     def test_update_rewrites_through_trace_and_archives_the_old_version(self):
         clock = ['2026-11-20T16:00:00+08:00']
         budget = Budget(self.store, clock=lambda: clock[0])
-        reply = json.dumps({'entries': [], 'updates': [{'id': 'mem001', 'text': '后来觉得还不错。'}]},
+        reply = json.dumps({'entries': [], 'updates': [{'id': 'mem001', 'messages': [2], 'text': '后来觉得还不错。'}]},
                            ensure_ascii=False)
         feature = ExperienceMemory(self.cfg, self.store, budget, lambda messages, **kw: (reply, 2000, 100, 0),
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
@@ -905,6 +918,8 @@ class RealMemoryTests(unittest.TestCase):
         stored = self.memory.content_for('mem001', refresh=True)
         self.assertEqual('后来觉得还不错。', stored)
         self.assertIn('old memory body', self.memory.store.read('fake/memory-versions.jsonl')[0]['old_content'])
+        receipt = next(r for r in feature._events() if r.get('kind') == 'update')
+        self.assertEqual(receipt['source']['message_ids'], ['20-a0'])
         self.assertIn('后来觉得还不错', feature.context()['content'])
 
 
