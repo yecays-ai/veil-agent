@@ -1007,13 +1007,12 @@ class Memory(RecallDelivery):
             self.retrieval_failure('experience_stages', exc)
             return []
 
-    def _experience_directories(self, kept, metas, adjacency, size, event_of=None):
+    def _experience_directories(self, kept, metas, adjacency, size):
         """Ticket 365: {memory_id: one line} for each recalled memory that is one stage of a longer experience: the
         others' dates and titles, so Peter sees the whole thing instead of one slice. Hidden, archived or deleted
         stages are left out; any failure just means no line for that memory."""
         from veil.brain.recall.recall_rotation import directory_line, experience_chain
         cache = {}
-        event_of = event_of or {}
 
         def meta_of(key):
             if key not in metas:
@@ -1042,7 +1041,7 @@ class Memory(RecallDelivery):
                     meta = meta_of(key if member == key else member)
                     entries.append((member, meta.get('created') or '',
                                     meta.get('title') or meta.get('name') or ''))
-                line = directory_line(key, entries, size, event_of.get(key, ''))
+                line = directory_line(key, entries, size)
                 if line:
                     lines[key] = line
             except Exception as exc:
@@ -1060,7 +1059,7 @@ class Memory(RecallDelivery):
         which is what tests and the readiness probe want.
         """
         from veil.brain.recall.recall_relevance import cosine
-        from veil.brain.recall.recall_rotation import excerpt, rotate as rotated, same_event
+        from veil.brain.recall.recall_rotation import rotate as rotated, same_event
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
         self.last_context_kinds = {}
@@ -1271,9 +1270,10 @@ class Memory(RecallDelivery):
                 'candidates': 0, 'from_importance': len({key for key, _ in breath_blocks}),
                 'from_drift': 0, 'picked': [], 'dropped': [],
                 'reason': 'no_candidates' if not breath_blocks else 'not_applicable'}
+        pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
+                       or str(metas.get(key, {}).get('pinned', '')).lower() == 'true'}
         if opening_visible:
-            pinned = [item for item in opening_visible if '核心准则' in item[1].split('\n', 1)[0]
-                      or str(metas.get(item[0], {}).get('pinned', '')).lower() == 'true']
+            pinned = [item for item in opening_visible if item[0] in pinned_keys]
             # Ordinary opening memories already had their chance in the relevance pool.
             judged_chat = not wake and self.last_recall_debug['judge'].get('status') in ('chosen', 'empty')
             rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
@@ -1284,13 +1284,10 @@ class Memory(RecallDelivery):
                 if key not in recalled_keys and not duplicate(key, kept + opening_shown):
                     opening_shown.append((key, body))
         else:
-            pinned = []
             opening_shown = []
-        pinned_keys = {key for key, _ in pinned}
         for key, _ in opening_shown:
             kinds[key] = 'opening'
-        directories = (self._experience_directories(kept, metas, adjacency, recall_cfg['directory_members'],
-                                                    event_of)
+        directories = (self._experience_directories(kept, metas, adjacency, recall_cfg['directory_members'])
                        if recall_cfg['directory'] else {})
         limit = recall_cfg['excerpt_chars']
 
@@ -1307,38 +1304,22 @@ class Memory(RecallDelivery):
                 # when exactly one event owns it — a shared fragment keeps its own text.
                 if story and (key in own_ids or story_row.get('authoritative')):
                     text = f'[bucket_id:{key}]\n{story}'
-            if limit:
-                text = excerpt(key, text, metas.get(key, {}), limit, event_id)
-            return text, event_id
-
-        def pointer(key, event_id):
-            where = 'memory_read with memory_id "%s"' % key
-            if event_id:
-                where += ' (or memory_timeline with event_id "%s" for the whole experience)' % event_id
-            return ('(This story is longer than this request can carry in full. Use %s to read the rest.)' % where)
+                    return text, event_id, story.split() == (self.content_for(key) or '').split()
+            return text, event_id, True
 
         blocks_out = []
-        for index, (key, body) in enumerate(kept):
-            text, event_id = resolved(key, body)
-            directory = directories.get(key, '')
-            pointer_text = pointer(key, event_id) + ((' ' + directory) if directory else '')
-            if directory:
-                text = text + '\n' + directory
-            source = sources.get(key, 'search')
-            blocks_out.append({'id': key, 'group': 'recall', 'text': text,
-                               'priority': 900 if source in ('random', 'association') else 10 + index,
-                               'source': source, 'event_id': event_id, 'pointer': pointer_text,
-                               'kind': kinds.get(key, 'search')})
-        for index, (key, body) in enumerate(opening_shown):
-            text, event_id = resolved(key, body)
-            directory = directories.get(key, '')
-            pointer_text = pointer(key, event_id) + ((' ' + directory) if directory else '')
-            if directory:
-                text = text + '\n' + directory
-            blocks_out.append({'id': key, 'group': 'opening', 'text': text,
-                               'priority': 0 if key in pinned_keys else 500 + index,
-                               'source': 'opening', 'event_id': event_id, 'pointer': pointer_text,
-                               'kind': 'opening'})
+        for group, entries in (('recall', kept), ('opening', opening_shown)):
+            for index, (key, body) in enumerate(entries):
+                text, event_id, covers_current = resolved(key, body)
+                directory = directories.get(key, '')
+                source = sources.get(key, 'search') if group == 'recall' else 'opening'
+                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else (
+                    900 if source in ('random', 'association') else 10 + index)
+                blocks_out.append({'id': key, 'group': group, 'text': text,
+                                   'priority': priority, 'source': source, 'event_id': event_id,
+                                   'limit': limit,
+                                   'directory': directory, 'pinned': key in pinned_keys, 'covers_current': covers_current,
+                                   'kind': kinds.get(key, group)})
         self.last_recall_debug['reused'] = []   # ticket 419 review: no prefix-only reuse claims
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:
@@ -1346,7 +1327,7 @@ class Memory(RecallDelivery):
         return self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                      calibration=0.4, request_id=''):
+                      calibration=0.4, request_id='', recent=(), read_tools=None):
         """Apply the whole-round budget and build this turn's memory messages.
 
         ``space`` is the tokens left after the required request blocks; it is split between the
@@ -1370,26 +1351,23 @@ class Memory(RecallDelivery):
         emit_empty = True
 
         def messages_for(recall, opening):
-            if not emit_empty and not recall and not opening:
-                return []
-            recalled = ([{'role': 'system', 'content':
-                         recall_head + '\n' + ('\n'.join(recall) or recall_empty)}]
-                        if recall or emit_empty else [])
-            if not include_opening:
-                return recalled
-            opening_messages = ([{'role': 'system', 'content':
-                                 opening_head + '\n' + ('\n'.join(opening) or opening_empty)}]
-                                if opening or emit_empty else [])
-            return [*opening_messages, *recalled]
+            groups = [(recall_head, recall, recall_empty)]
+            if include_opening:
+                groups.insert(0, (opening_head, opening, opening_empty))
+            return [{'role': 'system', 'content': head + '\n' + ('\n'.join(items) or empty)}
+                    for head, items, empty in groups if items or emit_empty]
 
         overhead = recall_budget.tokens_for_messages(messages_for([], []), calibration)
         if space is not None and space < protected_tokens + overhead:
             # An empty memory notice must not displace the latest conversation.
             emit_empty = False
             overhead = 0
+        if read_tools is None:
+            read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'}
+        blocks_out = recall_budget.project_blocks(blocks_out, space, read_tools, recent)
         if space is None:
             selected = [dict(block, tokens=recall_budget.tokens_for(block.get('text') or '', calibration),
-                             complete=True) for block in blocks_out]
+                             complete=not block.get('partial')) for block in blocks_out]
             dropped = []
             plan = {'reason': 'unbudgeted'}
             memory_allowance = None
@@ -1409,11 +1387,17 @@ class Memory(RecallDelivery):
             plan['memory_need'] = memory_need + overhead
             plan['memory'] += overhead
             plan['fixed_overhead'] = overhead
-            memory_allowance = plan['memory']
+            floor = min(memory_need, max(0, space - overhead - protected_tokens),
+                        recall_budget.recall_preview_cost(blocks_out, calibration))
+            increase = max(0, overhead + floor - plan['memory'])
+            from_history = min(increase, max(0, plan['history'] - protected_tokens))
+            plan['history'] -= from_history
+            plan['auxiliary'] -= increase - from_history
+            memory_allowance = plan['memory'] = plan['memory'] + increase
             fit_allowance = max(0, memory_allowance - overhead)
             if full_need <= memory_allowance:
                 selected = [dict(block, tokens=recall_budget.tokens_for(block['text'], calibration),
-                                 complete=True) for block in blocks_out]
+                                 complete=not block.get('partial')) for block in blocks_out]
                 dropped = []
             else:
                 selected, dropped = recall_budget.fit(blocks_out, fit_allowance, calibration)
@@ -1438,7 +1422,8 @@ class Memory(RecallDelivery):
                     [item['text'] for item in selected if item.get('group') == 'recall'],
                     [item['text'] for item in selected if item.get('group') == 'opening'])
                 actual = recall_budget.tokens_for_messages(messages, calibration)
-            auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'])
+            auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'],
+                                      max(0, space - actual - protected_tokens))
             history_allowance = max(0, int(space) - actual - auxiliary_allowance)
         recall_items = [item for item in selected if item.get('group') == 'recall']
         opening_items = [item for item in selected if item.get('group') == 'opening']
@@ -1447,6 +1432,11 @@ class Memory(RecallDelivery):
                 item['story'] = True
         messages = messages_for([item['text'] for item in recall_items],
                                 [item['text'] for item in opening_items])
+        groups = [(opening_head, opening_items)] if include_opening else []
+        groups.append((recall_head, recall_items))
+        pending.update(groups=list(zip(messages, (group for group in groups if group[1] or emit_empty))),
+                       selected=opening_items + recall_items, tools=read_tools,
+                       recent=recent, calibration=calibration)
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
         refs = ([item['id'] for item in opening_items] + [item['id'] for item in recall_items])
         self._previous_injected_refs = list(self.last_injected_refs)
@@ -1498,6 +1488,7 @@ class Memory(RecallDelivery):
                            'tokens': item.get('tokens'), 'complete': item.get('complete'),
                            'paragraphs': item.get('paragraphs'), 'not_shown': bool(item.get('not_shown')),
                            'read_id': item['id'], 'event': item.get('event_id') or '',
+                           'covers_current': item.get('covers_current', True),
                            'story': bool(item.get('story'))}
                           for item in opening_items + recall_items]
         debug['relevant_recall'] = [item['id'] for item in recall_items

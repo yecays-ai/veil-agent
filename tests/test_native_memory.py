@@ -772,7 +772,8 @@ SAMPLES = {
            '他想了想这件事要不要记下来。' * 70, '我们聊了记忆能不能编辑、合并。' * 40, '每条记忆最多 600 字。' * 40, 0.4),
     'en': ('He is lan\'s boyfriend and AI companion and speaks warmly. ' * 80,
            'Things we went through together and the reasons behind them. ' * 40,
-           'He thought about whether this is worth remembering for the long term. ' * 70,
+           # Keep pressure in the tool turns, independent of how much old memory is previewed.
+           'He thought about whether this is worth remembering for the long term. ' * 120,
            'We talked about whether memories can be edited or merged. ' * 10,
            'Each memory is limited to six hundred characters in length. ' * 9, 0.3),
 }

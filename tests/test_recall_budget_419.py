@@ -618,18 +618,13 @@ class EffectiveHistoryReuseRemovedTests(MemoryLevelBudgetTests):
 
 class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
-        from veil.brain.recall.recall_rotation import _cut_on_boundary
         for sentence in ('“我会回来。”', '「我会回来。」', '“I will return.”', '（我会回来。）', 'First sentence.】'):
             text = sentence + ' ' + '后续还有很多内容。' * 20
             body, _, _ = partial_text(text, tokens_for(sentence, 0.4), 0.4)
             self.assertEqual(sentence, body)
-            self.assertEqual('', _cut_on_boundary(sentence + '后续。', len(sentence) - 1))
-            self.assertEqual(sentence, _cut_on_boundary(sentence + '后续。', len(sentence)))
 
     def test_wrapped_line_is_not_a_sentence_boundary(self):
-        from veil.brain.recall.recall_rotation import _cut_on_boundary
         text = '这句话写到这里\n才接着说完。'
-        self.assertEqual('', _cut_on_boundary(text, len('这句话写到这里')))
         self.assertEqual((None, 0, False),
                          partial_text(text, tokens_for('这句话写到这里', 0.4), 0.4))
 

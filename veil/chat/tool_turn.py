@@ -308,6 +308,8 @@ class ToolTurn:
         self.context.fit_old_tool_results(self.offered)
         self.context.fit_history(self.offered)
         self.sync_trim_note()
+        from veil.brain.recall.recall_budget import reading_tools, refresh_delivery
+        refresh_delivery(chat.memory, self.context, reading_tools(self.offered, chat.tool_aliases))
         estimated_input_tokens = self.context.request_size(self.offered)
         reservation = self.request_id if step == 0 else self.next_reservation
         role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
