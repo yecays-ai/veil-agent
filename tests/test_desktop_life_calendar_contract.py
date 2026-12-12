@@ -226,6 +226,22 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(payloads.at(-1), {period:{previous:'2026-01-11',start:'2026-01-11',end:'2026-01-13'}});
   assert.ok(selectDay('2026-01-13').classList.contains('calendar-period-day'));
 
+  await selectDay('2026-01-16').click();
+  await button('＋ 截止日').click();
+  assert.equal(detail.querySelector('#lf-kind').value, 'deadline');
+  assert.equal(detail.querySelector('#lf-date').value, '2026-01-16');
+  assert.equal(detail.querySelector('#lf-remind-field').hidden, true);
+  detail.querySelector('#lf-title').value = 'Draft due';
+  detail.querySelector('#lf-date').value = '2026-02-04';
+  await detail.querySelector('#lf-save').click();
+  await drain();
+  assert.equal(payloads.at(-1).kind, 'deadline');
+  assert.equal(payloads.at(-1).date, '2026-02-04');
+  assert.equal(payloads.at(-1).remind, false);
+  assert.ok(withClass(host, 'life-card').some(card => card.children[0].textContent === 'Draft due'
+    && card.children[1].textContent === '还剩 20 天'));
+  assert.ok(selectDay('2026-02-04').classList.contains('has-record'));
+
   await kindTabs.find(item => item.dataset.lifeKind === 'sticky').click();
   await button('＋ 贴一张便签').click();
   detail.querySelector('#ls-content').value = 'A note without a push';
@@ -241,7 +257,7 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   // The calendar still exists under 日程; 待办 retains its dedicated sticky-note view.
   await kindTabs.find(item => item.dataset.lifeKind === 'event').click();
   assert.equal(withClass(host, 'life-calendar').length, 1);
-  assert.equal(withClass(host, 'life-card').length, 1);
+  assert.equal(withClass(host, 'life-card').filter(card => card.parent === host).length, 1);
   await kindTabs.find(item => item.dataset.lifeKind === 'note').click();
   assert.ok(withClass(host, 'life-sticky').length > 0);
   await kindTabs.find(item => item.dataset.lifeKind === 'all').click();

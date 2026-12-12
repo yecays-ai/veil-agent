@@ -158,6 +158,51 @@ output_cny_per_million = "8"
         self.assertEqual(self.call('/api/life', {'find': 'nope'})[1]['found'], False)
         self.assertEqual(self.call('/api/life', {'find': hers['id'], 'id': 'x'})[0], 400)
 
+    def test_shared_deadline_from_life_page_and_chat_without_reminders(self):
+        from datetime import timedelta
+        from tests.test_tools import ToolLoopTests
+        from veil.core.agent_types import now
+
+        fixture = ToolLoopTests()
+        cfg = replace(self.cfg, id='peter', provider={**self.cfg.provider, 'max_input_tokens': 32000},
+                      tools={'enabled': True, 'max_steps': 8})
+        files = FilesystemTools(self.store.root.parent, cfg, self.store)
+        chat = Chat(cfg, self.store, Budget(self.store), self.model, tools=files, output=self.hub.output)
+        self.hub.chat = chat
+        today = datetime.fromisoformat(now()).date()
+        date_at = lambda days: (today + timedelta(days=days)).isoformat()
+        status, result = self.call('/api/life', {'kind': 'deadline', 'title': 'Draft due', 'date': date_at(20)})
+        self.assertEqual(status, 200)
+        self.assertFalse(result['record']['remind'])
+
+        def model(messages, **kwargs):
+            receipts = [json.loads(m['content']) for m in messages if m['role'] == 'tool']
+            if not receipts:
+                tool = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'life_record')
+                self.assertIn('deadline', tool['parameters']['properties']['kind']['enum'])
+                self.assertNotIn('Draft due', str(messages))
+                args = {'action': 'list', 'kind': 'deadline'}
+            elif len(receipts) == 1:
+                record, = receipts[0]
+                self.assertEqual((record['title'], record['days_left']), ('Draft due', 20))
+                args = {'action': 'update', 'id': record['id'], 'date': date_at(21)}
+            elif len(receipts) == 2:
+                self.assertEqual(receipts[-1]['date'], date_at(21))
+                args = {'action': 'create', 'kind': 'deadline', 'title': 'Dispose of opened bottle', 'date': date_at(15)}
+            else:
+                self.assertEqual(receipts[-1]['kind'], 'deadline')
+                self.assertFalse(receipts[-1]['remind'])
+                return fixture.message([], 'Saved both dates.'), 100, 20, 0
+            return fixture.message([fixture.tool_call('life_record', json.dumps(args), str(len(receipts)))]), 100, 20, 0
+
+        self.model.side_effect = model
+        chat.send('Read the draft deadline, move it by one day, and mark disposal in 15 days.')
+        self.assertEqual(self.model.call_count, 4)
+        rows = self.call('/api/life')[1]['records']
+        self.assertEqual({r['title']: r['date'] for r in rows},
+                         {'Draft due': date_at(21), 'Dispose of opened bottle': date_at(15)})
+        self.assertIsNone(chat.life_records.claim_due_reminder(at=datetime.fromisoformat(now()) + timedelta(days=22)))
+
     def test_life_page_period_and_sticky_replies_through_real_chat_tools(self):
         from tests.test_tools import ToolLoopTests
 

@@ -135,7 +135,7 @@ test('desktop redesign keeps real pages in one shell with a collapsible draggabl
   assert.match(life, /id="lf-kind"[\s\S]*?id="lf-time"[\s\S]*?id="lf-repeat"/);
   assert.doesNotMatch(life, /id="lf-owner"|id="lf-mood"/);
   // Dots only for days someone wrote an event, a one-off todo or a mood; daily todos never add one.
-  assert.match(life, /x\.state!=='cancelled'&&\(\(x\.kind==='event'\|\|lifeOneOffNote\(x\)\)&&x\.date===key\|\|x\.repeat==='weekly'&&lifeWeeklyDue\(x,key\)\)/);
+  assert.match(life, /x\.state!=='cancelled'&&\(\(x\.kind==='event'\|\|x\.kind==='deadline'\|\|lifeOneOffNote\(x\)\)&&x\.date===key\|\|x\.repeat==='weekly'&&lifeWeeklyDue\(x,key\)\)/);
   assert.match(life, /lifeAutoRecordEnabled=d\.auto_record_enabled;lifeRevision\+\+/);
   assert.match(visual, /\.life-records\.life-overview\{display:grid;grid-template-columns:minmax\(0,1fr\)[^}]*width:100%;max-width:none/);
   assert.match(css, /\.life-detail\{[^}]*background:rgb\(var\(--veil-canvas-rgb\)\/var\(--view-alpha,var\(--window-alpha\)\)\)!important/);
