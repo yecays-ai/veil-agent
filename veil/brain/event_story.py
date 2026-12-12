@@ -6,7 +6,9 @@ import logging
 import re
 
 from veil import prompts
+from veil.brain.content_safety import redact_event_evidence_text
 from veil.brain.json_response import parse_json_object
+from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
 from veil.core.agent_types import UserError
@@ -103,15 +105,77 @@ class EventStory:
             if not existing and not event.get('story_pending'):
                 return fallback, 'composed', None, False
             return existing or fallback, event.get('story_source'), event.get('story_through'), True
-        review = not existing or event.get('story_pending') or len(stages) % 8 == 0
+        review = not existing or event.get('story_pending')
         covered = set(event.get('story_coverage') or ())
         fresh = stages if review else [row for row in stages if row.get('stage_id') not in covered]
         rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
+        historical = {row['stage_id']: [] for row in rows if '_evidence' not in row and row.get('stage_id')}
+        if historical:
+            for item in self.store.read(self.evidence_path):
+                if item.get('stage_id') in historical:
+                    historical[item['stage_id']].append(item)
+        for row in rows:
+            items = row.pop('_evidence', historical.get(row.get('stage_id'), []))
+            row['nearby_records'] = self._story_records(items)
         story, pending, through = self._merge_many(
             rows, existing, self._story_budget(len(existing)), review=review)
         if pending or not story:
             return existing or fallback, event.get('story_source') or 'composed', event.get('story_through'), True
         return story, 'model+merge' if existing else 'model', through, False
+
+    def _story_evidence_for_stage(self, stage):
+        try:
+            collected = self._capture_evidence(stage, persist=False)
+        except Exception:
+            collected = []
+        explicit_quotes = self._explicit_user_quotes(stage)
+        evidence = [item for item in collected if item['kind'] != 'chat']
+        evidence.extend(dict(q, kind='chat', role='user') for q in explicit_quotes)
+        evidence.extend(item for item in collected if item['kind'] == 'chat')
+        return collected, explicit_quotes, evidence
+
+    def _explicit_user_quotes(self, stage):
+        source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
+        wanted = {item for item in (source.get('message_ids') or [])
+                  if isinstance(item, str) and item}
+        if not wanted:
+            return []
+        try:
+            rows = self.store.read(f'{self.cfg.id}/chat.jsonl')
+        except Exception:
+            return []
+        quotes = []
+        for row in rows:
+            message_id = row.get('message_id') or row.get('id')
+            text = row.get('content') or row.get('text')
+            if (message_id in wanted and row.get('role') == 'user'
+                    and isinstance(text, str) and text.strip()):
+                quotes.append({'message_id': message_id, 'speaker': 'user',
+                               'text': ' '.join(text.split())})
+        return quotes
+
+    def _story_records(self, items):
+        records, seen = [], set()
+        for item in items:
+            kind = item.get('kind')
+            text = item.get('text')
+            if (not text or kind not in ('chat', 'tool', 'autonomy')
+                    or (kind == 'tool' and (not item.get('tool') or is_memory_tool_record(item)))):
+                continue
+            key = (kind, item.get('message_id') or (item.get('at'), text))
+            if key in seen:
+                continue
+            seen.add(key)
+            record = {'kind': kind, 'at': item.get('at'),
+                      'text': redact_event_evidence_text(text)[:self.settings['evidence_chars']]}
+            if kind == 'chat':
+                record['outer_sender'] = item.get('role') or 'unknown'
+            elif kind == 'tool':
+                record.update(tool=item.get('tool'), state=item.get('state'))
+            records.append(record)
+            if len(records) >= self.settings['evidence_items']:
+                break
+        return records
 
     def _story_budget(self, existing_chars=0):
         budget = int(self.settings.get('story_batch_chars') or 12000)
@@ -163,10 +227,13 @@ class EventStory:
                          'part': f'{index + 1}/{len(parts)}'}
                 if index:
                     piece.pop('interpretation', None)
+                    piece.pop('nearby_records', None)
                 pieces.append(piece)
         batches, current, used = [], [], 0
         for piece in pieces:
             size = len(str(piece.get('text') or ''))
+            if piece.get('nearby_records'):
+                size += len(json.dumps(piece['nearby_records'], ensure_ascii=False))
             if current and used + size > budget:
                 batches.append(current)
                 current, used = [], 0
@@ -222,6 +289,7 @@ class EventStory:
             **({'earlier_stage_draft': earlier_stage_draft} if earlier_stage_draft else {}),
             'stages': [{'at': stage.get('at'), 'text': stage.get('text'),
                         'his_reading': stage.get('interpretation'),
+                        **({'nearby_records': stage['nearby_records']} if stage.get('nearby_records') else {}),
                         **({'part': stage['part']} if stage.get('part') else {})} for stage in chunk],
             'beliefs': [{'at': stage.get('at'), 'belief': stage.get('interpretation'),
                          'valid_from': stage.get('at'), 'invalid_at': stage.get('invalid_at')}

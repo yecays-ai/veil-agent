@@ -805,6 +805,10 @@ class ToolTurn:
         step_has_screen_delivery = False
         step_explicit_continue = False
         batch_summary_start = len(self.summaries)
+        unsent_reply = (not (self.autonomy or chat.glance_mode or self.mixed_sent_messages)
+                        and bool((message.content or '').strip())
+                        and not any(chat._resolve_tool_name(call.function.name, self.offered) == 'send_message'
+                                    for call in message.tool_calls))
         for call_index, call in enumerate(message.tool_calls):
             sent_before = len(chat.sent_messages)
             if self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
@@ -925,8 +929,14 @@ class ToolTurn:
                 self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
             if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
                 execution = replace(execution, result=register_tool_captures(chat, execution.result))
+            reply_note = ''
+            if unsent_reply and canonical_name == 'hold' and state == '成功':
+                reply_note = identity_text(
+                    "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
+                    "In your final reply, answer {user_name}'s original question in full.", chat.cfg)
+                unsent_reply = False
             display_detail, result_state = self.context.append_tool_result(
-                call, execution, canonical_name or call.function.name, next_offered)
+                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note)
             self.sync_trim_note()
             if compact:
                 result_state = duplicate_state

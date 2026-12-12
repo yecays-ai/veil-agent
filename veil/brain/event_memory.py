@@ -24,6 +24,7 @@ from veil import prompts
 from veil.brain.json_response import parse_json_object
 from veil.brain.content_safety import redact_event_evidence_text as _redact_evidence_text
 from veil.brain.event_story import EventStory, facts, preview, _when
+from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.core.agent_types import identity_text, UserError
 
@@ -522,8 +523,9 @@ class EventMemory(EventStory):
         # P6-S2 review: capture the committed projection baseline before calling the story model so
         # any panel edit committed while the model runs is detected inside the write transaction.
         old_projection = self.memory.content_for(memory_id, refresh=True) if memory_id else None
+        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
         story, story_source, through, story_pending = self._write_story(
-            self.stages(event['event_id']) + [stage], stage['text'], event)
+            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
         projection = self._projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         if self.events().get(event['event_id']) != seen_event:
@@ -546,11 +548,6 @@ class EventMemory(EventStory):
         else:
             changed, locked = True, False
 
-        try:
-            collected = self._capture_evidence(stage, persist=False)
-        except Exception:
-            collected = []
-        explicit_quotes = self._explicit_user_quotes(stage)
         source_seen = self._normalise_source(self._evidence_source(collected))
         if source_seen and not stage.get('source'):
             stage['source'] = source_seen
@@ -1439,26 +1436,6 @@ class EventMemory(EventStory):
                                              'event_id': event_id, 'reason': reason})
 
     # --- evidence --------------------------------------------------------------------------
-    def _explicit_user_quotes(self, stage):
-        source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
-        wanted = {item for item in (source.get('message_ids') or [])
-                  if isinstance(item, str) and item}
-        if not wanted:
-            return []
-        try:
-            rows = self.store.read(f'{self.cfg.id}/chat.jsonl')
-        except Exception:
-            return []
-        quotes = []
-        for row in rows:
-            message_id = row.get('message_id') or row.get('id')
-            text = row.get('content') or row.get('text')
-            if (message_id in wanted and row.get('role') == 'user'
-                    and isinstance(text, str) and text.strip()):
-                quotes.append({'message_id': message_id, 'speaker': 'user',
-                               'text': ' '.join(text.split())})
-        return quotes
-
     def _stage_evidence_ledger(self, stage, event_id, collected, explicit_quotes, saved_at):
         """Ledger rows and user quotes for one stage; shared by record() and retry_pending()."""
         stage_id = stage.get('stage_id')
@@ -1501,7 +1478,7 @@ class EventMemory(EventStory):
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
         for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
             for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
-                if not self._in_source(kind, row, stage.get('source')):
+                if (kind == 'tool' and is_memory_tool_record(row)) or not self._in_source(kind, row, stage.get('source')):
                     continue
                 item = {'kind': kind, 'at': stamp.isoformat(),
                         'saved_at': datetime.now().astimezone().isoformat(),
@@ -1509,6 +1486,8 @@ class EventMemory(EventStory):
                         'text': text[:self.settings['evidence_chars']]}
                 if kind == 'chat' and isinstance(row.get('role'), str):
                     item['role'] = row['role']
+                if kind == 'tool':
+                    item.update(tool=row.get('canonical_name') or row.get('tool'), state=row.get('state'))
                 by_kind[kind].append(item)
         # Guarantee chat evidence is never squeezed out by high-frequency tool calls:
         # reserve per-kind quotas (prioritizing user chat messages) then fill remaining slots chronologically.

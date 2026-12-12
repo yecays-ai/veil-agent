@@ -484,10 +484,10 @@ class ToolRequestContext:
                                                prefix + marker, execution.state)
         return prefix + marker
 
-    def append_tool_result(self, call, execution, name, next_offered):
+    def append_tool_result(self, call, execution, name, next_offered, *, reply_note=""):
         display_detail = self.render_result(name, execution.result, execution.state)
         tool_message = {'role': 'tool', 'tool_call_id': call.id,
-                        'content': str(display_detail) if isinstance(display_detail, str) else display_detail}
+                        'content': display_detail + reply_note if isinstance(display_detail, str) else display_detail}
         result_state = execution.state
         self.loop_messages.append(tool_message)
         from veil.windows.windows_observer import observation_image_message

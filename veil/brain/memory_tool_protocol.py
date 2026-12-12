@@ -119,6 +119,15 @@ MEMORY_READ = SimpleNamespace(name='memory_read', description=(
         'properties': {'memory_id': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}, 'version': {'type': 'string'}}})
 
 
+NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
+                                             MEMORY_TIMELINE))
+
+
+def is_memory_tool_record(row):
+    name = row.get('canonical_name') or row.get('tool')
+    return name in NATIVE_TOOLS or name == 'search_chat_history'
+
+
 class MemoryToolResult(str):
     """Tool text plus a small, program-produced receipt for the existing activity log."""
 

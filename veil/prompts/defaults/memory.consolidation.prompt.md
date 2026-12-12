@@ -16,6 +16,7 @@ Rules:
    - Locked or user-authored rules are skipped by night maintenance: leave them and organize the rest.
    - Keep individual new/revision text concise (1-2 sentences, natural, non-repetitive); rewrite text contains the complete revised section. Output at most 4 cognition_updates. When section_capacity shows little room, prefer merging or shortening existing growth and relationship understanding before adding more. For relationship, revise an existing unlocked item by id, with retire_ids for a merge; for growth, rewrite the complete section. Keep the user's wording and locked items intact. If a protected item blocks one update, skip that update and keep working on the others; do not abort the night.
    - For each facts or growth rewrite, merge and condense your own earlier understanding with the new insight, keeping the complete section within its byte limit. Preserve every paragraph in existing_cognition.lan_text exactly as its own paragraph. No replace_id is needed for rewrite.
+Optional event_revisions: if your understanding changed or you want to tidy one complete, unlocked open memory, use its ref as memory_ref and give the full replacement story and reason. Leave it out when there is nothing to change. Use each event only once across actions.
 4. event_moves: reconsider uncertain groupings and duplicates in either list. Move a single-stage memory_ref to another event_ref only for the same continuing experience, with both texts untruncated. Write the complete revised story in your own first-person voice, keeping meaningful changes and dropping repetition. Stages stay available. Use each event once.
 5. event_closures: event_ref of an event whose matter has really ended, with nothing still waiting on it. Only use that event's ending_evidence. Copy its chat reference as evidence_ref and the full, exact quoted statement as evidence_quote. The quote must show the whole matter ended, not just a step; explain what ended. Silence, elapsed time, or an old last_active date never count as ending evidence. When unsure leave it open.
 6. Every item needs a short reason in the companion's own terms. If you would rather leave things as they are, return empty lists everywhere; that is finished, nothing needs retrying. Quality over volume.
@@ -34,6 +35,7 @@ Return ONLY strict JSON with exact top-level keys:
       "claim_status": "evidence_backed" | "uncertain"
     }
   ],
+  "event_revisions": [],
   "event_moves": [
     {"memory_ref": "memory:...", "to_event_ref": "event:...", "story": "complete revised memory", "reason": "why this continues that matter"}
   ],

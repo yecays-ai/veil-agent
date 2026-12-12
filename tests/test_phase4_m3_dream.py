@@ -260,6 +260,39 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(result['event_moves'], moves)
         self.assertEqual(result['event_closures'], closures)
 
+    def test_dream_revises_one_shown_memory_without_creating_a_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            native.invoke('hold', {'title': 'Quiet walk', 'content': 'I thought she wanted advice.',
+                                   'why_remembered': 'I kept offering ideas.'})
+            seen = []
+            revised = 'I misunderstood. She wanted company on that walk.'
+
+            def dream(messages, **kwargs):
+                self.assertIn('event_revisions', messages[0]['content'])
+                item = json.loads(messages[-1]['content'])['new_experiences'][0]
+                seen.append(item)
+                return json.dumps({'cognition_updates': [], 'event_revisions': [
+                    {'memory_ref': item['ref'], 'story': revised, 'reason': 'I changed my mind.'}
+                ]}), 120, 20, 0, 'stop'
+
+            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
+                                         profile=profile, now_fn=lambda: now[0])
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            result = cons.run_once(trigger='scheduled')
+            self.assertTrue(seen, result)
+            item = seen[0]
+            self.assertEqual(cons.recent_runs()[0]['results']['event_revisions'],
+                             [{'memory_ref': item['ref'], 'outcome': 'revised'}])
+            read, _, _ = native.invoke('memory_read', {'memory_id': item['memory_id']})
+            self.assertIn(revised, read, result)
+            timeline, _, _ = native.invoke('memory_timeline', {'event_id': item['event_ref'][6:]})
+            self.assertIn('of 1', timeline)
+            self.assertIn('I thought she wanted advice.', timeline)
+
     def test_nightly_noop_completes_without_retrying_same_night(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']

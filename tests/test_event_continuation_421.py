@@ -131,7 +131,50 @@ class Fixture(unittest.TestCase):
 
 
 class ContinuationTests(Fixture):
-    def test_rebuild_reads_later_revision_and_only_accepts_final_story(self):
+    def test_ten_stages_can_keep_one_story_with_original_records(self):
+        stamp = datetime.now().astimezone().isoformat()
+        self.chat_row(stamp, 'I only wanted company.', 'm1')
+        self.store.append('fake/chat.jsonl', {'time': stamp, 'role': 'assistant',
+                                             'content': 'I will fix it.', 'message_id': 'm2'})
+        self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': 'save_note', 'state': 'failed',
+                                              'detail': 'disk full', 'call_id': 'a1'})
+        for name, canonical in [('hold', 'hold'), ('projection_alias', 'memory_read'), ('trace', 'trace')]:
+            self.store.append('fake/tools.jsonl', {'time': stamp, 'tool': name, 'canonical_name': canonical,
+                                                  'state': '成功', 'detail': 'old summary rather than evidence'})
+        self.store.append('fake/autonomy.jsonl', {'finished_at': stamp, 'result': 'studied tides'})
+        story = 'We watched the tide.'
+        requests = []
+
+        def compose(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            requests.append(payload)
+            return json.dumps({'story': None if payload['existing_story'] else story}), 1, 1, 0, 'stop'
+
+        self.events.model = compose
+        receipt, status, _ = self.save('First walk.', 'Tide')
+        self.assertEqual(status, '成功', receipt)
+        records = requests[0]['stages'][0]['nearby_records']
+        self.assertEqual({r['outer_sender']: r['text'] for r in records if r['kind'] == 'chat'},
+                         {'user': 'I only wanted company.', 'assistant': 'I will fix it.'})
+        tool, = [r for r in records if r['kind'] == 'tool']
+        self.assertEqual((tool['tool'], tool['state'], tool['text']), ('save_note', 'failed', 'disk full'))
+        self.assertTrue(any(r['text'] == 'studied tides' for r in records))
+        search, _, _ = self.native.invoke('breath_search', {'query': 'Tide'})
+        mid = search.split('[Memory ID: ')[1].split(' |')[0]
+        eid = search.split('memory_timeline event_id: ')[1].split(']')[0]
+        before, _, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        self.assertIn(story, json.loads(before)['text'])
+        for i in range(2, 11):
+            receipt, status, _ = self.save(f'Walk {i}.', 'Tide', link_to=mid)
+            self.assertEqual(status, '成功', receipt)
+        self.assertEqual([len(p['stages']) for p in requests], [1] * 10)
+        read, _, _ = self.native.invoke('memory_read', {'memory_id': mid})
+        self.assertEqual(json.loads(read)['text'], json.loads(before)['text'])
+        line, _, _ = self.native.invoke('memory_timeline', {'event_id': eid})
+        self.assertIn('of 10', line)
+        self.assertIn('Walk 8.', line)
+
+    def test_eighth_stage_keeps_revision_and_uses_only_new_material(self):
         for i in range(7):
             receipt, status, _ = self.save(f'Blue lantern observation {i}.', 'Blue lantern')
             self.assertEqual(status, '成功', receipt)
@@ -156,7 +199,8 @@ class ContinuationTests(Fixture):
         payload = json.loads(seen[0][-1]['content'])
         self.assertIn('"story"', seen[0][0]['content'])
         self.assertEqual(payload['existing_story'], correction)
-        self.assertEqual(len(payload['stages']), 8)
+        self.assertFalse(payload['review_all_stages'])
+        self.assertEqual([s['text'] for s in payload['stages']], ['The glass moved.'])
         read, status, _ = self.native.invoke('memory_read', {'memory_id': mid})
         self.assertEqual(status, '成功', read)
         self.assertIn(final, json.loads(read)['text'])

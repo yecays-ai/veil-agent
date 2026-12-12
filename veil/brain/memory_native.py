@@ -20,10 +20,9 @@ from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_tool_protocol import (
     HOLD, SEARCH, TRACE, PINNED_LIMIT, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
+    NATIVE_TOOLS,
 )
 
-NATIVE_TOOLS = ('hold', 'breath_search', 'trace', 'memory_history', 'memory_catalog', 'memory_read',
-                'memory_timeline')
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
 # Ticket 421: Peter's own save is no longer capped at 600 characters. The real ceiling is the model's
 # output budget (a tool call cannot be longer than the answer it came in), so the program only guards

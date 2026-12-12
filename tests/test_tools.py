@@ -624,6 +624,26 @@ max_result_bytes = 200
         self.assertIn('You can read files in workspace.', '\n'.join(output))
         model.assert_not_called()
 
+    def test_hold_receipt_marks_unsent_draft_only_for_continuation(self):
+        notice = 'The reply text you wrote alongside the tool call was not sent to'
+        for index, draft in enumerate(('The answer before saving.', '')):
+            with self.subTest(has_draft=bool(draft)):
+                hold = self.tool_call('hold', '{"content":"A test experience."}', f'hold-{index}')
+                first = self.message([hold], content=draft)
+                final = self.message(content='The final answer after saving.')
+                model = Mock(side_effect=[(first, 100, 20, 0), (final, 100, 20, 0)])
+                tools = Mock()
+                tools.tools = [SimpleNamespace(name='hold', description='Save a memory', inputSchema={})]
+                tools.preview_summary.return_value = 'test memory'
+                tools.invoke.return_value = ('Memory saved.', '成功', 'test memory')
+                chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+                self.assertEqual(chat.send('What happened?'), final.content)
+                tool_result = next(m['content'] for m in model.call_args.args[0] if m['role'] == 'tool')
+                self.assertIn('Memory saved.', tool_result)
+                self.assertEqual(notice in tool_result, bool(draft))
+                self.assertNotIn(notice, self.store.read('test/tools.jsonl')[-1].get('detail', ''))
+                self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'], final.content)
+
     def test_multi_step_parallel_calls_and_chat_log_roles(self):
         first = self.message([
             self.tool_call('read_text_file', '{"path":"one.txt"}', 'one'),
