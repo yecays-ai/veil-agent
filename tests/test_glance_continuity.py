@@ -108,8 +108,14 @@ class GlanceContinuityTests(unittest.TestCase):
             self.chat.autonomy_message_output(ChatOutput('Test: visible bubble', message_id='saved'))
             hub.output(ChatOutput('Test: next ordinary bubble', message_id='saved-next'))
             self.assertTrue(hub.record_screen_pop_event({**shown, 'id': second_pop_id, 'style': 'popup'}))
-            self.assertEqual(notify.call_args_list, [call(self.cfg, kind, store=self.chat.store)
-                             for kind in ('danmaku', 'chat', 'chat', 'popup')])
+            assistant_events = [event for event in hub.events if event['kind'] == 'assistant']
+            self.assertEqual([event['message_id'] for event in assistant_events], ['saved', 'saved-next'])
+            self.assertEqual(notify.call_args_list, [
+                call(self.cfg, 'danmaku', store=self.chat.store),
+                *(call(self.cfg, 'chat', store=self.chat.store, view=(hub, event['id']))
+                  for event in assistant_events),
+                call(self.cfg, 'popup', store=self.chat.store),
+            ])
 
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):
         self.shown_glance()

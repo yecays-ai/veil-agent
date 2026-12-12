@@ -115,7 +115,7 @@ class ConversationConsistencyTests(unittest.TestCase):
             for state in ('composing', 'typing', 'transcribing'):
                 with self.subTest(phase=phase, state=state):
                     prompts, seen_while_active = [], []
-                    waiting, finished = Event(), Event()
+                    finished = Event()
                     active = [False]
 
                     def signal(value):
@@ -148,25 +148,25 @@ class ConversationConsistencyTests(unittest.TestCase):
                             signal(True)
                         return original(*args, **kwargs)
 
+                    def complete_input():
+                        hub.submit('supplement', 'supplement-' + phase + '-' + state)
+                        signal(False)
+                        finished.set()
+
+                    worker = Thread(target=complete_input)
+
                     def wait(**kwargs):
-                        waiting.set()
+                        if worker.ident is None:
+                            worker.start()
                         return Hub._wait_for_complete_expression(hub, **kwargs)
 
                     hub._wait_for_complete_expression.side_effect = wait
-
-                    def complete_input():
-                        if waiting.wait(2):
-                            hub.submit('supplement', 'supplement-' + phase + '-' + state)
-                            signal(False)
-                            finished.set()
-
-                    worker = Thread(target=complete_input)
-                    worker.start()
                     try:
                         with patch.object(request_context, 'background_context', side_effect=prepare):
                             self.assertEqual(chat.send('first'), 'complete')
                     finally:
-                        worker.join(3)
+                        if worker.ident is not None:
+                            worker.join(3)
                     self.assertTrue(finished.is_set())
                     self.assertFalse(worker.is_alive())
                     self.assertFalse(any(seen_while_active))
