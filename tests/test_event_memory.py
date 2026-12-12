@@ -99,6 +99,18 @@ class EventMemoryTests(unittest.TestCase):
         self.native.pending_confirm = []
         return self.native.invoke('hold', {'content': text, 'title': title})
 
+    def test_trace_story_rename_keeps_the_old_title_with_the_old_body(self):
+        self.save('She was waiting for the morning text.', 'The morning text')
+        event = next(iter(self.native.events.events().values()))
+        memory_id = event['memory_id']
+        reply, _, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'content': 'She wanted a heads-up if I would be late.',
+            'title': 'Before the workshop', 'edit_reason': 'Correct what I took away'})
+        self.assertIn('story and its memory view revised together', reply)
+        versions = self.native.panel_versions(memory_id)
+        self.assertEqual(versions[0]['title'], 'The morning text')
+        self.assertEqual(versions[0]['body'], 'She was waiting for the morning text.')
+
     def test_keep_existing_story_still_commits_new_timeline_stage(self):
         old = 'I got absorbed in the workshop before texting. She felt forgotten.'
         self.save(old, 'The morning text')

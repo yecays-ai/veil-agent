@@ -286,7 +286,7 @@ class BrainAuthority:
                             old_story='', operation_reason='事件故事更新',
                             ledger_rows=(), quotes=(), seen_projection=None,
                             locked_event=None, locked_ledger_rows=(), abort_on_locked=False,
-                            merge_sources=None, seen_event=...):
+                            merge_sources=None, seen_event=..., archive_raw=False):
         """P6-S2: atomically commit memory projection (single version), event, stage, and ledgers.
 
         Ticket 453: the caller's locked check runs outside this transaction, so it is re-read inside
@@ -353,7 +353,7 @@ class BrainAuthority:
                                 changes['title'] = title[:100]
                             result = brain_writer.apply_update_memory(
                                 connection, memory_id, changes, vector=vector, state=state,
-                                operation_reason=operation_reason, embedder_model=embed_model)
+                                operation_reason=operation_reason, embedder_model=embed_model, archive_raw=archive_raw)
                         else:
                             record = {
                                 'body': projection,
