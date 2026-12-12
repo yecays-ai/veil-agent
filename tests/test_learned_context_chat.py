@@ -1,5 +1,6 @@
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,6 +71,67 @@ class LearnedContextChatTests(unittest.TestCase):
         ongoing_index = next(i for i, m in enumerate(messages) if 'ONGOING' in str(m.get('content')))
         user_index = next(i for i, m in enumerate(messages) if m.get('role') == 'user')
         self.assertLess(ongoing_index, user_index)
+
+    def test_about_user_learns_and_replaces_a_routine_via_the_chat_tools(self):
+        self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
+                          'tool_groups': ['memory_admin']}
+        self.cfg.provider['max_input_tokens'] = 32768
+        self.requests = []
+        dialogue = [
+            ('I usually sleep in the morning.', 'Lan usually sleeps in the morning.'),
+            ('My routine changed. I usually sleep at midnight now.', 'Lan usually sleeps at midnight now.'),
+        ]
+
+        def response(content='', name=None, args=None):
+            wire = {'role': 'assistant', 'content': content}
+            calls = []
+            if name:
+                call_id = name + '-about-user'
+                arguments = json.dumps(args)
+                f = {'name': name, 'arguments': arguments}
+                calls.append(SimpleNamespace(id=call_id, function=SimpleNamespace(**f)))
+                wire['tool_calls'] = [{'id': call_id, 'type': 'function', 'function': f}]
+            return SimpleNamespace(content=content, tool_calls=calls, model_dump=lambda **_: wire), 10, 1, 0
+
+        def model(messages, **kwargs):
+            self.requests.append(messages)
+            query = next(row['content'] for row in reversed(messages) if row['role'] == 'user')
+            match = next(((said, fact) for said, fact in dialogue if said in query), None)
+            if not match:
+                return response('hey')
+            _, fact = match
+            instruction = next(row['content'] for row in messages if 'Current user message references' in (row.get('content') or ''))
+            source = re.findall(r'chat:[a-zA-Z0-9_-]+', instruction)[-1]
+            self.assertIn('section "facts"', instruction)
+            self.assertIn('profile_edit', {t['function']['name'] for t in kwargs['tools']})
+            results = [row['content'] for row in messages if row['role'] == 'tool']
+            if not results:
+                return response(name='profile_manifest', args={'section': 'facts'})
+            if len(results) == 1:
+                entries = json.loads(results[-1])['sections']['facts']['entries']
+                old = next((row for row in entries if row['text'] == dialogue[0][1]), None)
+                op = {'op': 'replace', 'id': old['id']} if old else {'op': 'add'}
+                return response(name='profile_edit', args={'section': 'facts', 'ops': [
+                    {**op, 'text': fact, 'sources': [source]}]})
+            self.assertIn('Saved', results[-1])
+            return response('got it')
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
+        for i, (said, _) in enumerate(dialogue):
+            self.requests.clear()
+            self.assertEqual('got it', chat.send(said, message_id=f'routine-{i}'))
+        versions = [json.loads(line) for line in chat.profile.versions.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([['chat:routine-0'], ['chat:routine-1']],
+                         [row['sources'] for row in versions if row['tool'] == 'profile_edit'])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
+        for autonomy in (False, True):
+            self.requests.clear()
+            reopened.send('Hey.', message_id='new-context', autonomy=autonomy)
+            system = '\n'.join(row['content'] for row in self.requests[0] if row['role'] == 'system')
+            self.assertIn(dialogue[1][1], system)
+            self.assertNotIn(dialogue[0][1], system)
+            self.assertNotIn('chat:routine-', system)
+            self.assertIn('Do not infer their current state', system)
 
     def test_deleting_only_relationship_source_downgrades_next_request_after_restart(self):
         chat = self.chat()

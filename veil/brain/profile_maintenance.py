@@ -9,11 +9,10 @@ import json
 import re
 import uuid
 
-from veil.brain.learned_evidence import SOURCE_RANK, _norm_text
+from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _norm_text
 from veil.core.agent_types import UserError, identity_text, now
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
-ALL_SECTIONS = ('facts', 'growth', 'relationship', 'ongoing')
 
 
 def _paragraphs(text):
@@ -196,6 +195,61 @@ def format_ongoing_history(items, status, offset=0):
 
 
 class ProfileMaintenance:
+    def _section_bytes(self, data, section):
+        if section in SECTIONS:
+            return _bytes((data.get(section) or {}).get('text', ''))
+        if section == 'ongoing':
+            items = (data.get('ongoing') or {}).get('items') or []
+            return sum(_bytes(item.get('text', '')) for item in items
+                       if isinstance(item, dict) and item.get('status') in ('active', 'uncertain'))
+        if section == 'relationship':
+            items = (data.get('relationship') or {}).get('items') or []
+            return sum(_bytes(item.get('text', '')) for item in items
+                       if isinstance(item, dict) and item.get('status') in ('confirmed', 'uncertain'))
+        return 0
+
+    def section_budget_status(self, data=None):
+        if data is None:
+            data = self._load()
+        sections = {}
+        degraded = []
+        total_used = 0
+        for sec in ALL_SECTIONS:
+            used = self._section_bytes(data, sec)
+            limit = self.section_budgets[sec]
+            over = max(0, used - limit)
+            is_over = over > 0
+            if is_over:
+                degraded.append(sec)
+            total_used += used
+            sections[sec] = {
+                'used_bytes': used,
+                'max_bytes': limit,
+                'remaining_bytes': max(0, limit - used),
+                'over_bytes': over,
+                'degraded': is_over,
+            }
+        return {
+            'sections': sections,
+            'used_bytes': total_used,
+            'max_bytes': self.max_bytes,
+            'degraded_sections': degraded,
+            'capacity_degraded': bool(degraded),
+        }
+
+    def _check_section_budget(self, data, section, before_bytes=None):
+        after = self._section_bytes(data, section)
+        limit = self.section_budgets[section]
+        if after <= limit:
+            return
+        if before_bytes is not None and after <= before_bytes:
+            return
+        over = after - limit
+        raise UserError(
+            f'{section} 分区超出独立上限 {over} 字节（当前 {after} / {limit} B）；没有保存。'
+            f'请精简 {section} 分区至少 {over} 字节，其他分区不受影响。'
+        )
+
     def rewrite_dream_section(self, section, old_text, new_text, *,
                               status='uncertain', sources=(), idempotency_key=None):
         # Only rewrite the complete section Dream actually read.
@@ -224,9 +278,9 @@ class ProfileMaintenance:
                 return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
             candidate = '\n\n'.join(sorted(new_parts - old_parts))
             return self._save_profile_text(data, section, name, self._section_bytes(data, section),
-                                           after, candidate, key, fingerprint)
+                                           after, candidate, key, fingerprint, sources)
 
-    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint):
+    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint, sources):
         error = self._automatic_write_error(data, candidate)
         if error:
             return error, '被拒绝', name
@@ -241,7 +295,7 @@ class ProfileMaintenance:
         guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
         if key is not None:
             self._remember_idempotent(data, key, fingerprint, result, guard=guard)
-        self._commit_with_version(name, old_data, data)
+        self._commit_with_version(name, old_data, data, sources=sources)
         return self._capacity_receipt(data, section, result)
 
     # ---------------------------------------------------------------- read
@@ -376,7 +430,15 @@ class ProfileMaintenance:
                 return plan['approval_message'], '被拒绝', 'profile_edit'
             before = json.loads(json.dumps(data, ensure_ascii=False))
             result = self._edit_receipt(plan, allow_protected)
-            self._commit_with_version('profile_edit', before, plan['data'])
+            sources = ()
+            if section == 'facts':
+                refs = [ref for op in args['ops'] for ref in (op.get('sources') or [])
+                        if isinstance(ref, str) and ref.startswith('chat:')]
+                if refs:
+                    sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
+                    if set(refs) - set(sources):
+                        return 'Use a chat reference from a real user message. Nothing was changed.', '被拒绝', 'profile_edit'
+            self._commit_with_version('profile_edit', before, plan['data'], sources=sources)
             return result
 
     # ---------------------------------------------------------------- planning

@@ -350,7 +350,7 @@
   function renderCounts() {
     var sections = state?.learned?.sections;
     var budgets = (state && state.learned && state.learned.section_budgets) || {
-      facts: 1800, growth: 3000, relationship: 1500, ongoing: 900,
+      facts: 3000, growth: 3000, relationship: 1500, ongoing: 900,
     };
     var factsBytes = new TextEncoder().encode(sections?.facts?.text || '').length;
     var growthBytes = new TextEncoder().encode(sections?.growth?.text || '').length;

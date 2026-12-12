@@ -53,7 +53,7 @@ def parse_consolidation_output(raw_text):
     parsed = json.loads(text, object_pairs_hook=_unique_object)
     if not isinstance(parsed, dict):
         raise ValueError('response_not_object')
-    allowed = {'cognition_updates'}
+    allowed = {'cognition_updates', 'type'} if parsed.get('type') == 'json_object' else {'cognition_updates'}
     if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures', 'event_revisions'} != allowed:
         raise ValueError('unexpected_or_missing_top_keys')
 
