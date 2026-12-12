@@ -17,6 +17,7 @@ from veil.core.runtime_env import exclusive_file_lock
 FAILURE_LOG = 'phone-push-errors.jsonl'
 KINDS = {'chat': ('聊天消息', '给你发了一条新消息'), 'danmaku': ('弹幕', '给你发了一条弹幕'),
          'popup': ('弹窗', '给你发了一个弹窗'), 'approval': ('授权申请', '有个申请待你确认')}
+TITLE_ONLY_KINDS = {'chat', 'danmaku'}
 FAILURES = {'http_error': 'Bark 返回 HTTP {}，未确认送达。',
             'rejected': 'Bark 拒收，返回代码 {}。',
             'unconfirmed': '连接中断或返回无效，无法确认 Bark 是否收到。',
@@ -174,7 +175,7 @@ def _send_web(state, kind, title, approval=None):
             response = webpush(subscription_info=subscription, vapid_private_key=vapid,
                 vapid_claims={'sub': 'https://github.com/yecays-ai/veil-agent'},
                 data=json.dumps({'kind': kind, 'title': title, 'body': '网页通知测试到了。' if kind == 'test' else (
-                                     '' if kind == 'chat' else KINDS[kind][1]),
+                                     '' if kind in TITLE_ONLY_KINDS else KINDS[kind][1]),
                                  **({'approval': approval} if approval else {})}, ensure_ascii=False),
                 ttl=180, timeout=5, requests_session=session)
         return response.status_code
@@ -201,7 +202,7 @@ def _deliver_web(path, previous, cfg, kind, store, approval, view=None):
             state = _web_state(path)
             if not state or state.get('subscription') != previous:
                 return False  # Closed or replaced before this job started.
-            status = _send_checked(path, state, kind, KINDS[kind][1] if kind == 'chat' else KINDS[kind][0], approval)
+            status = _send_checked(path, state, kind, KINDS[kind][1] if kind in TITLE_ONLY_KINDS else KINDS[kind][0], approval)
             if 200 <= status < 300:
                 return True
     except (OSError, ValueError, KeyError, TypeError, ImportError):

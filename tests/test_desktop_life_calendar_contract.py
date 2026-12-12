@@ -218,7 +218,7 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.ok(button('改回未完成：Daily fictional todo'));
 
   assert.ok(selectDay('2026-01-12').classList.contains('calendar-period-day'));
-  assert.match(withClass(host, 'life-period-summary')[0].children[0].textContent, /周期第 5 天/);
+  assert.match(withClass(host, 'life-period-copy')[0].children[0].textContent, /周期第 5 天/);
   await selectDay('2026-01-12').click();
   await button('编辑经期').click();
   detail.querySelector('#lp-end').value = '2026-01-13';
@@ -227,7 +227,7 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.ok(selectDay('2026-01-13').classList.contains('calendar-period-day'));
 
   await selectDay('2026-01-16').click();
-  await button('＋ 截止日').click();
+  await button('＋ 添加截止日').click();
   assert.equal(detail.querySelector('#lf-kind').value, 'deadline');
   assert.equal(detail.querySelector('#lf-date').value, '2026-01-16');
   assert.equal(detail.querySelector('#lf-remind-field').hidden, true);
@@ -240,10 +240,10 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(payloads.at(-1).remind, false);
   assert.ok(withClass(host, 'life-card').some(card => card.children[0].textContent === 'Draft due'
     && card.children[1].textContent === '还剩 20 天'));
-  assert.ok(selectDay('2026-02-04').classList.contains('has-record'));
+  assert.ok(withClass(host, 'life-day-panel')[0].children.includes(withClass(host, 'life-deadlines')[0]));
 
-  await kindTabs.find(item => item.dataset.lifeKind === 'sticky').click();
-  await button('＋ 贴一张便签').click();
+  assert.equal(withClass(host, 'life-note-wall').length, 1);
+  await button('＋ 贴一张').click();
   detail.querySelector('#ls-content').value = 'A note without a push';
   await detail.querySelector('#ls-save').click();
   assert.equal(payloads.at(-1).content, 'A note without a push');
@@ -252,6 +252,8 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   await vm.runInContext('loadLife()', context);
   assert.equal(withClass(host, 'wall-reply')[0].children[1].textContent, 'A quiet reply');
 
+  await kindTabs.find(item => item.dataset.lifeKind === 'sticky').click();
+  assert.equal(withClass(host, 'wall-reply')[0].children[1].textContent, 'A quiet reply');
   await kindTabs.find(item => item.dataset.lifeKind === 'all').click();
   await button('今天').click();
   // The calendar still exists under 日程; 待办 retains its dedicated sticky-note view.

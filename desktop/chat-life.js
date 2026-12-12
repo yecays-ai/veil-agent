@@ -24,10 +24,11 @@ function lifeCalendar(selected,records){
   const monthNav=document.createElement('div');monthNav.className='calendar-month-nav';monthNav.append(prev,label,next);heading.append(monthNav,today);grid.append(heading);
   const days=document.createElement('div');days.className='life-calendar-days';
   for(const name of ['一','二','三','四','五','六','日']){const cell=document.createElement('span');cell.textContent=name;days.append(cell)}
-  for(let i=0;i<42;i++){
+  const slots=Math.ceil(((month.getDay()+6)%7+new Date(month.getFullYear(),month.getMonth()+1,0).getDate())/7)*7;
+  for(let i=0;i<slots;i++){
     const date=new Date(start);date.setDate(start.getDate()+i);const key=lifeDateKey(date),cell=document.createElement('button');cell.type='button';cell.className=date.getMonth()===month.getMonth()?'':'outside';
     const number=document.createElement('span');number.className='calendar-day-number';number.textContent=String(date.getDate());cell.append(number);
-    const count=records.filter(x=>x.state!=='cancelled'&&((x.kind==='event'||x.kind==='deadline'||lifeOneOffNote(x))&&x.date===key||x.repeat==='weekly'&&lifeWeeklyDue(x,key))).length,mood=lifeMoodsFor(key),moodText=[mood.user&&(userName()+' ')+mood.user.emoji,mood.character&&(characterName()+' ')+mood.character.emoji].filter(Boolean);
+    const count=records.filter(x=>x.state!=='cancelled'&&((x.kind==='event'||lifeOneOffNote(x))&&x.date===key||x.repeat==='weekly'&&lifeWeeklyDue(x,key))).length,mood=lifeMoodsFor(key),moodText=[mood.user&&(userName()+' ')+mood.user.emoji,mood.character&&(characterName()+' ')+mood.character.emoji].filter(Boolean);
     // Under the number: the two moods in one line (Lan, then Peter), with the dot after them when something is written.
     if(count||moodText.length){cell.classList.add('has-record');const line=document.createElement('span');line.className='calendar-day-line';line.setAttribute('aria-hidden','true');
       for(const person of ['user','character'])if(mood[person]){const face=document.createElement('span');face.className='calendar-mood '+(person==='user'?'lan':'peter');face.textContent=mood[person].emoji;line.append(face)}
@@ -37,24 +38,27 @@ function lifeCalendar(selected,records){
     const aria=[date.toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric'}),period?'经期记录':'',count?`${count} 项安排或待办`:'',moodText.length?'心情 '+moodText.join('、'):''].filter(Boolean).join('，');
     cell.setAttribute('aria-label',aria);cell.setAttribute('aria-pressed',String(key===lifeDay));cell.onclick=()=>{lifeDay=key;$('life-day').value=key;renderLife()};days.append(cell)
   }
-  grid.append(days,lifePeriodSummary(),lifeDeadlineSection(records,lifeToday()));return grid
+  grid.append(days,lifePeriodSummary());return grid
 }
 function lifeDeadlineLabel(date,today){
   const days=Math.round((Date.parse(date)-Date.parse(today))/86400000);
   return days===0?'今天截止':days>0?'还剩 '+days+' 天':'已过 '+(-days)+' 天'
 }
 function lifeDeadlineSection(records,today){
-  const section=document.createElement('section');section.className='agenda-group';
-  const title=document.createElement('h3');title.textContent='截止日';section.append(title);
+  const section=document.createElement('section');section.className='agenda-group life-deadlines';
+  const head=document.createElement('header');head.className='agenda-group-heading';
+  const title=document.createElement('h3');title.textContent='截止日';head.append(title);section.append(head);
   const active=records.filter(row=>row.kind==='deadline'&&row.state==='active').sort((a,b)=>a.date.localeCompare(b.date));
   for(const row of active){
-    const card=document.createElement('button');card.type='button';card.className='life-card';
+    const card=document.createElement('button');card.type='button';card.className='life-card deadline-row';
     const name=document.createElement('strong');name.textContent=row.title;
     const remaining=document.createElement('span');remaining.textContent=lifeDeadlineLabel(row.date,today);
+    remaining.className='deadline-count';
     card.append(name,remaining);card.onclick=()=>showLife(row);section.append(card);
   }
-  const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 截止日';
-  add.onclick=()=>lifeForm({kind:'deadline',date:lifeDay});section.append(add);return section
+  if(!active.length){const empty=document.createElement('p');empty.className='agenda-empty';empty.textContent='还没有截止日';section.append(empty)}
+  const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 添加截止日';
+  add.onclick=()=>lifeForm({kind:'deadline',date:lifeDay});head.append(add);return section
 }
 function lifePeriodOn(day){
   return lifePeriods?.find(row=>row.start<=day&&day<=(row.end||row.start));
@@ -64,13 +68,17 @@ function lifePeriodSummary(){
   if(!lifePeriods)return line;
   const today=lifeToday(),latest=lifePeriods.at(-1),selected=lifePeriodOn(lifeDay);
   const row=selected||(latest&&!latest.end&&lifeDay>=latest.start?latest:null);
-  const label=document.createElement('span');
+  const summary=document.createElement('div');summary.className='life-period-copy';
+  const label=document.createElement('strong');label.textContent='经期';
+  const status=document.createElement('span');
   const day=latest?Math.round((Date.parse(today)-Date.parse(latest.start))/86400000)+1:0;
-  label.textContent=day>0?'周期第 '+day+' 天'+(lifePeriodOn(today)?' · 经期':!latest.end?' · 未记结束':''):'经期';
+  status.textContent=day>0?'周期第 '+day+' 天'+(lifePeriodOn(today)?' · 经期':!latest.end?' · 未记结束':''):'还没有记录';
+  label.textContent=day>0?'经期 · '+status.textContent:'经期';
+  if(latest)status.textContent=latest.end?latest.start+' 至 '+latest.end:latest.start+' 开始';
   const button=document.createElement('button');button.type='button';button.className='agenda-add';
   button.textContent=row?'编辑经期':'记经期';button.disabled=lifeDay>today&&!row;
   button.onclick=()=>lifePeriodForm(row,lifeDay);
-  line.append(label,button);return line;
+  summary.append(label,status);line.append(summary,button);return line;
 }
 function lifePeriodForm(row,selected){
   const detail=$('life-detail');detail.classList.add('open');
@@ -210,10 +218,12 @@ function renderLife(){
       for(const x of notes)todoGroup.append(lifeAgendaRow(x,'note'));
       if(!notes.length){const empty=document.createElement('p');empty.className='agenda-empty';empty.textContent='这天没有一次性待办';todoGroup.append(empty)}
       const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 写一条待办';add.onclick=()=>lifeForm({kind:'note',date:lifeDay});todoGroup.append(add);agenda.append(todoGroup);
-      if(plans.length){const planGroup=document.createElement('section');planGroup.className='agenda-group';const title=document.createElement('h3');title.textContent='长期计划';planGroup.append(title);for(const x of plans)planGroup.append(lifeAgendaRow(x,'plan'));agenda.append(planGroup)}
-      // The daily section sits under the scrolling agenda, so it stays in view on every day without covering anything.
-      const panel=document.createElement('div');panel.className='life-day-panel';panel.append(agenda,lifeDailySection(dailies,lifeDay,today));
-      host.append(panel);
+      if(plans.length){const planGroup=document.createElement('section');planGroup.className='agenda-group agenda-plans';const title=document.createElement('h3');title.textContent='长期计划';planGroup.append(title);for(const x of plans)planGroup.append(lifeAgendaRow(x,'plan'));agenda.append(planGroup)}
+      const panel=document.createElement('div');panel.className='life-day-panel';
+      panel.append(agenda,lifeDailySection(dailies,lifeDay,today),lifeDeadlineSection(relevant,today));
+      const wall=document.createElement('section');wall.className='life-note-wall';
+      renderStickyWall(wall,true);
+      host.append(wall,panel);
     }else for(const x of events){const row=document.createElement('button');row.type='button';row.className='life-card';const title=document.createElement('strong');title.textContent=x.title;const meta=document.createElement('span');meta.textContent=`${lifeWriter(x)} 写的 · ${x.date}${x.time?' '+x.time:''}`;row.append(title,meta);row.onclick=()=>showLife(x);host.append(row)}
     return
   }
@@ -224,15 +234,20 @@ function renderLife(){
   if(stickyRows.length||lifeKind==='note'){const once=stickyRows.filter(lifeOneOffNote);host.append(lifeSticky(stickyRows.filter(x=>x.repeat==='daily'),today,today,true));if(stickyRows.some(x=>x.repeat==='weekly'))host.append(lifeDailySection(stickyRows.filter(x=>x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay)),lifeDay,today));const dates=[...new Set([today,...once.map(x=>x.date)])].sort().reverse();for(const day of dates)host.append(lifeSticky(once.filter(x=>x.date===day),day,today,false))}
   for(const x of rows.filter(x=>!stickyRows.includes(x))){const b=document.createElement('button');b.className='life-card';const title=document.createElement('strong');title.textContent=x.title;const meta=document.createElement('span');meta.textContent=`${LIFE_LABEL[x.kind]} · ${lifeWriter(x)} 写的 · ${x.date}${x.time?' '+x.time:''}`;const state=document.createElement('span');state.className='life-state';state.textContent=({completed:'已完成',paused:'已搁置',blocked:'受阻',expired:'已过期'})[x.state]||'进行中';b.append(title,meta,state);b.onclick=()=>showLife(x);host.append(b)}
 }
-function renderStickyWall(host){
+function renderStickyWall(host,overview=false){
   const notes=lifeRows.filter(row=>row.kind==='sticky').sort((a,b)=>b.created_at.localeCompare(a.created_at));
-  $('life-count').textContent=notes.length+' 张便签';
-  const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 贴一张便签';
-  add.onclick=()=>stickyForm();host.append(add);
+  if(!overview)$('life-count').textContent=notes.length+' 张便签';
+  const heading=document.createElement('header');heading.className='wall-heading';
+  const title=document.createElement('h3');title.textContent='便签';
+  const add=document.createElement('button');add.type='button';add.className='agenda-add';add.textContent='＋ 贴一张';
+  add.onclick=()=>stickyForm();heading.append(title,add);host.append(heading);
+  const sheets=document.createElement('div');sheets.className='wall-sheets';host.append(sheets);
+  if(!notes.length){const blank=document.createElement('p');blank.className='wall-note wall-blank';blank.textContent='留张纸条给 '+characterName()+'。你们下次翻到再看，不通知。';sheets.append(blank)}
   for(const row of notes){
-    const card=document.createElement('section');card.className='life-sticky wall-note';
-    const head=document.createElement('header'),date=document.createElement('span');
-    date.textContent=row.date;head.append(date);
+    const card=document.createElement('article');card.className='wall-note';
+    const head=document.createElement('header'),date=document.createElement('time');
+    date.dateTime=row.date||row.created_at?.slice(0,10)||'';
+    if(date.dateTime){const [,month,day]=date.dateTime.split('-');date.textContent=Number(month)+'月'+Number(day)+'日';head.append(date)}
     const edit=document.createElement('button');edit.type='button';edit.className='agenda-add';edit.textContent='编辑';edit.onclick=()=>stickyForm(row);head.append(edit);
     const remove=document.createElement('button');remove.type='button';remove.className='agenda-add';remove.textContent='删除';remove.onclick=()=>armDelete(remove,row);head.append(remove);
     const content=document.createElement('p');content.className='wall-text';content.textContent=row.content;
@@ -242,7 +257,7 @@ function renderStickyWall(host){
       const who=document.createElement('small');who.textContent=characterName()+' · '+reply.at.slice(0,16).replace('T',' ');
       const text=document.createElement('p');text.className='wall-text';text.textContent=reply.content;thread.append(who,text);card.append(thread);
     }
-    host.append(card);
+    sheets.append(card);
   }
 }
 function stickyForm(row){
