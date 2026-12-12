@@ -4,19 +4,20 @@ import re
 
 
 SENSITIVE_ACTIVITY_VALUE = re.compile(
-    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer)'
-    r'(\s*[=:]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
+    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer|密码|密钥)'
+    r'(\s*[=:：]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
     r'[^\s,;]{4,}')
 NATURAL_API_KEY_VALUE = re.compile(
     r'(?i)(api[_ -]?key)(\s+is\s+)(?:bearer\s+)?[^\s,;]{4,}'
     r'(?:\s+(?!password\b|passwd\b|secret\b|access[_ -]?token\b|authorization\b|'
     r'bearer\b|api[_ -]?key\b)[^\s,;]{4,})*')
-OPAQUE_ACTIVITY_TOKEN = re.compile(r'\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b')
+OPAQUE_ACTIVITY_TOKEN = re.compile(r'\b(?:sk|gh[pousr]|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}\b')
 
 
 def _sensitive_activity_key(key):
     normalized = re.sub(r'[^a-z0-9]', '', str(key).casefold())
-    return (normalized in {'apikey', 'password', 'passwd', 'secret', 'accesstoken',
+    return (key in ('密码', '密钥') or
+            normalized in {'apikey', 'password', 'passwd', 'secret', 'accesstoken',
                            'refreshtoken', 'authorization', 'bearer'} or
             normalized.endswith(('secret', 'password', 'passwd', 'token')))
 
@@ -37,14 +38,25 @@ def _redact_activity_value(value):
     return value
 
 
+# Evidence may contain prefixed or truncated JSON that json.loads cannot parse.
+_JSON_FIELD = re.compile(r'("([^"\\]+)"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^",\s{}\[\]]+)')
+
+
+def _mask_field(match):
+    if _sensitive_activity_key(match[2]):
+        return match[1] + '"[已隐藏]"'
+    return match[0]
+
+
 def safe_tool_activity_detail(value, limit=2000):
     """Keep useful local tool results without persisting common credential forms."""
     value = _redact_activity_value(value)
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    text = _JSON_FIELD.sub(_mask_field, text)
     text = NATURAL_API_KEY_VALUE.sub(lambda match: match.group(1) + match.group(2) + '[已隐藏]', text)
     text = SENSITIVE_ACTIVITY_VALUE.sub(lambda match: match.group(1) + match.group(2) + '[已隐藏]', text)
     text = OPAQUE_ACTIVITY_TOKEN.sub('[已隐藏的凭据]', text)
-    return text if len(text) <= limit else text[:limit] + '\n…（详情已截断）'
+    return text if limit is None or len(text) <= limit else text[:limit] + '\n…（详情已截断）'
 
 
 def contains_secret(*values):
@@ -71,18 +83,5 @@ def contains_secret(*values):
     return any(matches(value) for value in values)
 
 
-_SENSITIVE_KV = re.compile(
-    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer|密码|密钥)'
-    r'(\s*[:=：]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
-    r'[^\s,;]{4,}')
-_OPAQUE_SECRET = re.compile(
-    r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9_-]{12,})\b')
-
-
 def redact_event_evidence_text(text):
-    """Mask API keys/tokens on model-visible evidence output boundaries without mutating chat logs."""
-    if not text:
-        return ''
-    text = NATURAL_API_KEY_VALUE.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
-    text = _SENSITIVE_KV.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
-    return _OPAQUE_SECRET.sub('[已隐藏的凭据]', text)
+    return safe_tool_activity_detail(text, limit=None) if text else ''
