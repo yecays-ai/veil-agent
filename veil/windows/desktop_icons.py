@@ -322,7 +322,6 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
                 SWC_DESKTOP = 0x08
                 SWFO_NEEDDISPATCH = 0x01
                 CLSID_ShellWindows = '{9BA05972-F6A8-11CF-A442-00A0C90A8F39}'
-                IID_IFolderView = '{CDE725B0-CCC9-4519-917E-325D72FAB4CE}'
 
                 shell_windows = wcomcli.Dispatch(CLSID_ShellWindows)
                 dispatch = shell_windows.FindWindowSW(

@@ -924,7 +924,6 @@ class WindowsDesktopBackend:
 
     @staticmethod
     def _restore_search_timeout(auto, old=None):
-        inner = getattr(auto, 'uiautomation', auto)
         setter = getattr(auto, 'SetGlobalSearchTimeout', None)
         if old is not None and callable(setter):
             setter(old)

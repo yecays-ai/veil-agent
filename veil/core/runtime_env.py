@@ -31,7 +31,6 @@ def exclusive_file_lock(path):
     """Serialize updates to a local file across processes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open('a+b')
-    locked = False
     try:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
@@ -45,7 +44,6 @@ def exclusive_file_lock(path):
         else:
             import fcntl
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        locked = True
         yield
     finally:
         try:

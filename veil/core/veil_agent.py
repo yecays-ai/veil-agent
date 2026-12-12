@@ -2842,7 +2842,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if text == '/quit':
                 break
             if text in ('/new', '/new-en'):
-                notes_result = chat.start_new_conversation()
+                chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
                 output(notice)
                 continue

@@ -1086,7 +1086,6 @@ class Memory(RecallDelivery):
         with self.mutex:
             self.rotation.turn += 1
         self._turn_query_vector = None
-        opening = []
         normal = []
         pool = []
         # Weak association uses the bounded importance/opening pool (already fetched and cached

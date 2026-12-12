@@ -1094,7 +1094,6 @@ class EventMemory(EventStory):
         return {'event_id': chosen, 'confidence': confidence, 'reason': str(payload.get('reason') or '')[:200]}
 
     def _attach(self, stage, title, evidence=None):
-        now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
         scores = self._candidate_scores(stage, title, evidence or [])
         if not scores:
             return self._new_event(stage, title, [], 'open'), False, 0.4

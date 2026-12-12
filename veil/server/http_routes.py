@@ -135,8 +135,6 @@ class ApiRoutes:
             return
         from veil.system.ledger_recovery import is_unverified
         cfg = getattr(self.hub.chat, 'cfg', None)
-        role_id = getattr(cfg, 'id', None)
-        settings = getattr(cfg, 'models', None)
         try:
             with budget.mutex:
                 stamp = budget.clock()
