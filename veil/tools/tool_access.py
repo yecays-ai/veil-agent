@@ -10,23 +10,18 @@ and in each tool.
 
 TOOL_ACCESS = {
     'append_file': 'w',
-    'autonomy_history': 'r',
     'breath_search': 'rd',
     'create_directory': 'w',
     'delete_file': 'w',
     'directory_tree': 'rd',
-    'desktop_find_file': 'r',
-    'desktop_icons_read': 'r',
-    'desktop_list': 'r',
     'edit_file': 'w',
     'get_file_info': 'rd',
-    'github_read': 'rd',
+    'github_read': 'd',
     'grant_append': 'w',
     'hold': 'w',
     'lab_file_digest': 'r',
     'list_directory': 'rd',
     'list_directory_with_sizes': 'rd',
-    'long_task_status': 'r',
     'mcp__galatea_garden__get_chat_messages': 'rd',
     'mcp__galatea_garden__get_game_summary': 'rd',
     'mcp__galatea_garden__get_machine': 'rd',
@@ -57,22 +52,17 @@ TOOL_ACCESS = {
     'memory_catalog': 'rd',
     'memory_history': 'rd',
     'memory_read': 'rd',
-    'memory_timeline': 'r',
-    'mcp_status': 'r',
     'move_lab_file': 'w',
     'read_multiple_files': 'rd',
     'read_text_file': 'rd',
     'run_lab_python': 'w',
-    'search_chat_history': 'rd',
+    'search_chat_history': 'd',
     'search_files': 'rd',
     'trace': 'w',
-    'web_fetch': 'rd',
-    'web_research': 'rd',
+    'web_fetch': 'd',
+    'web_research': 'd',
     'web_search': 'd',
     'windows_discover_apps': 'r',
-    'windows_foreground': 'r',
-    'windows_list': 'r',
-    'windows_observe': 'r',
     'write_file': 'w',
 }
 
@@ -85,5 +75,27 @@ SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
 
 
+# Reading again is not evidence that an interrupted long-task write succeeded.
+REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
+    'autonomy_history',
+    'browser',
+    'desktop_find_file',
+    'desktop_icons_read',
+    'desktop_list',
+    'expand_capability',
+    'github_read',
+    'long_task_status',
+    'mcp_status',
+    'memory_timeline',
+    'search_chat_history',
+    'web_fetch',
+    'web_research',
+    'web_search',
+    'windows_foreground',
+    'windows_list',
+    'windows_observe',
+}
+
+
 def replay_has_side_effect(name, explicit=None):
-    return explicit if explicit is not None else name not in READ_ONLY_TOOLS | {'browser', 'web_search', 'expand_capability'}
+    return explicit if explicit is not None else name not in REPLAY_READ_ONLY_TOOLS

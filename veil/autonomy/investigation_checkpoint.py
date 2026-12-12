@@ -8,7 +8,7 @@ import uuid
 from veil.core.agent_types import UserError, identity_text, now, timeline_time
 from veil.core.facts import stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
-from veil.autonomy.long_tasks import LongTaskStore, READ_ONLY_TOOLS
+from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
 from veil.tools.tool_access import replay_has_side_effect
 from veil import prompts
@@ -241,12 +241,9 @@ class InvestigationCheckpoint:
                 if isinstance(previous_work, dict):
                     task['work'] = previous_work
             from veil.chat.chat_search import safe_tool_activity_detail
-            from veil.windows.windows_interaction import WINDOWS_INTERACTION_TOOL_NAMES
             if side_effect is None:
                 side_effect = replay_has_side_effect(canonical, sticker_write_requested(arguments)
                                                      if canonical == 'stickers' else None)
-                if canonical in WINDOWS_INTERACTION_TOOL_NAMES and canonical not in READ_ONLY_TOOLS:
-                    side_effect = True
                 if canonical.startswith('mcp__'):
                     side_effect = True
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),

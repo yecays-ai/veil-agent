@@ -1022,7 +1022,7 @@ max_result_bytes = 200
         self.assertEqual(saved['evidence'][0]['tool'], 'read_the_notes')
         self.assertTrue(saved['evidence'][0]['read_only'])
         self.assertEqual(tools.invoke.call_args.args[0], 'read_text_file')
-        self.assertIn('fresh', chat.investigation.resume_guard(
+        self.assertIsNone(chat.investigation.resume_guard(
             'read_the_notes', {'path': 'one.txt'}))
 
     def test_final_step_uses_existing_tool_results_without_offering_more_tools(self):
