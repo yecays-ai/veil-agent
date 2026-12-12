@@ -83,6 +83,36 @@ class CodeQLTests(unittest.TestCase):
         self.assertIsNone(scan.summary_for([successful])['by_kind']['advice'])
 
 
+    def test_review_applies_only_to_a_unique_unchanged_occurrence(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'a.py'
+            source = 'def f():\n    before()\n    old()\n    after()\n    return None\n'
+            path.write_text(source, encoding='utf-8')
+            item = {'rule': 'py/example', 'path': 'a.py', 'line': 3}
+            scan.apply_codeql_review([item], {}, root)
+            self.assertEqual(item['review'], 'pending')
+            decisions = {item['review_key']: 'dismissed'}
+            path.write_text('# moved down\n' + source, encoding='utf-8')
+            item['line'] = 4
+            scan.apply_codeql_review([item], decisions, root)
+            self.assertEqual(item['review'], 'dismissed')
+            flow = {**item, 'flow_key': 'new-flow'}
+            scan.apply_codeql_review([flow], decisions, root)
+            self.assertEqual(flow['review'], 'pending')
+            same_rule = {**item, 'line': 6}
+            scan.apply_codeql_review([item, same_rule], decisions, root)
+            self.assertEqual((item['review'], same_rule['review']), ('dismissed', 'pending'))
+            path.write_text(source + '\n' + source, encoding='utf-8')
+            duplicate = {**item, 'line': 9}
+            item['line'] = 3
+            scan.apply_codeql_review([item, duplicate], decisions, root)
+            self.assertEqual((item['review'], duplicate['review']), ('pending', 'pending'))
+            path.write_text(source.replace('old()', 'changed()'), encoding='utf-8')
+            scan.apply_codeql_review([item], decisions, root)
+            self.assertEqual(item['review'], 'pending')
+
+
 class FindingDiffTests(unittest.TestCase):
     def test_damaged_history_does_not_become_an_empty_baseline(self):
         with TemporaryDirectory() as directory:

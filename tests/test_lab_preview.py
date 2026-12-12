@@ -66,7 +66,7 @@ class LabPreviewServerTests(unittest.TestCase):
             legacy.mkdir()
             (legacy / 'game.js').write_text('legacy', encoding='utf-8')
             failures = []
-            handler_type = _make_handler(root, [0], failures, 'experiments')
+            handler_type = _make_handler(root, failures, 'experiments')
 
             def request():
                 handler = object.__new__(handler_type)
@@ -92,7 +92,7 @@ class LabPreviewServerTests(unittest.TestCase):
             (lab / "index.html").write_text("<h1>game</h1>", encoding="utf-8")
             (root / "private.txt").write_text("private", encoding="utf-8")
             failures = []
-            handler_type = _make_handler(lab, [0], failures)
+            handler_type = _make_handler(lab, failures)
 
             def request(path, *, head=False):
                 handler = object.__new__(handler_type)
@@ -123,7 +123,7 @@ class LabPreviewServerTests(unittest.TestCase):
             lab.mkdir()
             (lab / "index.html").write_text("ok", encoding="utf-8")
             failures = []
-            handler_type = _make_handler(lab, [0], failures)
+            handler_type = _make_handler(lab, failures)
 
             def request():
                 handler = object.__new__(handler_type)

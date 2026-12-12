@@ -340,8 +340,6 @@ def _overview_database(db):
     trend_30d = []
     activities = []
 
-    now_dt = datetime.now()
-
     if db is not None and db.is_file():
         conn = _ro_connect(db)
         try:
@@ -796,7 +794,6 @@ def toggle_layer(hub, layer_id, enabled):
     """Persistently toggle a safe, controllable memory layer and read back verified state."""
     chat = getattr(hub, 'chat', None)
     cfg = getattr(chat, 'cfg', None)
-    store = getattr(chat, 'store', None)
     if cfg is None:
         return {'ok': False, 'error': '未找到角色配置', 'status_code': 400}
 

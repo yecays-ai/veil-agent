@@ -1099,7 +1099,7 @@ class InitialRequest:
         old_context.update(id(message) for message in (self.background_message,)
                            if message is not None)
         sent_messages[:] = [message for message in sent_messages if id(message) not in old_context]
-        self.background_message, _details = background_context(chat.cfg.background, self.current_text, chat.history)
+        self.background_message, _ = background_context(chat.cfg.background, self.current_text, chat.history)
         if self.background_message:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)

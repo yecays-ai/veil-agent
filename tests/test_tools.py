@@ -137,6 +137,15 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two!')
         manager.client.call.assert_not_called()
 
+    def test_lab_write_reports_invalid_text_instead_of_invalid_path(self):
+        manager = self.manager()
+        result, state, _ = manager.invoke('write_file', {'path': 'note.txt', 'content': '\ud800'})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('UTF-8', result)
+        self.assertFalse((self.workspace / 'note.txt').exists())
+        self.assertEqual(manager.invoke('write_file', {'path': 'note.txt', 'content': '重试'})[1], '成功')
+        self.assertEqual((self.workspace / 'note.txt').read_text(encoding='utf-8'), '重试')
+
     def test_journal_write_requires_consent_and_never_overwrites(self):
         manager = self.journal_manager()
         manager.client.call.return_value = 'written'

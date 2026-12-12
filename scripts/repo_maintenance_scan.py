@@ -1,7 +1,7 @@
 """Run the small, reviewed deep-scan set and write structured findings."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -191,13 +191,43 @@ def codeql_findings(sarif, source_dir):
                 raise ValueError('unexpected CodeQL source path')
             path = (PurePosixPath(source_dir) / path).as_posix()
             line = loc['region']['startLine']
-            findings.append({
+            finding = {
                 'id': finding_id('codeql', path, f'{rule}:{line}'),
                 'tool': 'codeql', 'tool_name': 'CodeQL', 'kind': 'potential',
                 'rule': rule, 'path': path, 'line': line,
                 'message': rules.get(rule, rule),
-            })
+            }
+            if result.get('codeFlows'):
+                flow = json.dumps(result['codeFlows'], sort_keys=True, separators=(',', ':'))
+                finding['flow_key'] = hashlib.sha256(flow.encode('utf-8')).hexdigest()
+            findings.append(finding)
     return findings, skipped
+
+
+def codeql_review_key(path, rule, lines, line):
+    if not 1 <= line <= len(lines):
+        return None
+    anchor = '\n'.join(lines[max(0, line - 3):line + 2])
+    return finding_id('codeql-review', path, f'{rule}\0{anchor}')
+
+
+def apply_codeql_review(findings, decisions, root):
+    sources = {}
+    for item in findings:
+        path = item['path']
+        if path not in sources:
+            try:
+                sources[path] = (root / path).read_text(encoding='utf-8-sig').splitlines()
+            except (OSError, UnicodeError):
+                sources[path] = []
+        key = codeql_review_key(path, item['rule'], sources[path], item['line'])
+        if key and item.get('flow_key'):
+            key = finding_id('codeql-flow-review', path, f'{key}:{item["flow_key"]}')
+        item['review_key'] = key
+    counts = Counter(item['review_key'] for item in findings)
+    for item in findings:
+        key = item['review_key']
+        item['review'] = decisions.get(key, 'pending') if key and counts[key] == 1 else 'pending'
 
 
 def run_codeql(exe):
@@ -230,11 +260,13 @@ def run_codeql(exe):
                 return tool
             findings.extend(rows)
             skipped += ignored
+    decisions = json.loads((ROOT / 'maintenance/codeql-review.json').read_text(encoding='utf-8'))
+    apply_codeql_review(findings, decisions, ROOT)
     return {
         'id': 'codeql', 'name': 'CodeQL', 'status': 'ok', 'version': version(exe),
         'findings': findings, 'raw_count': len(findings) + skipped,
         'duration_seconds': round(time.monotonic() - started, 2),
-        'note': f'Python 和桌面 JavaScript：{len(findings)} 条待核实，另有 {skipped} 条未展示（空异常块、自动分号）。',
+        'note': f'Python 和桌面 JavaScript：{len(findings)} 条扫描命中，另有 {skipped} 条未展示（空异常块、自动分号）。',
     }
 
 
@@ -397,6 +429,9 @@ def main():
         'tool_counts': {tool['id']: tool['raw_count'] for tool in tools if tool['status'] == 'ok'},
         'failed_tools': summary['failed_tools'],
         'finding_total': len(findings),
+        'pending_codeql': (sum(item.get('review') == 'pending' for item in findings
+                              if item['tool'] == 'codeql')
+                           if summary['by_kind']['potential'] is not None else None),
     }
     history = {item['week']: item for item in history_for(previous) if item.get('week')}
     history[data['week']] = history_item

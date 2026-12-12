@@ -562,25 +562,20 @@ def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
         except Exception:
             raw_embedder = None  # No key/provider: save locally and retry the index later.
     call_embedder = None
-    try:
-        if budget is not None and cfg is not None and raw_embedder is not None:
-            # A Brain write is local; only a vector request that is really sent costs money.
-            tokens = _normal_tokens(args)
-            rate = _rate(cfg)
-            meter = _EmbeddingMeter(raw_embedder, tokens)
-            try:
-                reservation = budget.estimate(
-                    cfg.id, cfg.memory['model'], 12 * tokens, rate)
-            except UserError:
-                # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
-                # 索引留待有额度时重试（真正发出请求时才会再记账）。
-                if not writes_memory:
-                    raise
-                meter = None
-    except Exception:
-        if reservation is not None and budget is not None:
-            budget.release_estimate(reservation)
-        raise
+    if budget is not None and cfg is not None and raw_embedder is not None:
+        # A Brain write is local; only a vector request that is really sent costs money.
+        tokens = _normal_tokens(args)
+        rate = _rate(cfg)
+        meter = _EmbeddingMeter(raw_embedder, tokens)
+        try:
+            reservation = budget.estimate(
+                cfg.id, cfg.memory['model'], 12 * tokens, rate)
+        except UserError:
+            # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
+            # 索引留待有额度时重试（真正发出请求时才会再记账）。
+            if not writes_memory:
+                raise
+            meter = None
     call_embedder = meter
     if call_embedder is None and raw_embedder is not None and (budget is None or cfg is None):
         call_embedder = raw_embedder

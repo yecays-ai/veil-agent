@@ -19,9 +19,9 @@ from pathlib import Path
 
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.brain.health_checks import (
-    ORPHAN_SAMPLE_LIMIT, _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
+    _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
     _check_retrieval_index, _deadline_reached, _exact_duplicate_groups, _guard,
-    _json_load, _safe_title,
+    _safe_title,
 )
 
 DEFAULT_HEALTH_SETTINGS = {

@@ -1298,7 +1298,6 @@ class CognitiveConsolidator:
     def _apply_outputs(self, parsed, batch, state, values, run_id):
         batch_refs = batch['batch_refs']
         mem_by_id = batch['mem_by_id']
-        auto_by_id = batch.get('auto_by_id') or {}
         existing = self._existing_cognition_snapshot()
 
         existing_corpus = []

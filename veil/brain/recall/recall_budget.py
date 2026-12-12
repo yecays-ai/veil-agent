@@ -217,7 +217,6 @@ def fit(blocks, allowance, calibration):
                 text = body + (('\n' + pointer) if pointer else '')
                 chosen[index] = {**block, 'text': text, 'tokens': tokens_for(text, calibration),
                                  'complete': False, 'paragraphs': pieces, 'full_tokens': cost}
-                remaining = max(0, remaining - chosen[index]['tokens'])
                 break
             pointer_only = not_shown_text(block)
             if pointer_only and tokens_for(pointer_only, calibration) <= remaining:
