@@ -671,6 +671,19 @@ class WritingTests(Fixture):
                          [('first', 'cut_off', 'length', 3000)])
         self.assertEqual(self.feature.status()['last']['retried_without_thinking'], 1)
 
+    def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
+        from veil.core.facts import estimate_request_tokens
+
+        messages = [{'role': 'user', 'content': '{"messages": []}'}]
+        repair = self.feature._format_repair_messages(messages, '', ('entries', 'updates'))
+        limit = estimate_request_tokens(repair)
+        self.cfg.provider['max_input_tokens'] = limit
+        self.replies.append('unusable draft. ' * 130)
+        self.reply()
+        self.assertEqual(json.loads(self.feature._call_model(messages)), {'entries': [], 'updates': []})
+        self.assertEqual(self.requests, [messages, repair])
+        self.assertLessEqual(estimate_request_tokens(self.requests[-1]), limit)
+
     def test_a_reply_cut_off_twice_says_so_keeps_both_and_waits_longer_each_time(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'

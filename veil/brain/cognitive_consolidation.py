@@ -637,7 +637,8 @@ class CognitiveConsolidator:
                         rec['candidate_links'] = json.loads(er['payload_json'] or '{}').get('candidate_links') or []
                     events_by_mem[er['memory_id']] = rec
             if 'event_stages' in tables:
-                for sr in conn.execute('SELECT event_id, COUNT(*) AS cnt FROM event_stages GROUP BY event_id'):
+                for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages "
+                                       "WHERE state='committed' GROUP BY event_id"):
                     stage_counts[sr['event_id']] = int(sr['cnt'] or 0)
 
             activation_by_mem = {}

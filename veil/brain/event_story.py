@@ -121,12 +121,23 @@ class EventStory:
 
     def _merge_many(self, stages, previous, budget=None, *, review=False):
         batches = self._story_batches(stages, budget)
+        draft_tokens = None
+        if review and previous and len(batches) > 1 and (limit := int((self.cfg.provider or {}).get('max_input_tokens') or 0)):
+            last = self._story_messages(previous, batches[-1], review=True, earlier_stage_draft=' ')
+            middle = (self._story_messages(' ', chunk) for chunk in batches[1:-1])
+            room = limit - max(estimate_request_tokens(messages) for messages in (last, *middle))
+            # Returned prose is JSON-encoded again as input. Leave room for that expansion.
+            draft_tokens = room // 2
+            if draft_tokens <= 0:
+                return '', True, None
         # Rebuild from retained stages first. Only the last batch can judge the old revision
         # against the retained material instead of dropping a correction before its stage arrives.
         story, through = ('' if review else previous), None
         for index, chunk in enumerate(batches):
             if review and previous and index == len(batches) - 1:
                 story = self._merge_story_chunk(previous, chunk, review=True, earlier_stage_draft=story)
+            elif draft_tokens is not None:
+                story = self._merge_story_chunk(story, chunk, output_limit=draft_tokens)
             else:
                 story = self._merge_story_chunk(story, chunk)
             if not story:
@@ -201,8 +212,7 @@ class EventStory:
         material = prior_chars + sum(len(str(stage.get('text') or '')) for stage in chunk)
         return max(1200, min(8000, _tokens_for_chars(material)))
 
-    def _merge_story_chunk(self, previous, chunk, *, review=False, earlier_stage_draft=''):
-        """Let the model narrate one bounded batch; stored stages remain the factual authority."""
+    def _story_messages(self, previous, chunk, *, review=False, earlier_stage_draft=''):
         prompt_id = 'memory.event.story.merge' if previous else 'memory.event.story'
         payload = {
             'existing_story': previous,
@@ -220,11 +230,17 @@ class EventStory:
         if persona:
             messages.append({'role': 'system', 'content': persona})
         messages.append({'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)})
+        return messages
+
+    def _merge_story_chunk(self, previous, chunk, *, review=False, earlier_stage_draft='', output_limit=None):
+        """Let the model narrate one bounded batch; stored stages remain the factual authority."""
+        messages = self._story_messages(previous, chunk, review=review, earlier_stage_draft=earlier_stage_draft)
         limit = int((self.cfg.provider or {}).get('max_input_tokens') or 0)
         if limit and estimate_request_tokens(messages) > limit:
             return None
         prior_chars = max(len(previous), len(earlier_stage_draft))
-        output, finish = self._call_story_model(messages, self._story_tokens(chunk, prior_chars))
+        max_tokens = self._story_tokens(chunk, prior_chars)
+        output, finish = self._call_story_model(messages, min(max_tokens, output_limit or max_tokens))
         if finish not in (None, 'stop'):
             return None
         result = parse_json_object(output)

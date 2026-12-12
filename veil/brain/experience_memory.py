@@ -942,6 +942,9 @@ class ExperienceMemory:
 
     def _request(self, messages, stage, thinking=None):
         """One model call: (text, finish_reason, completion_tokens)."""
+        limit = int(self.cfg.provider.get('max_input_tokens') or 0)
+        if limit and estimate_request_tokens(messages) > limit:
+            raise UserError('经历整理请求超出当前模型的输入容量；聊天记录不受影响。')
         if self.spent_today() + self._worst_for(messages) > self._daily_cap():
             raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
         request_cfg = self._request_cfg()
@@ -1000,11 +1003,14 @@ class ExperienceMemory:
         The invalid text is shown back as data so the model can correct the keys without guessing."""
         raw = str(output or '').strip()
         parts = list(messages)
-        if raw:
-            parts.append({'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
         instruction = prompts.text('memory.experience.format_repair')
         instruction += '\nRequired top-level JSON key(s): ' + ', '.join(expect) + '.'
         parts.append({'role': 'user', 'content': instruction})
+        if raw:
+            parts.insert(-1, {'role': 'user', 'content': 'Previous invalid reply:\n' + raw[:2000]})
+            limit = int(self.cfg.provider.get('max_input_tokens') or 0)
+            if limit and estimate_request_tokens(parts) > limit:
+                parts.pop(-2)
         return parts
 
     def _call_model(self, messages, stage='first', expect=('entries', 'updates')):

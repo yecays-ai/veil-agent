@@ -125,7 +125,8 @@ class Phase4M3DreamTests(unittest.TestCase):
 
     def test_payload_trimming_keeps_an_anchor_before_extra_new_items(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
             cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile)
             sample = {'id': 'old', 'fingerprint': 'old-fp', 'title': 'A past conversation',
@@ -354,6 +355,10 @@ class Phase4M3DreamTests(unittest.TestCase):
             new_eid = [eid for eid in native.events.events() if eid != old_eid][0]
             new_mid = native.events.events()[new_eid]['memory_id']
 
+            stage, = native.events.stages(new_eid)
+            store.append(native.events.stages_path,
+                         {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
+
             # Pre-fill growth with one Lan-authored line + one Peter-authored line.
             lan_line = 'Never guess Lan preferences without asking.'
             peter_old = 'I thought Lan always wanted long detailed reports upfront.'
@@ -437,6 +442,48 @@ class Phase4M3DreamTests(unittest.TestCase):
             locked_mid = native.events.events()[locked_eid]['memory_id']
             native.sidecar.set_locked(locked_mid, True)
             self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+
+    def test_dream_does_not_replace_a_correction_hidden_by_the_old_story(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            now = ['2026-12-03T23:40:00+08:00']
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            self.assertEqual(native.invoke('hold', {
+                'title': 'The report', 'content': 'She wanted the long report.',
+            })[1], '成功')
+            target, = native.events.events().values()
+            mid = target['memory_id']
+            self.assertEqual(native.invoke('breath_search', {'query': 'report'})[1], '成功')
+            corrected = 'I learned she wanted the summary instead.'
+            receipt, status, _ = native.invoke('trace', {
+                'bucket_id': mid, 'content': corrected, 'edit_reason': 'Correct my misunderstanding',
+            })
+            self.assertEqual(status, '成功', receipt)
+            self.assertEqual(native.invoke('hold', {
+                'title': 'Oslo conference', 'content': 'I followed up at the Oslo conference.',
+            })[1], '成功')
+
+            def dream_model(messages, **kwargs):
+                payload = json.loads(messages[-1]['content'])
+                visible = payload['new_experiences'] + payload['related_past_anchors']
+                old = next(m for m in visible if m['ref'] == 'memory:' + mid)
+                new = next(m for m in visible if 'Oslo' in m['excerpt'])
+                self.assertNotIn(corrected, old['excerpt'])
+                return json.dumps({'cognition_updates': [], 'event_moves': [{
+                    'memory_ref': new['ref'], 'to_event_ref': old['event_ref'],
+                    'reason': 'Same report', 'story': 'I believed she wanted the long report.',
+                }]}), 1, 1, 0, 'stop'
+
+            cons = CognitiveConsolidator(
+                cfg, store, budget, dream_model, memory=memory, profile=profile, now_fn=lambda: now[0],
+            )
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            result = cons.run_once(trigger='scheduled')
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['results']['event_moves'][0]['outcome'], 'needs_full_revision')
+            self.assertEqual(memory.content_for(mid, refresh=True), corrected)
+            self.assertEqual(len(native.events.visible_events()), 2)
 
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         with tempfile.TemporaryDirectory() as tmp:

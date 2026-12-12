@@ -556,6 +556,18 @@ class ContinuationTests(Fixture):
         self.assertNotIn('ACCOUNT-ONLY', json.loads(read)['text'])
         self.assertIn('ACCOUNT-ONLY', self.events.detail(new_id)['story'])
 
+    def test_multibatch_review_that_cannot_fit_the_original_makes_no_model_calls(self):
+        self.cfg.provider['max_input_tokens'] = 3000
+        old_story = 'The revised and detailed account. ' * 250
+        stages = [{'at': '2026-11-20T10:00:00+08:00', 'text': 'Early material. ' * 55},
+                  {'at': '2026-11-21T10:00:00+08:00', 'text': 'Later material. ' * 55}]
+        with patch.object(self.events, 'model') as model:
+            story, _, _, pending = self.events._write_story(
+                stages, '', {'story': old_story, 'story_pending': True})
+        model.assert_not_called()
+        self.assertTrue(pending)
+        self.assertEqual(story, old_story)
+
     def test_a_wrong_group_can_be_split_with_stories_indexes_and_sources_rebuilt(self):
         source = {'kind': 'chat', 'from': '2026-11-20T10:00:00+08:00',
                   'to': '2026-11-20T10:05:00+08:00', 'message_ids': ['u1', 'a1'], 'count': 2}

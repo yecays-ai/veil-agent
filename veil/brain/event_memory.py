@@ -1341,6 +1341,8 @@ class EventMemory(EventStory):
                     or row['event_id'] != seen['event_id'] or row.get('story') != seen['event_story']
                     or len(self.stages(row['event_id'])) != seen['stage_count']):
                 return 'conflict'
+            if self._projection(row.get('story')) != seen['body']:
+                return 'needs_full_revision'
         if self.revise(to_event_id, story, why=why, seen=snapshots[1]['body'],
                        merge_sources={memory_id: snapshots[0]['body']}):
             return 'moved'
