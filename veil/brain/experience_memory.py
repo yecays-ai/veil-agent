@@ -1547,22 +1547,18 @@ class ExperienceMemory:
                 if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
 
     def context(self, *, entries=None, read_tool=None):
-        """Recent entries for the per-turn block after chat history; None when off or empty.
-
-        Read current bodies so edits and deletions take effect on the next request.
-        """
+        """Read current bodies for the recent experience block, including edits and deletions."""
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:
             return None
         try:
             events = self._events()
-            now = self._now()
-            cutoff = now - timedelta(days=self.settings['recent_days'])
+            cutoff = self._now() - timedelta(days=self.settings['recent_days'])
+            pending = getattr(self.memory, '_pending_recall', None) or {}
             lines, used, seen = [], 0, set()
             titles = {e.get('memory_id'): e for e in events if e.get('kind') == 'entry'}
             budget = int(self.settings['recent_chars'])
             title_lookup = getattr(self.memory, 'title_for', None)
             for event in reversed(events):
-                # An entry counts as recent from when it was written or last added to.
                 memory_id = event.get('memory_id')
                 stamp = _when(event.get('time'))
                 origin = titles.get(memory_id)
@@ -1590,6 +1586,11 @@ class ExperienceMemory:
                     entry_cap = min(remaining, max(min(budget, 480), budget // 2))
                     pointer = f' ({read_tool} with memory_id "{memory_id}")' if read_tool else ''
                     body_limit = min(MEMORY_READ_PAGE_CHARS, entry_cap - len(prefix) - len(pointer)) if read_tool else entry_cap - len(prefix)
+                    # The search projection flattens paragraphs. Reuse only an equivalent story.
+                    story = next((b['text'].partition('\n')[2] for b in pending.get('blocks', ())
+                                  if b['id'] == memory_id and b.get('covers_current')), '')
+                    if story and ' '.join(story.split()) == body:
+                        text = story
                     snippet = (bookends(text, lambda part: len(' '.join(part.split())) <= body_limit)
                                if read_tool else body[:max(0, body_limit - 1)].rstrip() + '…')
                     if body_limit < 0 or not (snippet or pointer):

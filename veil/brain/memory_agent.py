@@ -1305,7 +1305,8 @@ class Memory(RecallDelivery):
                 # when exactly one event owns it — a shared fragment keeps its own text.
                 if story and (key in own_ids or story_row.get('authoritative')):
                     text = f'[bucket_id:{key}]\n{story}'
-            return text, event_id, text == body or (text.partition('\n')[2] == self.content_for(key))
+                    return text, event_id, story.split() == (self.content_for(key) or '').split()
+            return text, event_id, True
 
         blocks_out = []
         for group, entries in (('recall', kept), ('opening', opening_shown)):

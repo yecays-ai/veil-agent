@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from test_recall_budget_419 import ChatAssemblyBudgetTests
+from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_native import NativeMemoryTools
 
@@ -40,12 +41,15 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
                                          description='Native memory tools.', capability_event=None,
                                          capability_event_model=None, capability_record=None,
                                          consume_capability_event=Mock())
+        projection = EventMemory(memory)._projection(self.rows['observatory']['content'])
         memory.brain_authority.commit_event_bundle(
+            projection=projection,
             event={'event_id': 'star-night', 'memory_id': 'observatory', 'title': 'The observatory',
                    'story': story, 'status': 'open', 'first_at': '2026-10-03T00:00:00',
                    'last_at': '2026-10-04T00:00:00'},
             stage={'event_id': 'star-night', 'stage_id': 'star-stage', 'at': '2026-10-03T00:00:00',
                    'text': MIDDLE, 'state': 'committed'})
+        self.assertEqual(projection, memory.content_for('observatory', refresh=True))
         return chat, model, memory
 
     @staticmethod
@@ -72,8 +76,8 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
                     chat.send('observatory', message_id='ask')
                 args, kwargs = model.call_args_list[0]
                 sent = self.contents(args[0])
-                self.assertIn(UNDERSTANDING, sent)
-                self.assertIn(RESULT, sent)
+                for passage in (START, UNDERSTANDING, RESULT):
+                    self.assertEqual(1, sent.count(passage), passage)
                 self.assertNotIn(MIDDLE, sent)
                 self.assertIn('memory_read with memory_id "observatory"', sent)
                 self.assertIn('memory_timeline with event_id "star-night"', sent)
@@ -104,7 +108,7 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         model.side_effect = respond
         chat.send('Tell me the full observatory story', message_id='read')
         self.assertEqual(2, model.call_count)
-        self.assertEqual(STORY, memory.content_for('observatory', refresh=True))
+        self.assertEqual(' '.join(STORY.split()), memory.content_for('observatory', refresh=True))
 
     def test_missing_read_tool_does_not_intentionally_shorten_a_fitting_story(self):
         chat, model, memory = self.setup_story(native_tools=False)
@@ -114,6 +118,15 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         self.assertIn(STORY, sent)
         self.assertNotIn('memory_read with', sent)
         self.assertNotIn('memory_timeline with', sent)
+
+    def test_short_story_and_flattened_projection_are_one_memory(self):
+        story = '\n\n'.join((START, UNDERSTANDING, RESULT))
+        chat, model, memory = self.setup_story(story=story)
+        self.add_recent_notes(chat, model, memory)
+        chat.send('observatory', message_id='projected')
+        sent = self.contents(model.call_args_list[0].args[0])
+        self.assertIn(story, sent)
+        self.assertEqual(1, sent.count(UNDERSTANDING))
 
     def test_a_newer_note_is_not_deduped_against_an_older_event_body(self):
         chat, model, memory = self.setup_story(stale=True)
