@@ -21,6 +21,8 @@ PROMPT_MODULES = (
     'veil/chat/request_context.py',
     'veil/chat/mcp_turn.py',
     'veil/chat/delivery.py',
+    'veil/chat/interactions.py',
+    'veil/server/chat_timeline.py',
     'veil/server/chat_translation.py',
     'veil/autonomy/autonomy.py',
     'veil/persona/background.py',
