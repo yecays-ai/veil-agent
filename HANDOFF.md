@@ -1,14 +1,13 @@
 # HANDOFF
 
-## 当前交接 · 第五阶段
+## 当前接手
 
-- **仓库维护中心 #597**：进度见 [STATUS.md](STATUS.md)，发布和数据口径见 [维护说明](maintenance/README.md)，评审见 [PR #597](https://github.com/yecays-ai/veil-agent/pull/597)。
-- **G1 专项施工收尾**：本轮为最后一张 G1 收口 PR（补齐 `update-main.cmd` 更新前冷备份与核实后的代码/依赖/文案/状态文档清理）。合并后停止 G1 专项施工，不再追加零碎清理单；下一步由 Lan 批准并部署最新 `main`，按 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 进入真实使用体验验收。
-- **剩余维护债务（明确未完成，不标为已清理）**：剩余宽泛异常/过度防御分支、高复杂度函数（如 `windows_interaction._invoke`、`executor_opencode.run`、`brain_health.run_health_scan`）及工单号测试归并，留待后续日常迭代按需处理；`tests/check_architecture_growth.py` 已在 CI 拦住新巨无霸与旧文件回潮。
-- **时间线连贯性（本单，待合并、未部署）**：请求副本的每条历史记录带绝对本地分钟，15 分钟分隔线与桌面一致；系统通知/审批回执带落盘时间进同一条线；自主消息 p.s. 每次醒来只写一份并补「她自 X 后没写、期间醒来 N 次」，来自完整会话日志；`time_ledger` 不再每轮重算 gap。正式 `data/peter` 未改。Peter 视角真实模型隔离验收已用 deepseek 在 veil-lab 跑完 5 场景（实花 ¥0.2318，授权上限 ¥3）：设置通知事件块带分隔线与落盘时间、回来时不重播旧晚安、三次没回他知道、窗口裁到 4 轮 p.s. 仍准确。下一步：CI 全绿 + 独立审查后由 Lan 决定合并与部署。
-- **当前进度与验收分工**：已合并状态以 [STATUS.md](STATUS.md) 为准，待验证行为以 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 为准。合入主线不代表已部署或通过真机验收；已结案的离线研究及运行说明见[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。
-- **底线提醒**：记忆专项已合入至 `#521`，设计与验收口径看[记忆专项总案](docs/phase4-memory-plan.md)；旧 P7 历史读取、管理和恢复不随退役运行路径裁掉；工具别名及其他现有产品能力按 Lan 决定保留。
+- **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。
+- **最近一次接力**：已读、个性化记忆及新记忆正文流程已进入正式运行基线。接下来随正常使用看 Peter 能否保留后来的理解、能否只更新有变化的记忆，以及 iPhone 和桌面上的前台已读表现。旧记忆没有在发布时被批量整理。
+- **独立 UI 单**：[#612](https://github.com/yecays-ai/veil-agent/pull/612) 涉及一起的日子、收藏、聊天搜索、手机配色和语音倒数。小画框、手机首页重排和设置拆分均未纳入。
+- **维护页**：发布和统计口径见 [维护说明](maintenance/README.md)；不从维护网页的更新时间推断 Peter 已更新。
+- **日常维护再处理**：宽泛异常分支和过度防御、少数长函数（如 `windows_interaction._invoke`、`executor_opencode.run`、`brain_health.run_health_scan`），以及按工单号累积的测试。架构增长检查继续沿用，不另开 G1 专项。
 
 ## 历史交接
 
-[历次施工停点和部署记录](https://github.com/yecays-ai/veil-agent/blob/883d378f0d643b76a69f1a6b9b6800e3aab215b2/HANDOFF.md)，只用于追溯。
+[上一版交接](https://github.com/yecays-ai/veil-agent/blob/34dd32cdc170209b5d611753cf93fc8a36a9af02/HANDOFF.md)保留此前移交与隔离验证记录。记忆设计见 [记忆专项总案](docs/phase4-memory-plan.md)，退役研究见[研究档案](https://github.com/yecays-ai/veil-agent/tree/399d8805d35d84128f95dbccc627654c92b916c8/research)。
