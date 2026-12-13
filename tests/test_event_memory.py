@@ -83,6 +83,21 @@ class EventMemoryTests(unittest.TestCase):
         self.tools = ToolSet(files, NativeMemoryTools(self.memory, 8192, model=StubModel()))
         self.native = self.tools.native
 
+    def test_read_follows_related_story_saved_by_event_memory(self):
+        from veil.brain.event_memory import EventMemory
+
+        events = EventMemory(self.memory, settings={'enabled': True})
+        earlier = events.record('Copper lantern above the entrance', 'Old entrance', at='2026-10-01')
+        later = events.record('Lantern exhibition downtown', 'Evening exhibition', at='2026-10-15')
+        self.assertNotEqual(earlier['event_id'], later['event_id'])
+        events.record('Went back for the catalogue', 'Evening exhibition',
+                      event_id=later['event_id'], at='2026-10-16')
+
+        text, state, _ = self.native.invoke('memory_read', {'memory_id': later['memory_id']})
+        self.assertEqual(state, '成功')
+        self.assertEqual(json.loads(text)['related_memories'], [
+            {'memory_id': earlier['memory_id'], 'title': 'Old entrance'}])
+
     def use_brain(self):
         self.memory = Memory(self.cfg, self.base_store, self.budget, Mock())
         self.addCleanup(self.memory.__exit__, None, None, None)

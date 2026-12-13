@@ -280,10 +280,10 @@ max_result_bytes = 500
     def test_memory_results_carry_stage_count_and_edit_scope_into_the_next_turn(self):
         from veil.brain.memory_native import MemoryToolResult, NativeMemoryTools
 
-        native = object.__new__(NativeMemoryTools)
+        native = NativeMemoryTools(SimpleNamespace(store=self.store, cfg=self.cfg, budget=self.budget))
         native.events = SimpleNamespace(timeline=lambda *_args, **_kwargs: ('PRIVATE_STORY', 1, 2))
         event_id, memory_id = 'e-20260101-example', '0123456789ab'
-        timeline, state, _ = native._timeline({'event_id': event_id, 'limit': 1})
+        timeline, state, _ = native.invoke('memory_timeline', {'event_id': event_id, 'limit': 1})
         self.assertEqual(state, '成功')
         receipts = (
             ('memory_timeline', timeline, '成功'),

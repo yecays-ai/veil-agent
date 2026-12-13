@@ -1,4 +1,5 @@
 """Memory tool schemas and structured tool receipts."""
+import json
 from types import SimpleNamespace
 
 
@@ -122,6 +123,26 @@ MEMORY_READ = SimpleNamespace(name='memory_read', description=(
 
 NATIVE_TOOLS = tuple(tool.name for tool in (HOLD, SEARCH, TRACE, MEMORY_HISTORY, MEMORY_CATALOG, MEMORY_READ,
                                              MEMORY_TIMELINE))
+
+
+def render_memory_read_page(key, raw, offset, version, related, result_limit):
+    from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
+
+    end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
+    while end > offset or end == len(raw):
+        page = {'memory_id': key, 'offset': offset, 'text': raw[offset:end],
+                'next_offset': end if end < len(raw) else None, 'version': version}
+        result = json.dumps(page, ensure_ascii=False)
+        if len(result.encode('utf-8')) <= result_limit:
+            if related:
+                with_links = json.dumps(dict(page, related_memories=related), ensure_ascii=False)
+                if len(with_links.encode('utf-8')) <= result_limit:
+                    return with_links
+            return result
+        if end == offset:
+            break
+        end = offset + (end - offset) // 2
+    return None
 
 
 def is_memory_tool_record(row):

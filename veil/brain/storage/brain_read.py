@@ -179,6 +179,38 @@ class BrainRead:
                     'SELECT event_id,title,status,first_at,last_at,story_source FROM events '
                     'ORDER BY first_at DESC LIMIT ?', (limit,))]
 
+    def related_memory_refs(self, key, is_public):
+        refs, seen = [], {key}
+        for event_id in self._related_events_for_memory(key):
+            event = self.event(event_id)
+            if not event or event.get('status') == 'merged':
+                continue
+            target_id = event.get('memory_id')
+            if not target_id or target_id in seen:
+                continue
+            row = self.memory(target_id)
+            if not is_public(row) or row.get('dont_surface'):
+                continue
+            seen.add(target_id)
+            refs.append({'memory_id': target_id, 'title': (row.get('title') or target_id)[:80]})
+            if len(refs) == 3:
+                break
+        return refs
+
+    def _related_events_for_memory(self, memory_id):
+        row = self.connection.execute(
+            "SELECT related_events_json, payload_json FROM events WHERE memory_id=? AND status!='merged' "
+            "ORDER BY last_at DESC LIMIT 1", (memory_id,),
+        ).fetchone()
+        if row is None:
+            return []
+        imported = _json(row[0], [])
+        payload = _json(row[1], {})
+        live = payload.get('related_to') if isinstance(payload, dict) else None
+        # Imports have a dedicated column; ordinary saves keep their links in the event payload.
+        return [event_id for links in (imported, live) if isinstance(links, list)
+                for event_id in links if isinstance(event_id, str) and event_id]
+
     def event(self, event_id):
         from veil.brain.storage import brain_events
         return brain_events.read_event(self.connection, event_id)

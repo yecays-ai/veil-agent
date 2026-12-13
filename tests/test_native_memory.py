@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 from decimal import Decimal
@@ -183,6 +184,42 @@ class NativeMemoryTests(unittest.TestCase):
             self.assertGreater(page['next_offset'], 0)
         else:
             self.assertEqual(state, '出错')
+
+    def test_exact_read_exposes_only_visible_related_story_refs(self):
+        from veil.brain.storage.brain_events import upsert_event
+
+        native = self.tools.native
+        native.max_result_bytes = 8192
+        raw = '---\nid: anchor\ntitle: Broken radio\n---\n' + 'a' * 2000
+        for key in ('anchor', 'playlist', 'hidden', 'deleted', 'quiet', 'archived', 'spare', 'third', 'fourth'):
+            _seed_brain_md(self.memory, key, raw if key == 'anchor' else
+                           f'---\nid: {key}\ntitle: {key} title\n---\n{key} body',
+                           bucket='archive' if key == 'archived' else 'dynamic')
+        ids = ['anchor', 'hidden', 'deleted', 'quiet', 'archived', 'missing', 'playlist', 'playlist',
+               'spare', 'third', 'fourth']
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            for key in ('anchor', 'playlist', 'hidden', 'deleted', 'quiet', 'archived', 'spare', 'third', 'fourth'):
+                upsert_event(db, {'event_id': f'e-{key}', 'memory_id': key, 'status': 'open',
+                                  'related_events': [f'e-{i}' for i in ids] if key == 'anchor' else []})
+            db.execute("UPDATE memories SET is_hidden=1 WHERE id='hidden'")
+            db.execute("UPDATE memories SET is_deleted=1 WHERE id='deleted'")
+            db.execute("UPDATE memories SET dont_surface=1 WHERE id='quiet'")
+
+        with patch.object(native.lookup, '_visible_records', side_effect=AssertionError('no catalog scan')):
+            text = native.invoke('memory_read', {'memory_id': 'anchor'})[0]
+            page = json.loads(text)
+            self.assertEqual(page['related_memories'], [
+                {'memory_id': key, 'title': f'{key} title'} for key in ('playlist', 'spare', 'third')])
+            self.assertNotIn('playlist body', text)
+            self.assertEqual(json.loads(native.invoke('memory_read', {'memory_id': 'playlist'})[0])['text'],
+                             '---\nid: playlist\ntitle: playlist title\n---\nplaylist body')
+            continuation = json.loads(native.invoke('memory_read', {
+                'memory_id': 'anchor', 'offset': 1, 'version': page['version']})[0])
+            self.assertNotIn('related_memories', continuation)
+            self.assertEqual(continuation['text'], raw[1:1 + len(continuation['text'])])
+            no_links = {k: v for k, v in page.items() if k != 'related_memories'}
+            native.max_result_bytes = len(json.dumps(no_links, ensure_ascii=False).encode('utf-8'))
+            self.assertEqual(json.loads(native.invoke('memory_read', {'memory_id': 'anchor'})[0]), no_links)
 
     def test_memory_read_rejects_changed_page_version(self):
         native = self.tools.native
