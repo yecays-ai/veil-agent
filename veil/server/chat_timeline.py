@@ -25,6 +25,19 @@ def post_message_action(handler, body):
         else:
             handler._send(200, {'ok': True})
         return
+    if action == 'heart':
+        try:
+            chat = handler.hub.chat
+            if chat is None or not isinstance(message_id, str):
+                raise UserError('当前消息不可用。')
+            _, row = chat.message_record(message_id)
+            if row.get('role') != 'assistant' or row.get('recalled') or chat.is_replaced_reply(row):
+                raise UserError('这条消息没有可查看的心情。')
+        except UserError as exc:
+            handler._send(409, {'ok': False, 'message': str(exc)})
+        else:
+            handler._send(200, {'ok': True, 'note': row.get('heart_note'), 'time': row.get('time')})
+        return
     if action == 'memory':
         try:
             items = handler.hub.message_memory(message_id)

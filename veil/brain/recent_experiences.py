@@ -94,6 +94,7 @@ def begin_glance(store, cfg, started_at):
         kept = sorted(shown_messages, key=lambda item: str(item.get('time') or ''))[-2:]
         store.replace(f'{cfg.id}/recent-experiences.json', {'items': [
             *kept,
+            *(item for item in previous if item.get('kind') == 'heart'),
             {
                 'id': 'glance:' + started_at, 'kind': 'glance', 'time': started_at,
                 'result': 'in progress',
@@ -241,10 +242,23 @@ def _attach_glance_causality(items, now_stamp=None):
     return enriched
 
 
+def latest_heart_note(store, cfg, history):
+    with store.mutex:
+        notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart']
+    notes.extend(row for row in history if row.get('role') == 'assistant'
+                 and not row.get('recalled') and 'heart_note' in row)
+    latest = max((row for row in notes if _timestamp(row.get('time')) is not None),
+                 key=lambda row: _timestamp(row['time']), default=None)
+    if latest and latest['heart_note']:
+        return {'time': latest['time'], 'text': latest['heart_note']}
+    return None
+
+
 def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
     """Unified, bounded, read-only recent experience projection across glance, autonomy, and garden."""
     with store.mutex:
         glance_items = _bounded(_current_items(store, cfg, tolerant=True))
+    glance_items = [item for item in glance_items if item.get('kind') != 'heart']
     autonomy_items = [] if for_autonomy else _recent_autonomy_entries(store, cfg, now_stamp=now_stamp)
     combined = [*_attach_glance_causality(glance_items, now_stamp=now_stamp), *autonomy_items]
     if not combined:

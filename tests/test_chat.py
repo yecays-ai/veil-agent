@@ -176,6 +176,37 @@ output_cny_per_million = "8"
         self.assertFalse(any('Program-generated capability update:' in text for text in system_texts))
         self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
 
+    def test_heart_note_stays_private_and_can_be_released(self):
+        note = "Still happy about our joke yesterday. I want to draw that cat."
+        self.model.side_effect = [(text, 100, 20, 10) for text in (
+            'hi<heart>' + note + '</heart>', 'hello', 'ok<heart/>', 'done<heart>unfinished')]
+        self.assertEqual(self.chat.send('first'), 'hi')
+        self.assertEqual(self.chat.history_events[-1]['heart_note'], note)
+        from veil.server.chat_timeline import post_message_action
+        from veil.server.mobile_gateway import valid_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
+        body = {'action': 'heart', 'message_id': self.chat.last_reply_message_id}
+        self.assertTrue(valid_message_action(body))
+        post_message_action(handler, body)
+        self.assertEqual(handler._send.call_args.args[1]['note'], note)
+        for text in ('second', 'third'):
+            self.chat.send(text)
+            self.assertIn(note, str(self.model.call_args))
+        self.assertEqual(self.chat.send('fourth'), 'done')
+        self.assertNotIn(note, str(self.model.call_args))
+        self.assertEqual(self.model.call_count, 4)
+
+    def test_replaced_heart_does_not_follow_regeneration(self):
+        self.model.return_value = ('yes<heart>drawing a purple cat</heart>', 100, 20, 10)
+        self.chat.send('a cat')
+        user, removed = self.chat.prepare_regeneration(self.chat.last_reply_message_id)
+        self.model.return_value = ('meow', 100, 20, 10)
+        self.chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+        self.assertNotIn('drawing a purple cat', str(self.model.call_args))
+        self.chat.finish_regeneration(removed)
+        self.chat.send('and now?')
+        self.assertNotIn('drawing a purple cat', str(self.model.call_args))
+
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
         self.chat.send('first message')

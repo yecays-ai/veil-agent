@@ -206,6 +206,8 @@ ENTRIES = (
             '用户消息之前', 'ongoing'),
     _marker('memory.recent_experiences', 'memory', '近期经历投影',
             '运行时追加；合并最近瞄一眼、弹幕、自主活动、花园与未送出念头', 'recent_experiences'),
+    _text('memory.heart', 'memory', '心境短笺', '聊天、瞄一眼和自主醒来共用，改成 off 可关闭',
+          max_bytes=1800),
     _text('memory.recent_experiences.frame', 'memory', '近期经历投影的开头',
           '请求运行时近期经历块前言，紧接记录 JSON 之前', max_bytes=1200),
     _marker('memory.pending_approvals', 'memory', '待批准的动作',

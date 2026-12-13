@@ -543,62 +543,6 @@ function recallAllowed(node){
   return node.classList.contains('user')&&!alreadyAnswered&&Number.isFinite(sentAt)&&Date.now()>=sentAt&&Date.now()-sentAt<=120000;
 }
 $('quote-cancel').onclick=clearQuote;
-function memoryDisplay(raw){
-  const match=raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)([\s\S]*)$/);
-  if(!match)return {date:'',tags:[],body:raw.trim()};
-  const lines=match[1].split(/\r?\n/),tags=[];let date='',inTags=false;
-  for(const line of lines){
-    if(/^created:\s*/.test(line))date=line.replace(/^created:\s*/, '').replace(/^['"]|['"]$/g,'');
-    if(/^tags:\s*$/.test(line)){inTags=true;continue}
-    if(inTags&&/^-\s+/.test(line)){tags.push(line.replace(/^-\s+/, '').replace(/^['"]|['"]$/g,''));continue}
-    if(inTags&&!/^\s/.test(line))inTags=false;
-  }
-  const parsed=Date.parse(date);if(Number.isFinite(parsed))date=new Date(parsed).toLocaleString();
-  return {date,tags:tags.slice(0,3),body:match[2].trim()};
-}
-async function readRawMemory(memoryId,messageId){
-  let offset=0,version='',text='';
-  do{
-    const params=new URLSearchParams({id:memoryId,offset:String(offset)});if(version)params.set('version',version);
-    if(messageId&&document.documentElement.classList.contains('mobile'))params.set('message_id',messageId);
-    const response=await api('/api/memory/read?'+params.toString());const page=await response.json();
-    if(!response.ok)throw new Error(page.error||'这条记忆读不了');
-    if(typeof page.text!=='string'||typeof page.version!=='string')throw new Error('记忆格式无法识别');
-    version=page.version;text+=page.text;offset=page.next_offset;
-  }while(offset!==null);
-  return text;
-}
-window.veilReadMemory=readRawMemory;
-async function showMessageMemory(node){
-  const layer=document.createElement('div');layer.className='chat-confirm-layer';
-  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Close memory details');
-  const dialog=document.createElement('section');dialog.className='chat-confirm-dialog message-memory-dialog';dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');
-  const title=document.createElement('h2');title.textContent='Recall Memory';
-  const explanation=document.createElement('p');explanation.textContent='这条回复关联的记忆 · 显示当前内容';
-  const content=document.createElement('div');content.className='message-memory-content';
-  const status=document.createElement('p');status.textContent='读取记忆中…';content.appendChild(status);
-  const buttons=document.createElement('div'),closeButton=document.createElement('button');closeButton.type='button';closeButton.textContent='Close';
-  const close=()=>{layer.remove();node.focus({preventScroll:true})};backdrop.onclick=closeButton.onclick=close;
-  dialog.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();close()}});
-  buttons.append(closeButton);dialog.append(title,explanation,content,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);closeButton.focus();
-  try{
-    const result=await api('/api/message/action',{action:'memory',message_id:node.dataset.messageId});
-    const data=await result.json();if(!result.ok)throw new Error(data.message||'读不到记忆引用');
-    if(!Array.isArray(data.items)||!data.items.length){status.textContent='没有自动带入记忆';return}
-    content.replaceChildren();
-    for(const memoryId of data.items.slice(0,5)){
-      const section=document.createElement('section');section.className='message-memory-entry';
-      const heading=document.createElement('h3');heading.textContent='Memory';
-      const body=document.createElement('pre');body.textContent='正在读取…';section.append(heading,body);content.appendChild(section);
-      try{
-        const text=await readRawMemory(memoryId,node.dataset.messageId);
-        const memory=memoryDisplay(text);const kind=data.kinds&&typeof data.kinds[memoryId]==='string'?data.kinds[memoryId]:'';heading.textContent=[kind,memory.date,...memory.tags].filter(Boolean).join(' · ')||'Memory';
-        body.textContent=memory.body||'（空记忆）';
-      }catch(error){body.textContent=error.message||'这条记忆读不了'}
-    }
-    if(data.items.length>5){const note=document.createElement('p');note.textContent=`仅显示前 5 条，共 ${data.items.length} 条。`;content.appendChild(note)}
-  }catch(error){status.textContent=error.message||'读不到记忆引用'}
-}
 function showMessageEditDialog(node){
   const layer=document.createElement('div');layer.className='chat-confirm-layer';
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Cancel edit');
@@ -639,6 +583,7 @@ function showMessageActions(event,node){
     ['favorite',favorite?'取消收藏':'收藏','star',false],...(user?[['recall','Recall','undo',!recallAllowed(node)]]:[]),
     ['delete','Delete','trash',false],['regenerate','Regenerate','rotate-ccw',user||!canRegenerateMessage(node)]
   ];
+  if(!user)actions.splice(2,0,['heart','偷看心情','eye',false]);
   const layer=document.createElement('div');layer.className='chat-action-layer';layer.dataset.messageId=node.dataset.messageId;
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-action-backdrop';backdrop.setAttribute('aria-label','Close message actions');backdrop.onclick=closeMessageActions;
   const selected=node.cloneNode(true);selected.classList.remove('is-selected');selected.classList.add('chat-action-selected');selected.removeAttribute('data-message-id');selected.removeAttribute('tabindex');selected.setAttribute('aria-hidden','true');
@@ -660,7 +605,7 @@ function showMessageActions(event,node){
         closeMessageActions();return;
       }
       if(action==='quote'){closeMessageActions();quoteMessage(node);return}
-      if(action==='memory'){closeMessageActions();showMessageMemory(node);return}
+      if(action==='memory'||action==='heart'){closeMessageActions();inspection.showMessageMemory(node,action==='heart');return}
       if(action==='request'){closeMessageActions();inspection.openSnapshotForMessage(node.dataset.messageId);return}
       if(action==='select'){closeMessageActions();multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
       if(action==='download'){
@@ -1681,6 +1626,7 @@ async function loadWindowsApps(){
 }
 loadWindowsApps();
 const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
+window.veilReadMemory=inspection.readRawMemory;
 function applyCustomCSS(value){
   const css=String(value||'');
   if(css.length>20000||/@import\b|url\s*\(|expression\s*\(|-moz-binding|behavior\s*:/i.test(css))throw new Error('CSS 不能加载外部资源或脚本');

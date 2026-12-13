@@ -1127,7 +1127,8 @@ class AutonomyController:
             record['allocated_cny'] = (run_snap or {}).get('run_budget_cny')
             note = answer.strip()[:1000]
             record['note'] = note
-            record['decision'] = note[:300]
+            record['decision'] = note[:300] or (
+                '本次安静结束。' if getattr(self.chat, 'heart_note', None) is not None else '本次没有留下想法。')
             record['reason'] = ''
             if self.chat.autonomy_interrupted:
                 record['result'] = '被打断'
@@ -1150,8 +1151,6 @@ class AutonomyController:
             else:
                 record['result'] = '完成' if any(item.get('state') == '成功' for item in record['tools']) else '搁置'
                 record['result_reason'] = f'按 {self.chat.cfg.name} 本次决定结束。'
-            if not record['decision']:
-                record['decision'] = '本次没有留下想法。'
         except BudgetExceeded as exc:
             record['result'] = '搁置'
             record['result_reason'] = str(exc)

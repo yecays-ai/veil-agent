@@ -787,10 +787,13 @@ class InitialRequest:
             if self.resume_context:
                 checkpoint_context = {'role': 'system', 'content':
                     'Investigation checkpoint: ' + self.resume_context}
-        from veil.brain.recent_experiences import recent_experience_context
+        from veil.brain.recent_experiences import latest_heart_note, recent_experience_context
         experiences = recent_experience_context(
-            chat.store, chat.cfg, now_stamp=stamp,
-            for_autonomy=autonomy and not chat.glance_mode)
+            chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
+        if chat.heart_enabled:
+            note = latest_heart_note(chat.store, chat.cfg, chat.model_history_events)
+            if note:
+                changing += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)

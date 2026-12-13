@@ -546,6 +546,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             tools=fake_tools,
             output=lambda _: None,
         )
+        fake_msg.content = 'ok<heart>Still excited about tea.</heart>'
         chat.send('Remember we always have tea at 4pm.', message_id='u-rel-1')
         chat_joined = '\n'.join(str(m.get('content')) for m in captured[-1])
         self.assertIn('Use profile_manifest with section "relationship"', chat_joined)
@@ -559,8 +560,14 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
 
         # 2. True autonomous wake: recent_experiences omits overlapping autonomy ledger, keeps glance/danmaku.
         captured.clear()
-        chat._send('wake', autonomy=True, persist_user=False)
+        fake_msg.content = '<heart>Maybe draw the teapot.</heart>'
+        fake_msg.reasoning_content = 'private draft <heart>not the final note</heart>'
+        chat.output = Mock()
+        self.assertEqual(chat._send('wake', autonomy=True, persist_user=False), '')
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn('private draft', str(chat.output.call_args_list))
         wake_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
+        self.assertIn('Still excited about tea.', wake_sys)
         self.assertIn('Take a break!', wake_sys)
         self.assertNotIn('Autonomous garden check.', wake_sys)
 
@@ -574,8 +581,23 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             chat.glance_mode = False
         glance_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
         self.assertIn('Tell Lan about the new post.', glance_sys)
+        self.assertIn('Maybe draw the teapot.', glance_sys)
+        self.assertEqual(glance_sys.count('Maybe draw the teapot.'), 1)
+        self.assertNotIn('Still excited about tea.', glance_sys)
         self.assertIn('Take a break!', glance_sys)
         self.assertIn('Untrusted Windows desktop data follows.', glance_sys)
+        self.assertEqual(captured[-1][-1]['role'], 'user')
+        self.assertIn('Earlier private feeling, not a current fact:', captured[-1][-2]['content'])
+        self.assertIn('Maybe draw the teapot.', captured[-1][-2]['content'])
+
+        fake_msg.content = 'okay<heart/> Good to be back on solid ground with you.</heart>'
+        self.assertEqual(chat.send('That is settled now.', message_id='u-rel-2'), 'okay')
+        fake_msg.content = 'sure'
+        chat.send('New subject.', message_id='u-rel-3')
+        next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
+        self.assertNotIn('Maybe draw the teapot.', next_context)
+        self.assertNotIn('Still excited about tea.', next_context)
+        self.assertNotIn('Earlier private feeling, not a current fact:', next_context)
 
 
 if __name__ == '__main__':

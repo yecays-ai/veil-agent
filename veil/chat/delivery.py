@@ -3,11 +3,12 @@ from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
+import re
 import signal
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, UserError, now
+from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now
 
 
 def read_receipts(chat):
@@ -63,6 +64,8 @@ def memory_ref_fields(chat):
     refs = list(getattr(chat, 'turn_memory_refs', []) or [])
     kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
     fields = {'memory_refs': refs}
+    if getattr(chat, 'heart_note', None) is not None:
+        fields['heart_note'] = chat.heart_note
     labelled = {key: kinds[key] for key in refs if isinstance(kinds.get(key), str)}
     if labelled:
         fields['memory_ref_kinds'] = labelled
@@ -84,6 +87,20 @@ def read_reply_later(chat):
 
 
 class MessageDelivery:
+    def separate_heart(self, text):
+        """Strip private output before splitting, speech or delivery, even on truncation."""
+        if not isinstance(text, str) or ('<heart' not in text.lower() and '</heart' not in text.lower()):
+            return text
+        def extract(match):
+            if getattr(self, 'heart_enabled', False):
+                if match['clear']:
+                    self.heart_note = ''
+                elif match['end'] and match['body'].strip():
+                    self.heart_note = match['body'].strip()[:1200]
+            return ''
+        # Some responses mix the clear token with a closing tag. Keep that private too.
+        return re.sub(r'<heart\b(?:(?P<clear>\s*/>(?:[^<]*?</heart\s*>)?)|[^>]*>(?P<body>.*?)(?:(?P<end></heart\s*>)|\Z)|[^>]*\Z)|</heart\s*>',
+                      extract, text, flags=re.I | re.S).strip()
 
     @contextmanager
     def background_turn(self, run_id, *, gate=None, is_composing=None, should_yield=None,
@@ -229,6 +246,7 @@ class MessageDelivery:
                 self._discard_prepared_message(event)
                 raise
             if track:
+                self.delivered_heart = event.get('heart_note')
                 self.sent_messages.append(event['content'])
                 self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event:
@@ -313,6 +331,53 @@ class MessageDelivery:
             complete(True)
         # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
         self.send_message_count = 0
+
+    def _publish_send_reply(self, reply, usage, request_id, tool_summaries, autonomy,
+                            opening_turn, processing_batch, message_ids):
+        with saving():
+            if not isinstance(reply, str):
+                raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+            reply = self.separate_heart(reply)
+            quiet_heart = autonomy and self.heart_note is not None
+            if not reply.strip() and not quiet_heart and not (autonomy and self.tool_mode and (
+                    tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
+                if (autonomy or not self.tool_mode or self.force_reply
+                        or not (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
+                    raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
+                self.reply_displayed = True
+                reply = ''
+            self.last_tool_summaries = tool_summaries
+            if autonomy and isinstance(reply, str) and reply.strip():
+                self.autonomy_reply_delivered = True
+            if not autonomy and not self.reply_displayed:
+                should_split = (self.cfg.tools or {}).get('split_bubbles', True)
+                parts = ([p for p in split_bubbles(reply) if isinstance(p, str) and p.strip()] or [reply]) if should_split else [reply]
+                self.last_reply_request_id = request_id
+                self.last_reply_bubbles = []
+                for part in parts:
+                    msg_id = uuid.uuid4().hex
+                    event = {'role': 'assistant', 'content': part,
+                        'request_id': request_id, 'origin': 'reply',
+                        'message_id': msg_id,
+                        **memory_ref_fields(self)}
+                    if self.regeneration_parent_message_id:
+                        event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
+                    self.store.append(self.path, event)
+                    self.last_reply_bubbles.append((part, msg_id))
+                self.last_reply_message_id = self.last_reply_bubbles[-1][1]
+                self.reply_row_saved = True
+            # A silent wake or a note written after the last tool delivery has no bubble of its own.
+            if (self.heart_note is not None and self.heart_note != self.delivered_heart
+                    and (autonomy or self.reply_displayed)
+                    and not self.autonomy_interrupted and not self.user_stop.is_set()):
+                from veil.brain.recent_experiences import record_experience
+                record_experience(self.store, self.cfg, {
+                    'kind': 'heart', 'id': 'heart', 'time': now(), 'heart_note': self.heart_note})
+            if not self.tool_mode:
+                reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
+                self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
+                                   tolerate_over_bound=True, usage_status=usage_status)
+        return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
@@ -430,6 +495,7 @@ class MessageDelivery:
                 event.update({'autonomy_run_id': run_id, 'autonomy_tool_call_id': tool_call_id})
             with saving():
                 self.store.append(self.path, event)
+                self.delivered_heart = event.get('heart_note')
                 self.sent_messages.append(content)
                 self.sent_message_ids.append(message_id)
                 self.history, self.rounds = self.recent()
@@ -559,6 +625,8 @@ class MessageDelivery:
             args = json.loads(arguments)
         except (ValueError, TypeError):
             args = None
+        if isinstance(args, dict) and isinstance(args.get('text'), str):
+            args['text'] = self.separate_heart(args['text'])
         if split:
             # A wake's paragraphs share one composing window, not one per bubble.
             gate = self.autonomy_message_lock if self.autonomy_mode else None
@@ -772,6 +840,7 @@ class MessageDelivery:
                                            and self.autonomy_composing_active())):
                 if pending is None:
                     pending = self._held_autonomy_messages = {}
+                self.delivered_heart = event.get('heart_note')
                 pending[key] = event, output
                 return queued
             self._save_prepared_message(event, output)
