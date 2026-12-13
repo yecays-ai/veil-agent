@@ -608,27 +608,6 @@ class ApiRoutes:
         self._send(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
         return
 
-    def _post_message_action(self, body):
-        action, message_id = body.get('action'), body.get('message_id')
-        if action == 'memory':
-            try:
-                items = self.hub.message_memory(message_id)
-            except UserError as exc:
-                self._send(409, {'ok': False, 'message': str(exc)})
-            else:
-                self._send(200, {'ok': True, 'items': items,
-                                 'kinds': self.hub.message_memory_kinds(message_id, items)})
-            return
-        result = self.hub.message_action(action, message_id, message_ids=body.get('message_ids'),
-                                    content=body.get('content'), favorite=body.get('favorite'),
-                                    card=body.get('card'))
-        accepted = result in ('已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。',
-                              '消息已更新。', '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。',
-                              '虚拟卡片状态已更新。')
-        self._send(200 if accepted else 409,
-                   {'ok': accepted, 'message': result, 'action': action if accepted else None})
-        return
-
     def _post_send(self, body):
         text = body.get('text')
         request_id = body.get('request_id')
@@ -1011,7 +990,8 @@ class ApiRoutes:
             self._send(*translate_bubble(body.get('text'), self.hub.config_root, chat.budget, chat.cfg.id))
             return
         if url.path == '/api/message/action':
-            self._post_message_action(body)
+            from veil.server.chat_timeline import post_message_action
+            post_message_action(self, body)
             return
         if url.path == '/api/stickers':
             self._post_stickers(body)

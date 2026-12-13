@@ -81,10 +81,10 @@ def valid_message_action(body):
                 and all(isinstance(card[field], str) for field in fields)
                 and isinstance(card['client_id'], str)
                 and re.fullmatch(r'[A-Za-z0-9_-]{8,64}', card['client_id']) is not None)
-    if action not in ('delete', 'edit', 'favorite', 'recall', 'regenerate',
+    if action not in ('read', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
                        'card_receive', 'card_accept', 'card_decline'):
         return False
-    if action == 'delete' and 'message_ids' in body:
+    if action == 'read' or (action == 'delete' and 'message_ids' in body):
         ids = body['message_ids']
         return (set(body) == {'action', 'message_ids'} and isinstance(ids, list)
                 and 1 <= len(ids) <= 100
