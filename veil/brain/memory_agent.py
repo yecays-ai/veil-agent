@@ -178,9 +178,7 @@ class Memory(RecallDelivery):
         # Ticket 353: automatic-recall cooldown and rotation, by memory ID only; survives restarts.
         from veil.brain.recall.recall_rotation import Cooldown, settings as recall_settings
         self.recall_settings = recall_settings(cfg.memory)
-        retrieval_raw = dict(cfg.memory.get('retrieval') or {})
-        retrieval_raw['backend'] = 'brain'
-        self.retrieval_settings = retrieval_settings(retrieval_raw)
+        self.retrieval_settings = retrieval_settings(cfg.memory.get('retrieval'))
         self.rotation_path = f'{cfg.id}/memory/_agent/recall-rotation.jsonl'
         try:
             saved = store.read(self.rotation_path)
@@ -800,8 +798,7 @@ class Memory(RecallDelivery):
             self._embedder = QueryEmbedder(self.cfg.memory['base_url'], self.cfg.memory['model'], key.strip())
         return self._embedder
 
-    def search_candidates(self, query, asked, *, mode='automatic', prefetched=None,
-                          prefetched_timeout=None):
+    def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):
         """Hybrid vector + BM25 search over Brain SQLite, with local BM25 fallback.
 
         When the judge already started the embedding for this exact query, this method reuses

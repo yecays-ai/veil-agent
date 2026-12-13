@@ -64,7 +64,6 @@ def created_date(value):
 def load_settings(raw):
     raw = raw if isinstance(raw, dict) else {}
     settings = dict(DEFAULTS)
-    settings['backend'] = 'brain'
     for key in ('weight_vector', 'weight_keyword'):
         value = raw.get(key)
         if type(value) in (int, float) and 0 <= float(value) <= 1:
@@ -151,7 +150,7 @@ class BrainIndex:
             vectors = {}
             vectors_error = None
             # P6-S1 G-A14: no hard-coded dimension. The stored length is the vector's real size;
-            # compatibility with the current query vector is checked per row in _vector_scores/filter.
+            # compatibility with the current query vector is checked when scoring.
             try:
                 for memory_id, dim, blob in connection.execute(
                         'SELECT memory_id, dim, vector FROM vectors'):
@@ -189,14 +188,18 @@ class BrainIndex:
                 self.signature = signature
         return self
 
-    def _vector_scores(self, query_vector, visible_ids):
+    def _vector_scores(self, query_vector, visible_ids, diag):
         from veil.brain.recall.recall_relevance import cosine
         scores = {}
         if not query_vector:
             return scores
+        expected = len(query_vector)
         for memory_id in visible_ids:
             vector = self.vectors.get(memory_id)
             if not vector:
+                continue
+            if len(vector) != expected:
+                diag['skipped_dim'] += 1
                 continue
             try:
                 scores[memory_id] = max(0.0, cosine(query_vector, vector))
@@ -282,7 +285,7 @@ class BrainIndex:
             diag['model_mismatch'] = True
             query_vector = None
         visible_ids = [row[0] for row in rows]
-        vector_scores = self._usable_vector_scores(query_vector, visible_ids, diag)
+        vector_scores = self._vector_scores(query_vector, visible_ids, diag)
         if diag.get('model_mismatch'):
             query_vector = None
         vector_top = max((vector_scores.get(memory_id, 0.0) for memory_id in visible_ids), default=0.0)
@@ -314,21 +317,6 @@ class BrainIndex:
                      'stopwords_enabled': self.stopwords_enabled, 'candidate_k': int(limit)})
         return result
 
-    def _usable_vector_scores(self, query_vector, visible_ids, diag):
-        if not query_vector:
-            return {}
-        expected = len(query_vector)
-        usable = []
-        for memory_id in visible_ids:
-            vector = self.vectors.get(memory_id)
-            if not vector:
-                continue
-            if len(vector) == expected:
-                usable.append(memory_id)
-            else:
-                diag['skipped_dim'] = diag.get('skipped_dim', 0) + 1
-        return self._vector_scores(query_vector, usable)
-
     def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None):
         """Top visible memories by vector similarity, reusing the cached BrainIndex."""
         diag = diagnostics if isinstance(diagnostics, dict) else {}
@@ -348,7 +336,7 @@ class BrainIndex:
                          'current_model': str(model).strip()})
             return []
         by_id = {row[0]: row for row in rows}
-        scores = self._usable_vector_scores(query_vector, list(by_id), diag)
+        scores = self._vector_scores(query_vector, by_id, diag)
         ranked = sorted(((score, mid) for mid, score in scores.items()), reverse=True)
         taken = set(excluded)
         found, checked = [], 0
