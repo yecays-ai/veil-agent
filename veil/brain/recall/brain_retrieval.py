@@ -406,3 +406,59 @@ def search_text(db_path, query, limit=8, embedder=None, settings=None, *, query_
     results, details = search_rows(db_path, query, limit, embedder, settings, query_vector=query_vector,
                                    model=model, date_from=date_from, date_to=date_to)
     return render(results), details
+
+def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, completed):
+    """Prefer the current stage's verified words; keep the existing fallback when they don't find a match."""
+    from veil.brain.learned_evidence import _lexical_tokens
+
+    if sources:
+        old_by_id = {m['id']: m for m in old_mems}
+        matched = {}
+        for source in sources.values():
+            try:
+                rows, _ = search_rows(db, source['text'], limit=anchor_limit + len(chosen_new))
+            except (OSError, sqlite3.Error):
+                break  # the fallback below still works from the already-read snapshot
+            for row in rows:
+                if row['id'] in old_by_id:
+                    matched.setdefault(row['id'], old_by_id[row['id']])
+            if len(matched) >= anchor_limit:
+                break
+        if matched:
+            return list(matched.values())[:anchor_limit]
+
+    # Build relevance set to select historical anchors that connect to the new batch.
+    new_tokens = set()
+    linked_ids = set()
+    linked_events = set()
+    for mem in chosen_new:
+        new_tokens.update(_lexical_tokens(mem['title'] + ' ' + mem['body'][:240] + ' ' + mem['why_remembered']))
+        linked_ids.update(mem.get('links') or ())
+        linked_events.update(mem.get('candidate_links') or ())
+    for auto in chosen_auto:
+        new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
+
+    def anchor_score(mem):
+        score = 0.0
+        if mem['id'] in linked_ids or mem['event_id'] in linked_events:
+            score += 10.0
+        toks = _lexical_tokens(mem['title'] + ' ' + mem['body'][:200] + ' ' + mem['why_remembered'])
+        overlap = len(toks & new_tokens)
+        score += min(8.0, float(overlap) * 1.2)
+        if mem['importance'] >= 7 or mem['pinned']:
+            score += 2.0
+        return score
+
+    old_scored = [(anchor_score(m), m) for m in old_mems]
+    old_scored = [pair for pair in old_scored if pair[0] >= 2.0]
+    old_scored.sort(key=lambda pair: (-pair[0], -pair[1]['importance'], pair[1]['id']))
+    chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
+    # Reserve a small rotating window for quiet open events. Age only decides what
+    # the model sees; it never decides whether an event is finished.
+    quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
+                   key=lambda m: (m['last_active'] or m['created'], m['id']))
+    if quiet and anchor_limit:
+        start = completed % len(quiet)
+        window = [quiet[(start + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
+        chosen_anchors = (window + [m for m in chosen_anchors if m not in window])[:anchor_limit]
+    return chosen_anchors
