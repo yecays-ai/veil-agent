@@ -537,6 +537,7 @@ class DesktopTidyTests(unittest.TestCase):
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
         fs_tools = FilesystemTools(self.root, cfg, store)
+        self.assertFalse(fs_tools.desktop_tidy.enabled)  # Read-only config must not expose file moves.
         self.assertIsNotNone(fs_tools.windows_interaction_tools.desktop_icons_manager)
         self.assertIs(
             fs_tools.desktop_tidy._icon_manager(),

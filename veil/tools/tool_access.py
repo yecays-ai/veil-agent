@@ -101,3 +101,31 @@ REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
 
 def replay_has_side_effect(name, explicit=None):
     return explicit if explicit is not None else name not in REPLAY_READ_ONLY_TOOLS
+
+
+def capability_policy_label(policy, canonical_name, cfg):
+    from veil.core.agent_types import identity_text
+
+    if policy == 'allow':
+        label = 'Direct use'
+    elif policy == 'desktop_read':
+        label = 'Direct read-only Windows observation'
+    elif policy == 'desktop_file_read':
+        label = identity_text("Direct read-only access to {user_name}'s visible Desktop files", cfg)
+    elif policy == 'desktop_control':
+        label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', cfg)
+    elif policy == 'desktop_create':
+        label = identity_text('Create files in {user_name}\'s Windows folders; rewrite or trash only your own', cfg)
+    elif policy == 'desktop_tidy':
+        label = identity_text("Organize {user_name}'s visible desktop files via one fixed approved list, with revert", cfg)
+    elif policy == 'ask':
+        label = identity_text("Needs {user_name}'s approval where policy requires it", cfg)
+    elif policy == 'workspace':
+        label = 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)'
+    elif policy == 'lab':
+        label = 'Direct use on workspace pages and Lab scripts (no host scripts)'
+    elif canonical_name == 'trace':
+        label = identity_text("Deletion needs {user_name}'s approval", cfg)
+    else:
+        label = 'Available'
+    return label

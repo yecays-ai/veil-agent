@@ -1980,8 +1980,6 @@ class Hub(ScreenPopMixin):
                     'capability_record': capability_record,
                     **status,
                     'tool_activity': tool_activity,
-                    'desktop_tidy_runs': (getattr(getattr(self.chat, 'tools', None), 'desktop_tidy', None).list_runs(limit=15)
-                                          if getattr(getattr(self.chat, 'tools', None), 'desktop_tidy', None) is not None else []),
                     'live_context': live_context,
                     'memory_available': self.memory_tools is not None,
                     'models': self.models_view, **autonomy, **glance}

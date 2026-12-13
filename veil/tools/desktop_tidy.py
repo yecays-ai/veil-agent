@@ -1,7 +1,12 @@
 """Desktop tidy adapter over the generic FileBatchExecutor: adds desktop folder resolution, icon snapshots, and display."""
 from types import SimpleNamespace
+from threading import Lock
 
-from veil.tools.desktop_files import READ_FOLDER_IDS, _known_folder
+from veil.core.agent_types import identity_text
+from veil.tools.desktop_files import (
+    DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES, READ_FOLDER_IDS,
+    DesktopFileReadTools, DesktopFileTools, _known_folder,
+)
 from veil.tools.file_batch import FileBatchExecutor, MAX_MOVES_PER_PLAN
 
 DESKTOP_TIDY_TOOL_NAMES = frozenset({'desktop_tidy_apply', 'desktop_tidy_revert'})
@@ -155,6 +160,7 @@ class DesktopTidyTools:
         self.folder_for = folder_for
         self.icon_manager_for = icon_manager_for
         self.cfg = cfg
+        self._operation_lock = Lock()
         self.executor = FileBatchExecutor(
             runs_path=runs_path,
             trash_root=trash_root,
@@ -163,6 +169,14 @@ class DesktopTidyTools:
             op_name='desktop_tidy_apply',
         )
         self.tools = list(DESKTOP_TIDY_TOOL_SCHEMAS) if self.enabled else []
+
+    def _run(self, operation, **kwargs):
+        if not self._operation_lock.acquire(blocking=False):
+            return None, '被拒绝', '另一项桌面整理或撤回正在进行。'
+        try:
+            return operation(**kwargs)
+        finally:
+            self._operation_lock.release()
 
     def list_runs(self, limit=20):
         return self.executor.list_runs(limit=limit)
@@ -198,7 +212,7 @@ class DesktopTidyTools:
             except Exception as exc:
                 return {'icon_snapshot_id': None, 'icon_snapshot_note': f'未能拍摄桌面图标快照（{exc}），文件整理仍继续。'}
 
-        record, state, err = self.executor.apply(
+        record, state, err = self._run(self.executor.apply,
             folder_label=folder,
             folder_root=folder_root,
             raw_moves=args.get('moves'),
@@ -233,7 +247,7 @@ class DesktopTidyTools:
             except Exception as exc:
                 return {'icon_restore': {'status': 'failed', 'snapshot_id': snap_id, 'message': str(exc)}}
 
-        record, state, err = self.executor.revert(
+        record, state, err = self._run(self.executor.revert,
             run_id=tidy_id,
             folder_resolver=self.folder_for,
             after_files_restored_hook=restore_icons,
@@ -248,3 +262,38 @@ class DesktopTidyTools:
         if name == 'desktop_tidy_revert':
             return self.revert(args, should_stop=should_stop)
         return f'未知桌面整理工具：{name}', '出错', name
+
+
+def bind_desktop_tools(tools, cfg, store, windows_interaction, lab_for, *, windows_enabled):
+    role_data = store.root / cfg.id
+    files = DesktopFileTools(windows_enabled)
+    reads = DesktopFileReadTools((getattr(cfg, 'desktop_file_read', None) or {}).get('enabled', False))
+    files.bind_own_work(role_data / 'desktop-created.json', role_data / 'own-work-versions' / 'desktop',
+                        lambda: lab / 'trash' if (lab := lab_for()) else None)
+    tidy = DesktopTidyTools(windows_enabled, runs_path=role_data / 'desktop_tidy_runs.jsonl',
+                            trash_root=role_data / 'desktop_tidy_trash',
+                            icon_manager_for=lambda: getattr(windows_interaction, 'desktop_icons_manager', None),
+                            cfg=cfg)
+    tools.extend([*files.tools, *reads.tools, *tidy.tools])
+    return files, reads, tidy
+
+
+def describe_desktop_tools(names, cfg):
+    description = ''
+    if any(name in DESKTOP_FILE_TOOL_NAMES for name in names):
+        description += (identity_text("desktop_create_file creates new files in {user_name}'s Desktop, Documents or Pictures "
+                        'folder without asking, and can rewrite files you created there; '
+                        'desktop_move_to_trash moves those into lab/trash/. These create tools never change {user_name}\'s own files. ', cfg))
+    if any(name in DESKTOP_TIDY_TOOL_NAMES for name in names):
+        description += (identity_text(
+            'desktop_tidy_apply organizes files in {user_name}\'s Desktop/Documents/Pictures/Downloads using one '
+            'fixed move/trash list approved once by {user_name}; desktop_tidy_revert safely restores files first '
+            '(never overwriting new files at original paths) and then restores the desktop icon snapshot. ',
+            cfg,
+        ))
+    if any(name in DESKTOP_FILE_READ_TOOL_NAMES for name in names):
+        description += (identity_text('Read-only access to visible items in {user_name}\'s Windows Desktop, Documents, Downloads '
+                        'and Pictures: list folders, find exact filenames, read .txt/.md up to 256 KB, '
+                        'read .docx/text PDF up to 5 MB in 12,000-character segments, and view JPG/PNG. '
+                        'Hidden, sensitive-looking, unsupported, linked, too-large and out-of-folder paths are refused. ', cfg))
+    return description

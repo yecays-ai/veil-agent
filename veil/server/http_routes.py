@@ -115,7 +115,15 @@ class ApiRoutes:
                     finally:
                         if env_lock is not None:
                             env_lock.release()
-            self._send(200, self.hub.snapshot(after))
+            snapshot = self.hub.snapshot(after)
+            if self.chat_device() != 'phone':
+                tidy = getattr(getattr(getattr(self.hub, 'chat', None), 'tools', None), 'desktop_tidy', None)
+                if tidy is not None and tidy.enabled:
+                    try:
+                        snapshot['desktop_tidy_runs'] = tidy.list_runs(limit=15)
+                    except OSError:
+                        pass
+            self._send(200, snapshot)
 
     def _get_mcp(self, query):
         if not self._header_guard():

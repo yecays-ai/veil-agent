@@ -543,7 +543,10 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(400, {'error': '桌面整理工具不可用'})
             return
         tidy_id = body.get('tidy_id') if isinstance(body, dict) else None
-        text, state, _summary = tidy.revert({'tidy_id': tidy_id} if tidy_id else {})
+        if not isinstance(tidy_id, str) or not tidy_id.strip():
+            self._send(400, {'error': '缺少要撤回的整理编号。'})
+            return
+        text, state, _summary = tidy.revert({'tidy_id': tidy_id})
         runs = tidy.list_runs(limit=20)
         status = 200 if state in ('成功', '部分撤回') else 400
         self._send(status, {'ok': state == '成功', 'partial': state == '部分撤回', 'state': state, 'text': text, 'runs': runs})
