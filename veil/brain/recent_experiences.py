@@ -245,15 +245,20 @@ def _attach_glance_causality(items, now_stamp=None):
     return enriched
 
 
-def latest_heart_note(store, cfg, history):
+def latest_heart_note(store, cfg, history, replaced=()):
+    replies = [row for row in history if row.get('role') == 'assistant' and not row.get('recalled')
+               and row.get('message_id') not in replaced]
+    requests = {row.get('request_id') for row in replies}
     with store.mutex:
-        notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart']
-    notes.extend(row for row in history if row.get('role') == 'assistant'
-                 and not row.get('recalled') and 'heart_note' in row)
-    latest = max((row for row in notes if _timestamp(row.get('time')) is not None),
-                 key=lambda row: _timestamp(row['time']), default=None)
-    if latest and latest['heart_note']:
-        return {'time': latest['time'], 'text': latest['heart_note']}
+        notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart'
+                 and (not row.get('request_id') or row['request_id'] in requests)]
+    notes.extend(row for row in replies if 'heart_note' in row)
+    dated = [(stamp, row) for row in notes
+             if (stamp := _timestamp(row.get('heart_note_time') or row.get('time'))) is not None]
+    if dated:
+        stamp, latest = max(dated, key=lambda pair: pair[0])
+        if latest['heart_note']:
+            return {'time': stamp.isoformat(), 'text': latest['heart_note']}
     return None
 
 

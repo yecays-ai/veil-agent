@@ -1715,7 +1715,7 @@ class Chat(MessageDelivery):
                                         opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
-        self.heart_note = self.delivered_heart = None
+        self.heart_note = self.heart_note_time = self.delivered_heart = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted, self.last_actual_model = False, None
@@ -1814,10 +1814,6 @@ class Chat(MessageDelivery):
             else: self.note_context_read_failure('待审批记录', None)
             if approvals_text:
                 changing += '\n' + approvals_text
-        heart_prompt = prompts.text('memory.heart').strip()
-        self.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
-        if self.heart_enabled:
-            changing += '\n' + heart_prompt
         return stable, changing, stamp, incoming_times
 
     def _commit_send_input(self, context, incoming_times, stamp, autonomy, persist_user):

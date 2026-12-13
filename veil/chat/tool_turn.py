@@ -1137,7 +1137,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
         stopped = not autonomy and chat.user_stop.is_set()
         if steered is None and not stopped:
-            if not isinstance(reply, str) or not reply.strip():
+            reply = chat.separate_heart(reply)
+            if not isinstance(reply, str) or (not reply.strip() and not (autonomy and chat.heart_note is not None)):
                 try:
                     chat.budget.settle(
                         reservation, active_cfg, prompt, completion, cached,

@@ -65,7 +65,7 @@ def memory_ref_fields(chat):
     kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
     fields = {'memory_refs': refs}
     if getattr(chat, 'heart_note', None) is not None:
-        fields['heart_note'] = chat.heart_note
+        fields.update(heart_note=chat.heart_note, heart_note_time=chat.heart_note_time)
     labelled = {key: kinds[key] for key in refs if isinstance(kinds.get(key), str)}
     if labelled:
         fields['memory_ref_kinds'] = labelled
@@ -97,6 +97,9 @@ class MessageDelivery:
                     self.heart_note = ''
                 elif match['end'] and match['body'].strip():
                     self.heart_note = match['body'].strip()[:1200]
+                else:
+                    return ''
+                self.heart_note_time = now()
             return ''
         # Some responses mix the clear token with a closing tag. Keep that private too.
         return re.sub(r'<heart\b(?:(?P<clear>\s*/>(?:[^<]*?</heart\s*>)?)|[^>]*>(?P<body>.*?)(?:(?P<end></heart\s*>)|\Z)|[^>]*\Z)|</heart\s*>',
@@ -372,7 +375,8 @@ class MessageDelivery:
                     and not self.autonomy_interrupted and not self.user_stop.is_set()):
                 from veil.brain.recent_experiences import record_experience
                 record_experience(self.store, self.cfg, {
-                    'kind': 'heart', 'id': 'heart', 'time': now(), 'heart_note': self.heart_note})
+                    'kind': 'heart', 'id': 'heart', 'time': self.heart_note_time,
+                    'heart_note': self.heart_note, 'request_id': None if autonomy else request_id})
             if not self.tool_mode:
                 reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
                 self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,

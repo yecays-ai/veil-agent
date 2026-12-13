@@ -790,10 +790,6 @@ class InitialRequest:
         from veil.brain.recent_experiences import latest_heart_note, recent_experience_context
         experiences = recent_experience_context(
             chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
-        if chat.heart_enabled:
-            note = latest_heart_note(chat.store, chat.cfg, chat.model_history_events)
-            if note:
-                changing += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)
@@ -814,6 +810,14 @@ class InitialRequest:
             *([('virtual_cards', card_context_msg)] if card_context_msg else []),
             *runtime_auxiliary,
         ]
+        heart_prompt = prompts.text('memory.heart').strip()
+        chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
+        if chat.heart_enabled:
+            replaced = chat.regeneration_replaced_ids if chat.regeneration_parent_message_id else ()
+            note = latest_heart_note(chat.store, chat.cfg, chat.store.read(chat.path), replaced)
+            if note:
+                heart_prompt += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
+            auxiliary_pairs.append(('memory.heart', {'role': 'system', 'content': heart_prompt}))
         self.auxiliary_context = []
         for label, message in auxiliary_pairs:
             self.labels[id(message)] = label

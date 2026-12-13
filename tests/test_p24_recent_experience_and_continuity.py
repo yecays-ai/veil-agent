@@ -4,7 +4,6 @@ import base64
 import json
 import unittest
 from dataclasses import replace
-from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -588,8 +587,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('Take a break!', glance_sys)
         self.assertIn('Untrusted Windows desktop data follows.', glance_sys)
         self.assertEqual(captured[-1][-1]['role'], 'user')
-        self.assertIn('Earlier private feeling, not a current fact:', captured[-1][-2]['content'])
-        self.assertIn('Maybe draw the teapot.', captured[-1][-2]['content'])
+        self.assertIn('Earlier private feeling, not a current fact:', glance_sys)
 
         # A heart cleared on a silent wake must not reappear after newer desktop events.
         fake_msg.content = '<heart/>'

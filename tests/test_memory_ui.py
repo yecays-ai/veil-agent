@@ -108,7 +108,7 @@ class MemoryUIFlowTests(unittest.TestCase):
                 page.wait_for_function("() => document.querySelectorAll('#workspace-events-view input[type=checkbox]').length === 3")
                 page.get_by_text('历史版本（', exact=False).wait_for()
                 self.assertEqual(len(events.stages(event_id)), 3)
-                page.evaluate("""() => { const n=document.createElement('button'); n.dataset.messageId='fixture-message'; document.body.append(n); showMessageMemory(n); }""")
+                page.evaluate("""() => { const n=document.createElement('button'); n.dataset.messageId='fixture-message'; document.body.append(n); inspection.showMessageMemory(n); }""")
                 page.wait_for_function("() => document.querySelector('.message-memory-entry pre')?.textContent !== '正在读取…'")
                 self.assertIn('charcoal', page.locator('.message-memory-entry pre').inner_text().lower())
                 page.get_by_role('button', name='Close', exact=True).click()
