@@ -2047,10 +2047,22 @@ output_cny_per_million = "8"
             status, _, body = client.request(port, '/api/mobile/push', {'subscription': subscription()})
             self.assertEqual(status, 200)
             binding = json.loads(body)['binding']
-            poll(port, 0, 'chat', binding)
             self.hub.output(ChatOutput('Test: foreground message', message_id='foreground'))
+            self.assertFalse(completed.wait(0.2), 'give the opening app time to confirm delivery')
             messages = poll(port, 0, 'chat', binding)['events']
             current = next(row['id'] for row in messages if row.get('message_id') == 'foreground')
+            poll(port, current, 'chat', binding)
+            self.assertTrue(completed.wait(3))
+            send.assert_not_called()
+
+            with self.hub.cond:
+                seen, visible, after, stamp = self.hub.phone_view
+                self.hub.phone_view = seen, visible, after, stamp - 3
+            completed.clear()
+            self.hub.output(ChatOutput('Test: message as the app returns', message_id='returning'))
+            self.assertFalse(completed.wait(0.2))
+            messages = poll(port, current, 'chat', binding)['events']
+            current = next(row['id'] for row in messages if row.get('message_id') == 'returning')
             poll(port, current, 'chat', binding)
             self.assertTrue(completed.wait(3))
             send.assert_not_called()
