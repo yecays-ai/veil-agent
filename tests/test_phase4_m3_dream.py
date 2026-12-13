@@ -308,6 +308,117 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(result['event_moves'], moves)
         self.assertEqual(result['event_closures'], closures)
 
+    def test_dream_uses_live_stage_quote_to_find_and_continue_an_old_event(self):
+        for action in ('forward', 'recall', 'reverse', 'single_slot'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                now = ['2026-12-13T23:40:00+08:00']
+                store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+                native = NativeMemoryTools(memory, 8192, model=StubModel())
+                events = native.events
+                calls = []
+                source = 'The Zurich observatory copper key has the celestial stamp; it is safely in my blue envelope.'
+
+                def model(messages, **kwargs):
+                    data = json.loads(messages[-1]['content'])
+                    calls.append(data)
+                    if action == 'recall':
+                        return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
+                    item, = data['new_experiences']
+                    self.assertEqual(item['source_chat']['text'], source)
+                    target = data['related_past_anchors'][0]
+                    if action == 'single_slot':
+                        self.assertEqual([a['title'] for a in data['related_past_anchors']],
+                                         [fallback[0]['title']])
+                        return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
+                    self.assertEqual(target['title'], 'Zurich copper key celestial stamp')
+                    self.assertLess(target['event_first_at'], item['event_first_at'])
+                    self.assertEqual(len(data['related_past_anchors']), 4)
+                    self.assertTrue({a['title'] for a in fallback[:2]} <=
+                                    {a['title'] for a in data['related_past_anchors']})
+                    self.assertIn('Oslo poster 5', [a['title'] for a in data['related_past_anchors']])
+                    self.assertNotIn(item['source_chat']['ref'], item['user_chat_refs'])
+                    return json.dumps({'cognition_updates': [{
+                        'kind': 'rewrite', 'section': 'growth',
+                        'text': 'I should check where a key went before assuming it is gone.',
+                        'evidence_refs': [item['source_chat']['ref']], 'reason': 'Avery gave the actual location.',
+                    }], 'event_moves': [
+                        {'memory_ref': target['ref'] if action == 'reverse' else item['ref'],
+                         'to_event_ref': item['event_ref'] if action == 'reverse' else target['event_ref'],
+                         'story': 'I was wrong about the copper key. She kept it safe in her blue envelope.',
+                         'reason': 'She corrected the earlier whereabouts of that same key.'}
+                    ]}), 120, 20, 0, 'stop'
+
+                try:
+                    old = events.record('The Zurich observatory copper key had vanished.',
+                                        'Zurich copper key celestial stamp', at='2026-11-21T20:00:00+08:00',
+                                        interpretation='I assumed that the key was gone.')['event_id']
+                    for i in range(6):
+                        linked = events.record(f'Oslo workshop safety poster missing lantern {i}.',
+                                               f'Oslo poster {i}', at=f'2026-11-{22+i:02}T20:00:00+08:00',
+                                               importance=9)['event_id']
+                    cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
+                                                 now_fn=lambda: now[0])
+                    cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 4})
+                    state = cons._load_state()
+                    state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+                    state['totals']['completed'] = 2
+                    cons._save_state(state)
+                    when = '2026-12-13T21:10:00+08:00'
+                    row = {'role': 'user', 'message_id': 'z-key-source', 'content': source, 'time': when}
+                    store.append(f'{cfg.id}/chat.jsonl', row)
+                    short = [f'a-ack-{i}' for i in range(7)]
+                    for mid in short:
+                        store.append(f'{cfg.id}/chat.jsonl', {**row, 'message_id': mid, 'content': '嗯。'})
+                    saved = events.record('In Oslo we talked about a correction to a missing copper key.',
+                                          'Oslo key correction', at=when,
+                                          interpretation='I was relieved and embarrassed.',
+                                          source={'kind': 'chat', 'message_ids': ['z-key-source', *short]})
+                    self.assertNotEqual(saved['event_id'], old)
+                    native.sidecar.link(events.events()[saved['event_id']]['memory_id'],
+                                        events.events()[linked]['memory_id'])
+                    with patch.object(cons, '_source_chats', return_value={}):
+                        fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
+                    if action == 'single_slot':
+                        cons.update_settings({'max_anchor_memories': 1})
+                        with patch.object(cons, '_source_chats', return_value={}):
+                            for completed in range(len(state['processed_memories'])):
+                                state['totals']['completed'] = completed
+                                fallback = cons.select_batch(state, cons.settings())['anchor_memories']
+                                if fallback[0]['event_id'] != old:
+                                    break
+                        self.assertNotEqual(fallback[0]['event_id'], old)
+                        cons._save_state(state)
+                    if action == 'recall':
+                        (store.root / cfg.id / 'chat.jsonl').write_text(
+                            json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
+                    out = cons.run_once(trigger='scheduled')
+                    self.assertTrue(out['ok'], out)
+                    self.assertEqual(len(calls), 1)
+                    if action == 'recall':
+                        self.assertNotIn('source_chat', calls[0]['new_experiences'][0])
+                        self.assertTrue(calls[0]['related_past_anchors'])
+                        self.assertEqual(len(events.stages(old)), 1)
+                    elif action == 'single_slot':
+                        self.assertEqual(len(events.stages(old)), 1)
+                    elif action == 'reverse':
+                        self.assertEqual(out['results']['event_moves'][0]['outcome'], 'would_reverse_timeline')
+                        self.assertEqual(len(events.stages(old)), 1)
+                        self.assertEqual(len(events.stages(saved['event_id'])), 1)
+                        self.assertIsNotNone(events.detail(old))
+                    else:
+                        self.assertEqual(out['results']['rejected_ungrounded'], 0)
+                        self.assertEqual(out['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
+                        self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
+                        self.assertEqual(len(events.stages(old)), 2)
+                        timeline, status, _ = native.invoke('memory_timeline', {'event_id': old})
+                        self.assertEqual(status, '成功')
+                        self.assertIn('I assumed that the key was gone.', str(timeline))
+                        self.assertIn('I was relieved and embarrassed.', str(timeline))
+                        self.assertIn('[chat:z-key-source]', str(timeline))
+                        self.assertTrue(events.detail(old)['versions'])
+                finally:
+                    memory.__exit__(None, None, None)
+
     def test_dream_revises_one_shown_memory_without_creating_a_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']

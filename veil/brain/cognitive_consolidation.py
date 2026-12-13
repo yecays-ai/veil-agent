@@ -31,10 +31,10 @@ from veil.brain.event_story import preview
 from veil.core.facts import autonomy_tool_refs
 from veil.brain.learned_evidence import (
     SOURCE_REF, _EvidenceBudget,
-    _lexical_tokens,
     _norm_text,
 )
 from veil.brain import dream_profile
+from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
@@ -572,8 +572,13 @@ class CognitiveConsolidator:
                     rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
                     for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
                         rec[opt] = er[opt] if opt in ev_cols else ''
-                    if rec['status'] == 'uncertain' and 'payload_json' in ev_cols:
-                        rec['candidate_links'] = json.loads(er['payload_json'] or '{}').get('candidate_links') or []
+                    payload = json.loads(er['payload_json'] or '{}') if 'payload_json' in ev_cols else {}
+                    if rec['status'] == 'uncertain':
+                        rec['candidate_links'] = payload.get('candidate_links') or []
+                    if not payload.get('story_pending'):
+                        rec['source_stage'] = payload.get('story_through_id')
+                    if not payload.get('first_at_known', True):
+                        rec['first_at'] = ''
                     events_by_mem[er['memory_id']] = rec
             if events_by_mem and 'event_stages' in tables:
                 event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
@@ -591,7 +596,7 @@ class CognitiveConsolidator:
                     activation_by_mem[ar['memory_id']] = dict(ar)
 
             # Collect verified user chat references attached to events/memories so S3 can verify them.
-            user_chat_refs, latest_user_evidence = {}, {}
+            user_chat_refs, latest_user_evidence, stage_chat = {}, {}, {}
             if 'event_ledger' in tables:
                 for lr in conn.execute(
                     "SELECT event_id, memory_id, payload_json FROM event_ledger "
@@ -607,6 +612,11 @@ class CognitiveConsolidator:
                         cid = payload.get('message_id') or payload.get('id')
                         if isinstance(cid, str) and SOURCE_REF.fullmatch(f'chat:{cid}'):
                             ref = f'chat:{cid}'
+                            stage, text = payload.get('stage_id'), payload.get('text')
+                            if isinstance(stage, str) and isinstance(text, str):
+                                size = len(text.strip())
+                                if size > stage_chat.get(stage, (0, None))[0]:
+                                    stage_chat[stage] = (size, cid)
                             if lr['memory_id']:
                                 user_chat_refs.setdefault(lr['memory_id'], set()).add(ref)
                             if lr['event_id']:
@@ -667,12 +677,14 @@ class CognitiveConsolidator:
                     'event_id': ev_id,
                     'candidate_links': (ev or {}).get('candidate_links', []),
                     'event_status': str(ev.get('status') or '') if ev else '',
+                    'event_first_at': (ev or {}).get('first_at') or '',
                     'event_title': str(ev.get('title') or '') if ev else '',
                     'event_story': str(ev.get('story') or '') if ev else '',
                     'stage_count': sc,
                     'deliveries': int(act.get('delivery_count') or 0),
                     'distinct_days': int(act.get('distinct_days') or 0),
                     'chat_refs': sorted(chat_refs)[:6],
+                    'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
                     'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
                     'fingerprint': fp,
                 })
@@ -770,6 +782,14 @@ class CognitiveConsolidator:
         snap['ongoing_items'] = ongoing_entries(ongoing)
         return snap
 
+    def _source_chats(self, memories):
+        ids = {m['id']: m.get('source_chat_id') for m in memories if m.get('source_chat_id')}
+        if not ids or self.profile is None:
+            return {}
+        saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms)) or {}
+        return {mid: {'ref': f'chat:{cid}', 'text': _clip(saved[cid]['text'], 400), 'time': saved[cid]['time']}
+                for mid, cid in ids.items() if cid in saved and not _contains_secret(saved[cid]['text'])}
+
     def select_batch(self, state, values):
         """Incrementally select high-value new experiences + relevant historical anchors."""
         memories = self._read_db_memories()
@@ -829,44 +849,13 @@ class CognitiveConsolidator:
         limit_auto = int(values['max_autonomy_items'])
         chosen_auto = new_auto[:limit_auto] if limit_auto > 0 else []
 
-        # Build relevance set to select historical anchors that connect to the new batch.
-        new_tokens = set()
-        linked_ids = set()
-        linked_events = set()
-        for mem in chosen_new:
-            new_tokens.update(_lexical_tokens(mem['title'] + ' ' + mem['body'][:240] + ' ' + mem['why_remembered']))
-            linked_ids.update(mem.get('links') or ())
-            linked_events.update(mem.get('candidate_links') or ())
-        for auto in chosen_auto:
-            new_tokens.update(_lexical_tokens(auto['decision'] + ' ' + auto['focus']))
-
-        def anchor_score(mem):
-            score = 0.0
-            if mem['id'] in linked_ids or mem['event_id'] in linked_events:
-                score += 10.0
-            toks = _lexical_tokens(mem['title'] + ' ' + mem['body'][:200] + ' ' + mem['why_remembered'])
-            overlap = len(toks & new_tokens)
-            score += min(8.0, float(overlap) * 1.2)
-            if mem['importance'] >= 7 or mem['pinned']:
-                score += 2.0
-            return score
-
-        # A changed event fingerprint makes a previously seen memory new again. The rest of
-        # the unselected library can still anchor this pass without marking it processed.
         old_mems.extend(m for m in new_mems if m['id'] not in chosen_ids)
-        old_scored = [(anchor_score(m), m) for m in old_mems]
-        old_scored = [pair for pair in old_scored if pair[0] >= 2.0]
-        old_scored.sort(key=lambda pair: (-pair[0], -pair[1]['importance'], pair[1]['id']))
         anchor_limit = int(values['max_anchor_memories'])
-        chosen_anchors = [m for _, m in old_scored[:anchor_limit]]
-        # Reserve a small rotating window for quiet open events. Age only decides what
-        # the model sees; it never decides whether an event is finished.
-        quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain') and m['id'] not in chosen_ids),
-                       key=lambda m: (m['last_active'] or m['created'], m['id']))
-        if quiet and anchor_limit:
-            start = int((state.get('totals') or {}).get('completed') or 0) % len(quiet)
-            window = [quiet[(start + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
-            chosen_anchors = (window + [m for m in chosen_anchors if m not in window])[:anchor_limit]
+        sources = self._source_chats(chosen_new) if anchor_limit else {}
+        chosen_anchors = dream_anchors(
+            self._db_path(), chosen_new, old_mems, chosen_auto, sources, anchor_limit,
+            int((state.get('totals') or {}).get('completed') or 0),
+        ) if anchor_limit else []
 
         existing = self._existing_cognition_snapshot()
         return self._build_sent_batch({
@@ -874,6 +863,7 @@ class CognitiveConsolidator:
             'anchor_memories': chosen_anchors,
             'autonomy_items': chosen_auto,
             'existing_cognition': existing,
+            'source_chats': sources,
             'new_count': len(chosen_new) + len(chosen_auto),
             'autonomy_audit_stats': auto_audit_stats,
             'active_memory_ids': [m['id'] for m in memories],
@@ -902,6 +892,8 @@ class CognitiveConsolidator:
                 item['meaning'] = _clip(m['meaning'], 120)
             if m['event_id']:
                 item['event_ref'] = 'event:' + m['event_id']
+                if m.get('event_first_at'):
+                    item['event_first_at'] = m['event_first_at']
                 item['stage_count'] = m['stage_count']
                 item['status'] = m.get('event_status')
                 item['locked'] = bool(m.get('locked'))
@@ -912,6 +904,7 @@ class CognitiveConsolidator:
             return item
 
         existing = batch['existing_cognition']
+        source_chats = batch.get('source_chats') or {}
         new_slice = batch['new_memories'][:new_limit] if new_limit is not None else batch['new_memories']
         anchor_slice = batch['anchor_memories'][:anchor_limit] if anchor_limit is not None else batch['anchor_memories']
         auto_slice = batch['autonomy_items'][:auto_limit] if auto_limit is not None else batch['autonomy_items']
@@ -927,7 +920,10 @@ class CognitiveConsolidator:
                 'relationship': existing['relationship_items'],
                 'ongoing': existing['ongoing_items'],
             },
-            'new_experiences': [pack_mem(m) for m in new_slice],
+            'new_experiences': [
+                {**pack_mem(m), **({'source_chat': source_chats[m['id']]} if m['id'] in source_chats else {})}
+                for m in new_slice
+            ],
             'related_past_anchors': [pack_mem(m) for m in anchor_slice],
             'autonomous_experiences': [
                 {
@@ -959,6 +955,8 @@ class CognitiveConsolidator:
                 batch_refs.add('event:' + mem['event_id'])
             for cref in mem['chat_refs']:
                 batch_refs.add(cref)
+        source_chats = batch.get('source_chats') or {}
+        batch_refs.update(source_chats[m['id']]['ref'] for m in sent_new if m['id'] in source_chats)
         for auto in sent_auto:
             batch_refs.add(auto['id'])
         for ongoing in existing.get('ongoing_items') or ():
@@ -1408,7 +1406,10 @@ class CognitiveConsolidator:
                 summary['rejected_ungrounded'] += 1
                 continue
             story = op.get('story')
-            if not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
+            source_at, target_at = (_parse_dt(m.get('event_first_at')) for m in (source, target))
+            if source_at and target_at and source_at < target_at:
+                entry['outcome'] = 'would_reverse_timeline'
+            elif not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
                 entry['outcome'] = 'needs_full_revision'
             else:
                 entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
@@ -1532,8 +1533,6 @@ class CognitiveConsolidator:
             detail = 'No Dream run was recorded. The reason is not known.'
         return {'date': previous.date().isoformat(), 'summary': detail}
 
-    _inputs_summary_for = staticmethod(inputs_summary_for)
-
     @staticmethod
     def _serialize_sent_batch(batch):
         """Serialize the exact sent batch into a durable JSON-safe pending-commit checkpoint."""
@@ -1543,7 +1542,7 @@ class CognitiveConsolidator:
             'anchor_memories': list(batch['anchor_memories']),
             'autonomy_items': list(batch['autonomy_items']),
             'batch_refs': sorted(batch['batch_refs']),
-            'inputs_summary': CognitiveConsolidator._inputs_summary_for(batch),
+            'inputs_summary': inputs_summary_for(batch),
             'existing_cognition': {s: (batch.get('existing_cognition') or {}).get(s, '') for s in ('facts', 'growth')},
             'active_memory_ids': list(batch.get('active_memory_ids') or []),
             'active_autonomy_ids': list(batch.get('active_autonomy_ids') or []),
@@ -1606,7 +1605,7 @@ class CognitiveConsolidator:
             run_id = str(pending.get('run_id') or 'cons-resume')
             started_at = str(pending.get('started_at') or self._now())
             trigger = str(pending.get('trigger') or 'manual')
-            inputs_summary = dict(sent_batch.get('inputs_summary') or self._inputs_summary_for(sent_batch))
+            inputs_summary = dict(sent_batch.get('inputs_summary') or inputs_summary_for(sent_batch))
             orig_cost = round(float(pending.get('cost_cny') or 0.0), 6)
             prompt_tok = pending.get('prompt_tokens')
             completion_tok = pending.get('completion_tokens')
@@ -1741,7 +1740,7 @@ class CognitiveConsolidator:
             run_id = 'cons-' + uuid.uuid4().hex[:10]
             started_at = self._now()
             start_mono = time.monotonic()
-            initial_inputs = self._inputs_summary_for(batch)
+            initial_inputs = inputs_summary_for(batch)
 
             with self.mutex:
                 fresh = self._load_state()
@@ -1761,7 +1760,7 @@ class CognitiveConsolidator:
                 batch, cap, int(values['timeout_seconds']), stopped,
             )
             sent_batch = model_res.get('sent_batch') or batch
-            inputs_summary = self._inputs_summary_for(sent_batch)
+            inputs_summary = inputs_summary_for(sent_batch)
             finished_at = self._now()
             duration_ms = int((time.monotonic() - start_mono) * 1000)
             today = finished_at[:10]
