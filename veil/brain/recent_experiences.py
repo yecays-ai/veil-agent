@@ -47,14 +47,17 @@ def _current_items(store, cfg, *, tolerant=False):
         return []
     items = rows[-1].get('items', []) if rows else []
     return [item for item in items if isinstance(item, dict)
-            and _timestamp(item.get('time')) is not None][-MAX_ITEMS:]
+            and _timestamp(item.get('time')) is not None]
 
 
 def _bounded(items):
-    items = sorted(items, key=lambda item: item['time'])[-MAX_ITEMS:]
-    while items and len(json.dumps(items, ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES:
+    ordered = sorted(items, key=lambda item: item['time'])
+    heart = [item for item in ordered if item.get('kind') == 'heart'][-1:]
+    items = [item for item in ordered if item.get('kind') != 'heart'][-MAX_ITEMS:]
+    # Keep even an empty heart: it prevents a cleared chat note from resurfacing.
+    while items and len(json.dumps([*items, *heart], ensure_ascii=False).encode('utf-8')) > MAX_CONTEXT_BYTES:
         items = items[1:]
-    return items
+    return [*items, *heart]
 
 
 def record_experience(store, cfg, item):
@@ -257,8 +260,8 @@ def latest_heart_note(store, cfg, history):
 def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
     """Unified, bounded, read-only recent experience projection across glance, autonomy, and garden."""
     with store.mutex:
-        glance_items = _bounded(_current_items(store, cfg, tolerant=True))
-    glance_items = [item for item in glance_items if item.get('kind') != 'heart']
+        glance_items = _bounded([item for item in _current_items(store, cfg, tolerant=True)
+                                 if item.get('kind') != 'heart'])
     autonomy_items = [] if for_autonomy else _recent_autonomy_entries(store, cfg, now_stamp=now_stamp)
     combined = [*_attach_glance_causality(glance_items, now_stamp=now_stamp), *autonomy_items]
     if not combined:

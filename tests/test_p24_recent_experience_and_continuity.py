@@ -4,6 +4,7 @@ import base64
 import json
 import unittest
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -589,6 +590,18 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertEqual(captured[-1][-1]['role'], 'user')
         self.assertIn('Earlier private feeling, not a current fact:', captured[-1][-2]['content'])
         self.assertIn('Maybe draw the teapot.', captured[-1][-2]['content'])
+
+        # A heart cleared on a silent wake must not reappear after newer desktop events.
+        fake_msg.content = '<heart/>'
+        self.assertEqual(chat._send('wake', autonomy=True, persist_user=False), '')
+        stamp = datetime.fromisoformat(now())
+        for i in range(6):
+            record_screen_message(self.store, cfg, call_id=f'after-clear-{i}', text=f'Screen note {i}',
+                                  style='danmaku', stamp=(stamp + timedelta(seconds=i + 1)).isoformat())
+        fake_msg.content = 'sure'
+        chat.send('What is new?', message_id='after-silent-clear')
+        next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
+        self.assertNotIn('Earlier private feeling, not a current fact:', next_context)
 
         fake_msg.content = 'okay<heart/> Good to be back on solid ground with you.</heart>'
         self.assertEqual(chat.send('That is settled now.', message_id='u-rel-2'), 'okay')
