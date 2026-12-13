@@ -104,6 +104,7 @@ MEMORY_CATALOG = SimpleNamespace(name='memory_catalog', description=(
             'created_to': {'type': 'string', 'description': 'YYYY-MM-DD, inclusive.'}}})
 MEMORY_TIMELINE = SimpleNamespace(name='memory_timeline', description=(
     'Read one experience: the whole story, then its stages with evidence, one page at a time. '
+    'Use a [chat:ID] evidence link with search_chat_history(message_id) for the original message. '
     'Use next_offset from the previous answer to continue; read only.'),
     inputSchema={
         'type': 'object', 'required': ['event_id'], 'additionalProperties': False, 'properties': {
