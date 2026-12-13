@@ -62,7 +62,8 @@ def together(chat, body=None):
         saved = {}
     since = date.fromisoformat(saved['since']) if saved.get('since') else None
     counts, voices = Counter(), defaultdict(set)
-    for row in _rows(chat):
+    rows = _rows(chat)
+    for row in rows:
         if (day := _day(row)) and day <= today:
             counts[day] += 1
             voices[day].add(row['role'])
@@ -71,7 +72,10 @@ def together(chat, body=None):
     while len(voices[cursor]) == 2:
         streak += 1
         cursor -= timedelta(days=1)
+    keepsakes = [{'id': row['message_id'], 'text': row['content'][:140]}
+                 for row in reversed(rows) if row.get('favorite') and (row.get('content') or '').strip()][:8]
     return 200, {'since': since.isoformat() if since else '', 'today': today.isoformat(),
+                 'keepsakes': keepsakes,
                  'days': (today - since).days + 1 if since else None,
                  'streak': streak, 'lit_today': len(voices[today]) == 2,
                  'activity': {day.isoformat(): count for day, count in counts.items()

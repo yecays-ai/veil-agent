@@ -162,7 +162,8 @@ output_cny_per_million = "8"
             ('assistant', '今天只有我发了', 'answer-2', today),
         ):
             self.store.append('test/chat.jsonl', {'role': role, 'content': text, 'time': stamp.isoformat(),
-                                                 'message_id': msg_id, 'recalled': msg_id == 'recalled-1'})
+                                                 'message_id': msg_id, 'recalled': msg_id == 'recalled-1',
+                                                 'favorite': msg_id in {'lan-1', 'recalled-1'}})
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         search = '/api/chat/search?' + urlencode({'q': '邮局'})
         self.assertEqual(self.call(search, token='wrong')[0], 403)
@@ -178,6 +179,7 @@ output_cny_per_million = "8"
         result = self.call(path)[1]
         self.assertEqual((result['days'], result['streak'], result['lit_today']), (2, 1, False))
         self.assertEqual(result['activity'][yesterday.date().isoformat()], 2)
+        self.assertEqual(result['keepsakes'], [{'id': 'lan-1', 'text': '一起去邮局'}])
         self.model.assert_not_called()
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):

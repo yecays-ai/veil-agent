@@ -82,6 +82,12 @@
       <header class="together-masthead"><p>一起的日子</p><h2 id="together-days">从哪天开始？</h2></header>
       <div class="together-spark"><span aria-hidden="true">✦</span><div><strong id="together-streak"></strong><small id="together-lit"></small></div></div>
       <section class="together-notes"><h3>聊天日历</h3><p>每格一天，消息越多，颜色越深。</p><div id="together-calendar" aria-label="近一年聊天日历"></div><p id="together-detail" role="status"></p></section>
+      <section class="together-keepsakes" aria-label="聊天小收藏">
+        <article class="together-note-card"><p>✦ 收藏的一句话</p><blockquote id="together-keepsake" aria-live="polite"></blockquote>
+          <div><button id="together-quote-open" type="button" hidden>看原话</button><button id="together-quote-next" type="button" hidden>换一句</button></div></article>
+        <article class="together-ticket-card"><p>聊天票根</p><strong id="together-ticket-day"></strong><span id="together-ticket-count"></span>
+          <button id="together-ticket-open" type="button" hidden>翻到那天</button></article>
+      </section>
       <details id="together-date"><summary>设置纪念日</summary><form><input type="date" aria-label="在一起的日期"><button type="submit">保存</button></form></details>
       <p id="together-status" role="status"></p>
     </div>

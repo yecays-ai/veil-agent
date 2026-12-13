@@ -132,6 +132,34 @@
     todayDetail.textContent = '今天 · ' + (data.activity[data.today] || 0) + ' 条消息';
   }
 
+  function renderKeepsakes(data) {
+    const quote = pick('together-keepsake');
+    const open = pick('together-quote-open');
+    const next = pick('together-quote-next');
+    const cards = data.keepsakes;
+    let index = 0;
+    const reveal = () => {
+      const entry = cards[index];
+      quote.textContent = entry?.text || '收藏一句喜欢的话，就能在这儿再遇见它。';
+      open.hidden = !entry; next.hidden = cards.length < 2;
+      open.onclick = () => {
+        openSearch();
+        openContext(entry.id);
+      };
+    };
+    next.onclick = () => { index = (index + 1) % cards.length; reveal(); };
+    reveal();
+
+    const week = new Date(Date.parse(data.today) - 6 * oneDay).toISOString().slice(0,10);
+    const best = Object.entries(data.activity).filter(([date]) => date >= week)
+      .sort(([a, n], [b, m]) => m - n || b.localeCompare(a))[0];
+    const ticket = pick('together-ticket-open');
+    pick('together-ticket-day').textContent = best ? best[0].slice(5).replace('-', ' / ') : '还没出票';
+    pick('together-ticket-count').textContent = best ? '近七天聊得最多 · ' + best[1] + ' 条' : '这七天还没有聊天';
+    ticket.hidden = !best;
+    ticket.onclick = () => openSearch(best[0]);
+  }
+
   async function loadTogether() {
     try {
       const data = await request('together');
@@ -140,6 +168,7 @@
       pick('together-lit').textContent = data.lit_today ? '今天的火花亮着' : '今天还没聊上';
       dateInput.value = data.since; dateInput.max = data.today;
       buildCalendar(data);
+      renderKeepsakes(data);
       status.textContent = '';
     } catch (error) { status.textContent = error.message; }
   }
