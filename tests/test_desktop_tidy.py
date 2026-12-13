@@ -424,6 +424,71 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b'DIFFERENT-REPLACEMENT-FILE-BYTES')
         self.assertIn('已被修改或替换', rev_text)
 
+    def test_junction_introduced_during_approval_blocks_apply_move(self):
+        import subprocess
+
+        outside = self.root / 'OutsideTarget'
+        outside.mkdir()
+        f = self.desktop / 'photo_move.txt'
+        f.write_text('KEEP-INSIDE', encoding='utf-8')
+        dst_dir = self.desktop / '分类'
+
+        def approve_and_swap_junction(_prompt):
+            if os.name == 'nt':
+                subprocess.run(
+                    ['cmd', '/c', 'mklink', '/J', str(dst_dir), str(outside)],
+                    check=True,
+                    capture_output=True,
+                )
+            else:
+                os.symlink(outside, dst_dir)
+            return 'y'
+
+        tools = self._make_tools()
+        text, state, _ = tools.apply(
+            {'moves': [{'source': 'photo_move.txt', 'destination': '分类/photo_move.txt'}]},
+            approval=approve_and_swap_junction,
+        )
+        self.assertEqual(state, '成功', text)
+        self.assertIn('目录边界校验未通过', text)
+        self.assertTrue(f.exists(), 'file must stay at original path when target dir becomes a junction')
+        self.assertFalse((outside / 'photo_move.txt').exists(), 'file must never escape into junction target')
+
+    def test_junction_introduced_before_revert_blocks_restore_and_reports_partial(self):
+        import subprocess
+
+        outside = self.root / 'OutsideRestore'
+        outside.mkdir()
+        sub = self.desktop / '原目录'
+        sub.mkdir()
+        f = sub / 'item.txt'
+        f.write_text('ORIG', encoding='utf-8')
+
+        tools = self._make_tools()
+        _, state, _ = tools.apply(
+            {'moves': [{'source': '原目录/item.txt', 'destination': '新目录/item.txt'}]},
+            approval=lambda _p: 'y',
+        )
+        self.assertEqual(state, '成功')
+        self.assertTrue((self.desktop / '新目录' / 'item.txt').exists())
+
+        # Replace the original parent directory with a Windows junction pointing outside
+        sub.rmdir()
+        if os.name == 'nt':
+            subprocess.run(
+                ['cmd', '/c', 'mklink', '/J', str(sub), str(outside)],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            os.symlink(outside, sub)
+
+        rev_text, rev_state, _ = tools.revert()
+        self.assertEqual(rev_state, '部分撤回', rev_text)
+        self.assertIn('目录边界校验未通过', rev_text)
+        self.assertTrue((self.desktop / '新目录' / 'item.txt').exists())
+        self.assertFalse((outside / 'item.txt').exists(), 'revert must never write outside via junction')
+
     def test_cross_volume_move_stops_in_place_without_copy_delete(self):
         import errno
         from unittest.mock import patch

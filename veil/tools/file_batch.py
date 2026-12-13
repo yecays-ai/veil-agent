@@ -89,6 +89,27 @@ def is_within(path: Path, root: Path):
         return False
 
 
+def check_path_boundary(root: Path, rel_parts):
+    """Re-verify right before an actual move that neither root nor any ancestor is a link/junction and path stays inside root."""
+    # Walk up from root to the nearest existing directory to ensure neither root nor its existing parents are links/junctions.
+    cur = root
+    while True:
+        if cur.exists() or cur.is_symlink():
+            if _is_link(cur):
+                return f'根目录已成为符号链接/联接，已停止：{cur}'
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if (root.exists() or root.is_symlink()) and has_symlink_ancestor(root, rel_parts):
+        return f'路径包含符号链接或联接，已拒绝：{"/".join(rel_parts)}'
+    target = root.joinpath(*rel_parts)
+    if not is_within(target, root):
+        return f'路径已越出允许目录范围：{"/".join(rel_parts)}'
+    return None
+
+
 def same_volume(path_a: Path, path_b: Path):
     """Best-effort check whether two paths live on the same volume/drive."""
     a_res = path_a.resolve(strict=False)
@@ -357,10 +378,27 @@ class FileBatchExecutor:
                 })
                 continue
 
-            src_abs = folder_root.joinpath(*entry['source'].split('/'))
-            dst_abs = (Path(entry['trash_path'])
-                       if entry['action'] == 'trash'
-                       else folder_root.joinpath(*entry['destination'].split('/')))
+            src_parts = entry['source'].split('/')
+            src_abs = folder_root.joinpath(*src_parts)
+            if entry['action'] == 'trash':
+                dst_root = trash_base
+                dst_parts = src_parts
+                dst_abs = Path(entry['trash_path'])
+            else:
+                dst_root = folder_root
+                dst_parts = entry['destination'].split('/')
+                dst_abs = folder_root.joinpath(*dst_parts)
+
+            # Re-verify directory boundary & reparse points right before actual move (TOCTOU junction guard).
+            boundary_err = check_path_boundary(folder_root, src_parts) or check_path_boundary(dst_root, dst_parts)
+            if boundary_err:
+                skipped.append({
+                    'source': entry['source'],
+                    'destination': entry['destination'],
+                    'action': entry['action'],
+                    'reason': f'目录边界校验未通过，已停止搬运：{boundary_err}',
+                })
+                continue
 
             if not src_abs.exists():
                 skipped.append({
@@ -534,10 +572,26 @@ class FileBatchExecutor:
                 already_restored.append({'source': item['source'], 'destination': item['destination']})
                 continue
 
-            src_abs = folder_root.joinpath(*item['source'].split('/'))
-            cur_abs = (Path(item['trash_path'])
-                       if item.get('action') == 'trash' and item.get('trash_path')
-                       else folder_root.joinpath(*item['destination'].split('/')))
+            src_parts = item['source'].split('/')
+            src_abs = folder_root.joinpath(*src_parts)
+            if item.get('action') == 'trash' and item.get('trash_path'):
+                cur_root = Path(record['trash_base']) if record.get('trash_base') else Path(item['trash_path']).parent
+                cur_parts = src_parts
+                cur_abs = Path(item['trash_path'])
+            else:
+                cur_root = folder_root
+                cur_parts = item['destination'].split('/')
+                cur_abs = folder_root.joinpath(*cur_parts)
+
+            # Re-verify directory boundary & reparse points right before restoring (TOCTOU junction guard).
+            boundary_err = check_path_boundary(cur_root, cur_parts) or check_path_boundary(folder_root, src_parts)
+            if boundary_err:
+                conflicts.append({
+                    'source': item['source'],
+                    'destination': item['destination'],
+                    'reason': f'目录边界校验未通过，已留在原处未搬回：{boundary_err}',
+                })
+                continue
 
             if not cur_abs.exists():
                 missing.append({
