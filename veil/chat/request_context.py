@@ -862,8 +862,9 @@ class InitialRequest:
         if reply_later_batch and extra_context:
             self.runtime_required.append({'role': 'system', 'content': extra_context})
             self.labels[id(self.runtime_required[-1])] = 'extra'
-        self.runtime_required.append({'role': 'system', 'content': changing})
-        self.labels[id(self.runtime_required[-1])] = 'time_ledger'
+        self.time_ledger = {'role': 'system', 'content': changing}
+        self.runtime_required.append(self.time_ledger)
+        self.labels[id(self.time_ledger)] = 'time_ledger'
 
         user_content = chat._user_content(text, media, user_events)
         self.valid_transient = [uri for uri in (transient_images or ())
@@ -1047,7 +1048,14 @@ class InitialRequest:
             opening = isinstance(content, str) and content.startswith(prompts.text('memory.opening.head'))
             self.labels[id(message)] = 'memory.opening' if opening else 'memory.recalled'
         self.labels.setdefault(id(self.user), 'user')
-        tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
+        # Fit the heart independently, then use the existing volatile ledger block.
+        auxiliary = []
+        for message in self.auxiliary_context:
+            if self.labels.get(id(message)) == 'memory.heart':
+                self.time_ledger['content'] += '\n\n' + message['content']
+            else:
+                auxiliary.append(message)
+        tail = [*auxiliary, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # Ticket 403: the source label of every block, for the request snapshot.
 

@@ -1068,7 +1068,8 @@ max_result_bytes = 200
 
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
         self.cfg.name = 'Mira'
-        self.budget.daily = Decimal('0.0087')
+        self.cfg.provider['cny_per_call'] = Decimal('0.006')
+        self.budget.daily = Decimal('0.01')
         first = self.message([self.tool_call('write_file',
             '{"path":"summary.txt","content":"new"}', 'write')])
         model = Mock(return_value=(first, 100, 20, 0))

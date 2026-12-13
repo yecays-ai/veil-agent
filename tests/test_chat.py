@@ -23,7 +23,12 @@ from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, c
 
 def sent_facts(messages):
     # The stable facts follow the persona; the per-request part (time, ledger) is the last system message.
-    return messages[1]['content'] + '\n' + messages[-2]['content']
+    from veil import prompts
+    heart_prompt = prompts.text('memory.heart').strip()
+    ledger = messages[-2]['content']
+    if heart_prompt:
+        ledger = ledger.partition('\n\n' + heart_prompt)[0]
+    return messages[1]['content'] + '\n' + ledger
 
 
 def recovered_spend(store):
@@ -192,6 +197,7 @@ output_cny_per_million = "8"
         for text in ('second', 'third'):
             self.chat.send(text)
             self.assertIn(note, str(self.model.call_args))
+            self.assertNotIn(note, self.chat.last_self)
         self.assertEqual(self.chat.send('fourth'), 'done')
         self.assertNotIn(note, str(self.model.call_args))
         self.assertEqual(self.model.call_count, 4)
@@ -1571,7 +1577,7 @@ output_cny_per_million = "8"
             self.assertEqual(chat.send('中文输入'), '模拟回复')
             self.assertEqual(without_time(requests[0]['messages'][-1]['content']), '中文输入')
             self.assertEqual([m['role'] for m in requests[0]['messages']],
-                             ['system', 'system', 'system', 'system', 'user'])
+                             ['system', 'system', 'system', 'user'])
             self.assertEqual(requests[0]['messages'][0]['content'], self.cfg.persona)
             self.assertEqual(sent_facts(requests[0]['messages']), chat.last_self)
             self.assertEqual(requests[0]['max_tokens'], 50)
@@ -1726,7 +1732,7 @@ output_cny_per_million = "8"
         self.assertNotEqual(first, second)
         self.assertIn('Tuesday', second)
         self.assertIn('3 recent rounds', second)
-        self.assertEqual(sum(m['role'] == 'system' for m in messages), 4)
+        self.assertEqual(sum(m['role'] == 'system' for m in messages), 3)
         self.assertEqual([r['role'] for r in self.store.read('test/chat.jsonl')],
                          ['user', 'assistant', 'user', 'assistant'])
 
