@@ -411,9 +411,9 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
     """Prefer the current stage's verified words; keep the existing fallback when they don't find a match."""
     from veil.brain.learned_evidence import _lexical_tokens
 
-    if sources:
+    matched = {}
+    if sources and db:
         old_by_id = {m['id']: m for m in old_mems}
-        matched = {}
         for source in sources.values():
             try:
                 rows, _ = search_rows(db, source['text'], limit=anchor_limit + len(chosen_new))
@@ -424,9 +424,6 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
                     matched.setdefault(row['id'], old_by_id[row['id']])
             if len(matched) >= anchor_limit:
                 break
-        if matched:
-            return list(matched.values())[:anchor_limit]
-
     # Build relevance set to select historical anchors that connect to the new batch.
     new_tokens = set()
     linked_ids = set()
@@ -457,8 +454,11 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
     # the model sees; it never decides whether an event is finished.
     quiet = sorted((m for m in old_mems if m.get('event_status') in ('open', 'uncertain')),
                    key=lambda m: (m['last_active'] or m['created'], m['id']))
+    window = []
     if quiet and anchor_limit:
         start = completed % len(quiet)
         window = [quiet[(start + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
-        chosen_anchors = (window + [m for m in chosen_anchors if m not in window])[:anchor_limit]
-    return chosen_anchors
+    # Even on a sourced night, leave room for quiet events to get their turn.
+    hits = list(matched.values())
+    ordered = hits[:max(1, anchor_limit - len(window))] + window + chosen_anchors + hits
+    return list({m['id']: m for m in ordered}.values())[:anchor_limit]

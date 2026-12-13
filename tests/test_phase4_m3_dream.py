@@ -327,7 +327,16 @@ class Phase4M3DreamTests(unittest.TestCase):
                     target = data['related_past_anchors'][0]
                     self.assertEqual(item['source_chat']['text'], source)
                     self.assertEqual(target['title'], 'Zurich copper key celestial stamp')
-                    return json.dumps({'cognition_updates': [], 'event_moves': [
+                    self.assertEqual(len(data['related_past_anchors']), 4)
+                    self.assertTrue({a['title'] for a in fallback[:2]} <=
+                                    {a['title'] for a in data['related_past_anchors']})
+                    self.assertIn('Oslo poster 5', [a['title'] for a in data['related_past_anchors']])
+                    self.assertNotIn(item['source_chat']['ref'], item['user_chat_refs'])
+                    return json.dumps({'cognition_updates': [{
+                        'kind': 'rewrite', 'section': 'growth',
+                        'text': 'I should check where a key went before assuming it is gone.',
+                        'evidence_refs': [item['source_chat']['ref']], 'reason': 'Avery gave the actual location.',
+                    }], 'event_moves': [
                         {'memory_ref': item['ref'], 'to_event_ref': target['event_ref'],
                          'story': 'I was wrong about the copper key. She kept it safe in her blue envelope.',
                          'reason': 'She corrected the earlier whereabouts of that same key.'}
@@ -338,23 +347,31 @@ class Phase4M3DreamTests(unittest.TestCase):
                                         'Zurich copper key celestial stamp', at='2026-11-21T20:00:00+08:00',
                                         interpretation='I assumed that the key was gone.')['event_id']
                     for i in range(6):
-                        events.record(f'An Oslo workshop safety poster about a missing copper key {i}.',
-                                      f'Oslo poster {i}', at=f'2026-11-{22+i:02}T20:00:00+08:00', importance=9)
+                        linked = events.record(f'Oslo workshop safety poster missing lantern {i}.',
+                                               f'Oslo poster {i}', at=f'2026-11-{22+i:02}T20:00:00+08:00',
+                                               importance=9)['event_id']
                     cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
                                                  now_fn=lambda: now[0])
-                    cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 1})
+                    cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 4})
                     state = cons._load_state()
                     state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
                     state['totals']['completed'] = 2
                     cons._save_state(state)
                     when = '2026-12-13T21:10:00+08:00'
-                    row = {'role': 'user', 'message_id': 'key-source', 'content': source, 'time': when}
+                    row = {'role': 'user', 'message_id': 'z-key-source', 'content': source, 'time': when}
                     store.append(f'{cfg.id}/chat.jsonl', row)
+                    short = [f'a-ack-{i}' for i in range(7)]
+                    for mid in short:
+                        store.append(f'{cfg.id}/chat.jsonl', {**row, 'message_id': mid, 'content': '嗯。'})
                     saved = events.record('In Oslo we talked about a correction to a missing copper key.',
                                           'Oslo key correction', at=when,
                                           interpretation='I was relieved and embarrassed.',
-                                          source={'kind': 'chat', 'message_ids': ['key-source']})
+                                          source={'kind': 'chat', 'message_ids': ['z-key-source', *short]})
                     self.assertNotEqual(saved['event_id'], old)
+                    native.sidecar.link(events.events()[saved['event_id']]['memory_id'],
+                                        events.events()[linked]['memory_id'])
+                    with patch.object(cons, '_source_chats', return_value={}):
+                        fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
                     if recalled:
                         (store.root / cfg.id / 'chat.jsonl').write_text(
                             json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
@@ -366,13 +383,15 @@ class Phase4M3DreamTests(unittest.TestCase):
                         self.assertTrue(calls[0]['related_past_anchors'])
                         self.assertEqual(len(events.stages(old)), 1)
                     else:
+                        self.assertEqual(out['results']['rejected_ungrounded'], 0)
+                        self.assertEqual(out['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
                         self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
                         self.assertEqual(len(events.stages(old)), 2)
                         timeline, status, _ = native.invoke('memory_timeline', {'event_id': old})
                         self.assertEqual(status, '成功')
                         self.assertIn('I assumed that the key was gone.', str(timeline))
                         self.assertIn('I was relieved and embarrassed.', str(timeline))
-                        self.assertIn('[chat:key-source]', str(timeline))
+                        self.assertIn('[chat:z-key-source]', str(timeline))
                         self.assertTrue(events.detail(old)['versions'])
                 finally:
                     memory.__exit__(None, None, None)

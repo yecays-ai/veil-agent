@@ -610,8 +610,11 @@ class CognitiveConsolidator:
                         cid = payload.get('message_id') or payload.get('id')
                         if isinstance(cid, str) and SOURCE_REF.fullmatch(f'chat:{cid}'):
                             ref = f'chat:{cid}'
-                            if payload.get('stage_id') and payload.get('text'):
-                                stage_chat.setdefault(payload['stage_id'], cid)
+                            stage, text = payload.get('stage_id'), payload.get('text')
+                            if isinstance(stage, str) and isinstance(text, str):
+                                size = len(text.strip())
+                                if size > stage_chat.get(stage, (0, None))[0]:
+                                    stage_chat[stage] = (size, cid)
                             if lr['memory_id']:
                                 user_chat_refs.setdefault(lr['memory_id'], set()).add(ref)
                             if lr['event_id']:
@@ -678,7 +681,7 @@ class CognitiveConsolidator:
                     'deliveries': int(act.get('delivery_count') or 0),
                     'distinct_days': int(act.get('distinct_days') or 0),
                     'chat_refs': sorted(chat_refs)[:6],
-                    'source_chat_id': stage_chat.get((ev or {}).get('source_stage')),
+                    'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
                     'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
                     'fingerprint': fp,
                 })
@@ -947,6 +950,8 @@ class CognitiveConsolidator:
                 batch_refs.add('event:' + mem['event_id'])
             for cref in mem['chat_refs']:
                 batch_refs.add(cref)
+        source_chats = batch.get('source_chats') or {}
+        batch_refs.update(source_chats[m['id']]['ref'] for m in sent_new if m['id'] in source_chats)
         for auto in sent_auto:
             batch_refs.add(auto['id'])
         for ongoing in existing.get('ongoing_items') or ():
