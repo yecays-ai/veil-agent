@@ -1,5 +1,4 @@
 """Ticket 391: the read-only record of where each recall candidate went."""
-import json
 import random
 import tempfile
 import unittest
@@ -70,8 +69,8 @@ class RecallDiagnosticsTests(unittest.TestCase):
         finally:
             conn.close()
         stale_hits = (
-            '[bucket_id:archived_rose] archived garden roses\n\n'
-            '[bucket_id:rose] garden roses',
+            [{'id': 'archived_rose', 'title': 'archived garden roses', 'body': ''},
+             {'id': 'rose', 'title': 'garden roses', 'body': ''}],
             {'channel': 'fake', 'candidate_count': 2},
         )
         with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=stale_hits):

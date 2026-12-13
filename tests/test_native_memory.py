@@ -17,9 +17,10 @@ from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, 
 
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
     from veil.brain.storage import brain_events, brain_writer, veil_brain
-    from veil.brain.recall.recall_rotation import front_matter
-    meta = front_matter(raw)
-    body = raw.split('---', 2)[2].lstrip('\n') if raw.startswith('---') and raw.count('---') >= 2 else meta.get('body', '')
+    from veil.brain.memory_native import parse_frontmatter
+    meta, body = parse_frontmatter(raw)
+    if meta:
+        body = raw.split('---', 2)[2].lstrip('\n')
     mtype = meta.get('type') or ('archived' if bucket == 'archive' else 'dynamic')
     title = meta.get('title') or key
     is_deleted = 1 if 'deleted_at:' in raw else 0
@@ -50,7 +51,7 @@ def _seed_brain_md(memory, key, raw, bucket='dynamic'):
             'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
              raw, veil_brain.sha256_text(raw), fm_lines, json.dumps(fm_extra, ensure_ascii=False),
-             fm_extra.get('created', ''), meta.get('importance') or 5, pinned_val,
+             fm_extra.get('created', ''), int(meta.get('importance') or 5), pinned_val,
              mtype, is_hidden, 0, is_deleted, '{}'))
         conn.commit()
     finally:

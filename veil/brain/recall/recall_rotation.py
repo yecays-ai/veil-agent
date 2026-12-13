@@ -24,16 +24,8 @@ DEFAULTS = {
     'directory_members': 6,
     'association_enabled': True,
 }
-EVENT_LINKS = frozenset({'same_event', 'continuation_of', 'continues'})   # everything that joins an experience
 REPEAT_LINKS = frozenset({'same_event'})                                # the same thing twice: shown once
 HISTORY_LIMIT = 400
-
-
-def blocks(text):
-    """Split a recall response into its memory ID blocks."""
-    matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', text))
-    return [(m.group(1), text[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(text)])
-            for i, m in enumerate(matches)]
 
 
 def settings(memory_cfg):
@@ -63,49 +55,6 @@ def settings(memory_cfg):
     if result['excerpt_chars'] and result['excerpt_chars'] < 120:
         result['excerpt_chars'] = 120  # shorter than this cannot carry a recognisable opening
     return result
-
-
-def front_matter(raw):
-    """Scalars and relation links from one Markdown memory record. Unknown shapes are left out."""
-    meta = {'links': []}
-    if not isinstance(raw, str):
-        return meta
-    lines = raw.splitlines()
-    if not lines or lines[0].strip() != '---':
-        return meta
-    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), len(lines))
-    header = lines[1:end]
-    meta['body'] = '\n'.join(lines[end + 1:])
-    index = 0
-    while index < len(header):
-        line = header[index]
-        key, sep, value = line.partition(':')
-        index += 1
-        if not sep or line[:1].isspace():
-            continue
-        key, value = key.strip(), value.strip()
-        if key in ('id', 'title', 'name', 'created', 'importance', 'pinned', 'type'):
-            meta[key] = value.strip('\'"')
-        elif key == 'relation_links' and not value:
-            current = None
-            while index < len(header) and (header[index][:1].isspace() or header[index].startswith('-')):
-                item = header[index].strip()
-                index += 1
-                if item.startswith('-'):
-                    current = {}
-                    meta['links'].append(current)
-                    item = item[1:].strip()
-                name, sep, val = item.partition(':')
-                if sep and current is not None:
-                    current[name.strip()] = val.strip().strip('\'"')
-    try:
-        meta['importance'] = int(meta.get('importance', ''))
-    except ValueError:
-        meta['importance'] = None
-    meta['links'] = [(link.get('target_bucket_id'), link.get('type'))
-                     for link in meta['links']
-                     if link.get('target_bucket_id') and link.get('status', 'active') == 'active']
-    return meta
 
 
 def linked_as_event(a, b, metas, kinds=REPEAT_LINKS):

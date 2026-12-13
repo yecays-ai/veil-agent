@@ -22,8 +22,7 @@ from datetime import datetime, timedelta
 
 from veil import prompts
 from veil.brain.json_response import parse_json_object
-from veil.brain.content_safety import redact_event_evidence_text as _redact_evidence_text
-from veil.brain.event_story import EventStory, facts, preview, _when
+from veil.brain.event_story import EventStory, facts, format_timeline_evidence, preview, _when
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.core.agent_types import identity_text, UserError
@@ -328,7 +327,7 @@ class EventMemory(EventStory):
                 'versions': [{'at': row.get('at'), 'old_story': row.get('old_story'),
                               'old_content': row.get('old_content')} for row in versions]}
 
-    def timeline(self, event_id, offset=0, limit=None, include_evidence=True):
+    def timeline(self, event_id, offset=0, limit=None):
         """The whole story plus one page of stages. offset is a stage index; next_offset is a cursor."""
         event = self.events().get(event_id)
         if event is None or is_retired(event) or not self._visible(event):
@@ -368,13 +367,7 @@ class EventMemory(EventStory):
             extra = stage.get('facts') if isinstance(stage.get('facts'), dict) else {}
             if extra.get('files') or extra.get('numbers'):
                 lines.append(f"  facts: {', '.join((extra.get('files') or []) + (extra.get('numbers') or []))[:300]}")
-            if include_evidence:
-                for proof in self._evidence_for(stage.get('stage_id')):
-                    safe_text = _redact_evidence_text(str(proof.get('text') or ''))
-                    kind = proof.get('kind')
-                    if sender := proof.get('outer_sender'):
-                        kind = f'{kind}; outer sender: {sender}; quoted authors are separate'
-                    lines.append(f"  evidence ({kind}): {safe_text[:300]}")
+            lines.extend(format_timeline_evidence(proof) for proof in self._evidence_for(stage.get('stage_id')))
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
         lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
         return '\n'.join(lines), next_offset, len(stages)

@@ -16,7 +16,7 @@ from veil import prompts
 
 from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
-from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings, search_text as brain_retrieval_search
+from veil.brain.recall.brain_retrieval import format_hit, load_settings as retrieval_settings, search_rows as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
                                                 settle_vector_billing, settle_vector_failure)
@@ -178,9 +178,7 @@ class Memory(RecallDelivery):
         # Ticket 353: automatic-recall cooldown and rotation, by memory ID only; survives restarts.
         from veil.brain.recall.recall_rotation import Cooldown, settings as recall_settings
         self.recall_settings = recall_settings(cfg.memory)
-        retrieval_raw = dict(cfg.memory.get('retrieval') or {})
-        retrieval_raw['backend'] = 'brain'
-        self.retrieval_settings = retrieval_settings(retrieval_raw)
+        self.retrieval_settings = retrieval_settings(cfg.memory.get('retrieval'))
         self.rotation_path = f'{cfg.id}/memory/_agent/recall-rotation.jsonl'
         try:
             saved = store.read(self.rotation_path)
@@ -800,9 +798,8 @@ class Memory(RecallDelivery):
             self._embedder = QueryEmbedder(self.cfg.memory['base_url'], self.cfg.memory['model'], key.strip())
         return self._embedder
 
-    def search_candidates(self, query, asked, *, mode='automatic', prefetched=None,
-                          prefetched_timeout=None):
-        """Hybrid vector + BM25 search over Brain SQLite, with local BM25 fallback.
+    def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):
+        """Ranked Brain rows from hybrid search, with local BM25 fallback.
 
         When the judge already started the embedding for this exact query, this method reuses
         that vector so one turn pays for one embedding call and one budget settlement.
@@ -816,7 +813,7 @@ class Memory(RecallDelivery):
         if not brain_db.is_file():
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': 'FileNotFoundError'}
-            return ''
+            return []
         reservation = None
         settled_amount = Decimal(0)
         usage_tokens = None
@@ -837,13 +834,13 @@ class Memory(RecallDelivery):
                 if shared_vector is not None:
                     # The judge already reserved and settled the embedding for this query.
                     self._turn_query_vector = shared_vector
-                    text, meta = brain_retrieval_search(
+                    rows, meta = brain_retrieval_search(
                         brain_db, query, limit=asked, query_vector=shared_vector,
                         settings=settings, model=model)
                     self.last_recall_debug['retrieval'] = {
                         'backend': 'brain', 'embedding': 'shared',
                         'embedding_wait_ms': embedding_wait_ms, **meta}
-                    return text
+                    return rows
             embedder = self.embedder()
             if embedder is None:
                 raise RuntimeError('embedder unavailable')
@@ -857,7 +854,7 @@ class Memory(RecallDelivery):
                     self.cfg.id, self.cfg.memory['model'], tokens, rate)
                 settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
             try:
-                text, meta = brain_retrieval_search(
+                rows, meta = brain_retrieval_search(
                     brain_db, query, limit=asked, embedder=capturing,
                     settings=settings, model=model)
                 reported = getattr(capturing, 'usage_tokens', None)
@@ -874,7 +871,7 @@ class Memory(RecallDelivery):
                         reservation, accounting=accounting,
                         settled_amount=settled_amount, usage_tokens=usage_tokens)
             self.last_recall_debug['retrieval'] = {'backend': 'brain', **meta}
-            return text
+            return rows
         except Exception as exc:
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'fallback': type(exc).__name__}
@@ -891,12 +888,12 @@ class Memory(RecallDelivery):
                 pass
         # Vector side unavailable: fall back to the local BM25 channel and record diagnostics.
         try:
-            text, meta = brain_retrieval_search(
+            rows, meta = brain_retrieval_search(
                 brain_db, query, limit=asked, embedder=None, settings=settings, model=model)
             previous = self.last_recall_debug.get('retrieval') or {}
             self.last_recall_debug['retrieval'] = {
                 **previous, 'backend': 'brain', 'degraded': 'keyword_only', **meta}
-            return text
+            return rows
         except Exception as exc:
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': type(exc).__name__}
@@ -907,7 +904,7 @@ class Memory(RecallDelivery):
                     'error_type': type(exc).__name__})
             except Exception:
                 pass
-            return ''
+            return []
 
     def _merge_embedding_wait(self, debug, judge):
         """Record the shared embedding's real wait time in the turn diagnostics.
@@ -1109,9 +1106,9 @@ class Memory(RecallDelivery):
             # Explicit hybrid candidate_k controls hybrid search & judge's hybrid pool.
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
-            raw = self.search_candidates(query, asked, prefetched=prefetched,
-                                         prefetched_timeout=prefetched_timeout)
-            normal = [(key, body) for key, body in ordinary_hits(raw, limit=asked) if key not in cold]
+            rows = self.search_candidates(query, asked, prefetched=prefetched,
+                                          prefetched_timeout=prefetched_timeout)
+            normal = [(row['id'], format_hit(row)) for row in rows if row['id'] not in cold]
             self.last_recall_debug['ombre'] = [key for key, _ in normal]
             pool = self.context_visible(normal, failure_stage='recall_visibility')
             visible = {key for key, _ in pool}
@@ -1144,30 +1141,11 @@ class Memory(RecallDelivery):
                 judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
                                else max(int(ret_cfg.get('candidate_k', 8) or 8),
                                         int(judge.settings.get('ombre_candidates', 8))))
-                # Choose kwargs from the callable's signature. Catching TypeError and retrying
-                # can run the judge twice after it has already spent the embedding or mutated state.
-                import inspect
-                legacy_limit = max(3, recall_cfg['rotation_candidates']) if wake else None
-                try:
-                    params = inspect.signature(judge.choose).parameters
-                    var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                except (TypeError, ValueError):
-                    params, var_kw = {}, False
-                choose_kwargs = {'wake': wake}
-                if 'excluded' in params:
-                    choose_kwargs['excluded'] = cold
-                if 'embedding_wait_expired' in params:
-                    choose_kwargs['embedding_wait_expired'] = (
-                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError')
-                modern = var_kw or 'recent' in params
-                if var_kw or 'candidate_limit' in params:
-                    choose_kwargs['candidate_limit'] = ((judge_limit + association_added)
-                                                        if modern else legacy_limit)
-                if modern and (var_kw or 'recent' in params):
-                    choose_kwargs['recent'] = recent
-                if not var_kw and not params:
-                    choose_kwargs['candidate_limit'] = legacy_limit
-                normal = judge.choose(query, pool, prefetched, **choose_kwargs)
+                normal = judge.choose(
+                    query, pool, prefetched, wake=wake, candidate_limit=judge_limit + association_added,
+                    recent=recent, excluded=cold, embedding_wait_expired=(
+                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'),
+                )
                 self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
                 self._merge_embedding_wait(self.last_recall_debug, judge)
                 self.last_recall_debug['vector'] = list(self.last_recall_debug['judge'].get('vector') or [])
@@ -1205,12 +1183,9 @@ class Memory(RecallDelivery):
         opening_candidates = breath_blocks if include_opening else []
         opening_visible = self.context_visible(opening_candidates, failure_stage='opening_visibility')
         metas = self._recall_meta([key for key, _ in combined + opening_visible + breath_blocks])
-        if wake:
-            candidates = list(dict(combined).items())
-        elif widen:
-            candidates = rotated(list(dict(combined).items()), metas, self.rotation.last)
-        else:
-            candidates = list(dict(combined).items())
+        candidates = list(dict(combined).items())
+        if widen and not wake:
+            candidates = rotated(candidates, metas, self.rotation.last)
         vectors = (self._recall_vectors([key for key, _ in combined])
                    if recall_cfg['dedup'] else {})
         threshold = recall_cfg['dedup_similarity']
@@ -1265,11 +1240,6 @@ class Memory(RecallDelivery):
             'reason': 'judge_selected' if normal else 'judge_selected_none',
         }
 
-        if not self.last_recall_debug.get('association'):
-            self.last_recall_debug['association'] = {
-                'candidates': 0, 'from_importance': len({key for key, _ in breath_blocks}),
-                'from_drift': 0, 'picked': [], 'dropped': [],
-                'reason': 'no_candidates' if not breath_blocks else 'not_applicable'}
         pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
                        or str(metas.get(key, {}).get('pinned', '')).lower() == 'true'}
         if opening_visible:
@@ -1313,14 +1283,12 @@ class Memory(RecallDelivery):
                 text, event_id, covers_current = resolved(key, body)
                 directory = directories.get(key, '')
                 source = sources.get(key, 'search') if group == 'recall' else 'opening'
-                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else (
-                    900 if source in ('random', 'association') else 10 + index)
+                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else 10 + index
                 blocks_out.append({'id': key, 'group': group, 'text': text,
                                    'priority': priority, 'source': source, 'event_id': event_id,
                                    'limit': limit,
                                    'directory': directory, 'pinned': key in pinned_keys, 'covers_current': covers_current,
                                    'kind': kinds.get(key, group)})
-        self.last_recall_debug['reused'] = []   # ticket 419 review: no prefix-only reuse claims
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:
             return []

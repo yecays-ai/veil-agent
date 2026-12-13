@@ -49,7 +49,7 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
         found = self.memory.search_candidates('pineapple', 5)
-        self.assertIn(memory_id, found)
+        self.assertIn(memory_id, {row['id'] for row in found})
         tools = NativeMemoryTools(self.memory, 8192, model=Mock())
         names = {tool.name for tool in tools.tools}
         self.assertIn('trace', names)
@@ -110,7 +110,7 @@ class BrainOnlyTests(unittest.TestCase):
         self.memory._embedder = Mock()
         self.memory._embedder.embed.side_effect = RuntimeError('embedding down')
         found = self.memory.search_candidates('lantern', 5)
-        self.assertIn(memory_id, found)
+        self.assertIn(memory_id, {row['id'] for row in found})
 
     def test_archived_delete_request_does_not_leak_into_model_notes(self):
         memory_id = self.memory.call('hold', {'content': 'hidden secret', 'title': 'Hidden secret'}).split('→')[1]

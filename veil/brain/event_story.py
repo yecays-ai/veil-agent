@@ -81,6 +81,17 @@ def preview(text, limit):
     return text[:half] + '…' + text[-(limit - half - 1):]
 
 
+def format_timeline_evidence(proof):
+    text = redact_event_evidence_text(str(proof.get('text') or ''))
+    kind = proof.get('kind')
+    mid = proof.get('message_id')
+    ref = (f' [chat:{mid}]' if kind == 'chat' and text and isinstance(mid, str)
+           and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', mid) else '')
+    if sender := proof.get('outer_sender'):
+        kind = f'{kind}; outer sender: {sender}; quoted authors are separate'
+    return f"  evidence ({kind}):{ref} {text[:300]}"
+
+
 class EventStory:
     def _story(self, event_id, extra=None):
         lines = []

@@ -1,9 +1,11 @@
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
-from veil.core.veil_agent import Budget, Character, Store
+from veil.core.veil_agent import Budget, Character, Chat, Store
 
 
 class StubModel:
@@ -98,6 +100,52 @@ class EventMemoryTests(unittest.TestCase):
     def save(self, text, title):
         self.native.pending_confirm = []
         return self.native.invoke('hold', {'content': text, 'title': title})
+
+    def test_chat_follows_timeline_evidence_to_the_complete_original(self):
+        tail = 'The spare key is in the blue envelope, not the tin.'
+        message = 'A long update about the observatory. ' * 16 + tail
+        path = f'{self.cfg.id}/chat.jsonl'
+        self.base_store.append(path, {'role': 'user', 'message_id': 'observatory-original',
+                                      'content': message, 'time': datetime.now().astimezone().isoformat()})
+        self.assertEqual('成功', self.save('We talked about the observatory.', 'The observatory')[1])
+        self.cfg.history_rounds = 4
+        for i in range(10):
+            self.base_store.append(path, {'role': 'user', 'message_id': f'other-{i}', 'content': 'Bread again?'})
+            self.base_store.append(path, {'role': 'assistant', 'message_id': f'answer-{i}', 'content': 'Toast.'})
+
+        called = []
+
+        def model(messages, **kwargs):
+            offered = {t['function']['name'] for t in kwargs.get('tools') or []}
+            results = [m['content'] for m in messages if m['role'] == 'tool']
+            if not results:
+                self.assertFalse(any(tail in m['content'] for m in messages if isinstance(m.get('content'), str)))
+                name, args = 'breath_search', {'query': 'observatory'}
+            elif len(results) == 1:
+                event_id = re.search(r'memory_timeline event_id: ([\w-]+)', results[-1]).group(1)
+                name, args = 'memory_timeline', {'event_id': event_id}
+            elif len(results) == 2:
+                self.assertNotIn(tail, results[-1])
+                ref = re.search(r'evidence \(chat; outer sender: user[^\n]*\[(chat:[^\]]+)\]', results[-1]).group(1)
+                name, args = 'search_chat_history', {'message_id': ref}
+            else:
+                self.assertIn(message, results[-1])
+                return SimpleNamespace(content=tail, tool_calls=[]), 120, 20, 0, 'stop'
+            self.assertIn(name, offered)
+            called.append(name)
+            call = {'id': f'evidence-step-{len(called)}', 'type': 'function',
+                    'function': {'name': name, 'arguments': json.dumps(args)}}
+            return SimpleNamespace(content=None, tool_calls=[SimpleNamespace(
+                id=call['id'], function=SimpleNamespace(**call['function']))],
+                model_dump=lambda **_: {'role': 'assistant', 'content': None, 'tool_calls': [call]}), 120, 20, 0, 'stop'
+
+        chat = Chat(self.cfg, self.base_store, self.budget, model, memory=self.memory, output=[].append)
+        self.addCleanup(chat.stop_memory_background_tasks)
+        chat.tools = self.tools
+        chat.opening_pending = False
+        chat.send('Where exactly did I say the observatory spare key was?')
+        self.assertEqual(['breath_search', 'memory_timeline', 'search_chat_history'], called)
+        self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
 
     def test_trace_story_rename_keeps_the_old_title_with_the_old_body(self):
         self.save('She was waiting for the morning text.', 'The morning text')

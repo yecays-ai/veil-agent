@@ -57,7 +57,7 @@ class MemoryAuthorityTests(unittest.TestCase):
         self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 0.65,
                                          'weight_keyword': 0.35}
         with patch('veil.brain.memory_agent.brain_retrieval_search', side_effect=RuntimeError('down')):
-            self.assertEqual(self.memory.search_candidates('anything', 5), '')
+            self.assertEqual(self.memory.search_candidates('anything', 5), [])
         self.assertEqual(self.memory.last_recall_debug['retrieval']['failed'], 'RuntimeError')
 
     def test_hold_writes_brain_and_is_parseable(self):
@@ -146,7 +146,6 @@ class MemoryAuthorityTests(unittest.TestCase):
 
     def test_library_exposes_the_same_sha_as_the_edit_lock(self):
         from veil.brain.brain_p4_api import memory_sha256
-        from veil.brain.memory_native import NativeMemoryTools
         text = self.memory.call('hold', {'content': 'hash me', 'title': 'H'})
         memory_id = text.split('→')[1]
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store,
