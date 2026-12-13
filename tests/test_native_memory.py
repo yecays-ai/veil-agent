@@ -205,7 +205,7 @@ class NativeMemoryTests(unittest.TestCase):
             db.execute("UPDATE memories SET is_deleted=1 WHERE id='deleted'")
             db.execute("UPDATE memories SET dont_surface=1 WHERE id='quiet'")
 
-        with patch.object(native, '_visible_records', side_effect=AssertionError('no catalog scan')):
+        with patch.object(native.lookup, '_visible_records', side_effect=AssertionError('no catalog scan')):
             text = native.invoke('memory_read', {'memory_id': 'anchor'})[0]
             page = json.loads(text)
             self.assertEqual(page['related_memories'], [

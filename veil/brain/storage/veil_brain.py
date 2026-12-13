@@ -18,6 +18,49 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 
 
+def _unquote(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value[1:-1]
+    return value
+
+
+def parse_frontmatter(raw):
+    """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
+    lines = raw.splitlines()
+    if not lines or lines[0].strip() != '---':
+        return {}, raw
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
+    if end is None:
+        return {}, raw
+    meta, key = {}, None
+    for line in lines[1:end]:
+        if not line.strip():
+            continue
+        if not line[:1].isspace() and not line.startswith('- '):
+            key, _, value = line.partition(':')
+            key = key.strip()
+            meta[key] = _unquote(value) if value.strip() else []
+        elif key is None:
+            continue
+        elif line.lstrip().startswith('- ') and isinstance(meta[key], list):
+            meta[key].append(_unquote(line.lstrip()[2:]))
+        elif isinstance(meta[key], str):
+            # A long scalar wrapped onto indented continuation lines.
+            meta[key] += ' ' + line.strip()
+    for name, value in meta.items():
+        if isinstance(value, str) and value.startswith('[') and value.endswith(']'):
+            meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
+        elif isinstance(value, str):
+            meta[name] = _unquote(value)
+    return meta, '\n'.join(lines[end + 1:])
+
+
 def sha256_text(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
