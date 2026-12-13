@@ -1,10 +1,14 @@
 """Immutable 20-round chunk compaction for chat turns that rolled out of the active window."""
+import hashlib
+import json
 import logging
+import re
 import threading
+import time
 from types import SimpleNamespace
 
 from veil import prompts
-from veil.core.agent_types import BudgetExceeded, UserError, identity_text, now
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, identity_text, now
 from veil.core.character_config import user_name
 from veil.life.life_state import local_time_label
 
@@ -14,6 +18,8 @@ MAX_ACTIVE_CHUNKS = 5
 MAX_CHUNK_INPUT_CHARS = 12000
 MAX_SUMMARY_CHARS = 700
 SUMMARY_MAX_TOKENS = 280
+RETRY_AFTER_SECONDS = 60
+_CHAT_REF = re.compile(r'\[chat:([^\]\s]+)\]')
 
 _IN_FLIGHT = set()
 _LOCK = threading.Lock()
@@ -27,7 +33,7 @@ def _conversation_groups(chat):
         if not isinstance(row, dict):
             continue
         role = row.get('role')
-        if role not in ('user', 'assistant') or row.get('recalled') or chat.is_replaced_reply(row):
+        if role not in ('user', 'assistant'):
             continue
         if role == 'user' or not groups:
             groups.append([])
@@ -36,9 +42,11 @@ def _conversation_groups(chat):
 
 
 def _chunk_id(conv_key, index, chunk_groups):
-    first = chunk_groups[0][0].get('message_id') or chunk_groups[0][0].get('time') or ''
-    last = chunk_groups[-1][-1].get('message_id') or chunk_groups[-1][-1].get('time') or ''
-    return f'{conv_key}:{index}:{first}:{last}'
+    # A change to any included message invalidates the old derivative, not just its edges.
+    source = [[(row.get('message_id'), row.get('time'), row.get('role'), row.get('content'))
+               for row in group] for group in chunk_groups]
+    fingerprint = hashlib.sha256(json.dumps(source, ensure_ascii=False).encode()).hexdigest()[:24]
+    return f'{conv_key}:{index}:{fingerprint}'
 
 
 def _time_span(chunk_groups):
@@ -55,22 +63,25 @@ def _format_chunk_input(chat, chunk_groups):
     reader = user_name(chat.cfg)
     char = chat.cfg.name
     lines = []
+    refs = set()
     total = 0
     for group in chunk_groups:
         for row in group:
             who = reader if row.get('role') == 'user' else char
             mid = row.get('message_id')
-            ref = f'[chat:{mid}] ' if row.get('role') == 'user' and isinstance(mid, str) and mid else ''
+            ref = f'[chat:{mid}] ' if isinstance(mid, str) and mid else ''
             text = ' '.join(str(row.get('content') or '').split())
             if not text:
                 continue
             line = f'{who}: {ref}{text[:400]}'
             if total + len(line) > MAX_CHUNK_INPUT_CHARS:
                 lines.append('…')
-                return '\n'.join(lines)
+                return '\n'.join(lines), refs
+            if ref:
+                refs.add(mid)
             lines.append(line)
             total += len(line) + 1
-    return '\n'.join(lines)
+    return '\n'.join(lines), refs
 
 
 def _saved_chunks(chat):
@@ -82,63 +93,66 @@ def _saved_chunks(chat):
 
 
 def _eligible_chunks(chat):
-    groups = _conversation_groups(chat)
-    keep = min(len(groups), max(1, int(getattr(chat.cfg, 'history_rounds', 80) or 80)))
-    dropped = max(0, len(groups) - keep)
+    # recent() already determines the real stepped rolling window (80 -> 61 at turn 81).
+    dropped = (getattr(chat, 'history_window', None) or {}).get('dropped_rounds', 0)
     chunk_count = dropped // CHUNK_ROUNDS
-    if chunk_count <= 0:
+    if not chunk_count:
         return []
-    conv_key = chat._conversation_key()
-    start_index = max(0, chunk_count - MAX_ACTIVE_CHUNKS)
+    groups = _conversation_groups(chat)
+    conv_key = f'conversation:{chat.session_start}'
     result = []
-    for idx in range(start_index, chunk_count):
-        slice_groups = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
-        result.append((idx, _chunk_id(conv_key, idx, slice_groups), slice_groups))
+    for idx in range(max(0, chunk_count - MAX_ACTIVE_CHUNKS), chunk_count):
+        raw_groups = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
+        if len(raw_groups) != CHUNK_ROUNDS:
+            continue
+        visible = [[row for row in group if not row.get('recalled') and not chat.is_replaced_reply(row)]
+                   for group in raw_groups]
+        if any(visible):
+            result.append((idx, _chunk_id(conv_key, idx, visible), visible))
     return result
 
 
 def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
-    bg = getattr(chat, 'background_model', None)
-    model_fn = getattr(bg, '__dict__', {}).get('raw') or bg if bg is not None else chat.model
-    provider = (getattr(chat.cfg, 'background_provider', None) or chat.cfg.provider) if bg is not None else chat.cfg.provider
-    if model_fn is None or not isinstance(provider, dict) or provider.get('missing'):
+    background = getattr(chat, 'background_model', None)
+    provider = getattr(chat.cfg, 'background_provider', None)
+    if not callable(background) or not provider or provider.get('missing'):
         return None
-    transcript = _format_chunk_input(chat, chunk_groups)
-    if not transcript.strip():
+    model_fn = getattr(background, '__dict__', {}).get('raw') or background
+    transcript, refs = _format_chunk_input(chat, chunk_groups)
+    if not transcript:
         return None
     system = identity_text(prompts.text('chat.history_compaction'), chat.cfg)
-    messages = [
-        {'role': 'system', 'content': system},
-        {'role': 'user', 'content': transcript},
-    ]
-    request_cfg = SimpleNamespace(
-        id=chat.cfg.id, provider=provider, max_output_tokens=SUMMARY_MAX_TOKENS,
-    )
+    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': transcript}]
+    request_cfg = SimpleNamespace(id=chat.cfg.id, provider=provider,
+                                  max_output_tokens=SUMMARY_MAX_TOKENS)
     try:
         reservation = chat.budget.reserve(request_cfg, messages=messages)[0]
     except (BudgetExceeded, UserError):
         return None
     try:
-        response = model_fn(messages, max_tokens=SUMMARY_MAX_TOKENS)
+        chat.budget.mark_dispatched(reservation)
     except Exception:
-        try:
-            chat.budget.release_not_sent(reservation)
-        except Exception:
-            pass
-        logging.debug('History chunk compaction skipped for %s', chunk_id, exc_info=True)
-        return None
-    reply, prompt_tok, completion_tok, cached_tok, *_ = response
-    text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
-    summary = ' '.join(str(text).split()).strip()[:MAX_SUMMARY_CHARS]
+        chat.budget.release_not_sent(reservation)
+        raise
     try:
-        chat.budget.settle(reservation, request_cfg, prompt_tok, completion_tok, cached_tok)
-    except Exception:
-        pass
-    if not summary:
+        reply, input_tok, output_tok, cached_tok, finish, *_ = model_fn(
+            messages, max_tokens=SUMMARY_MAX_TOKENS, detail=True)
+    except Exception as exc:
+        if isinstance(exc, RequestNotSent) or getattr(exc, 'not_sent', False):
+            chat.budget.release_not_sent(reservation)
+        else:
+            chat.budget.settle_upper_bound(reservation, accounting='history-compaction-usage-unknown')
+        logging.debug('History chunk compaction failed for %s', chunk_id, exc_info=True)
         return None
+    chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok)
+    text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
+    summary = ' '.join(str(text).split())
+    if not summary or len(summary) > MAX_SUMMARY_CHARS or finish == 'length':
+        return None
+    summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary)
     record = {
         'chunk_id': chunk_id,
-        'conversation': chat._conversation_key(),
+        'conversation': chunk_id.rsplit(':', 2)[0],
         'chunk_index': chunk_index,
         'span': _time_span(chunk_groups),
         'summary': summary,
@@ -148,35 +162,34 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     return record
 
 
-def compact_pending_chunks(chat, *, sync=False):
-    """Summarize the newest missing rolled-out 20-round chunk without blocking chat."""
-    eligible = _eligible_chunks(chat)
+def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
+    """Fill an eligible block; no network wait or second chat-log scan in the foreground."""
+    eligible = _eligible_chunks(chat) if eligible is None else eligible
     if not eligible:
         return []
-    saved = _saved_chunks(chat)
+    saved = _saved_chunks(chat) if saved is None else saved
     missing = [(idx, cid, grp) for idx, cid, grp in eligible if cid not in saved]
     if not missing:
         return []
     if sync:
-        created = []
-        for idx, cid, grp in missing:
-            rec = _summarize_one(chat, cid, idx, grp)
-            if rec:
-                created.append(rec)
-        return created
-    # Background mode: schedule at most one missing chunk at a time to stay light.
+        return [rec for idx, cid, grp in missing if (rec := _summarize_one(chat, cid, idx, grp))]
     idx, cid, grp = missing[-1]
-    key = (chat.cfg.id, cid)
+    key = (str(chat.store.root), chat.cfg.id)
     with _LOCK:
-        if key in _IN_FLIGHT:
+        if key in _IN_FLIGHT or time.monotonic() < getattr(chat, '_compaction_retry_at', 0):
             return []
         _IN_FLIGHT.add(key)
 
     def run():
+        record = None
         try:
-            _summarize_one(chat, cid, idx, grp)
+            record = _summarize_one(chat, cid, idx, grp)
+        except Exception:
+            logging.exception('History chunk compaction could not finish for %s', cid)
         finally:
             with _LOCK:
+                if not record:
+                    chat._compaction_retry_at = time.monotonic() + RETRY_AFTER_SECONDS
                 _IN_FLIGHT.discard(key)
 
     threading.Thread(target=run, daemon=True, name='veil-history-compact').start()
@@ -190,7 +203,7 @@ def compacted_history_context(chat, *, schedule=True):
         return ''
     saved = _saved_chunks(chat)
     if schedule and any(cid not in saved for _, cid, _ in eligible):
-        compact_pending_chunks(chat, sync=False)
+        compact_pending_chunks(chat, eligible=eligible, saved=saved)
     lines = []
     for _, cid, _ in eligible:
         rec = saved.get(cid)
@@ -201,4 +214,4 @@ def compacted_history_context(chat, *, schedule=True):
         lines.append(prefix + rec['summary'])
     if not lines:
         return ''
-    return 'Earlier chat summaries (use search_chat_history for exact quotes):\n' + '\n'.join(lines)
+    return 'Earlier chat summaries (historical reference only; use search_chat_history for exact quotes):\n' + '\n'.join(lines)

@@ -1,4 +1,6 @@
 """End-to-end tests for immutable 20-round rolling history chunk compaction."""
+from dataclasses import replace
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
@@ -29,6 +31,8 @@ def _make_chat(root, *, history_rounds=4, chat_model=None, bg_model=None, daily_
         encoding='utf-8',
     )
     cfg = load_character(root, 'test')
+    if bg_model:
+        cfg = replace(cfg, background_provider=cfg.provider)
     store = Store(root / 'data')
     budget = Budget(store, daily_budget, daily_budget)
     chat_calls = []
@@ -56,6 +60,7 @@ def _seed_rounds(chat, count, *, start_time=None, prefix='r'):
             'message_id': f'a_{prefix}{i}', 'origin': 'reply',
             'time': (t + timedelta(minutes=1)).isoformat(),
         })
+    chat.recent()
 
 
 class HistoryCompactionTests(unittest.TestCase):
@@ -117,7 +122,7 @@ class HistoryCompactionTests(unittest.TestCase):
         sent = chat_calls[0]['messages']
         summary_idx = next(
             i for i, m in enumerate(sent)
-            if m['role'] == 'system' and isinstance(m.get('content'), str)
+            if m['role'] == 'assistant' and isinstance(m.get('content'), str)
             and 'Earlier chat summaries' in m['content']
         )
         history_indices = [
@@ -135,6 +140,63 @@ class HistoryCompactionTests(unittest.TestCase):
         poor_chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg, daily_budget=0.0)
         _seed_rounds(poor_chat, CHUNK_ROUNDS + 4, prefix='poor')
         self.assertEqual(compact_pending_chunks(poor_chat, sync=True), [])
+
+    def test_actual_80_round_window_summarizes_first_drop(self):
+        calls = []
+
+        def bg(messages, *, detail=False, **kwargs):
+            calls.append(messages[-1]['content'])
+            response = 'The earlier plan [chat:u_r0] [chat:u_r999].', 60, 15, 0
+            return response + ('stop',) if detail else response
+
+        chat, _ = _make_chat(self.root, history_rounds=80, bg_model=bg)
+        _seed_rounds(chat, 80)
+        self.assertFalse(compact_pending_chunks(chat, sync=True))
+        _seed_rounds(chat, 1, prefix='next')
+        self.assertEqual(chat.history_window['dropped_rounds'], 20)
+        saved, = compact_pending_chunks(chat, sync=True)
+        self.assertIn('[chat:u_r19]', calls[0])
+        self.assertNotIn('[chat:u_r20]', calls[0])
+        self.assertIn('[chat:u_r0]', saved['summary'])
+        self.assertNotIn('[chat:u_r999]', saved['summary'])
+        chat.start_new_conversation()
+        self.assertFalse(compacted_history_context(chat, schedule=False))
+
+    def test_middle_withdrawal_invalidates_summary_before_next_live_request(self):
+        def bg(messages, **kwargs):
+            return 'VOIDED_INTERIOR_MESSAGE [chat:a_r7].', 100, 30, 0, 'stop'
+
+        chat, sent = _make_chat(self.root, history_rounds=4, bg_model=bg)
+        _seed_rounds(chat, 24)
+        self.assertTrue(compact_pending_chunks(chat, sync=True))
+        self.assertIn('VOIDED_INTERIOR_MESSAGE', compacted_history_context(chat, schedule=False))
+        path = chat.store.root / chat.path
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+        for row in rows:
+            if row.get('message_id') == 'a_r7':
+                row['recalled'] = True
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        chat.recent()
+        self.assertFalse(compacted_history_context(chat, schedule=False))
+        # Keep the replacement generation out of this test; inspection is of the next actual request.
+        chat.background_model = None
+        chat.send('Continue.')
+        self.assertNotIn('VOIDED_INTERIOR_MESSAGE', str(sent[0]['messages']))
+
+    def test_provider_timeout_is_not_zero_cost_and_no_main_model_fallback(self):
+        def bg(*args, **kwargs):
+            raise TimeoutError('timed out waiting for the provider')
+
+        chat, main_calls = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        self.assertFalse(compact_pending_chunks(chat, sync=True))
+        costs = chat.store.read_incremental('costs.jsonl')
+        self.assertEqual([row['type'] for row in costs], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual(costs[-1]['accounting'], 'history-compaction-usage-unknown')
+        self.assertGreater(float(costs[-1]['amount']), 0)
+        chat.background_model = None
+        self.assertFalse(compact_pending_chunks(chat, sync=True))
+        self.assertEqual(main_calls, [])
 
 
 if __name__ == '__main__':
