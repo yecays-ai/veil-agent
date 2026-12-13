@@ -73,6 +73,8 @@ class Pr460EvidenceTests(unittest.TestCase):
             with self.subTest(entries=entries):
                 self.chat(*entries)
                 self.assertEqual(0, self.origins(claim, 'event:e1', 'memory:m1'))
+        self.chat(('u1', 'assistant', claim))
+        self.assertEqual(0, self.origins(claim, 'chat:u1'))
         self.chat(('u1', 'user', '周末不发消息'))
         self.assertEqual(0, self.origins('周末不发消息', 'event:e1', 'memory:m1'))
 

@@ -39,10 +39,10 @@ class ChatSearchTests(unittest.TestCase):
         self.assertIn('[*]', first)
         self.assertIn('Did they give a date?', first)
 
-    def test_relationship_evidence_refs_are_only_for_saved_user_messages(self):
+    def test_saved_chat_refs_identify_both_speakers(self):
         log = [
             row('user', 'A shared habit with a badge.', '2026-10-01T12:00:00+00:00', message_id='source_1'),
-            row('assistant', 'I guessed a badge habit.', '2026-10-01T12:01:00+00:00', message_id='not-a-source'),
+            row('assistant', 'I guessed a badge habit.', '2026-10-01T12:01:00+00:00', message_id='assistant_1'),
             row('user', 'Withdrawn badge habit.', '2026-10-01T12:02:00+00:00', message_id='withdrawn', recalled=True),
             row('user', 'Bad badge identifier.', '2026-10-01T12:03:00+00:00', message_id='unsafe id'),
         ]
@@ -51,7 +51,7 @@ class ChatSearchTests(unittest.TestCase):
                 text, found = search_chat(log, keywords, **dates)
                 self.assertTrue(found)
                 self.assertIn('[chat:source_1] A shared habit', text)
-                self.assertNotIn('chat:not-a-source', text)
+                self.assertIn('you: [chat:assistant_1] I guessed a badge habit.', text)
                 self.assertNotIn('chat:withdrawn', text)
                 self.assertNotIn('chat:unsafe id', text)
 
