@@ -27,7 +27,7 @@ class FakeIconManager:
             raise self.fail_restore
         self.restored.append(snapshot_id)
         return {
-            'status': 'ok',
+            'status': 'success',
             'snapshot_id': snapshot_id,
             'restored_count': 2,
             'skipped_conflicts': [],
@@ -183,9 +183,14 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertTrue((self.desktop / '图片' / 'a.png').exists())
         self.assertEqual((self.desktop / '图片' / 'a.png').read_bytes(), b'OLD-A')
 
-        # Report clearly states the conflict and icon restore used the exact snapshot
+        # Report the conflict without replaying any old icon positions yet.
         self.assertIn('原位置已有新文件，未覆盖', revert_text)
         self.assertIn('a.png', revert_text)
+        self.assertEqual(icon_mgr.restored, [])
+        a.unlink()
+        self.assertEqual(tools.revert()[1], '成功')
+        self.assertEqual(icon_mgr.restored, ['snap-test-1'])
+        self.assertEqual(tools.revert()[1], '成功')
         self.assertEqual(icon_mgr.restored, ['snap-test-1'])
 
     def test_revert_handles_auto_arrange_icon_error_gracefully(self):
@@ -201,9 +206,12 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertEqual(state, '成功')
 
         revert_text, revert_state, _ = tools.revert()
-        self.assertEqual(revert_state, '成功')
+        self.assertEqual(revert_state, '部分撤回')
         self.assertTrue(f.exists())
         self.assertIn('自动排列', revert_text)
+        icon_mgr.fail_restore = None
+        self.assertEqual(self._make_tools(icon_mgr=icon_mgr).revert()[1], '成功')
+        self.assertEqual(icon_mgr.restored, ['snap-test-1'])
 
     def test_desktop_tidy_tools_are_always_on(self):
         for name in ('desktop_list', 'desktop_find_file', 'desktop_tidy_apply', 'desktop_tidy_revert',
@@ -259,7 +267,7 @@ class DesktopTidyTests(unittest.TestCase):
             {'moves': [{'source': 'changing.txt', 'destination': '文档/changing.txt'}]},
             approval=approve_and_mutate,
         )
-        self.assertEqual(state, '成功')
+        self.assertEqual(state, '出错')
         self.assertIn('已变化', text)
         self.assertTrue(f.exists())
         self.assertFalse((self.desktop / '文档' / 'changing.txt').exists())
@@ -449,7 +457,7 @@ class DesktopTidyTests(unittest.TestCase):
             {'moves': [{'source': 'photo_move.txt', 'destination': '分类/photo_move.txt'}]},
             approval=approve_and_swap_junction,
         )
-        self.assertEqual(state, '成功', text)
+        self.assertEqual(state, '出错', text)
         self.assertIn('目录边界校验未通过', text)
         self.assertTrue(f.exists(), 'file must stay at original path when target dir becomes a junction')
         self.assertFalse((outside / 'photo_move.txt').exists(), 'file must never escape into junction target')
@@ -502,11 +510,67 @@ class DesktopTidyTests(unittest.TestCase):
                 {'moves': [{'source': 'stay.txt', 'destination': 'sub/stay.txt'}]},
                 approval=lambda _p: 'y',
             )
-        self.assertEqual(state, '成功')
+        self.assertEqual(state, '出错')
         self.assertIn('跨盘移动不支持', text)
         self.assertTrue(f.exists())
         self.assertEqual(f.read_text(encoding='utf-8'), 'STAY-HERE')
         self.assertFalse((self.desktop / 'sub' / 'stay.txt').exists())
+
+    def test_skipped_item_does_not_block_revert_or_prune_preexisting_folder(self):
+        folder = self.desktop / 'existing'
+        folder.mkdir()
+        (self.desktop / 'a.txt').write_text('a')
+        (self.desktop / 'b.txt').write_text('b')
+        (self.desktop / 'occupied.txt').write_text('unrelated')
+        tools = self._make_tools()
+        self.assertEqual(tools.apply({'summary': 'line\u2028separator', 'moves': [
+            {'source': 'a.txt', 'destination': 'existing/a.txt'},
+            {'source': 'b.txt', 'destination': 'occupied.txt'},
+        ]}, approval=lambda _: 'y')[1], '成功')
+        reopened = self._make_tools()
+        run, = reopened.list_runs()
+        self.assertEqual(run['summary'], 'line\u2028separator')
+        (self.desktop / 'b.txt').write_text('user edited the skipped file')
+        self.assertEqual(reopened.revert()[1], '成功')
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(list(folder.iterdir()), [])
+        self.assertEqual((self.desktop / 'a.txt').read_text(), 'a')
+        self.assertEqual((self.desktop / 'occupied.txt').read_text(), 'unrelated')
+
+    def test_reopen_revert_reports_missing_unrecorded_move(self):
+        from unittest.mock import patch
+        src = self.desktop / 'a.txt'
+        src.write_text('original')
+        tools = self._make_tools()
+        save = tools.executor.save_runs
+        def stop_after_wal(rows):
+            if not rows[-1]['moved']:
+                return save(rows)
+            raise OSError('write failed')
+
+        with patch.object(tools.executor, 'save_runs', side_effect=stop_after_wal):
+            self.assertEqual(tools.apply({'moves': [
+                {'source': 'a.txt', 'destination': 'box/a.txt'},
+            ]}, approval=lambda _: 'y')[1], '出错')
+        (self.desktop / 'box' / 'a.txt').rename(self.desktop / 'moved-again.txt')
+        reopened = self._make_tools()
+        self.assertEqual(reopened.revert()[1], '部分撤回')
+        self.assertEqual((self.desktop / 'moved-again.txt').read_text(), 'original')
+
+    def test_reopen_revert_reconciles_file_restored_before_write_failed(self):
+        from unittest.mock import patch
+        src = self.desktop / 'a.txt'
+        src.write_text('original')
+        tools = self._make_tools()
+        self.assertEqual(tools.apply({'moves': [
+            {'source': 'a.txt', 'destination': 'box/a.txt'},
+        ]}, approval=lambda _: 'y')[1], '成功')
+        with patch.object(tools.executor, 'save_runs', side_effect=OSError('write failed')):
+            self.assertEqual(tools.revert()[1], '出错')
+        reopened = self._make_tools()
+        self.assertEqual(reopened.revert()[1], '成功')
+        self.assertEqual(src.read_text(), 'original')
+        self.assertTrue(reopened.list_runs()[0]['moved'][0]['restored'])
 
     def test_filesystem_tools_binds_real_desktop_icons_manager(self):
         from veil.core.veil_agent import Store, load_character

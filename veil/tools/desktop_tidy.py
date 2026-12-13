@@ -17,7 +17,7 @@ DESKTOP_TIDY_TOOL_SCHEMAS = [
         description=(
             'Organize files in a Windows user folder (default desktop) using one fixed per-file move/trash list '
             f'(up to {MAX_MOVES_PER_PLAN} files per plan; same-volume move only; directories are not moved as a whole). '
-            'First scan with desktop_list, then pass exact source -> destination items. '
+            'Scan with desktop_list if available; otherwise use only exact paths supplied by the user. '
             'Lan sees the full list and approves once; files added or changed later are skipped. Supports revert.'
         ),
         inputSchema={
@@ -81,9 +81,10 @@ DESKTOP_TIDY_TOOL_SCHEMAS = [
 
 def _format_apply_result(record):
     persist_error = record.get('_persist_error', '')
-    lines = [f'桌面整理已完成（tidy_id: {record["tidy_id"]}，目录：{record["folder"]}）。']
     moved = record.get('moved') or []
     skipped = record.get('skipped') or []
+    outcome = '桌面整理已中止' if persist_error else '桌面整理已完成' if moved else '桌面整理未搬运任何文件'
+    lines = [f'{outcome}（tidy_id: {record["tidy_id"]}，目录：{record["folder"]}）。']
     lines.append(f'已搬运 {len(moved)} 项，跳过 {len(skipped)} 项。')
     if persist_error:
         lines.append(f'警告：记录保存失败，已停止后续搬运：{persist_error}')
@@ -113,7 +114,7 @@ def _format_revert_result(record):
     already = revert_info.get('already_restored') or []
     heading = (
         f'桌面整理部分撤回，存在未覆盖冲突或缺失（tidy_id: {tidy_id}）。'
-        if (conflicts or missing)
+        if not revert_info.get('complete')
         else f'桌面整理撤回完成（tidy_id: {tidy_id}）。'
     )
     lines = [

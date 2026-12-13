@@ -36,6 +36,13 @@ def file_fingerprint(path: Path):
     return [int(st.st_size), int(st.st_mtime_ns), int(getattr(st, 'st_ino', 0))]
 
 
+def matches_file(path: Path, fingerprint):
+    try:
+        return fingerprint is not None and path.is_file() and file_fingerprint(path) == fingerprint
+    except OSError:
+        return False
+
+
 def clean_rel_parts(raw):
     if not isinstance(raw, str):
         return None, '路径必须是字符串。'
@@ -182,7 +189,7 @@ class FileBatchExecutor:
         if not self.runs_path or not self.runs_path.exists():
             return []
         rows = []
-        for line in self.runs_path.read_text(encoding='utf-8').splitlines():
+        for line in self.runs_path.read_text(encoding='utf-8').split('\n'):
             line = line.strip()
             if not line:
                 continue
@@ -477,7 +484,7 @@ class FileBatchExecutor:
                     })
                 break
 
-        record['status'] = 'partial_save_error' if persist_error else 'done'
+        record['status'] = 'partial_save_error' if persist_error else 'done' if moved else 'no_moves'
         if not persist_error:
             try:
                 self.upsert_run(record)
@@ -485,23 +492,33 @@ class FileBatchExecutor:
                 persist_error = str(exc)
 
         record['_persist_error'] = persist_error
-        return record, ('出错' if persist_error else '成功'), ''
+        return record, ('成功' if moved and not persist_error else '出错'), ''
 
     def _reconcile_unrecorded_moves(self, record, folder_root: Path):
         """Recover files moved on disk before a crash/log-save failure; flag modified targets as conflicts."""
         moved = record.setdefault('moved', [])
-        recorded_sources = {item['source'].casefold() for item in moved}
+        recorded_sources = {item['source'].casefold() for item in [*moved, *record.get('skipped', [])]}
         unverified_conflicts = []
         for entry in record.get('planned_moves') or []:
             src_rel = entry.get('source', '')
             if not src_rel or src_rel.casefold() in recorded_sources:
                 continue
-            dst_abs = (Path(entry['trash_path'])
-                       if entry.get('action') == 'trash' and entry.get('trash_path')
-                       else folder_root.joinpath(*entry['destination'].split('/')))
-            if not dst_abs.exists() or not dst_abs.is_file():
-                continue
             expected_fp = entry.get('fingerprint')
+            src_parts = src_rel.split('/')
+            if not check_path_boundary(folder_root, src_parts) and matches_file(
+                    folder_root.joinpath(*src_parts), expected_fp):
+                continue
+            trash = entry.get('action') == 'trash' and entry.get('trash_path')
+            dst_root = Path(record['trash_base']) if trash else folder_root
+            dst_parts = src_parts if trash else entry['destination'].split('/')
+            dst_abs = dst_root.joinpath(*dst_parts)
+            if check_path_boundary(dst_root, dst_parts) or not dst_abs.is_file():
+                unverified_conflicts.append({
+                    'source': src_rel,
+                    'destination': entry['destination'],
+                    'reason': '无法在原位置或目标位置确认原件，未移动任何文件。',
+                })
+                continue
             if expected_fp is not None:
                 try:
                     actual_fp = file_fingerprint(dst_abs)
@@ -594,6 +611,10 @@ class FileBatchExecutor:
                 continue
 
             if not cur_abs.exists():
+                if matches_file(src_abs, item.get('fingerprint')):
+                    item['restored'] = True
+                    already_restored.append({'source': item['source'], 'destination': item['destination']})
+                    continue
                 missing.append({
                     'source': item['source'],
                     'destination': item['destination'],
@@ -648,16 +669,16 @@ class FileBatchExecutor:
 
             item['restored'] = True
             restored.append({'source': item['source'], 'destination': item['destination']})
-            if item.get('action') == 'move':
-                prune_empty_parents(cur_abs.parent, folder_root)
-            elif item.get('action') == 'trash' and trash_stop is not None:
+            if item.get('action') == 'trash' and trash_stop is not None:
                 prune_empty_parents(cur_abs.parent, trash_stop)
 
-        hook_result = {}
-        if callable(after_files_restored_hook):
-            hook_result = after_files_restored_hook(record) or {}
-
         has_incomplete = bool(conflicts or missing)
+        previous = record.get('revert') or {}
+        icon_restore = previous.get('icon_restore')
+        if not has_incomplete and record.get('moved') and callable(after_files_restored_hook) and (
+                not icon_restore or icon_restore.get('status') != 'success'):
+            icon_restore = (after_files_restored_hook(record) or {}).get('icon_restore')
+        has_incomplete |= bool(icon_restore and icon_restore.get('status') != 'success')
         revert_info = {
             'time': _now_iso(),
             'restored': restored,
@@ -665,7 +686,7 @@ class FileBatchExecutor:
             'conflicts': conflicts,
             'missing': missing,
             'complete': not has_incomplete,
-            **hook_result,
+            **({'icon_restore': icon_restore} if icon_restore else {}),
         }
         record['revert'] = revert_info
         record['status'] = 'reverted_partial' if has_incomplete else 'reverted'

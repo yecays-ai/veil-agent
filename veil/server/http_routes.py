@@ -31,6 +31,10 @@ class ApiRoutes:
     def _header_guard(self):
         return self._guard(self.headers.get('X-Token'))
 
+    def _desktop_tidy(self):
+        tools = getattr(self.hub.chat, 'tools', None)
+        return getattr(getattr(tools, 'files', tools), 'desktop_tidy', None)
+
     def _get_memory(self, url, query):
         if not self._header_guard():
             return
@@ -117,7 +121,7 @@ class ApiRoutes:
                             env_lock.release()
             snapshot = self.hub.snapshot(after)
             if self.chat_device() != 'phone':
-                tidy = getattr(getattr(getattr(self.hub, 'chat', None), 'tools', None), 'desktop_tidy', None)
+                tidy = self._desktop_tidy()
                 if tidy is not None and tidy.enabled:
                     try:
                         snapshot['desktop_tidy_runs'] = tidy.list_runs(limit=15)

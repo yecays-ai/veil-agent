@@ -533,7 +533,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(400, {'error': str(exc)})
 
     def _post_desktop_tidy_revert(self, body):
-        tidy = getattr(getattr(self.hub.chat, 'tools', None), 'desktop_tidy', None)
+        tidy = self._desktop_tidy()
         if tidy is None:
             self._send(400, {'error': '桌面整理工具不可用'})
             return

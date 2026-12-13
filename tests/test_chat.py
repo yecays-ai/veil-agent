@@ -1068,6 +1068,14 @@ output_cny_per_million = "8"
         result = model_tool_result('desktop_read_text_file', body, '成功')
         self.assertIn('<untrusted_desktop_file_1>\n' + body + '\n</untrusted_desktop_file_1>', result)
 
+    def test_tidy_files_stay_untrusted_even_when_a_move_or_undo_is_incomplete(self):
+        body = 'Notes.txt remains in its original location.'
+        for name in ('desktop_tidy_apply', 'desktop_tidy_revert'):
+            for state in ('成功', '出错', '部分撤回'):
+                with self.subTest(name=name, state=state):
+                    self.assertIn('<untrusted_desktop_file>\n' + body + '\n</untrusted_desktop_file>',
+                                  model_tool_result(name, body, state))
+
     def test_external_content_cannot_close_its_untrusted_boundary(self):
         for name, label in (('mcp__example__read', 'mcp'), ('browser', 'browser'),
                             ('xiaohongshu', 'xiaohongshu'), ('windows_observe', 'windows_desktop'),
