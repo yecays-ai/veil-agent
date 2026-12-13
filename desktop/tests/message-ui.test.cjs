@@ -37,21 +37,35 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
   assert.equal(sandbox.formatVoiceTime(0.38), '0:01');
   assert.equal(sandbox.formatVoiceTime(125.2), '2:05');
   const document = { createElement: tag => ({
-    tag, parts: [], append(...items) { this.parts.push(...items); },
+    tag, parts: [], dataset: {}, listeners: {}, paused: true, currentTime: 0,
+    addEventListener(name, handler) { this.listeners[name] = handler; },
+    append(...items) { this.parts.push(...items); },
     appendChild(item) { this.parts.push(item); }, setAttribute() {},
   }) };
   const local = {
     characterName: () => 'Ghost', document, window: { veilIcon: () => '' },
     formatVoiceTime: sandbox.formatVoiceTime,
   };
-  vm.runInNewContext(functionSource('function createVoiceBubble(', 'function formatAttachmentSize(') +
+  const voiceHelpers = fs.readFileSync(path.join(__dirname, '..', 'chat-bubbles.js'), 'utf8');
+  vm.runInNewContext(voiceHelpers.slice(voiceHelpers.indexOf('function syncVoiceClock(')) +
+    functionSource('function createVoiceBubble(', 'function formatAttachmentSize(') +
     '\nthis.createVoiceBubble=createVoiceBubble;', local);
   const bubble = local.createVoiceBubble('assistant', 'test', { localUrl: 'fixture.wav' });
   const clock = bubble.parts[0].parts[2];
   const audio = bubble.parts[1];
   assert.equal(clock.textContent, '--:--');
   audio.duration = 12.4;
-  audio.onloadedmetadata();
+  audio.paused = true; audio.currentTime = 0;
+  audio.listeners.loadedmetadata();
+  assert.equal(clock.textContent, '0:12');
+  audio.paused = false; audio.currentTime = 4.2;
+  audio.listeners.timeupdate();
+  assert.equal(clock.textContent, '0:04 / 0:12');
+  audio.paused = true;
+  audio.listeners.pause();
+  assert.equal(clock.textContent, '0:04 / 0:12');
+  audio.ended = true;
+  audio.listeners.ended();
   assert.equal(clock.textContent, '0:12');
 });
 

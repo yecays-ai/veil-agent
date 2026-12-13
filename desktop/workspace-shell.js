@@ -35,6 +35,7 @@
   const PAGE_META = {
     chat: { crumb: '日常 · 对话', title: '聊天对话' },
     life: { crumb: '日常 · 记录', title: '生活记录与日历' },
+    together: { crumb: '日常 · 一起的日子', title: '一起的日子' },
     activity: { crumb: '日常 · 节律', title: '自主活动与伴随' },
     'brain-home': { crumb: 'VEIL Brain · 概览', title: '记忆系统总览' },
     memory: { crumb: 'VEIL Brain · 记忆库', title: '统一记忆库' },
@@ -326,6 +327,7 @@
     if (document.body.dataset.currentPage !== page) return false;
     if (page === 'peter') window.peterLoadPage?.();
     if (page === 'life') window.loadLife?.();
+    if (page === 'together') window.veilChatArchive.loadTogether();
     if (page === 'mcp') window.loadMCP?.();
     const open = { memory: 'openMemory', 'workspace-events': 'openEvent', 'brain-recall': 'openRecallTurn' }[page];
     if (target && open) window.veilBrain?.[open]?.(target);

@@ -8,7 +8,7 @@ const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
 // Style ownership is the last layer that still defines a rule; historical duplicate layers were
 // removed in the G1 CSS closeout, so cascade-level assertions read the merged load order.
 const CSS_FILES = ['chat.css', 'chat-photo-stack.css', 'desktop-redesign.css', 'desktop-visual-system.css', 'glass.css',
-  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'mobile.css', 'vendor-nouislider.css', 'chat-model-controls.css'];
+  'workspace-shell.css', 'workspace-mcp.css', 'chat-theme.css', 'chat-archive.css', 'mobile.css', 'vendor-nouislider.css', 'chat-model-controls.css'];
 const stylesheetLinks = html => [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"/g)]
   .map(([, href]) => href);
 const readCssAll = async () =>
@@ -396,7 +396,7 @@ test('diagnostics labels unconfirmed links and copies a server report', async ()
     assert.match(html, new RegExp('id="' + id + '"'), id);
   assert.match(html, /<script src="diagnostics-page\.js"><\/script>/);
   assert.ok(html.indexOf('chat.js') < html.indexOf('diagnostics-page.js'));
-  assert.match(js, /\['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics'\]/);
+  assert.match(js, /'diagnostics'[^\]]*\]\.includes\(name\)/);
   assert.match(js, /window\.diagnosticsLoad\(\)/);
   assert.match(page, /fetchJson\('\/api\/diagnostics\/overview'\)/);
   assert.match(page, /fetchJson\('\/api\/diagnostics\/report\?scope=overview&hours=72'\)/);

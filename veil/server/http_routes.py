@@ -437,6 +437,16 @@ class ApiRoutes:
             if self._header_guard():
                 self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
                                  'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
+        elif url.path in ('/api/chat/search', '/api/chat/together'):
+            if self._header_guard():
+                from veil.server import chat_archive
+                chat = self.hub.chat
+                if chat is None:
+                    self._send(503, {'error': '聊天记录还没准备好。'})
+                elif url.path.endswith('/search'):
+                    self._send(*chat_archive.search(chat, query))
+                else:
+                    self._send(*chat_archive.together(chat))
         elif url.path.startswith('/game/'):
             self._get_game(url)
         elif url.path.startswith('/api/brain/'):
@@ -983,6 +993,13 @@ class ApiRoutes:
                 raise ValueError
         except ValueError:
             self._send(400, {'error': 'bad request'})
+            return
+        if url.path == '/api/chat/together':
+            from veil.server import chat_archive
+            if self.hub.chat is None:
+                self._send(503, {'error': '聊天记录还没准备好。'})
+            else:
+                self._send(*chat_archive.together(self.hub.chat, body))
             return
         if url.path == '/api/chat/translate':
             from veil.server.chat_translation import translate_bubble

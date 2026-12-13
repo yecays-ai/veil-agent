@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
 from tests.timeline_support import timeline_texts, without_time
@@ -149,6 +149,36 @@ output_cny_per_million = "8"
         self.assertEqual(marked() + marked('Unread by Lan'), [])
         reopened.send('Next synthetic wake', autonomy=True, persist_user=False)
         self.assertFalse(any('New batch' in m for m in marked() + marked('Unread by Lan')))
+
+    def test_chat_archive_search_and_together_use_surviving_chat(self):
+        from urllib.parse import urlencode
+
+        today = datetime.now().astimezone()
+        yesterday = today - timedelta(days=1)
+        for role, text, msg_id, stamp in (
+            ('user', '一起去邮局', 'lan-1', yesterday),
+            ('assistant', '好，我也去', 'answer-1', yesterday),
+            ('assistant', '撤回的邮局', 'recalled-1', yesterday),
+            ('assistant', '今天只有我发了', 'answer-2', today),
+        ):
+            self.store.append('test/chat.jsonl', {'role': role, 'content': text, 'time': stamp.isoformat(),
+                                                 'message_id': msg_id, 'recalled': msg_id == 'recalled-1'})
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        search = '/api/chat/search?' + urlencode({'q': '邮局'})
+        self.assertEqual(self.call(search, token='wrong')[0], 403)
+        self.assertEqual([row['id'] for row in self.call(search)[1]['items']], ['lan-1'])
+        around = self.call('/api/chat/search?id=lan-1')[1]['items']
+        self.assertEqual([row['id'] for row in around], ['lan-1', 'answer-1', 'answer-2'])
+        self.assertEqual(self.call('/api/chat/search?id=recalled-1')[0], 404)
+
+        path = '/api/chat/together'
+        self.assertIsNone(self.call(path)[1]['days'])
+        self.assertEqual(self.call(path, {'since': (today + timedelta(days=1)).date().isoformat()})[0], 400)
+        self.assertEqual(self.call(path, {'since': yesterday.date().isoformat()})[0], 200)
+        result = self.call(path)[1]
+        self.assertEqual((result['days'], result['streak'], result['lit_today']), (2, 1, False))
+        self.assertEqual(result['activity'][yesterday.date().isoformat()], 2)
+        self.model.assert_not_called()
 
     def test_context_snapshots_report_readiness_missing_and_real_sent_steps(self):
         from veil.system import request_snapshots

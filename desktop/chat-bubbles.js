@@ -324,3 +324,19 @@ function quoteMessage(node){
   box.focus();box.setSelectionRange(box.value.length,box.value.length);
 }
 function clearQuote() {pendingQuote=null;$('quote-bar').hidden=true;}
+
+function syncVoiceClock(clock, audio, seconds) {
+  if (Number.isFinite(seconds) && seconds > 0) clock.dataset.duration = seconds;
+  const duration = formatVoiceTime(Number.isFinite(audio?.duration) && audio.duration > 0 ? audio.duration : Number(clock.dataset.duration));
+  const playing = audio && !audio.ended && (!audio.paused || audio.currentTime > 0);
+  clock.textContent = playing
+    ? (audio.currentTime < 1 ? '0:00' : formatVoiceTime(audio.currentTime)) + ' / ' + duration
+    : duration;
+}
+
+function bindVoiceClock(clock, audio, duration) {
+  const update = () => syncVoiceClock(clock, audio);
+  syncVoiceClock(clock, audio, duration);
+  for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause', 'ended'])
+    audio.addEventListener(event, update);
+}

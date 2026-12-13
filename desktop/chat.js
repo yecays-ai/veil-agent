@@ -100,7 +100,7 @@ function expireToast(node,text){
   node.expiryTimer=setTimeout(()=>node.remove(),Math.min(15000,Math.max(2000,text.length*80)));
 }
 function setPage(name){
-  if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
+  if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics','together'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
   if(detachedView&&name!==detachedView&&!(['memory','workspace-events'].includes(detachedView)&&['memory','workspace-events'].includes(name)))return;
   document.body.dataset.currentPage=name;
   document.querySelectorAll('[data-page]').forEach(button=>{
@@ -247,7 +247,7 @@ function formatVoiceTime(seconds){if(!Number.isFinite(seconds)||seconds<=0)retur
 function updateVoiceMessage(node,media){
   const wrap=node.querySelector('.msg-voice');if(!wrap)return;
   const clock=wrap.querySelector('.voice-clock');
-  if(clock&&Number.isFinite(media.duration)&&media.duration>0)clock.textContent=formatVoiceTime(media.duration);
+  if(clock) syncVoiceClock(clock,wrap.querySelector('audio'),media.duration);
   const transcript=(media.transcript||'').trim();
   let textBox=wrap.querySelector('.voice-transcript');
   if(!textBox){textBox=document.createElement('div');textBox.className='voice-transcript';textBox.hidden=true;wrap.appendChild(textBox)}
@@ -275,8 +275,7 @@ function createVoiceBubble(kind,text,media){
   const audio=document.createElement('audio');audio.preload='metadata';audio.hidden=true;
   audio.setAttribute('aria-label',kind==='assistant'?(characterName()+' 的语音消息'):'语音消息');
   if(media.localUrl)audio.src=media.localUrl;else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{audio.src=url}).catch(()=>{});
-  const updateDuration=()=>{if(Number.isFinite(audio.duration)&&audio.duration>0)clock.textContent=formatVoiceTime(audio.duration)};
-  audio.onloadedmetadata=updateDuration;audio.ondurationchange=updateDuration;
+  bindVoiceClock(clock,audio,media.duration);
   audio.onended=()=>{play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')};
   play.onclick=async()=>{if(audio.paused){try{await audio.play();play.innerHTML=window.veilIcon('pause',16);play.setAttribute('aria-label','暂停语音');wrap.classList.add('playing')}catch{status.textContent='这段语音播不了'}}else{audio.pause();play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')}};
   row.append(play,wave,clock);wrap.append(row,audio,status);
