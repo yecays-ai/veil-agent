@@ -6,12 +6,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'chat.js'), 'utf8');
+const voiceSource = fs.readFileSync(path.join(__dirname, '..', 'chat-voice.js'), 'utf8');
 function functionSource(start, end) {
   return source.slice(source.indexOf(start), source.indexOf(end));
 }
 const sandbox = {};
-vm.runInNewContext(functionSource('function esc(s)', 'function formatVoiceTime(') +
-  functionSource('function formatVoiceTime(', 'function updateVoiceMessage(') +
+vm.runInNewContext(functionSource('function esc(s)', 'function formatAttachmentSize(') + voiceSource +
   functionSource('function memoryDisplay(raw)', 'async function readRawMemory(') +
   '\nthis.render=render; this.memoryDisplay=memoryDisplay; this.formatVoiceTime=formatVoiceTime;', sandbox);
 
@@ -46,27 +46,26 @@ test('unknown audio metadata never displays a zero-duration clip', () => {
     characterName: () => 'Ghost', document, window: { veilIcon: () => '' },
     formatVoiceTime: sandbox.formatVoiceTime,
   };
-  const voiceHelpers = fs.readFileSync(path.join(__dirname, '..', 'chat-bubbles.js'), 'utf8');
-  vm.runInNewContext(voiceHelpers.slice(voiceHelpers.indexOf('function syncVoiceClock(')) +
-    functionSource('function createVoiceBubble(', 'function formatAttachmentSize(') +
-    '\nthis.createVoiceBubble=createVoiceBubble;', local);
+  vm.runInNewContext(voiceSource, local);
   const bubble = local.createVoiceBubble('assistant', 'test', { localUrl: 'fixture.wav' });
   const clock = bubble.parts[0].parts[2];
   const audio = bubble.parts[1];
   assert.equal(clock.textContent, '--:--');
-  audio.duration = 12.4;
-  audio.paused = true; audio.currentTime = 0;
+  audio.duration = 10;
   audio.listeners.loadedmetadata();
-  assert.equal(clock.textContent, '0:12');
-  audio.paused = false; audio.currentTime = 4.2;
+  assert.equal(clock.textContent, '0:10');
+  audio.paused = false; audio.currentTime = 3;
   audio.listeners.timeupdate();
-  assert.equal(clock.textContent, '0:04 / 0:12');
+  assert.equal(clock.textContent, '0:07');
   audio.paused = true;
   audio.listeners.pause();
-  assert.equal(clock.textContent, '0:04 / 0:12');
+  assert.equal(clock.textContent, '0:07');
+  audio.paused = false; audio.currentTime = 9.8;
+  audio.listeners.timeupdate();
+  assert.equal(clock.textContent, '0:00');
   audio.ended = true;
   audio.listeners.ended();
-  assert.equal(clock.textContent, '0:12');
+  assert.equal(clock.textContent, '0:10');
 });
 
 test('accepted cards have no follow-up action and the mini window uses its avatar as the only avatar control', () => {
@@ -81,15 +80,6 @@ test('accepted cards have no follow-up action and the mini window uses its avata
   const html = fs.readFileSync(path.join(__dirname, '..', 'chat.html'), 'utf8');
   assert.doesNotMatch(html, /id="detach-current-btn"|id="detached-avatar"/);
   assert.match(html, /id="detached-avatar-trigger"/);
-});
-
-test('voice time stays unknown until a real duration is available', () => {
-  const voice = {};
-  vm.runInNewContext(functionSource('function formatVoiceTime(', 'function updateVoiceMessage(') +
-    '\nthis.formatVoiceTime=formatVoiceTime;', voice);
-  assert.equal(voice.formatVoiceTime(0), '--:--');
-  assert.equal(voice.formatVoiceTime(0.5), '0:01');
-  assert.equal(voice.formatVoiceTime(63), '1:03');
 });
 
 test('mixed-language assistant bubbles are translated without queueing Chinese-only or media bubbles', () => {

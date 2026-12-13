@@ -626,7 +626,7 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   const media = {id:'fictional-voice', transcription_error:'try again'};
   const ctx = {unsentVoiceBlobs: new Map(), api: async () => ({status: 404, ok: false, json: async () => ({error:'invalid voice'})})};
   vm.createContext(ctx);
-  vm.runInContext(js.slice(js.indexOf('function updateVoiceMessage'), js.indexOf('function createVoiceBubble')) +
+  vm.runInContext(await read('chat-voice.js') +
     js.slice(js.indexOf('async function retryVoice'), js.indexOf("voiceHold.addEventListener('click'")), ctx);
   await ctx.retryVoice(media, button, wrap);
   assert.equal(nodes['.voice-status'].textContent, '录音已不存在，请重新录制');
