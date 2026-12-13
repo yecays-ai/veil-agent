@@ -13,6 +13,8 @@ TOOL_ACCESS = {
     'breath_search': 'rd',
     'create_directory': 'w',
     'delete_file': 'w',
+    'desktop_tidy_apply': 'w',
+    'desktop_tidy_revert': 'w',
     'directory_tree': 'rd',
     'edit_file': 'w',
     'get_file_info': 'rd',

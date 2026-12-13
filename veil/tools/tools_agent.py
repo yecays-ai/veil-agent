@@ -24,6 +24,7 @@ from veil.integrations.xiaohongshu_tools import XHS_TOOL_NAMES, XiaohongshuTools
 from veil.tools.desktop_files import (DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES,
                            DesktopFileReadTools, DesktopFileTools, keep_previous_version,
                            replace_file_bytes)
+from veil.tools.desktop_tidy import DESKTOP_TIDY_TOOL_NAMES, DesktopTidyTools
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
 from veil.windows.windows_interaction import (
     WINDOWS_INTERACTION_TOOL_NAMES,
@@ -99,6 +100,8 @@ def tool_policy(name):
         return 'desktop_control'
     if name in DESKTOP_FILE_TOOL_NAMES:
         return 'desktop_create'
+    if name in DESKTOP_TIDY_TOOL_NAMES:
+        return 'desktop_tidy'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
     if name in OWN_WORK:
@@ -289,6 +292,18 @@ class FilesystemTools:
             Path(store.root) / cfg.id / 'desktop-created.json',
             Path(store.root) / cfg.id / 'own-work-versions' / 'desktop',
             lambda: self.lab / 'trash' if self.lab else None)
+        desktop_tidy_enabled = (
+            (os.name == 'nt' and interaction_settings.get('enabled') is True and not interaction_error)
+            or (getattr(cfg, 'desktop_file_read', None) or {}).get('enabled', False)
+        )
+        self.desktop_tidy = DesktopTidyTools(
+            desktop_tidy_enabled,
+            runs_path=Path(store.root) / cfg.id / 'desktop_tidy_runs.jsonl',
+            trash_root=Path(store.root) / cfg.id / 'desktop_tidy_trash',
+            icon_manager_for=lambda: getattr(self.windows_interaction_tools, 'desktop_icons_manager', None),
+            cfg=cfg,
+        )
+        self.tools.extend(self.desktop_tidy.tools)
         if cfg.tools is None:
             self.enabled = False
             self.description = 'You have no tools (cannot open files/folders or run scripts). '
@@ -572,6 +587,13 @@ class FilesystemTools:
             description += (identity_text("desktop_create_file creates new files in {user_name}'s Desktop, Documents or Pictures "
                             'folder without asking, and can rewrite files you created there; '
                             'desktop_move_to_trash moves those into lab/trash/. {user_name}\'s own files are never changed. ', self.cfg))
+        if any(name in DESKTOP_TIDY_TOOL_NAMES for name in names):
+            description += (identity_text(
+                'desktop_tidy_apply organizes files in {user_name}\'s Desktop/Documents/Pictures/Downloads using one '
+                'fixed move/trash list approved once by {user_name}; desktop_tidy_revert safely restores files first '
+                '(never overwriting new files at original paths) and then restores the desktop icon snapshot. ',
+                self.cfg,
+            ))
         if any(name in DESKTOP_FILE_READ_TOOL_NAMES for name in names):
             description += (identity_text('Read-only access to visible items in {user_name}\'s Windows Desktop, Documents, Downloads '
                             'and Pictures: list folders, find exact filenames, read .txt/.md up to 256 KB, '
@@ -681,6 +703,11 @@ class FilesystemTools:
             if desktop_reads is None:
                 return 'Read-only Desktop file access is not available for this character or platform.', '被拒绝', name
             return desktop_reads.invoke(name, args)
+        if name in DESKTOP_TIDY_TOOL_NAMES:
+            desktop_tidy = getattr(self, 'desktop_tidy', None)
+            if desktop_tidy is None:
+                return 'Desktop tidy is not available for this character or platform.', '被拒绝', name
+            return desktop_tidy.invoke(name, args, approval, should_stop=should_stop)
         if name in WEB_TOOL_NAMES:
             if self.web_tools is None:
                 return 'This web tool is unavailable for the current role.', '被拒绝', name

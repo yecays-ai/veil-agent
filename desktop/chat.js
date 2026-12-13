@@ -717,7 +717,7 @@ function activityDetails(record){
   lines.push('本次费用：¥'+record.cost_cny);
   return lines.join('\n');
 }
-const TOOL_LABELS={delegate:'委派研究',read_text_file:'读取文件',read_multiple_files:'读取多个文件',write_file:'写入文件',append_file:'追加文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
+const TOOL_LABELS={delegate:'委派研究',desktop_list:'查看桌面',desktop_find_file:'查找桌面文件',desktop_tidy_apply:'整理桌面',desktop_tidy_revert:'撤回桌面整理',desktop_icons_read:'查看桌面图标',desktop_icons_arrange:'排列桌面图标',desktop_icons_restore:'恢复桌面图标',read_text_file:'读取文件',read_multiple_files:'读取多个文件',write_file:'写入文件',append_file:'追加文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
 const NOWHERE_TOOL_LABELS={say:'记录乌有乡语录',quotes:'查看旅程语录',bury:'埋藏纪念品'};
 function activityStatus(state,detail){
   if(state==='进行中'||state==='部分完成')return {text:state,className:'running'};
@@ -797,6 +797,71 @@ function renderNowhereResult(item,parsed){
   const pre=document.createElement('pre');pre.textContent=String(item.detail||'');raw.append(summary,pre);card.appendChild(raw);
   return card;
 }
+let desktopTidyRuns=[];
+function findDesktopTidyRun(item){
+  const canon=item.canonical_tool||item.tool;
+  if(canon!=='desktop_tidy_apply'&&canon!=='desktop_tidy_revert')return null;
+  const m=String(item.path||item.detail||'').match(/tidy-\d{8}-\d{6}-[a-f0-9]+/i);
+  if(!m)return null;
+  return desktopTidyRuns.find(r=>r&&r.tidy_id===m[0])||null;
+}
+function renderDesktopTidyResult(item,run){
+  const box=document.createElement('div');box.className='nowhere-readable desktop-tidy-card';
+  const moved=Array.isArray(run.moved)?run.moved:[];
+  const skipped=Array.isArray(run.skipped)?run.skipped:[];
+  const rev=run.revert&&typeof run.revert==='object'?run.revert:null;
+  const head=document.createElement('div');head.className='nowhere-result-head';
+  const title=document.createElement('strong');title.textContent=`${run.summary||'桌面整理'}（${run.folder||'desktop'}）`;
+  head.appendChild(title);box.appendChild(head);
+  const stats=document.createElement('p');stats.className='nowhere-result-meta';
+  stats.textContent=`搬运 ${moved.length} 项 · 跳过 ${skipped.length} 项`+(rev?` · 已撤回 ${(rev.restored||[]).length} 项`+((rev.conflicts||[]).length?` · 冲突未覆盖 ${(rev.conflicts||[]).length} 项`:''):'');
+  box.appendChild(stats);
+  if(moved.length){
+    const h=document.createElement('p');h.className='nowhere-result-meta';h.textContent='搬了哪些：';box.appendChild(h);
+    const ul=document.createElement('ul');
+    for(const m of moved.slice(0,25)){const li=document.createElement('li');li.textContent=`${m.action==='trash'?'[回收目录] ':'[移动] '}${m.source} -> ${m.destination}`+(m.restored?'（已撤回）':'');ul.appendChild(li)}
+    box.appendChild(ul);
+  }
+  if(skipped.length){
+    const h=document.createElement('p');h.className='nowhere-result-meta';h.textContent='跳过哪些：';box.appendChild(h);
+    const ul=document.createElement('ul');
+    for(const s of skipped.slice(0,15)){const li=document.createElement('li');li.textContent=`${s.source}：${s.reason}`;ul.appendChild(li)}
+    box.appendChild(ul);
+  }
+  if(rev){
+    const conflicts=Array.isArray(rev.conflicts)?rev.conflicts:[];
+    const missing=Array.isArray(rev.missing)?rev.missing:[];
+    if(conflicts.length){
+      const h=document.createElement('p');h.className='nowhere-result-meta';h.textContent='撤回时未覆盖（原位已有新文件）：';box.appendChild(h);
+      const ul=document.createElement('ul');
+      for(const c of conflicts){const li=document.createElement('li');li.textContent=`${c.source}（保留在 ${c.destination}）：${c.reason}`;ul.appendChild(li)}
+      box.appendChild(ul);
+    }
+    if(missing.length){
+      const h=document.createElement('p');h.className='nowhere-result-meta';h.textContent='撤回时现位置缺失：';box.appendChild(h);
+      const ul=document.createElement('ul');
+      for(const m of missing){const li=document.createElement('li');li.textContent=`${m.source}：${m.reason}`;ul.appendChild(li)}
+      box.appendChild(ul);
+    }
+    if(rev.icon_restore&&rev.icon_restore.message){
+      const p=document.createElement('p');p.className='nowhere-result-meta';p.textContent=`图标恢复：${rev.icon_restore.message}`;box.appendChild(p);
+    }
+  }
+  const hasPending=moved.some(m=>!m.restored);
+  if(hasPending&&!detachedView){
+    const btn=document.createElement('button');btn.type='button';btn.className='ghost-btn desktop-tidy-revert-btn';btn.textContent='撤回这次整理';
+    btn.addEventListener('click',async()=>{
+      btn.disabled=true;btn.textContent='正在撤回...';
+      try{
+        const res=await api('/api/desktop-tidy/revert',{method:'POST',body:JSON.stringify({tidy_id:run.tidy_id})});
+        if(Array.isArray(res.runs))desktopTidyRuns=res.runs;
+        renderActivityTimeline();
+      }catch(err){btn.disabled=false;btn.textContent='撤回失败，重试'}
+    });
+    box.appendChild(btn);
+  }
+  return box;
+}
 function updateActivityRow(row,item){
   row.time.textContent=activityTime(item.started_at||item.finished_at);
   const nowhereKind=window.VeilNowhereActivity?.toolKind(item.canonical_tool||item.tool);
@@ -813,8 +878,16 @@ function updateActivityRow(row,item){
   const resultNote=item.result_state==='已截断'?'\n结果已截断':
     item.result_state==='结果过长'?'\n结果过长，没给模型':'';
   const resultDetail=String(item.detail||state.text);
-  const friendly=window.VeilNowhereActivity?.parse(item,toolActivity);
-  if(friendly){
+  const tidyRun=findDesktopTidyRun(item);
+  const friendly=tidyRun?null:window.VeilNowhereActivity?.parse(item,toolActivity);
+  if(tidyRun){
+    const tidyKey=JSON.stringify(tidyRun);
+    if(row.friendlyKey!==tidyKey||!row.values.resultContainer.querySelector('.desktop-tidy-card')){
+      row.values.resultContainer.replaceChildren(renderDesktopTidyResult(item,tidyRun));
+      row.friendlyKey=tidyKey;
+    }
+  }
+  else if(friendly){
     // 内容没变就复用现有 DOM，避免刷新时重建 <pre> 把滚动位置弹回顶部
     const friendlyKey=String(item.detail||'')+'\u0000'+JSON.stringify(friendly);
     if(row.friendlyKey!==friendlyKey||!row.values.resultContainer.querySelector('.nowhere-readable')){
@@ -863,8 +936,8 @@ function renderActivityTimeline(){
     else list.insertBefore(row.details,cursor);
   }
 }
-function renderActivity(record,history=[],tools=[],glances=[]){
-  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
+function renderActivity(record,history=[],tools=[],glances=[],tidyRuns=[]){
+  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];desktopTidyRuns=Array.isArray(tidyRuns)?tidyRuns:[];renderActivityTimeline();
 }
 const CONTEXT_KINDS={chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'};
 let liveContextKey='';
@@ -1102,7 +1175,7 @@ async function poll(){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
-    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
+    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[],s.desktop_tidy_runs||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);
     renderModels(s.models);

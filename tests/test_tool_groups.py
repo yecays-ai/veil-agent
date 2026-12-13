@@ -58,7 +58,10 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('xiaohongshu'), 'xiaohongshu')
         self.assertEqual(group_of('mcp__github__github_read'), 'github')
         self.assertEqual(group_of('mcp__xiaohongshu__xiaohongshu'), 'xiaohongshu')
-        self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
+        self.assertIsNone(group_of('desktop_icons_arrange'))
+        self.assertIsNone(group_of('desktop_icons_restore'))
+        self.assertIsNone(group_of('desktop_tidy_apply'))
+        self.assertIsNone(group_of('desktop_tidy_revert'))
         self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
         # Phase 2b: rarer lab/workspace tools are opened on demand.
         for name in ('run_lab_python', 'move_lab_file', 'grant_append',
@@ -71,7 +74,8 @@ tool_groups = ["web", "github"]
                      'preview_lab_page', 'desktop_create_file'):
             self.assertIsNone(group_of(name), name)
         self.assertEqual(group_of('mcp__printer__preview_image'), 'mcp_printer')
-        self.assertEqual(group_of('desktop_icons_read'), 'desktop_files')
+        self.assertIsNone(group_of('desktop_icons_read'))
+        self.assertEqual(group_of('desktop_read_text_file'), 'desktop_files')
         self.assertEqual(group_of('mcp__galatea_garden__get_thread'), 'garden_forum')
         self.assertEqual(group_of('mcp__galatea_garden__nostos_status'), 'garden_play')
         self.assertEqual(group_of('mcp__galatea_garden__join_game'), 'garden_games')

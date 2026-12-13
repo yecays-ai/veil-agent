@@ -707,6 +707,8 @@ class Chat(MessageDelivery):
                 label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', self.cfg)
             elif policy == 'desktop_create':
                 label = identity_text('Create files in {user_name}\'s Windows folders; rewrite or trash only your own', self.cfg)
+            elif policy == 'desktop_tidy':
+                label = identity_text("Organize {user_name}'s visible desktop files via one fixed approved list, with revert", self.cfg)
             elif policy == 'ask':
                 label = identity_text("Needs {user_name}'s approval where policy requires it", self.cfg)
             elif policy == 'workspace':
