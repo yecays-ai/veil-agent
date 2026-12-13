@@ -511,15 +511,15 @@ class CognitiveConsolidator:
         return False
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
-    def _read_db_memories(self):
+    def _read_db_memories(self, memory_id=None):
         db = self._db_path()
         if db is None or not db.is_file():
-            return [], {}, {}
+            return []
         conn = connect_readonly(db)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if 'memories' not in tables:
-                return [], {}, {}
+                return []
             pending_deletes = set()
             if 'delete_requests' in tables:
                 for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
@@ -553,34 +553,40 @@ class CognitiveConsolidator:
                                     sidecar_links_by_mem.setdefault(mid_s, set()).add(target_s)
                                     sidecar_links_by_mem.setdefault(target_s, set()).add(mid_s)
 
+            target = (memory_id,) if memory_id is not None else ()
             rows = conn.execute(
                 'SELECT id, title, body, body_sha256, created, last_active, '
                 'type, bucket, importance, pinned, meaning, why_remembered '
-                'FROM memories WHERE is_tombstone=0 AND is_deleted=0 '
-                'ORDER BY created DESC, id DESC'
+                'FROM memories WHERE is_tombstone=0 AND is_deleted=0'
+                + (' AND id=?' if target else '') + ' ORDER BY created DESC, id DESC', target,
             ).fetchall()
+            if not rows:
+                return []
 
             events_by_mem = {}
             stage_counts = {}
             if 'events' in tables:
                 ev_cols = {r[1] for r in conn.execute('PRAGMA table_info(events)')}
-                for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'):
+                for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'
+                                       + (' AND memory_id=?' if target else ''), target):
                     rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
                     for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
                         rec[opt] = er[opt] if opt in ev_cols else ''
                     if rec['status'] == 'uncertain' and 'payload_json' in ev_cols:
                         rec['candidate_links'] = json.loads(er['payload_json'] or '{}').get('candidate_links') or []
                     events_by_mem[er['memory_id']] = rec
-            if 'event_stages' in tables:
-                for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages "
-                                       "WHERE state='committed' GROUP BY event_id"):
+            if events_by_mem and 'event_stages' in tables:
+                event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
+                for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages WHERE state='committed'"
+                                       + (' AND event_id=?' if event_target else '') + ' GROUP BY event_id',
+                                       event_target):
                     stage_counts[sr['event_id']] = int(sr['cnt'] or 0)
 
             activation_by_mem = {}
             if 'memory_activation' in tables:
                 for ar in conn.execute(
-                    'SELECT memory_id, delivery_count, distinct_days, last_delivery_at '
-                    'FROM memory_activation'
+                    'SELECT memory_id, delivery_count, distinct_days '
+                    'FROM memory_activation' + (' WHERE memory_id=?' if target else ''), target,
                 ):
                     activation_by_mem[ar['memory_id']] = dict(ar)
 
@@ -670,7 +676,7 @@ class CognitiveConsolidator:
                     'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
                     'fingerprint': fp,
                 })
-            return memories, events_by_mem, activation_by_mem
+            return memories
         finally:
             conn.close()
 
@@ -735,7 +741,6 @@ class CognitiveConsolidator:
             'lan_text': {},
             'relationship_items': [],
             'ongoing_items': [],
-            'vetoed_count': 0,
         }
         if self.profile is None:
             return snap
@@ -761,14 +766,13 @@ class CognitiveConsolidator:
             'degraded': bool(rel.get('degraded')),
         }
         snap['relationship_items'] = relationship_entries(rel.get('items') or [])
-        snap['vetoed_count'] = len(rel.get('vetoed') or [])
         ongoing = (status.get('ongoing') or {}).get('items') or []
         snap['ongoing_items'] = ongoing_entries(ongoing)
         return snap
 
     def select_batch(self, state, values):
         """Incrementally select high-value new experiences + relevant historical anchors."""
-        memories, _, _ = self._read_db_memories()
+        memories = self._read_db_memories()
         processed_mem = state.get('processed_memories') or {}
         processed_auto = state.get('processed_autonomy') or {}
 
@@ -948,7 +952,6 @@ class CognitiveConsolidator:
         existing = batch['existing_cognition']
         batch_refs = set()
         mem_by_id = {}
-        auto_by_id = {}
         for mem in (*sent_new, *sent_anc):
             mem_by_id[mem['id']] = mem
             batch_refs.add('memory:' + mem['id'])
@@ -957,7 +960,6 @@ class CognitiveConsolidator:
             for cref in mem['chat_refs']:
                 batch_refs.add(cref)
         for auto in sent_auto:
-            auto_by_id[auto['id']] = auto
             batch_refs.add(auto['id'])
         for ongoing in existing.get('ongoing_items') or ():
             oid = str(ongoing.get('id') or '').strip()
@@ -977,7 +979,6 @@ class CognitiveConsolidator:
             'autonomy_items': sent_auto,
             'batch_refs': batch_refs,
             'mem_by_id': mem_by_id,
-            'auto_by_id': auto_by_id,
             'new_count': len(sent_new) + len(sent_auto),
             'trimmed_new_count': len(batch['new_memories']) - len(sent_new),
             'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
@@ -1006,7 +1007,9 @@ class CognitiveConsolidator:
                 ]
                 size = request_byte_size(messages)
                 if size <= max_bytes:
-                    sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
+                    sent_batch = batch
+                    if 'mem_by_id' not in batch or (cur_new, cur_anc, cur_auto) != (new_n, anc_n, auto_n):
+                        sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
                     for mem in sent_batch['mem_by_id'].values():
                         mem['whole'] = len(mem['event_story'] or mem['body']) <= excerpt_chars
                     return messages, size, '', sent_batch
@@ -1040,7 +1043,7 @@ class CognitiveConsolidator:
             return cached_tok, 'reported'
         return None, 'unreported'
 
-    def _call_model(self, batch, cap, timeout, stopped, *, state):
+    def _call_model(self, batch, cap, timeout, stopped):
         from veil.core.agent_types import RequestNotSent
 
         if self.model is None or getattr(self.cfg, 'provider', {}).get('missing'):
@@ -1070,16 +1073,10 @@ class CognitiveConsolidator:
         if stopped():
             return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
         try:
-            try:
-                reservation = self.budget.reserve(
-                    request_cfg, messages=messages, category=COST_CATEGORY,
-                    accounting=COST_ACCOUNTING, category_daily=cap,
-                )
-            except TypeError:
-                reservation = self.budget.reserve(
-                    request_cfg, category=COST_CATEGORY,
-                    accounting=COST_ACCOUNTING, category_daily=cap,
-                )
+            reservation = self.budget.reserve(
+                request_cfg, messages=messages, category=COST_CATEGORY,
+                accounting=COST_ACCOUNTING, category_daily=cap,
+            )
         except BudgetExceeded:
             return {'ok': False, 'status': 'budget_exhausted', 'reason': 'budget_exhausted', 'dispatched': False, 'sent_batch': sent_batch}
         except UserError:
@@ -1433,8 +1430,8 @@ class CognitiveConsolidator:
                     return False
                 chat, _ = self.profile._chat_lookup(ref[5:], _EvidenceBudget(self.profile.evidence_budget_ms))
                 return (chat is not None and ' '.join(chat['text'].split()) == quote
-                        and any(m['id'] == cited['id'] and m['fingerprint'] == cited['fingerprint']
-                                and m['ending_evidence'].get(ref) == quote for m in self._read_db_memories()[0]))
+                        and any(m['fingerprint'] == cited['fingerprint']
+                                and m['ending_evidence'].get(ref) == quote for m in self._read_db_memories(cited['id'])))
 
             entry['outcome'] = ('events_unavailable' if events is None else events.close_event(
                 cited['event_id'], '梦境整理：' + op['reason'], if_current=is_current))
@@ -1558,7 +1555,6 @@ class CognitiveConsolidator:
         anc_mems = list(raw.get('anchor_memories') or [])
         autos = list(raw.get('autonomy_items') or [])
         mem_by_id = {m['id']: m for m in (*new_mems, *anc_mems) if isinstance(m, dict) and m.get('id')}
-        auto_by_id = {a['id']: a for a in autos if isinstance(a, dict) and a.get('id')}
         return {
             'batch_key': str(raw.get('batch_key') or ''),
             'new_memories': new_mems,
@@ -1566,12 +1562,10 @@ class CognitiveConsolidator:
             'autonomy_items': autos,
             'batch_refs': set(raw.get('batch_refs') or []),
             'mem_by_id': mem_by_id,
-            'auto_by_id': auto_by_id,
             'inputs_summary': dict(raw.get('inputs_summary') or {}),
             'active_memory_ids': list(raw.get('active_memory_ids') or []),
             'active_autonomy_ids': list(raw.get('active_autonomy_ids') or []),
             'existing_cognition': {**dict(raw.get('existing_cognition') or {}), 'relationship_items': []},
-            'existing_experiences': [],
         }
 
     def _commit_pending(self, values, *, resumed=False, stopped=lambda: False):
@@ -1764,7 +1758,7 @@ class CognitiveConsolidator:
 
             cap = Decimal(str(values['daily_budget_cny']))
             model_res = self._call_model(
-                batch, cap, int(values['timeout_seconds']), stopped, state=fresh,
+                batch, cap, int(values['timeout_seconds']), stopped,
             )
             sent_batch = model_res.get('sent_batch') or batch
             inputs_summary = self._inputs_summary_for(sent_batch)

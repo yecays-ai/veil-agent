@@ -133,7 +133,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                                          profile=profile, now_fn=lambda: now[0])
             values = cons.settings()
             _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-            memories, _, _ = cons._read_db_memories()
+            memories = cons._read_db_memories()
             old = next(m for m in memories if m['event_id'] == old_eid)
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
@@ -166,7 +166,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
             ]
             known = {m['id']: m['fingerprint'] for m in memories[:2]}
-            with patch.object(cons, '_read_db_memories', return_value=(memories, {}, {})):
+            with patch.object(cons, '_read_db_memories', return_value=memories):
                 batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                              {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
             self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
@@ -187,8 +187,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
                                       for i in range(4)],
                      'anchor_memories': [sample], 'autonomy_items': [],
-                     'existing_cognition': cons._existing_cognition_snapshot(), 'batch_refs': set(),
-                     'mem_by_id': {}, 'auto_by_id': {}}
+                     'existing_cognition': cons._existing_cognition_snapshot()}
             old_text = 'A long relationship item. ' * 12
             batch['existing_cognition']['relationship_items'] = [
                 {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
@@ -888,7 +887,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 cfg, store, budget, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'),
                 memory=memory, profile=profile, now_fn=lambda: '2026-12-09T23:30:00+08:00',
             )
-            memories, _, _ = cons._read_db_memories()
+            memories = cons._read_db_memories()
             by_id = {m['id']: m for m in memories}
             self.assertIn(old_id, by_id[new_id]['links'])
             self.assertIn(new_id, by_id[old_id]['links'])
