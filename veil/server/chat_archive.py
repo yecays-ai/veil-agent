@@ -17,7 +17,7 @@ def _day(row):
 
 
 def _view(row):
-    return {'id': row['message_id'], 'role': row['role'], 'time': row.get('time'),
+    return {'id': row['message_id'], 'sender': row['role'], 'time': row.get('time'),
             'text': row.get('content') or ''}
 
 

@@ -170,6 +170,7 @@ output_cny_per_million = "8"
         self.assertEqual([row['id'] for row in self.call(search)[1]['items']], ['lan-1'])
         around = self.call('/api/chat/search?id=lan-1')[1]['items']
         self.assertEqual([row['id'] for row in around], ['lan-1', 'answer-1', 'answer-2'])
+        self.assertEqual([row['sender'] for row in around], ['user', 'assistant', 'assistant'])
         self.assertEqual(self.call('/api/chat/search?id=recalled-1')[0], 404)
 
         path = '/api/chat/together'

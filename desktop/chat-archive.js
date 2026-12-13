@@ -46,7 +46,7 @@
     }
     if (hit) node.classList.add('archive-hit');
     const label = document.createElement('small');
-    const speaker = item.role === 'user' ? '你' : document.querySelector('.topbar h1')?.textContent.trim() || '对方';
+    const speaker = item.sender === 'user' ? '你' : document.querySelector('.topbar h1')?.textContent.trim() || '对方';
     const stamp = item.time ? new Date(item.time) : null;
     label.textContent = speaker + (stamp && Number.isFinite(+stamp) ? ' · ' + stamp.toLocaleString('zh-CN', {
       month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'
