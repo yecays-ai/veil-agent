@@ -146,7 +146,6 @@ class MemoryAuthorityTests(unittest.TestCase):
 
     def test_library_exposes_the_same_sha_as_the_edit_lock(self):
         from veil.brain.brain_p4_api import memory_sha256
-        from veil.brain.memory_native import NativeMemoryTools
         text = self.memory.call('hold', {'content': 'hash me', 'title': 'H'})
         memory_id = text.split('→')[1]
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store,

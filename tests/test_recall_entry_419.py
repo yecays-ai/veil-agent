@@ -4,7 +4,6 @@ The tool path uses the real Chat/Memory assembly with a fake model and a fake to
 No network and no paid call.
 """
 import copy
-import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 

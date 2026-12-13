@@ -18,7 +18,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
 from veil.brain.storage import veil_brain

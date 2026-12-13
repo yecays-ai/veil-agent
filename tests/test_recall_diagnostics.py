@@ -1,5 +1,4 @@
 """Ticket 391: the read-only record of where each recall candidate went."""
-import json
 import random
 import tempfile
 import unittest
