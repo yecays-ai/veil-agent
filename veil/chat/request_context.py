@@ -799,6 +799,10 @@ class InitialRequest:
             runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
         if extra_context and not reply_later_batch:
             runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
+        from veil.chat.history_compaction import compacted_history_context
+        compacted_history = compacted_history_context(chat)
+        if compacted_history:
+            runtime_auxiliary.append(('history.compacted', {'role': 'system', 'content': compacted_history}))
         from veil.windows.screen_pop import screen_pop_history_context
         screen_pop_context = screen_pop_history_context(chat.store, chat.cfg)
         if screen_pop_context:

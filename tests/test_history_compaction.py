@@ -1,0 +1,141 @@
+"""End-to-end tests for immutable 20-round rolling history chunk compaction."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from veil.chat.history_compaction import (
+    CHUNK_ROUNDS,
+    MAX_ACTIVE_CHUNKS,
+    compact_pending_chunks,
+    compacted_history_context,
+)
+from veil.core.veil_agent import Budget, Chat, Store, load_character
+
+
+def _make_chat(root, *, history_rounds=4, chat_model=None, bg_model=None, daily_budget=100.0):
+    char_dir = root / 'characters' / 'test'
+    char_dir.mkdir(parents=True, exist_ok=True)
+    (root / 'persona').mkdir(parents=True, exist_ok=True)
+    (root / 'persona' / 'test.md').write_text('You are Peter.', encoding='utf-8')
+    (char_dir / 'character.toml').write_text(
+        f'id = "test"\nname = "Peter"\nuser_name = "Lan"\nprovider = "fake"\nhistory_rounds = {history_rounds}\n'
+        'persona = "persona/test.md"\nmax_output_tokens = 200\n'
+        '[providers.fake]\nmodel = "fake-model"\nbase_url = "https://example.invalid/v1"\n'
+        'api_key_env = "FAKE_KEY"\nmax_input_tokens = 12000\n'
+        'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
+        '[tools]\nenabled = true\nmax_steps = 4\n',
+        encoding='utf-8',
+    )
+    cfg = load_character(root, 'test')
+    store = Store(root / 'data')
+    budget = Budget(store, daily_budget, daily_budget)
+    chat_calls = []
+
+    def default_chat_model(messages, *, tools=None, **_kwargs):
+        chat_calls.append({'messages': messages, 'tools': tools})
+        if callable(chat_model):
+            return chat_model(len(chat_calls), messages, tools)
+        return SimpleNamespace(content='Got it.', tool_calls=[]), 30, 10, 0, 'stop'
+
+    chat = Chat(cfg, store, budget, default_chat_model, background_model=bg_model, output=lambda *_: None)
+    return chat, chat_calls
+
+
+def _seed_rounds(chat, count, *, start_time=None, prefix='r'):
+    base = start_time or datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+    for i in range(count):
+        t = base + timedelta(minutes=i * 5)
+        chat.store.append(chat.path, {
+            'role': 'user', 'content': f'Topic {prefix}{i}: let us discuss plan {i}.',
+            'message_id': f'u_{prefix}{i}', 'time': t.isoformat(),
+        })
+        chat.store.append(chat.path, {
+            'role': 'assistant', 'content': f'Sure, noted plan {i}.',
+            'message_id': f'a_{prefix}{i}', 'origin': 'reply',
+            'time': (t + timedelta(minutes=1)).isoformat(),
+        })
+
+
+class HistoryCompactionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_chunks_wait_for_20_dropped_rounds_stay_immutable_and_cap_to_recent_5(self):
+        bg_calls = []
+
+        def fake_bg(messages, **_kwargs):
+            bg_calls.append(messages)
+            idx = len(bg_calls)
+            return f'Summary chunk #{idx} covering key plans [chat:u_r0].', 100, 30, 0, 'stop'
+
+        # Keep 4 recent rounds; seed 19 + 4 = 23 rounds -> only 19 dropped (< 20), so no chunk yet.
+        chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
+        _seed_rounds(chat, CHUNK_ROUNDS - 1 + 4)
+        self.assertEqual(compact_pending_chunks(chat, sync=True), [])
+        self.assertEqual(len(bg_calls), 0)
+        self.assertEqual(compacted_history_context(chat, schedule=False), '')
+
+        # Add 1 more round -> 20 dropped -> exactly 1 chunk created.
+        _seed_rounds(chat, 1, start_time=datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc), prefix='extra')
+        created = compact_pending_chunks(chat, sync=True)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len(bg_calls), 1)
+
+        # Calling again never re-summarizes the immutable chunk.
+        self.assertEqual(compact_pending_chunks(chat, sync=True), [])
+        self.assertEqual(len(bg_calls), 1)
+
+        # Seed 6 full chunks worth of additional rounds -> only the latest MAX_ACTIVE_CHUNKS (5) are kept.
+        _seed_rounds(chat, CHUNK_ROUNDS * 6, start_time=datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc), prefix='more')
+        created_more = compact_pending_chunks(chat, sync=True)
+        self.assertEqual(len(created_more), MAX_ACTIVE_CHUNKS)
+        ctx = compacted_history_context(chat, schedule=False)
+        bullet_lines = [line for line in ctx.splitlines() if line.startswith('- ')]
+        self.assertEqual(len(bullet_lines), MAX_ACTIVE_CHUNKS)
+        # Earliest chunk (#1) rolled out naturally.
+        self.assertNotIn('Summary chunk #1', ctx)
+
+    def test_compacted_summary_sits_after_history_preserving_prefix_cache_and_skips_when_budget_zero(self):
+        bg_calls = []
+
+        def fake_bg(messages, **_kwargs):
+            bg_calls.append(messages)
+            return 'Discussed observatory plans and blue envelope [chat:u_r0].', 80, 25, 0, 'stop'
+
+        chat, chat_calls = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
+        _seed_rounds(chat, CHUNK_ROUNDS + 4)
+        compact_pending_chunks(chat, sync=True)
+        self.assertEqual(len(bg_calls), 1)
+
+        # Run a real chat turn and inspect the exact messages sent to the model.
+        chat.send('What did we decide earlier?')
+        self.assertEqual(len(chat_calls), 1)
+        sent = chat_calls[0]['messages']
+        summary_idx = next(
+            i for i, m in enumerate(sent)
+            if m['role'] == 'system' and isinstance(m.get('content'), str)
+            and 'Earlier chat summaries' in m['content']
+        )
+        history_indices = [
+            i for i, m in enumerate(sent)
+            if m['role'] in ('user', 'assistant') and 'Topic r' in str(m.get('content', ''))
+        ]
+        # Must sit AFTER the verbatim recent history (never breaking head + history prompt cache)
+        # and BEFORE the current user turn.
+        self.assertTrue(history_indices)
+        self.assertGreater(summary_idx, max(history_indices))
+        self.assertLess(summary_idx, len(sent) - 1)
+        self.assertIn('[chat:u_r0]', sent[summary_idx]['content'])
+
+        # Zero budget skips compaction gracefully without raising.
+        poor_chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg, daily_budget=0.0)
+        _seed_rounds(poor_chat, CHUNK_ROUNDS + 4, prefix='poor')
+        self.assertEqual(compact_pending_chunks(poor_chat, sync=True), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
