@@ -175,13 +175,18 @@ class EmbeddingDimensionTests(BrainFixture):
             brain_writer.create_memory(
                 connection, {'body': '蓝色风筝', 'title': '3D'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'tiny-3d').embed)
-            brain_writer.create_memory(
+            matching = brain_writer.create_memory(
                 connection, {'body': '别的记忆', 'title': '1024'},
-                embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d').embed)
+                embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d').embed)['memory_id']
         text, meta = brain_retrieval.search_text(
             self.db, '别的东西', embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d'))
         self.assertEqual(meta['skipped_dim'], 1)
         self.assertIn('[bucket_id:', text)
+        index = brain_retrieval.BrainIndex(self.db)
+        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024)], [matching])
+        diag = {}
+        self.assertEqual([mid for mid, _ in index.vector_candidates([0.4] * 1024, diagnostics=diag)], [matching])
+        self.assertEqual(diag['skipped_dim'], 1)
 
     def test_a_different_embedding_model_is_never_mixed(self):
         with self.db_conn() as connection:

@@ -108,32 +108,29 @@ class RecallRotationTests(unittest.TestCase):
     def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
         from concurrent.futures import Future
         from types import SimpleNamespace
-        from unittest.mock import patch
 
         memory = self.memory(recall={'association_enabled': False})
         recent = [{'role': 'user', 'content': 'we are talking about roses'}]
         prefetched = Future()
-        prefetched.set_result(None)
+        prefetched.set_exception(TimeoutError())
         calls = []
 
         def choose(query, pool, future, *, wake, candidate_limit, recent, excluded, embedding_wait_expired):
-            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired))
-            return [('garden', '[bucket_id:garden] garden roses planted together in spring')]
+            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired, pool))
+            return [(key, body) for key, body in pool if key == 'garden']
 
         memory.judge = SimpleNamespace(active=lambda: True, prefetch=lambda _: prefetched, choose=choose,
                                        close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
                                        last_choice={'status': 'chosen', 'picked': ['garden']})
 
-        def search(*args, **kwargs):
-            memory.last_recall_debug['retrieval'] = {'embedding_failure': 'TimeoutError'}
-            return '[bucket_id:garden] garden roses planted together in spring'
-
-        with patch.object(memory, 'search_candidates', side_effect=search):
-            result = memory.context('roses', recent=recent, include_opening=False)
+        result = memory.context('roses', recent=recent, include_opening=False)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][:5], ('roses', prefetched, False, 10, recent))
         self.assertFalse(calls[0][5])
         self.assertTrue(calls[0][6])
+        self.assertIn('garden roses planted together in spring', dict(calls[0][7])['garden'])
+        self.assertFalse(memory.last_recall_debug['failure'])
+        self.assertEqual(memory.last_recall_debug['retrieval']['embedding_failure'], 'TimeoutError')
         self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
 
     @staticmethod
