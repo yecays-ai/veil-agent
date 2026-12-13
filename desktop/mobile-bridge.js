@@ -232,21 +232,41 @@ if (!window.veilDesktop) {
   draft.addEventListener('blur', composerVisibilityChanged);
 
   const log = document.getElementById('log');
+  const timeColumn = document.getElementById('col');
   let timeSwipe = null;
   log.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.pointerType === 'mouse' || event.clientX < 22) return;
-    timeSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    timeSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
   });
   log.addEventListener('pointermove', event => {
     if (timeSwipe?.id !== event.pointerId) return;
-    const left = timeSwipe.x - event.clientX, vertical = Math.abs(timeSwipe.y - event.clientY);
-    if (vertical > 12 && vertical > Math.abs(left)) { finishTimeSwipe(event); return; }
-    log.classList.toggle('show-message-times', left > 18 && left > vertical * 1.5);
+    const left = timeSwipe.x - event.clientX;
+    const vertical = Math.abs(timeSwipe.y - event.clientY);
+    if (!timeSwipe.dragging) {
+      if (Math.max(Math.abs(left), vertical) < 7) return;
+      if (left <= vertical * 1.25) { timeSwipe = null; return; }
+      log.classList.add('dragging-message-times');
+      const right = timeColumn.getBoundingClientRect().right;
+      for (const bubble of timeColumn.querySelectorAll('.msg[data-clock]')) {
+        bubble.style.setProperty('--message-clock-gap', (right - bubble.getBoundingClientRect().right) + 'px');
+      }
+      timeSwipe.dragging = true;
+      log.setPointerCapture(event.pointerId);
+    }
+    const travel = Math.max(0, left - 7);
+    const stretch = Math.max(0, travel - 44);
+    const shift = Math.min(44, travel) + 12 * stretch / (stretch + 32);
+    log.style.setProperty('--message-clock-shift', shift + 'px');
+    log.style.setProperty('--message-clock-opacity', Math.min(1, travel / 30));
   });
   function finishTimeSwipe(event) {
     if (timeSwipe?.id !== event.pointerId) return;
+    if (timeSwipe.dragging) {
+      log.classList.remove('dragging-message-times');
+      log.style.removeProperty('--message-clock-shift');
+      log.style.removeProperty('--message-clock-opacity');
+    }
     timeSwipe = null;
-    log.classList.remove('show-message-times');
   }
   window.addEventListener('pointerup', finishTimeSwipe);
   window.addEventListener('pointercancel', finishTimeSwipe);

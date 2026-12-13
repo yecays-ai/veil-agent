@@ -255,3 +255,30 @@ test('first enable requests iPhone permission and removing a stale subscription 
   await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
 });
+
+
+test('left swipe tracks distance, eases at the edge and releases message times', async () => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = await fs.readFile(path.join(__dirname,'../mobile-bridge.js'),'utf8');
+  const listeners = new Map(), props = new Map(), classes = new Set();
+  const log = {addEventListener: (name, fn) => listeners.set(name, fn), setPointerCapture() {},
+    style: {setProperty: (k,v) => props.set(k,v), removeProperty: k => props.delete(k)},
+    classList: {add: x => classes.add(x), remove: x => classes.delete(x)}};
+  const col = {getBoundingClientRect: () => ({right:390}), querySelectorAll: () => []};
+  const context = {document: {getElementById: id => id === 'log' ? log : col},
+    window: {addEventListener: (name, fn) => listeners.set(name,fn)}};
+  const start = source.indexOf("  const log = document.getElementById('log');");
+  const end = source.indexOf('  const viewport = window.visualViewport;',start);
+  vm.runInNewContext(source.slice(start,end),context);
+  const fire = (name,x,y) => listeners.get(name)({pointerId:1,isPrimary:true,pointerType:'touch',clientX:x,clientY:y});
+  const shift = () => Number.parseFloat(props.get('--message-clock-shift'));
+  fire('pointerdown',250,100);
+  fire('pointermove',230,100); assert.equal(shift(),13);
+  fire('pointermove',180,100); assert.ok(shift()>44&&shift()<56);
+  assert.equal(props.get('--message-clock-opacity'),1);
+  fire('pointerup',180,100); assert.equal(props.size,0); assert.equal(classes.size,0);
+  fire('pointerdown',250,100);fire('pointermove',240,145);
+  fire('pointermove',150,145);assert.equal(props.size,0);
+});

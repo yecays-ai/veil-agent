@@ -94,12 +94,33 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     backdrop-filter: blur(18px) saturate(145%);
   }
   html.mobile #log { touch-action: pan-y pinch-zoom; }
-  html.mobile #log.show-message-times #col { padding-inline-end: 48px; }
-  html.mobile #log.show-message-times .msg[data-clock]::after {
+  html.mobile #log .msg[data-clock] { position: relative; }
+  html.mobile #log {
+    --message-clock-rebound: 260ms cubic-bezier(.18,.7,.26,1);
+  }
+  html.mobile #log .msg.user[data-clock] {
+    translate: calc(-1 * var(--message-clock-shift, 0px)) 0;
+    transition: translate var(--message-clock-rebound);
+  }
+  html.mobile #log .msg[data-clock]::after {
     content: attr(data-clock);
-    position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%);
+    position: absolute;
+    right: calc(3px - var(--message-clock-gap, 0px));
+    top: 50%;
+    transform: translateY(-50%);
+    opacity: var(--message-clock-opacity, 0);
+    transition: opacity var(--message-clock-rebound), transform var(--message-clock-rebound);
     color: var(--veil-soft); font-size: 11px; line-height: 1; white-space: nowrap;
     font-variant-numeric: tabular-nums; pointer-events: none;
+  }
+  html.mobile #log .msg.user[data-clock]::after {
+    transform: translate(var(--message-clock-shift, 0px), -50%);
+  }
+  html.mobile #log.dragging-message-times {
+    --message-clock-rebound: 0ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html.mobile #log { --message-clock-rebound: 0ms; }
   }
   html.mobile #composer { gap: 4px; }
   html.mobile body:not(.detached-window) #composer-footer:has(#composer.tools-open) {
