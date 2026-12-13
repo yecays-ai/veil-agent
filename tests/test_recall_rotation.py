@@ -15,7 +15,7 @@ from unittest.mock import Mock
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
-                             front_matter, rotate, settings)
+                             rotate, settings)
 from veil.chat.delivery import memory_ref_fields
 from veil.core.veil_agent import Budget, Character, Store
 
@@ -104,6 +104,37 @@ class RecallRotationTests(unittest.TestCase):
         memory.rng = random.Random(7)
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
+
+    def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        memory = self.memory(recall={'association_enabled': False})
+        recent = [{'role': 'user', 'content': 'we are talking about roses'}]
+        prefetched = Future()
+        prefetched.set_result(None)
+        calls = []
+
+        def choose(query, pool, future, *, wake, candidate_limit, recent, excluded, embedding_wait_expired):
+            calls.append((query, future, wake, candidate_limit, recent, excluded, embedding_wait_expired))
+            return [('garden', '[bucket_id:garden] garden roses planted together in spring')]
+
+        memory.judge = SimpleNamespace(active=lambda: True, prefetch=lambda _: prefetched, choose=choose,
+                                       close=Mock(), settings={'ombre_candidates': 10, 'timeout_seconds': 1},
+                                       last_choice={'status': 'chosen', 'picked': ['garden']})
+
+        def search(*args, **kwargs):
+            memory.last_recall_debug['retrieval'] = {'embedding_failure': 'TimeoutError'}
+            return '[bucket_id:garden] garden roses planted together in spring'
+
+        with patch.object(memory, 'search_candidates', side_effect=search):
+            result = memory.context('roses', recent=recent, include_opening=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:5], ('roses', prefetched, False, 10, recent))
+        self.assertFalse(calls[0][5])
+        self.assertTrue(calls[0][6])
+        self.assertTrue(any('[bucket_id:garden]' in msg['content'] for msg in result))
 
     @staticmethod
     def recall(memory, query, **kwargs):
@@ -378,13 +409,6 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('cooldown_turns', settings({}))
         self.assertNotIn('random_chance', settings({'recall': {'random_chance': 0.5}}))
         self.assertNotIn('stage_slots', settings({'recall': {'stage_slots': 2}}))
-
-    def test_front_matter_reads_links_and_importance(self):
-        raw = ('---\nid: x\nimportance: 7\nrelation_links:\n- target_bucket_id: y\n  type: same_event\n'
-               '  status: active\n- target_bucket_id: z\n  type: related_to\n  status: detached\ntags:\n- a\n---\nbody')
-        meta = front_matter(raw)
-        self.assertEqual(meta['importance'], 7)
-        self.assertEqual(meta['links'], [('y', 'same_event')])
 
     def test_rotate(self):
         metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}

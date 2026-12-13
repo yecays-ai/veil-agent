@@ -1144,30 +1144,11 @@ class Memory(RecallDelivery):
                 judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
                                else max(int(ret_cfg.get('candidate_k', 8) or 8),
                                         int(judge.settings.get('ombre_candidates', 8))))
-                # Choose kwargs from the callable's signature. Catching TypeError and retrying
-                # can run the judge twice after it has already spent the embedding or mutated state.
-                import inspect
-                legacy_limit = max(3, recall_cfg['rotation_candidates']) if wake else None
-                try:
-                    params = inspect.signature(judge.choose).parameters
-                    var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                except (TypeError, ValueError):
-                    params, var_kw = {}, False
-                choose_kwargs = {'wake': wake}
-                if 'excluded' in params:
-                    choose_kwargs['excluded'] = cold
-                if 'embedding_wait_expired' in params:
-                    choose_kwargs['embedding_wait_expired'] = (
-                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError')
-                modern = var_kw or 'recent' in params
-                if var_kw or 'candidate_limit' in params:
-                    choose_kwargs['candidate_limit'] = ((judge_limit + association_added)
-                                                        if modern else legacy_limit)
-                if modern and (var_kw or 'recent' in params):
-                    choose_kwargs['recent'] = recent
-                if not var_kw and not params:
-                    choose_kwargs['candidate_limit'] = legacy_limit
-                normal = judge.choose(query, pool, prefetched, **choose_kwargs)
+                normal = judge.choose(
+                    query, pool, prefetched, wake=wake, candidate_limit=judge_limit + association_added,
+                    recent=recent, excluded=cold, embedding_wait_expired=(
+                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'),
+                )
                 self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
                 self._merge_embedding_wait(self.last_recall_debug, judge)
                 self.last_recall_debug['vector'] = list(self.last_recall_debug['judge'].get('vector') or [])
@@ -1205,12 +1186,9 @@ class Memory(RecallDelivery):
         opening_candidates = breath_blocks if include_opening else []
         opening_visible = self.context_visible(opening_candidates, failure_stage='opening_visibility')
         metas = self._recall_meta([key for key, _ in combined + opening_visible + breath_blocks])
-        if wake:
-            candidates = list(dict(combined).items())
-        elif widen:
-            candidates = rotated(list(dict(combined).items()), metas, self.rotation.last)
-        else:
-            candidates = list(dict(combined).items())
+        candidates = list(dict(combined).items())
+        if widen and not wake:
+            candidates = rotated(candidates, metas, self.rotation.last)
         vectors = (self._recall_vectors([key for key, _ in combined])
                    if recall_cfg['dedup'] else {})
         threshold = recall_cfg['dedup_similarity']
@@ -1265,11 +1243,6 @@ class Memory(RecallDelivery):
             'reason': 'judge_selected' if normal else 'judge_selected_none',
         }
 
-        if not self.last_recall_debug.get('association'):
-            self.last_recall_debug['association'] = {
-                'candidates': 0, 'from_importance': len({key for key, _ in breath_blocks}),
-                'from_drift': 0, 'picked': [], 'dropped': [],
-                'reason': 'no_candidates' if not breath_blocks else 'not_applicable'}
         pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
                        or str(metas.get(key, {}).get('pinned', '')).lower() == 'true'}
         if opening_visible:
@@ -1313,14 +1286,12 @@ class Memory(RecallDelivery):
                 text, event_id, covers_current = resolved(key, body)
                 directory = directories.get(key, '')
                 source = sources.get(key, 'search') if group == 'recall' else 'opening'
-                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else (
-                    900 if source in ('random', 'association') else 10 + index)
+                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else 10 + index
                 blocks_out.append({'id': key, 'group': group, 'text': text,
                                    'priority': priority, 'source': source, 'event_id': event_id,
                                    'limit': limit,
                                    'directory': directory, 'pinned': key in pinned_keys, 'covers_current': covers_current,
                                    'kind': kinds.get(key, group)})
-        self.last_recall_debug['reused'] = []   # ticket 419 review: no prefix-only reuse claims
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:
             return []
