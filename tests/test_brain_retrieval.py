@@ -170,8 +170,8 @@ class BrainRetrievalTests(unittest.TestCase):
                 id='peter', memory={'model': 'm', 'input_cny_per_million': '1'}),
             last_recall_debug={}, embedder=lambda: self.embedder, budget=FakeBudget(),
             call=lambda name, args: 'OMBRE')
-        text = Memory.search_candidates(fake, '颜色', 5)
-        self.assertIn('[bucket_id:blue]', text)
+        rows = Memory.search_candidates(fake, '颜色', 5)
+        self.assertIn('blue', {row['id'] for row in rows})
         kinds = [call[0] for call in fake.budget.calls]
         self.assertEqual(kinds, ['estimate', 'settle'])
         self.assertEqual(fake.last_recall_debug['retrieval']['backend'], 'brain')
@@ -183,7 +183,7 @@ class BrainRetrievalTests(unittest.TestCase):
             cfg=SimpleNamespace(id='peter'),
             last_recall_debug={},
             embedder=lambda: self.embedder)
-        self.assertEqual(Memory.search_candidates(fake, '颜色', 5), '')
+        self.assertEqual(Memory.search_candidates(fake, '颜色', 5), [])
         self.assertEqual(fake.last_recall_debug['retrieval'], {'backend': 'brain',
                                                                'failed': 'FileNotFoundError'})
         self.assertEqual(brain_retrieval.load_settings({'backend': 'ombre'})['backend'], 'brain')

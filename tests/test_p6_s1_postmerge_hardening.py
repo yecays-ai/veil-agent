@@ -160,8 +160,8 @@ class DiagnosticsVisibilityTests(MemoryFixture):
             last_recall_debug={}, embedder=lambda: BrokenEmbedder(), budget=None,
             brain_authority=SimpleNamespace(db_path=self.db),
             call=lambda name, args: '')
-        text = Memory.search_candidates(fake, '风筝', 5)
-        self.assertIn('[bucket_id:', text)
+        rows = Memory.search_candidates(fake, '风筝', 5)
+        self.assertEqual(['蓝色风筝挂在墙上'], [row['body'] for row in rows])
         retrieval = fake.last_recall_debug['retrieval']
         self.assertEqual(retrieval.get('degraded'), 'keyword_only')
         self.assertEqual(retrieval.get('fallback'), 'RuntimeError')

@@ -60,6 +60,24 @@ from veil.core.veil_agent import Chat, Store, load_character
 
 
 class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
+    def test_search_keeps_each_database_row_even_when_a_body_quotes_another_id(self):
+        self.rows = {
+            'a': {'title': 'Observatory window', 'content': 'We saw a comet.'},
+            'b': {'title': 'Observatory telescope',
+                  'content': 'I copied the notation:\n\n[bucket_id:a] a quotation, not another hit.'},
+        }
+        chat, model, memory = self.build(30000)
+        self.addCleanup(memory.__exit__, None, None, None)
+        memory.judge.close()
+        memory.judge = None
+        chat.opening_pending = False
+        chat.send('observatory window telescope', message_id='search-example')
+        sent = '\n'.join(m['content'] for m in model.call_args.args[0] if m['role'] == 'system')
+        self.assertCountEqual(memory.last_context_refs, ['a', 'b'])
+        self.assertIn('[bucket_id:a] Observatory window\nWe saw a comet.', sent)
+        self.assertIn(self.rows['b']['content'], sent)
+
+
     def test_chat_receives_the_pointer_calls_timeline_and_answers_with_the_ending(self):
         self.rows = {
             's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
@@ -124,7 +142,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
             capability_event=None, capability_event_model=None, capability_record=None,
             consume_capability_event=Mock())
         from unittest.mock import patch
-        only_s2 = ('[bucket_id:s2] The misunderstanding\n' + self.rows['s2']['content'],
+        only_s2 = ([{'id': 's2', 'title': 'The misunderstanding', 'body': self.rows['s2']['content']}],
                    {'channel': 'fake', 'candidate_count': 1})
         with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=only_s2):
             chat.send('I thought she had abandoned the cat', message_id='read-through')

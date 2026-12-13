@@ -72,7 +72,7 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         self.assertTrue(links is None or links[0] == '[]')
         self.memory.last_recall_debug = {}
         recalled = self.memory.search_candidates('a new linked memory', 8)
-        self.assertIn('a new linked memory', recalled)
+        self.assertIn('a new linked memory', [row['body'] for row in recalled])
 
     def test_event_record_writes_brain_story_and_projection(self):
         self.store.append('fake/chat.jsonl', {

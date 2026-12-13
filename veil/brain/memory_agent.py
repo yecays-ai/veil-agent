@@ -16,7 +16,7 @@ from veil import prompts
 
 from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
-from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings, search_text as brain_retrieval_search
+from veil.brain.recall.brain_retrieval import format_hit, load_settings as retrieval_settings, search_rows as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
                                                 settle_vector_billing, settle_vector_failure)
@@ -799,7 +799,7 @@ class Memory(RecallDelivery):
         return self._embedder
 
     def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):
-        """Hybrid vector + BM25 search over Brain SQLite, with local BM25 fallback.
+        """Ranked Brain rows from hybrid search, with local BM25 fallback.
 
         When the judge already started the embedding for this exact query, this method reuses
         that vector so one turn pays for one embedding call and one budget settlement.
@@ -813,7 +813,7 @@ class Memory(RecallDelivery):
         if not brain_db.is_file():
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': 'FileNotFoundError'}
-            return ''
+            return []
         reservation = None
         settled_amount = Decimal(0)
         usage_tokens = None
@@ -834,13 +834,13 @@ class Memory(RecallDelivery):
                 if shared_vector is not None:
                     # The judge already reserved and settled the embedding for this query.
                     self._turn_query_vector = shared_vector
-                    text, meta = brain_retrieval_search(
+                    rows, meta = brain_retrieval_search(
                         brain_db, query, limit=asked, query_vector=shared_vector,
                         settings=settings, model=model)
                     self.last_recall_debug['retrieval'] = {
                         'backend': 'brain', 'embedding': 'shared',
                         'embedding_wait_ms': embedding_wait_ms, **meta}
-                    return text
+                    return rows
             embedder = self.embedder()
             if embedder is None:
                 raise RuntimeError('embedder unavailable')
@@ -854,7 +854,7 @@ class Memory(RecallDelivery):
                     self.cfg.id, self.cfg.memory['model'], tokens, rate)
                 settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
             try:
-                text, meta = brain_retrieval_search(
+                rows, meta = brain_retrieval_search(
                     brain_db, query, limit=asked, embedder=capturing,
                     settings=settings, model=model)
                 reported = getattr(capturing, 'usage_tokens', None)
@@ -871,7 +871,7 @@ class Memory(RecallDelivery):
                         reservation, accounting=accounting,
                         settled_amount=settled_amount, usage_tokens=usage_tokens)
             self.last_recall_debug['retrieval'] = {'backend': 'brain', **meta}
-            return text
+            return rows
         except Exception as exc:
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'fallback': type(exc).__name__}
@@ -888,12 +888,12 @@ class Memory(RecallDelivery):
                 pass
         # Vector side unavailable: fall back to the local BM25 channel and record diagnostics.
         try:
-            text, meta = brain_retrieval_search(
+            rows, meta = brain_retrieval_search(
                 brain_db, query, limit=asked, embedder=None, settings=settings, model=model)
             previous = self.last_recall_debug.get('retrieval') or {}
             self.last_recall_debug['retrieval'] = {
                 **previous, 'backend': 'brain', 'degraded': 'keyword_only', **meta}
-            return text
+            return rows
         except Exception as exc:
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': type(exc).__name__}
@@ -904,7 +904,7 @@ class Memory(RecallDelivery):
                     'error_type': type(exc).__name__})
             except Exception:
                 pass
-            return ''
+            return []
 
     def _merge_embedding_wait(self, debug, judge):
         """Record the shared embedding's real wait time in the turn diagnostics.
@@ -1106,9 +1106,9 @@ class Memory(RecallDelivery):
             # Explicit hybrid candidate_k controls hybrid search & judge's hybrid pool.
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
-            raw = self.search_candidates(query, asked, prefetched=prefetched,
-                                         prefetched_timeout=prefetched_timeout)
-            normal = [(key, body) for key, body in ordinary_hits(raw, limit=asked) if key not in cold]
+            rows = self.search_candidates(query, asked, prefetched=prefetched,
+                                          prefetched_timeout=prefetched_timeout)
+            normal = [(row['id'], format_hit(row)) for row in rows if row['id'] not in cold]
             self.last_recall_debug['ombre'] = [key for key, _ in normal]
             pool = self.context_visible(normal, failure_stage='recall_visibility')
             visible = {key for key, _ in pool}
