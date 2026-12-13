@@ -450,9 +450,10 @@ class FileBatchExecutor:
         return record, ('出错' if persist_error else '成功'), ''
 
     def _reconcile_unrecorded_moves(self, record, folder_root: Path):
-        """Recover files that were moved on disk before a crash/log-save failure prevented recording them."""
+        """Recover files moved on disk before a crash/log-save failure; flag modified targets as conflicts."""
         moved = record.setdefault('moved', [])
         recorded_sources = {item['source'].casefold() for item in moved}
+        unverified_conflicts = []
         for entry in record.get('planned_moves') or []:
             src_rel = entry.get('source', '')
             if not src_rel or src_rel.casefold() in recorded_sources:
@@ -462,14 +463,25 @@ class FileBatchExecutor:
                        else folder_root.joinpath(*entry['destination'].split('/')))
             if not dst_abs.exists() or not dst_abs.is_file():
                 continue
-            # Match by recorded fingerprint when present so we never misattribute an unrelated file.
             expected_fp = entry.get('fingerprint')
             if expected_fp is not None:
                 try:
                     actual_fp = file_fingerprint(dst_abs)
-                except OSError:
+                except OSError as exc:
+                    unverified_conflicts.append({
+                        'source': src_rel,
+                        'destination': entry['destination'],
+                        'reason': f'无法核对目标位置文件身份，已留在原处：{exc}',
+                    })
                     continue
                 if actual_fp != expected_fp:
+                    # Target exists at planned destination but no longer matches the original moved file.
+                    # Never silently skip (which would report false success) and never move an unverified file back.
+                    unverified_conflicts.append({
+                        'source': src_rel,
+                        'destination': entry['destination'],
+                        'reason': '目标位置文件已被修改或替换，无法确认是当时搬运的原件，已留在原处未搬回。',
+                    })
                     continue
             moved.append({
                 'source': src_rel,
@@ -482,6 +494,7 @@ class FileBatchExecutor:
                 'recovered_from_wal': True,
             })
             recorded_sources.add(src_rel.casefold())
+        return unverified_conflicts
 
     def revert(self, *, run_id='', folder_resolver=None, after_files_restored_hook=None):
         """Restore files first (including crash-recovered WAL items), never overwriting conflicts."""
@@ -508,10 +521,10 @@ class FileBatchExecutor:
             return None, '出错', f'找不到原目录：{folder}，无法撤回。'
 
         # Reconcile any files moved on disk before a crash or mid-run save failure.
-        self._reconcile_unrecorded_moves(record, folder_root)
+        wal_conflicts = self._reconcile_unrecorded_moves(record, folder_root)
 
         restored = []
-        conflicts = []
+        conflicts = list(wal_conflicts)
         missing = []
         already_restored = []
         trash_stop = Path(record['trash_base']).parent if record.get('trash_base') else self.trash_root
@@ -533,6 +546,33 @@ class FileBatchExecutor:
                     'reason': '现位置文件已不存在（可能已被手动移走或删除）。',
                 })
                 continue
+
+            if _is_link(cur_abs) or not cur_abs.is_file():
+                conflicts.append({
+                    'source': item['source'],
+                    'destination': item['destination'],
+                    'reason': '目标位置不再是普通文件，已留在原处未搬回。',
+                })
+                continue
+
+            expected_fp = item.get('fingerprint')
+            if expected_fp is not None:
+                try:
+                    actual_fp = file_fingerprint(cur_abs)
+                except OSError as exc:
+                    conflicts.append({
+                        'source': item['source'],
+                        'destination': item['destination'],
+                        'reason': f'无法核对目标位置文件身份，已留在原处：{exc}',
+                    })
+                    continue
+                if actual_fp != expected_fp:
+                    conflicts.append({
+                        'source': item['source'],
+                        'destination': item['destination'],
+                        'reason': '目标位置文件已被修改或替换，无法确认是当时搬运的原件，已留在原处未搬回。',
+                    })
+                    continue
 
             if src_abs.exists() or src_abs.is_symlink():
                 conflicts.append({

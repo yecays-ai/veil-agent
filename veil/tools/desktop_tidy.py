@@ -115,7 +115,7 @@ def _format_revert_result(record):
         heading,
         f'文件撤回：成功还回 {len(restored)} 项'
         + (f'，已撤回跳过 {len(already)} 项' if already else '')
-        + (f'，原位冲突未覆盖 {len(conflicts)} 项' if conflicts else '')
+        + (f'，冲突未搬回 {len(conflicts)} 项' if conflicts else '')
         + (f'，现位置缺失 {len(missing)} 项' if missing else '')
         + '。',
     ]
@@ -126,7 +126,7 @@ def _format_revert_result(record):
         for item in restored:
             lines.append(f'- {item["destination"]} -> {item["source"]}')
     if conflicts:
-        lines.append('未还回（原位置已有新文件，未覆盖）：')
+        lines.append('未还回（存在冲突，已留在原处）：')
         for item in conflicts:
             lines.append(f'- {item["source"]}（保留在 {item["destination"]}）：{item["reason"]}')
     if missing:

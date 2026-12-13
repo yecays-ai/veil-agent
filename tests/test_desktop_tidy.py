@@ -362,6 +362,68 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertEqual((self.desktop / 'a' / 'one.txt').read_text(encoding='utf-8'), 'OLD-ONE')
         self.assertIn('原位置已有新文件，未覆盖', rev_text)
 
+    def test_unrecorded_move_edited_before_reopen_revert_reports_conflict_not_success(self):
+        # Case 1: moved on disk, progress save failed (unrecorded), then user edited the moved file.
+        # Reopen + revert must NOT silently skip & report full success; must leave in place and report conflict.
+        f1 = self.desktop / 'draft.txt'
+        f1.write_text('v1-original', encoding='utf-8')
+
+        tools = self._make_tools()
+        real_save = tools.executor.save_runs
+        calls = {'n': 0}
+
+        def fail_after_first_move(rows):
+            calls['n'] += 1
+            if calls['n'] >= 2:
+                raise OSError('save failed after move')
+            return real_save(rows)
+
+        tools.executor.save_runs = fail_after_first_move
+        _, state, _ = tools.apply(
+            {'moves': [{'source': 'draft.txt', 'destination': '文档/draft.txt'}]},
+            approval=lambda _p: 'y',
+        )
+        self.assertEqual(state, '出错')
+
+        moved_path = self.desktop / '文档' / 'draft.txt'
+        self.assertTrue(moved_path.exists())
+        # Edit the moved file so its fingerprint no longer matches the original
+        moved_path.write_text('v2-edited-after-crash', encoding='utf-8')
+
+        reopened = self._make_tools()
+        rev_text, rev_state, _ = reopened.revert()
+        self.assertEqual(rev_state, '部分撤回', rev_text)
+        self.assertNotEqual(rev_state, '成功')
+        self.assertFalse(f1.exists())
+        self.assertEqual(moved_path.read_text(encoding='utf-8'), 'v2-edited-after-crash')
+        self.assertIn('已被修改或替换', rev_text)
+
+    def test_normal_move_target_replaced_before_revert_leaves_replacement_and_reports_conflict(self):
+        # Case 2: normal move succeeded, then target file was replaced by a different file.
+        # Revert must NOT move the replacement back to Desktop or claim success.
+        f1 = self.desktop / 'photo.png'
+        f1.write_bytes(b'ORIGINAL-PHOTO-BYTES')
+
+        tools = self._make_tools()
+        _, state, _ = tools.apply(
+            {'moves': [{'source': 'photo.png', 'destination': '图片/photo.png'}]},
+            approval=lambda _p: 'y',
+        )
+        self.assertEqual(state, '成功')
+
+        target = self.desktop / '图片' / 'photo.png'
+        self.assertTrue(target.exists())
+        # Replace target with a completely different file
+        target.unlink()
+        target.write_bytes(b'DIFFERENT-REPLACEMENT-FILE-BYTES')
+
+        rev_text, rev_state, _ = tools.revert()
+        self.assertEqual(rev_state, '部分撤回', rev_text)
+        self.assertNotEqual(rev_state, '成功')
+        self.assertFalse(f1.exists(), 'replacement file must NOT be moved back to Desktop')
+        self.assertEqual(target.read_bytes(), b'DIFFERENT-REPLACEMENT-FILE-BYTES')
+        self.assertIn('已被修改或替换', rev_text)
+
     def test_cross_volume_move_stops_in_place_without_copy_delete(self):
         import errno
         from unittest.mock import patch
