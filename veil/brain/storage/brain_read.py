@@ -199,11 +199,17 @@ class BrainRead:
 
     def _related_events_for_memory(self, memory_id):
         row = self.connection.execute(
-            "SELECT related_events_json FROM events WHERE memory_id=? AND status!='merged' "
+            "SELECT related_events_json, payload_json FROM events WHERE memory_id=? AND status!='merged' "
             "ORDER BY last_at DESC LIMIT 1", (memory_id,),
         ).fetchone()
-        related = _json(row[0], []) if row else []
-        return related if isinstance(related, list) else []
+        if row is None:
+            return []
+        imported = _json(row[0], [])
+        payload = _json(row[1], {})
+        live = payload.get('related_to') if isinstance(payload, dict) else None
+        # Imports have a dedicated column; ordinary saves keep their links in the event payload.
+        return [event_id for links in (imported, live) if isinstance(links, list)
+                for event_id in links if isinstance(event_id, str) and event_id]
 
     def event(self, event_id):
         from veil.brain.storage import brain_events
