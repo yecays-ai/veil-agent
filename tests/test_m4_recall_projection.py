@@ -156,7 +156,7 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
 
     def test_history_trim_restores_quote_in_the_short_story(self):
         from test_free_reply import _text_message, _tool_message
-        chat, model, memory = self.setup_story(8000, story='\n\n'.join((START, QUOTE, RESULT)))
+        chat, model, memory = self.setup_story(8500, story='\n\n'.join((START, QUOTE, RESULT)))
         chat.cfg.tools['max_steps'] = 4
         def respond(messages, **kwargs):
             self.assertEqual(1, self.contents(messages).count(QUOTE))
@@ -165,7 +165,7 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
             if len(model.call_args_list) == 1:
                 self.assertNotIn(QUOTE, recalled)
                 self.assertIn('memory_catalog', {tool['function']['name'] for tool in kwargs['tools']})
-                return _tool_message(('catalog', 'memory_catalog', {})), 7400, 20, 0
+                return _tool_message(('catalog', 'memory_catalog', {})), 7900, 20, 0
             self.assertIn(QUOTE, recalled)
             self.assertTrue(memory.last_recall_debug['items'][0]['complete'])
             return _text_message('Done.'), 100, 10, 0

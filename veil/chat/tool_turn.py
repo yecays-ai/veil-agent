@@ -524,7 +524,8 @@ class ToolTurn:
                     'reply_later is unavailable; write your reply directly before ending.', getattr(getattr(self, 'chat', None), 'cfg', None)))})
                 return True
         if (not self.autonomy and not content.strip() and not self.mixed_sent_messages
-                and not chat.reply_later_called and not chat.silent_chosen):
+                and not chat.reply_later_called and not chat.silent_chosen
+                and not getattr(chat, 'interaction_reply_ids', ())):
             # Ticket 153: silence is only Peter's when he calls stay_silent. An empty
             # answer with no tool call is a provider failure: ask the same step once more.
             reasoning = getattr(message, 'reasoning_content', None)

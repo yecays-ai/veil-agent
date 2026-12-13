@@ -707,6 +707,13 @@ class ApiRoutes:
         raw_seq = body.get('seq')
         seq = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else None
         if self.hub.set_composing(body['composing'], client_id=client_id, seq=seq):
+            if body['composing'] is False and body.get('cancelled') is True and self.hub.chat is not None:
+                from veil.chat.interactions import record_typing_cancelled
+                try:
+                    with self.hub.cond:
+                        record_typing_cancelled(self.hub.chat)
+                except OSError:
+                    pass
             self._send(200, {'ok': True})
         else:
             self._send(409, {'error': 'stopping'})

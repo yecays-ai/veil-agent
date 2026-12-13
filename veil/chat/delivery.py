@@ -347,7 +347,8 @@ class MessageDelivery:
             if not reply.strip() and not quiet_heart and not (autonomy and self.tool_mode and (
                     tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
                 if (autonomy or not self.tool_mode or self.force_reply
-                        or not (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
+                        or not (self.sent_messages or self.silent_chosen or self.reply_later_called
+                                or self.interaction_reply_ids or self.tool_stop_reason)):
                     raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
                 self.reply_displayed = True
                 reply = ''
@@ -403,7 +404,8 @@ class MessageDelivery:
         if not autonomy:
             self.history, self.rounds = self.recent()
             if processing_batch:
-                state = ('replied' if self.sent_messages or (isinstance(reply, str) and reply.strip())
+                state = ('replied' if self.sent_messages or self.interaction_reply_ids.intersection(message_ids)
+                         or (isinstance(reply, str) and reply.strip())
                          else 'reply_later' if self.reply_later_called else 'silent')
                 # A real reply or explicitly choosing silence counts as read, not a timeout or pause.
                 read = state == 'replied' or (state == 'silent' and self.silent_chosen and not self.user_stop.is_set())

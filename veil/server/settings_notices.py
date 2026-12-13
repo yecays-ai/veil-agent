@@ -466,6 +466,7 @@ def deliver(chat, payload, output):
     ids = ()
     grant = None
     event_time = ''
+    reaction = None
     if receipt:
         item_id = payload['id']
         # Ticket 597: the receipt row already carries this moment; render the same time here so the
@@ -480,7 +481,8 @@ def deliver(chat, payload, output):
         elif verdict == 'approved' and payload.get('kind') == 'extra_wake':
             notice += ' One extra wake is available today, within the usual budget and quiet hours.'
     else:
-        notice, ids = payload
+        notice, ids, *details = payload
+        reaction = details[0] if details else None
     try:
         if ids and (entry := chat.user_notices.publish_batch(ids)):
             output(ChatOutput(entry['content']))
@@ -492,7 +494,8 @@ def deliver(chat, payload, output):
         category = (chat.budget.autonomous(chat.cfg.id) if scope == 'autonomy' else
                     chat.budget.glancing(chat.cfg.id) if scope == 'glance' else nullcontext())
         with category, chat.budget.granted(grant) if grant else nullcontext():
-            reply = chat.send(notice, persist_user=False, system_event=True, event_time=event_time)
+            reply = chat.send(notice, persist_user=False, system_event=True, event_time=event_time,
+                              **({'reaction_notice': reaction} if reaction else {}))
     except (TooLong, RequestFailed, UserError) as exc:
         if ids:
             chat.user_notices.mark_wake_failed(ids)

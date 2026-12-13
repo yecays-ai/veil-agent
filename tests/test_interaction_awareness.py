@@ -1,0 +1,324 @@
+"""End-to-end tests for unified bidirectional interaction awareness (from the character's perspective)."""
+from datetime import datetime, timedelta, timezone
+import json
+import re
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from veil.chat.interactions import (
+    private_interaction_notices,
+    project_message_states,
+    project_open_interaction_states,
+    record_typing_cancelled,
+    record_user_favorite_event,
+    record_user_reaction,
+    record_voice_state,
+)
+from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.server.mobile_gateway import valid_message_action
+
+
+def _make_chat(root, *, history_rounds=4, model_reply=None):
+    char_dir = root / 'characters' / 'test'
+    char_dir.mkdir(parents=True, exist_ok=True)
+    (root / 'persona').mkdir(parents=True, exist_ok=True)
+    (root / 'persona' / 'test.md').write_text('You are Peter.', encoding='utf-8')
+    (char_dir / 'character.toml').write_text(
+        f'id = "test"\nname = "Peter"\nuser_name = "Lan"\nprovider = "fake"\nhistory_rounds = {history_rounds}\n'
+        'persona = "persona/test.md"\nmax_output_tokens = 200\n'
+        '[providers.fake]\nmodel = "fake-model"\nbase_url = "https://example.invalid/v1"\n'
+        'api_key_env = "FAKE_KEY"\nmax_input_tokens = 6000\n'
+        'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
+        '[tools]\nenabled = true\nmax_steps = 4\n',
+        encoding='utf-8',
+    )
+    cfg = load_character(root, 'test')
+    store = Store(root / 'data')
+    budget = Budget(store, 100.0, 100.0)
+    calls = []
+
+    def fake_model(messages, *, tools=None, **_kwargs):
+        calls.append({'messages': messages, 'tools': tools})
+        if callable(model_reply):
+            return model_reply(len(calls), messages, tools)
+        return SimpleNamespace(content='', tool_calls=[]), 10, 5, 0, 'stop'
+
+    chat = Chat(cfg, store, budget, fake_model, output=lambda *_: None)
+    return chat, calls
+
+
+class InteractionAwarenessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_old_voice_playback_produces_private_notice_without_consuming_rounds_and_rolls_off(self):
+        def response(call_index, messages, tools):
+            if call_index > 1:
+                return SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'
+            search = next(t['function'] for t in tools if t['function']['name'] == 'search_chat_history')
+            self.assertIn('message_id', search['parameters']['properties'])
+            request = '\n'.join(str(m['content']) for m in messages)
+            ref = re.search(r'完整听了[^\n]+\[(chat:[^\]]+)\]', request).group(1)
+            call = SimpleNamespace(id='look_up_voice', function=SimpleNamespace(
+                name=search['name'], arguments=json.dumps({'message_id': ref})))
+            msg = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
+                'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': call.id, 'type': 'function',
+                     'function': {'name': search['name'], 'arguments': call.function.arguments}}],
+            })
+            return msg, 20, 10, 0, 'tool_calls'
+        chat, calls = _make_chat(self.root, history_rounds=2, model_reply=response)
+        base = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+        # Round 1 (old voice message that will scroll out of the 2-round window)
+        chat.store.append(chat.path, {
+            'role': 'user', 'content': 'Send me a goodnight voice', 'message_id': 'u1',
+            'time': base.isoformat(),
+        })
+        chat.store.append(chat.path, {
+            'role': 'assistant', 'content': 'Goodnight, sleep well.', 'message_id': 'a_voice',
+            'origin': 'reply', 'media': {'kind': 'voice', 'mime': 'audio/mpeg', 'id': 'v1'},
+            'time': (base + timedelta(minutes=1)).isoformat(),
+        })
+        # Rounds 2 and 3 push Round 1 out of the 2-round window.
+        for i in (2, 3):
+            t = base + timedelta(hours=i)
+            chat.store.append(chat.path, {
+                'role': 'user', 'content': f'later topic {i}', 'message_id': f'u{i}', 'time': t.isoformat(),
+            })
+            chat.store.append(chat.path, {
+                'role': 'assistant', 'content': f'later reply {i}', 'message_id': f'a{i}',
+                'origin': 'reply', 'time': (t + timedelta(minutes=1)).isoformat(),
+            })
+
+        chat.history, chat.rounds = chat.recent()
+        activity = []
+        chat.interaction_updated = activity.append
+        record_voice_state(chat, 'a_voice', 'played_partial')
+        self.assertEqual(activity, [])
+        record_voice_state(chat, 'a_voice', 'played_complete')
+        record_voice_state(chat, 'a_voice', 'transcript_viewed')
+        record_voice_state(chat, 'a_voice', 'played_complete')
+        self.assertEqual([x['kind'] for x in activity], ['user_activity'] * 3)
+        self.assertTrue(all(x.get('time') for x in activity))
+        chat.send('wake', autonomy=True, persist_user=False)
+        request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
+        self.assertIn('完整听了 Peter 的语音「Goodnight, sleep well.」', request)
+        self.assertIn('又听了一遍 Peter 的语音「Goodnight, sleep well.」', request)
+        self.assertIn('原消息 2026-12-10', request)
+        self.assertNotIn('开始听', request)
+        tool_result = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
+        self.assertIn('[chat:a_voice] Goodnight, sleep well.', tool_result)
+        self.assertIn('查看了', request)
+        self.assertNotIn('without playing audio', request)
+
+        states = project_message_states(chat)
+        self.assertTrue(states['a_voice']['voice']['transcript_viewed'])
+        self.assertEqual(states['a_voice']['voice']['play_state'], 'complete')
+        self.assertEqual(states['a_voice']['voice']['play_count'], 2)
+
+        chat.history, chat.rounds = chat.recent()
+        # Private notices must never appear in user-visible history_events.
+        self.assertFalse(any(row.get('private_notice') for row in chat.history_events))
+        # Private notices appear in model_history_events with the old voice excerpt and chat:id.
+        private_rows = [row for row in chat.model_history_events if row.get('private_notice')]
+        self.assertEqual(len(private_rows), 1)  # Aggregated into one notice within the 10-min bucket.
+        self.assertIn('又听了一遍 Peter 的语音', private_rows[0]['content'])
+        self.assertIn('Goodnight, sleep well.', private_rows[0]['content'])
+        self.assertIn('[chat:a_voice]', private_rows[0]['content'])
+        # Does not consume the 2-round chat window.
+        self.assertEqual(chat.history_window['kept_rounds'], 2)
+
+        # Future chats beyond the notice timestamp push the private notice out naturally.
+        future = datetime.now(timezone.utc) + timedelta(hours=2)
+        for j in (4, 5):
+            t = future + timedelta(minutes=j * 10)
+            chat.store.append(chat.path, {
+                'role': 'user', 'content': f'new chat {j}', 'message_id': f'u{j}', 'time': t.isoformat(),
+            })
+            chat.store.append(chat.path, {
+                'role': 'assistant', 'content': f'new reply {j}', 'message_id': f'a{j}',
+                'origin': 'reply', 'time': (t + timedelta(minutes=1)).isoformat(),
+            })
+        chat.history, chat.rounds = chat.recent()
+        self.assertEqual([row for row in chat.model_history_events if row.get('private_notice')], [])
+        # Raw state remains queryable.
+        self.assertEqual(project_message_states(chat)['a_voice']['voice']['play_count'], 2)
+
+    def test_character_end_to_end_react_without_text_favorite_and_chat_review(self):
+        events_seen, targeted = [], []
+
+        def fake_turn(call_index, messages, tools):
+            if call_index in (1, 3):
+                tool_names = {t['function']['name'] for t in (tools or [])}
+                self.assertIn('message_interact', tool_names)
+                # Extract the user message ID from what the model actually sees.
+                quote_block = next(
+                    m['content'] for m in messages
+                    if m['role'] == 'system' and isinstance(m.get('content'), str)
+                    and 'Current user message IDs in order' in m['content']
+                )
+                targeted.append(quote_block.split('chat:')[1].split(',')[0].strip())
+                mid = targeted[0]  # On the later turn, deliberately react to the old bubble.
+                tc = SimpleNamespace(
+                    id='call_react_1',
+                    function=SimpleNamespace(
+                        name='message_interact',
+                        arguments=json.dumps({'action': 'react', 'message_id': f'chat:{mid}', 'emoji': '❤️'}),
+                    ),
+                )
+                msg = SimpleNamespace(
+                    content='', tool_calls=[tc],
+                    model_dump=lambda **_: {
+                        'role': 'assistant', 'content': '',
+                        'tool_calls': [{'id': tc.id, 'type': 'function',
+                                        'function': {'name': tc.function.name, 'arguments': tc.function.arguments}}],
+                    },
+                )
+                return msg, 20, 10, 0, 'tool_calls'
+            # Second step: character chooses not to send any text after reacting.
+            return SimpleNamespace(content='', tool_calls=[], model_dump=lambda **_: {'role': 'assistant', 'content': ''}), 25, 2, 0, 'stop'
+
+        chat, calls = _make_chat(self.root, model_reply=fake_turn)
+        chat.interaction_updated = events_seen.append
+        # Send one user message (persisted in chat log); character reacts with ❤️ and sends no text.
+        chat.store.append(chat.path, {
+            'role': 'user', 'content': 'Look at this sunset photo!', 'message_id': 'u_photo',
+            'time': datetime.now(timezone.utc).isoformat(),
+        })
+        reply = chat.send('Look at this sunset photo!', message_id='u_photo', user_events=[{
+            'role': 'user', 'content': 'Look at this sunset photo!', 'message_id': 'u_photo', 'persisted': True,
+        }])
+        self.assertEqual(reply, '')
+        receipt = chat.store.read('test/message-processing.jsonl')[-1]
+        self.assertEqual((receipt['state'], receipt['read_message_id']), ('replied', 'u_photo'))
+        self.assertEqual(len(calls), 2)
+        states = project_message_states(chat)
+        self.assertEqual(states['u_photo']['reactions'], {'character': '❤️'})
+        self.assertTrue(any(e['kind'] == 'react' and e['emoji'] == '❤️' for e in events_seen))
+
+        chat.store.append(chat.path, {
+            'role': 'user', 'content': 'A new question', 'message_id': 'u_new',
+            'time': datetime.now(timezone.utc).isoformat(),
+        })
+        chat.send('A new question', message_id='u_new', user_events=[{
+            'role': 'user', 'content': 'A new question', 'message_id': 'u_new', 'persisted': True,
+        }])
+        receipt = [row for row in chat.store.read('test/message-processing.jsonl') if row.get('state')][-1]
+        self.assertEqual(receipt['state'], 'silent')
+        self.assertNotIn('read_message_id', receipt)
+
+        # Favorites update the badge and announce only a new favorite in the chat UI.
+        from veil.chat.interactions import execute_message_interact, record_character_chat_review
+        res_fav, state_fav, _ = execute_message_interact(
+            chat, json.dumps({'action': 'favorite', 'message_id': 'chat:u_photo', 'favorite': True}))
+        self.assertEqual(state_fav, '成功')
+        self.assertIn('Favorited', res_fav)
+        self.assertTrue(events_seen[-1]['soft_notice'])
+
+        res_unfav, state_unfav, _ = execute_message_interact(
+            chat, json.dumps({'action': 'favorite', 'message_id': 'chat:u_photo', 'favorite': False}))
+        self.assertEqual(state_unfav, '成功')
+        self.assertIn('Removed', res_unfav)
+        self.assertFalse(events_seen[-1]['soft_notice'])
+
+        # Active old chat review triggers soft notice once within cooldown, never lock-screen push.
+        events_seen.clear()
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
+        self.assertEqual(len(events_seen), 1)
+        self.assertEqual(events_seen[0]['kind'], 'chat_review')
+        self.assertTrue(events_seen[0]['soft_notice'])
+        self.assertFalse(events_seen[0].get('notify_user', False))
+
+        # Assistant old messages also expose [chat:<id>] in search_chat_history and respect user_name.
+        from veil.chat.chat_search import search_chat
+        rows = [
+            {'role': 'user', 'content': 'remember coffee', 'message_id': 'u_old', 'time': '2026-12-01T09:00:00+00:00'},
+            {'role': 'assistant', 'content': 'iced latte forever', 'message_id': 'a_old', 'time': '2026-12-01T09:01:00+00:00'},
+        ]
+        found_text, found_ok = search_chat(rows, ['latte'], reader='Alice')
+        self.assertTrue(found_ok)
+        self.assertIn('[chat:a_old]', found_text)
+        self.assertIn('Alice:', found_text)
+
+    def test_legacy_assistant_id_from_keyword_search_opens_the_same_message(self):
+        from veil.chat.chat_search import execute_chat_search
+
+        chat, _ = _make_chat(self.root)
+        chat.store.append(chat.path, {'role': 'assistant', 'id': 'retired-id',
+                                     'time': '2026-12-10T09:00:00+00:00',
+                                     'content': 'A fictional green piano.'})
+        def wrap(_kind, _label, text):
+            return text
+
+        result, _ = execute_chat_search(chat, {'keywords': ['piano']}, wrap)
+        ref = re.search(r'\[(chat:[^\]]+)\]', result).group(1)
+        result, _ = execute_chat_search(chat, {'message_id': ref}, wrap)
+        self.assertIn(f'[{ref}] A fictional green piano.', result)
+
+    def test_only_partial_old_voice_reaches_model_without_extra_activity_row(self):
+        from veil.chat.interactions import recent_interaction_activity
+
+        chat, calls = _make_chat(self.root, history_rounds=1, model_reply=lambda *_: (
+            SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'))
+        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'old-voice',
+                                     'time': '2026-12-10T09:00:00+00:00',
+                                     'content': 'Save a piece of your cake.',
+                                     'media': {'id': 'old-voice', 'mime': 'audio/mpeg'}})
+        for i in range(2):
+            chat.store.append(chat.path, {'role': 'user', 'message_id': f'user-{i}',
+                                         'time': f'2026-12-10T09:0{i+1}:00+00:00',
+                                         'content': 'Unrelated chat.'})
+        record_voice_state(chat, 'old-voice', 'played_partial')
+        self.assertFalse(recent_interaction_activity(chat))
+        chat.send('wake', autonomy=True, persist_user=False)
+        request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
+        self.assertIn('听了部分 Peter 的语音「Save a piece of your cake.」', request)
+        self.assertIn('[chat:old-voice]', request)
+        record_voice_state(chat, 'old-voice', 'played_complete')
+        notices = private_interaction_notices(chat)
+        self.assertTrue(any('完整听了' in item['content'] for item in notices))
+        self.assertFalse(any('听了部分' in item['content'] for item in notices))
+
+    def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
+        chat, _ = _make_chat(self.root)
+        chat.store.append(chat.path, {
+            'role': 'assistant', 'content': 'Hello there', 'message_id': 'a1', 'origin': 'reply',
+            'time': datetime.now(timezone.utc).isoformat(),
+        })
+        # Add, switch, then toggle off reaction.
+        self.assertEqual(record_user_reaction(chat, 'a1', '❤️'), {'user': '❤️'})
+        self.assertEqual(record_user_reaction(chat, 'a1', '🫂'), {'user': '🫂'})
+        self.assertEqual(record_user_reaction(chat, 'a1', '🫂'), {})
+
+        # Favorite & typing cancel (debounced, stores zero draft text).
+        record_user_favorite_event(chat, 'a1', True)
+        self.assertTrue(record_typing_cancelled(chat))
+        self.assertFalse(record_typing_cancelled(chat))  # cooldown prevents spam
+
+        notices = private_interaction_notices(chat)
+        self.assertEqual(len(notices), 1)
+        self.assertIn('输入后清空了草稿，未发送', notices[0]['content'])
+        self.assertIn('收藏了 Peter 的消息', notices[0]['content'])
+
+        # Open voice state projection attaches transcript/playback state on open assistant voice.
+        events = [{'role': 'assistant', 'message_id': 'a1', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
+        history = [{'role': 'assistant', 'content': '[voice message] Hello there'}]
+        record_user_reaction(chat, 'a1', '❤️')
+        project_open_interaction_states(chat, history, events)
+        self.assertIn('Reactions: Lan: ❤️', history[0]['content'])
+
+        # Mobile gateway validates react & voice_state cleanly.
+        self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))
+        self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': ''}))
+        self.assertFalse(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': 'x' * 20}))
+        self.assertTrue(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'played_complete'}))
+        self.assertFalse(valid_message_action({'action': 'voice_state', 'message_id': 'a1', 'state': 'bogus'}))
+
+
+if __name__ == '__main__':
+    unittest.main()

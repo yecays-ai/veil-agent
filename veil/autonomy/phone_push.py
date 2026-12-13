@@ -16,7 +16,8 @@ from veil.core.runtime_env import exclusive_file_lock
 
 FAILURE_LOG = 'phone-push-errors.jsonl'
 KINDS = {'chat': ('聊天消息', '给你发了一条新消息'), 'danmaku': ('弹幕', '给你发了一条弹幕'),
-         'popup': ('弹窗', '给你发了一个弹窗'), 'approval': ('授权申请', '有个申请待你确认')}
+         'popup': ('弹窗', '给你发了一个弹窗'), 'approval': ('授权申请', '有个申请待你确认'),
+         'interaction': ('互动提醒', '和你有一条新的消息互动')}
 TITLE_ONLY_KINDS = {'chat', 'danmaku'}
 FAILURES = {'http_error': 'Bark 返回 HTTP {}，未确认送达。',
             'rejected': 'Bark 拒收，返回代码 {}。',
@@ -158,7 +159,7 @@ def web_push_settings(root, character, body=None):
                      'subscribed': bool(state['subscription']), 'binding': _binding(state['subscription'])}
 
 
-def _send_web(state, kind, title, approval=None):
+def _send_web(state, kind, title, approval=None, body=None):
     from py_vapid import Vapid
     from pywebpush import webpush, WebPushException
     from requests import RequestException, Session
@@ -175,6 +176,7 @@ def _send_web(state, kind, title, approval=None):
             response = webpush(subscription_info=subscription, vapid_private_key=vapid,
                 vapid_claims={'sub': 'https://github.com/yecays-ai/veil-agent'},
                 data=json.dumps({'kind': kind, 'title': title, 'body': '网页通知测试到了。' if kind == 'test' else (
+                                     str(body)[:160] if isinstance(body, str) and body.strip() else
                                      '' if kind in TITLE_ONLY_KINDS else KINDS[kind][1]),
                                  **({'approval': approval} if approval else {})}, ensure_ascii=False),
                 ttl=180, timeout=5, requests_session=session)
@@ -185,15 +187,15 @@ def _send_web(state, kind, title, approval=None):
         return 0
 
 
-def _send_checked(path, state, kind, title, approval=None):
-    status = _send_web(state, kind, title, approval)
+def _send_checked(path, state, kind, title, approval=None, body=None):
+    status = _send_web(state, kind, title, approval, body)
     if status in (404, 410):
         state['subscription'] = None
         _write_web_state(path, state)
     return status
 
 
-def _deliver_web(path, previous, cfg, kind, store, approval, view=None):
+def _deliver_web(path, previous, cfg, kind, store, approval, view=None, body=None):
     if view and _phone_saw_message(*view, _binding(previous)):
         return False
     status = 0
@@ -202,7 +204,8 @@ def _deliver_web(path, previous, cfg, kind, store, approval, view=None):
             state = _web_state(path)
             if not state or state.get('subscription') != previous:
                 return False  # Closed or replaced before this job started.
-            status = _send_checked(path, state, kind, KINDS[kind][1] if kind in TITLE_ONLY_KINDS else KINDS[kind][0], approval)
+            status = _send_checked(path, state, kind, KINDS[kind][1] if kind in TITLE_ONLY_KINDS else KINDS[kind][0],
+                                   approval, body)
             if 200 <= status < 300:
                 return True
     except (OSError, ValueError, KeyError, TypeError, ImportError):
@@ -222,7 +225,7 @@ def send_screen_notice(cfg, kind, store):
     return False
 
 
-def notify(cfg, kind, *, store=None, approval=None, view=None):
+def notify(cfg, kind, *, store=None, approval=None, view=None, body=None):
     character = getattr(cfg, 'id', None)
     root = getattr(store, 'root', None)
     if not character or root is None:
@@ -231,7 +234,7 @@ def notify(cfg, kind, *, store=None, approval=None, view=None):
         path = _web_state_path(root, character)
         state = _web_state(path)
         if state and state.get('subscription'):
-            Thread(target=_deliver_web, args=(path, state['subscription'], cfg, kind, store, approval, view),
+            Thread(target=_deliver_web, args=(path, state['subscription'], cfg, kind, store, approval, view, body),
                    daemon=True, name='veil-web-push').start()
     except (OSError, RuntimeError, ValueError):
         _record_failure(store, character, kind, 'setup')

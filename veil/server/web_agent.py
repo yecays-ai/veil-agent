@@ -32,7 +32,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.server.chat_timeline import project_timeline_quotes, restore_chat_timeline, timeline_attachments
+from veil.server.chat_timeline import ChatAction, project_timeline_quotes, restore_chat_timeline, timeline_attachments
 from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
@@ -149,12 +149,6 @@ class ChatInput(str):
         value.force_reply = force_reply
         value.persisted, value.source = persisted, source
         return value
-
-
-class ChatAction:
-    def __init__(self, action, payload):
-        self.action = action
-        self.payload = payload
 
 
 class Hub(ScreenPopMixin):

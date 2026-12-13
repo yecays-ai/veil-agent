@@ -51,8 +51,8 @@ function createVoiceBubble(kind,text,media){
   audio.setAttribute('aria-label',kind==='assistant'?(characterName()+' 的语音消息'):'语音消息');
   if(media.localUrl)audio.src=media.localUrl;else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{audio.src=url}).catch(()=>{});
   bindVoiceClock(clock,audio,media.duration);
-  audio.onended=()=>{play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')};
-  play.onclick=async()=>{if(audio.paused){try{await audio.play();play.innerHTML=window.veilIcon('pause',16);play.setAttribute('aria-label','暂停语音');wrap.classList.add('playing')}catch{status.textContent='这段语音播不了'}}else{audio.pause();play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')}};
+  audio.onended=()=>{play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing');if(kind==='assistant'){const mid=wrap.closest('.msg')?.dataset?.messageId;if(mid)window.veilInteractions?.reportVoiceState(mid,'played_complete')}};
+  play.onclick=async()=>{if(audio.paused){try{await audio.play();play.innerHTML=window.veilIcon('pause',16);play.setAttribute('aria-label','暂停语音');wrap.classList.add('playing');if(kind==='assistant'){const mid=wrap.closest('.msg')?.dataset?.messageId;if(mid)window.veilInteractions?.reportVoiceState(mid,'played_partial')}}catch{status.textContent='这段语音播不了'}}else{audio.pause();play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')}};
   row.append(play,wave,clock);wrap.append(row,audio,status);
   if(kind==='assistant'){
     const line=document.createElement('div');line.className='voice-transcript';line.hidden=true;line.textContent=(text||'').trim();wrap.append(line);

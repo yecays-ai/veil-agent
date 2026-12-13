@@ -82,7 +82,7 @@ def valid_message_action(body):
                 and all(isinstance(card[field], str) for field in fields)
                 and isinstance(card['client_id'], str)
                 and re.fullmatch(r'[A-Za-z0-9_-]{8,64}', card['client_id']) is not None)
-    if action not in ('read', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
+    if action not in ('read', 'react', 'voice_state', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
                        'card_receive', 'card_accept', 'card_decline'):
         return False
     if action == 'read' or (action == 'delete' and 'message_ids' in body):
@@ -94,6 +94,12 @@ def valid_message_action(body):
     if not isinstance(item, str) or not MESSAGE_ID.fullmatch(item):
         return False
     fields = {'action', 'message_id'}
+    if action == 'react':
+        emoji = body.get('emoji')
+        return (set(body) == fields | {'emoji'} and isinstance(emoji, str) and len(emoji.strip()) <= 16)
+    if action == 'voice_state':
+        return (set(body) == fields | {'state'}
+                and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'))
     if action == 'edit':
         value = body.get('content')
         return (set(body) == fields | {'content'} and isinstance(value, str)
