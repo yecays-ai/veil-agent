@@ -170,7 +170,7 @@ class BrainIndex:
             from rank_bm25 import BM25Okapi
             tokenized = [tokenize((row[1] or '') + '\n' + (row[2] or ''),
                                   stopwords_enabled=self.stopwords_enabled) for row in visible]
-            bm25 = BM25Okapi(tokenized) if tokenized else None
+            bm25 = BM25Okapi(tokenized) if any(tokenized) else None
         finally:
             connection.close()
         # All fields are replaced together so a concurrent reader sees one consistent version.
@@ -460,5 +460,5 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
         window = [quiet[(start + i) % len(quiet)] for i in range(min(2, max(1, anchor_limit - 1), len(quiet)))]
     # Even on a sourced night, leave room for quiet events to get their turn.
     hits = list(matched.values())
-    ordered = hits[:max(1, anchor_limit - len(window))] + window + chosen_anchors + hits
+    ordered = hits[:anchor_limit - len(window)] + window + chosen_anchors + hits
     return list({m['id']: m for m in ordered}.values())[:anchor_limit]

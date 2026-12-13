@@ -101,6 +101,19 @@ class BrainRetrievalTests(unittest.TestCase):
         text, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
 
+    def test_empty_keyword_corpus_keeps_vector_retrieval(self):
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.execute("UPDATE memories SET title='Медный ключ', body='В конверте'")
+            connection.commit()
+        finally:
+            connection.close()
+
+        rows, _ = brain_retrieval.search_rows(self.db, 'copper key')
+        self.assertEqual(rows, [])
+        rows, _ = brain_retrieval.search_rows(self.db, 'blue', embedder=self.embedder)
+        self.assertIn('blue', [row['id'] for row in rows])
+
     def test_plain_embed_function_is_accepted(self):
         # P2-B: BrainAuthority's writer boundary passes embedder.embed, so retrieval must accept
         # either the provider object or the bare function.

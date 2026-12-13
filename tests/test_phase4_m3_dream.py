@@ -309,7 +309,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(result['event_closures'], closures)
 
     def test_dream_uses_live_stage_quote_to_find_and_continue_an_old_event(self):
-        for action in ('forward', 'recall', 'reverse'):
+        for action in ('forward', 'recall', 'reverse', 'single_slot'):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
                 now = ['2026-12-13T23:40:00+08:00']
                 store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
@@ -324,8 +324,12 @@ class Phase4M3DreamTests(unittest.TestCase):
                     if action == 'recall':
                         return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
                     item, = data['new_experiences']
-                    target = data['related_past_anchors'][0]
                     self.assertEqual(item['source_chat']['text'], source)
+                    target = data['related_past_anchors'][0]
+                    if action == 'single_slot':
+                        self.assertEqual([a['title'] for a in data['related_past_anchors']],
+                                         [fallback[0]['title']])
+                        return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
                     self.assertEqual(target['title'], 'Zurich copper key celestial stamp')
                     self.assertLess(target['event_first_at'], item['event_first_at'])
                     self.assertEqual(len(data['related_past_anchors']), 4)
@@ -374,6 +378,16 @@ class Phase4M3DreamTests(unittest.TestCase):
                                         events.events()[linked]['memory_id'])
                     with patch.object(cons, '_source_chats', return_value={}):
                         fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
+                    if action == 'single_slot':
+                        cons.update_settings({'max_anchor_memories': 1})
+                        with patch.object(cons, '_source_chats', return_value={}):
+                            for completed in range(len(state['processed_memories'])):
+                                state['totals']['completed'] = completed
+                                fallback = cons.select_batch(state, cons.settings())['anchor_memories']
+                                if fallback[0]['event_id'] != old:
+                                    break
+                        self.assertNotEqual(fallback[0]['event_id'], old)
+                        cons._save_state(state)
                     if action == 'recall':
                         (store.root / cfg.id / 'chat.jsonl').write_text(
                             json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
@@ -383,6 +397,8 @@ class Phase4M3DreamTests(unittest.TestCase):
                     if action == 'recall':
                         self.assertNotIn('source_chat', calls[0]['new_experiences'][0])
                         self.assertTrue(calls[0]['related_past_anchors'])
+                        self.assertEqual(len(events.stages(old)), 1)
+                    elif action == 'single_slot':
                         self.assertEqual(len(events.stages(old)), 1)
                     elif action == 'reverse':
                         self.assertEqual(out['results']['event_moves'][0]['outcome'], 'would_reverse_timeline')
