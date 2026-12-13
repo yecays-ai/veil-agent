@@ -545,8 +545,8 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         tidy_id = body.get('tidy_id') if isinstance(body, dict) else None
         text, state, _summary = tidy.revert({'tidy_id': tidy_id} if tidy_id else {})
         runs = tidy.list_runs(limit=20)
-        status = 200 if state == '成功' else 400
-        self._send(status, {'ok': state == '成功', 'state': state, 'text': text, 'runs': runs})
+        status = 200 if state in ('成功', '部分撤回') else 400
+        self._send(status, {'ok': state == '成功', 'partial': state == '部分撤回', 'state': state, 'text': text, 'runs': runs})
 
     def _post_activity(self, body):
         enabled = body.get('enabled')

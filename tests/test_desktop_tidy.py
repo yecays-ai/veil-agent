@@ -173,7 +173,8 @@ class DesktopTidyTests(unittest.TestCase):
         icon_mgr.restore_snapshot = checked_restore
 
         revert_text, revert_state, _ = tools.revert()
-        self.assertEqual(revert_state, '成功', revert_text)
+        # Must NOT report full success when an original-path conflict prevented restoring a file
+        self.assertEqual(revert_state, '部分撤回', revert_text)
 
         # b.png restored, a.png NOT overwritten, old a.png still preserved in 图片/a.png
         self.assertTrue(b.exists())
@@ -263,11 +264,11 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertTrue(f.exists())
         self.assertFalse((self.desktop / '文档' / 'changing.txt').exists())
 
-    def test_write_ahead_persists_before_move_and_reports_save_failure(self):
+    def test_write_ahead_persists_before_move_and_reopen_reverts_moved_file(self):
         f1 = self.desktop / 'one.txt'
         f2 = self.desktop / 'two.txt'
-        f1.write_text('1', encoding='utf-8')
-        f2.write_text('2', encoding='utf-8')
+        f1.write_text('ORIGINAL-ONE', encoding='utf-8')
+        f2.write_text('ORIGINAL-TWO', encoding='utf-8')
 
         tools = self._make_tools()
 
@@ -275,18 +276,19 @@ class DesktopTidyTests(unittest.TestCase):
         def fail_always(_rows):
             raise OSError('disk full')
 
-        tools._save_runs = fail_always
+        tools.executor.save_runs = fail_always
         text, state, _ = tools.apply(
             {'moves': [{'source': 'one.txt', 'destination': 'a/one.txt'}]},
             approval=lambda _p: 'y',
         )
         self.assertEqual(state, '出错')
-        self.assertIn('无法保存整理记录', text)
+        self.assertIn('无法保存操作记录', text)
         self.assertTrue(f1.exists())
 
-        # Case 2: initial write-ahead succeeds, save after 1st move fails -> stops before 2nd move & reports
+        # Case 2: initial write-ahead succeeds, save after 1st move fails ->
+        # stops before 2nd move, then a fresh reopened instance truly reverts the 1st file!
         tools2 = self._make_tools()
-        real_save = tools2._save_runs
+        real_save = tools2.executor.save_runs
         calls = {'n': 0}
 
         def fail_on_second(rows):
@@ -295,7 +297,7 @@ class DesktopTidyTests(unittest.TestCase):
                 raise OSError('io error mid-run')
             return real_save(rows)
 
-        tools2._save_runs = fail_on_second
+        tools2.executor.save_runs = fail_on_second
         text2, state2, _ = tools2.apply(
             {
                 'moves': [
@@ -307,11 +309,77 @@ class DesktopTidyTests(unittest.TestCase):
         )
         self.assertEqual(state2, '出错')
         self.assertIn('记录保存失败', text2)
+        self.assertFalse(f1.exists())
         self.assertTrue((self.desktop / 'a' / 'one.txt').exists())
         self.assertTrue(f2.exists())  # stopped before 2nd file
-        # Write-ahead record exists on disk even after mid-run save failure
-        self.assertEqual(len(tools2.list_runs()), 1)
-        self.assertEqual(tools2.list_runs()[0]['status'], 'doing')
+
+        # Simulate reopening after crash/restart with a brand-new instance
+        reopened = self._make_tools()
+        # Disk WAL has status=doing and moved=[] (because the 2nd save failed)
+        disk_runs = reopened.list_runs()
+        self.assertEqual(len(disk_runs), 1)
+        self.assertEqual(disk_runs[0]['status'], 'doing')
+        self.assertEqual(disk_runs[0]['moved'], [])
+
+        # Reopen and revert -> one.txt MUST actually come back!
+        rev_text, rev_state, _ = reopened.revert()
+        self.assertEqual(rev_state, '成功', rev_text)
+        self.assertTrue(f1.exists(), 'first moved file must return after crash/reopen revert')
+        self.assertEqual(f1.read_text(encoding='utf-8'), 'ORIGINAL-ONE')
+        self.assertFalse((self.desktop / 'a' / 'one.txt').exists())
+        self.assertTrue(f2.exists())
+
+    def test_crash_reopen_revert_reports_conflict_and_never_overwrites_or_claims_success(self):
+        f1 = self.desktop / 'one.txt'
+        f1.write_text('OLD-ONE', encoding='utf-8')
+
+        tools = self._make_tools()
+        real_save = tools.executor.save_runs
+        calls = {'n': 0}
+
+        def fail_after_first_move(rows):
+            calls['n'] += 1
+            if calls['n'] >= 2:
+                raise OSError('save failed after move')
+            return real_save(rows)
+
+        tools.executor.save_runs = fail_after_first_move
+        _, state, _ = tools.apply(
+            {'moves': [{'source': 'one.txt', 'destination': 'a/one.txt'}]},
+            approval=lambda _p: 'y',
+        )
+        self.assertEqual(state, '出错')
+        self.assertTrue((self.desktop / 'a' / 'one.txt').exists())
+
+        # A brand-new file is placed at the original path before reopened revert
+        f1.write_text('NEW-ONE-DO-NOT-OVERWRITE', encoding='utf-8')
+
+        reopened = self._make_tools()
+        rev_text, rev_state, _ = reopened.revert()
+        self.assertEqual(rev_state, '部分撤回', rev_text)
+        self.assertNotEqual(rev_state, '成功')
+        self.assertEqual(f1.read_text(encoding='utf-8'), 'NEW-ONE-DO-NOT-OVERWRITE')
+        self.assertEqual((self.desktop / 'a' / 'one.txt').read_text(encoding='utf-8'), 'OLD-ONE')
+        self.assertIn('原位置已有新文件，未覆盖', rev_text)
+
+    def test_cross_volume_move_stops_in_place_without_copy_delete(self):
+        import errno
+        from unittest.mock import patch
+
+        f = self.desktop / 'stay.txt'
+        f.write_text('STAY-HERE', encoding='utf-8')
+        tools = self._make_tools()
+
+        with patch('veil.tools.file_batch.os.rename', side_effect=OSError(errno.EXDEV, 'Cross-device link')):
+            text, state, _ = tools.apply(
+                {'moves': [{'source': 'stay.txt', 'destination': 'sub/stay.txt'}]},
+                approval=lambda _p: 'y',
+            )
+        self.assertEqual(state, '成功')
+        self.assertIn('跨盘移动不支持', text)
+        self.assertTrue(f.exists())
+        self.assertEqual(f.read_text(encoding='utf-8'), 'STAY-HERE')
+        self.assertFalse((self.desktop / 'sub' / 'stay.txt').exists())
 
     def test_filesystem_tools_binds_real_desktop_icons_manager(self):
         from veil.core.veil_agent import Store, load_character
