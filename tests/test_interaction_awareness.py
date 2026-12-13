@@ -62,7 +62,7 @@ class InteractionAwarenessTests(unittest.TestCase):
             search = next(t['function'] for t in tools if t['function']['name'] == 'search_chat_history')
             self.assertIn('message_id', search['parameters']['properties'])
             request = '\n'.join(str(m['content']) for m in messages)
-            ref = re.search(r'听了一条语音 \[(chat:[^\]]+)\]', request).group(1)
+            ref = re.search(r'完整听了[^\n]+\[(chat:[^\]]+)\]', request).group(1)
             call = SimpleNamespace(id='look_up_voice', function=SimpleNamespace(
                 name=search['name'], arguments=json.dumps({'message_id': ref})))
             msg = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda **_: {
@@ -106,7 +106,9 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertTrue(all(x.get('time') for x in activity))
         chat.send('wake', autonomy=True, persist_user=False)
         request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
-        self.assertIn('又听了一遍语音', request)
+        self.assertIn('完整听了 Peter 的语音「Goodnight, sleep well.」', request)
+        self.assertIn('又听了一遍 Peter 的语音「Goodnight, sleep well.」', request)
+        self.assertIn('原消息 2026-12-10', request)
         self.assertNotIn('开始听', request)
         tool_result = next(m['content'] for m in calls[1]['messages'] if m['role'] == 'tool')
         self.assertIn('[chat:a_voice] Goodnight, sleep well.', tool_result)
@@ -124,7 +126,7 @@ class InteractionAwarenessTests(unittest.TestCase):
         # Private notices appear in model_history_events with the old voice excerpt and chat:id.
         private_rows = [row for row in chat.model_history_events if row.get('private_notice')]
         self.assertEqual(len(private_rows), 1)  # Aggregated into one notice within the 10-min bucket.
-        self.assertIn('又听了一遍语音', private_rows[0]['content'])
+        self.assertIn('又听了一遍 Peter 的语音', private_rows[0]['content'])
         self.assertIn('Goodnight, sleep well.', private_rows[0]['content'])
         self.assertIn('[chat:a_voice]', private_rows[0]['content'])
         # Does not consume the 2-round chat window.
@@ -225,11 +227,62 @@ class InteractionAwarenessTests(unittest.TestCase):
 
         # Active old chat review triggers soft notice once within cooldown, never lock-screen push.
         events_seen.clear()
-        record_character_chat_review(chat, keywords=['sunset'], since='2026-12-01', until='2026-12-08', found=True)
-        record_character_chat_review(chat, keywords=['sunset'], since='2026-12-01', until='2026-12-08', found=True)
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
+        record_character_chat_review(chat, since='2026-12-01', until='2026-12-08', found=True)
         self.assertEqual(len(events_seen), 1)
         self.assertEqual(events_seen[0]['kind'], 'chat_review')
         self.assertTrue(events_seen[0]['soft_notice'])
+        self.assertFalse(events_seen[0].get('notify_user', False))
+
+        # Assistant old messages also expose [chat:<id>] in search_chat_history and respect user_name.
+        from veil.chat.chat_search import search_chat
+        rows = [
+            {'role': 'user', 'content': 'remember coffee', 'message_id': 'u_old', 'time': '2026-12-01T09:00:00+00:00'},
+            {'role': 'assistant', 'content': 'iced latte forever', 'message_id': 'a_old', 'time': '2026-12-01T09:01:00+00:00'},
+        ]
+        found_text, found_ok = search_chat(rows, ['latte'], reader='Alice')
+        self.assertTrue(found_ok)
+        self.assertIn('[chat:a_old]', found_text)
+        self.assertIn('Alice:', found_text)
+
+    def test_legacy_assistant_id_from_keyword_search_opens_the_same_message(self):
+        from veil.chat.chat_search import execute_chat_search
+
+        chat, _ = _make_chat(self.root)
+        chat.store.append(chat.path, {'role': 'assistant', 'id': 'retired-id',
+                                     'time': '2026-12-10T09:00:00+00:00',
+                                     'content': 'A fictional green piano.'})
+        def wrap(_kind, _label, text):
+            return text
+
+        result, _ = execute_chat_search(chat, {'keywords': ['piano']}, wrap)
+        ref = re.search(r'\[(chat:[^\]]+)\]', result).group(1)
+        result, _ = execute_chat_search(chat, {'message_id': ref}, wrap)
+        self.assertIn(f'[{ref}] A fictional green piano.', result)
+
+    def test_only_partial_old_voice_reaches_model_without_extra_activity_row(self):
+        from veil.chat.interactions import recent_interaction_activity
+
+        chat, calls = _make_chat(self.root, history_rounds=1, model_reply=lambda *_: (
+            SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'))
+        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'old-voice',
+                                     'time': '2026-12-10T09:00:00+00:00',
+                                     'content': 'Save a piece of your cake.',
+                                     'media': {'id': 'old-voice', 'mime': 'audio/mpeg'}})
+        for i in range(2):
+            chat.store.append(chat.path, {'role': 'user', 'message_id': f'user-{i}',
+                                         'time': f'2026-12-10T09:0{i+1}:00+00:00',
+                                         'content': 'Unrelated chat.'})
+        record_voice_state(chat, 'old-voice', 'played_partial')
+        self.assertFalse(recent_interaction_activity(chat))
+        chat.send('wake', autonomy=True, persist_user=False)
+        request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
+        self.assertIn('听了部分 Peter 的语音「Save a piece of your cake.」', request)
+        self.assertIn('[chat:old-voice]', request)
+        record_voice_state(chat, 'old-voice', 'played_complete')
+        notices = private_interaction_notices(chat)
+        self.assertTrue(any('完整听了' in item['content'] for item in notices))
+        self.assertFalse(any('听了部分' in item['content'] for item in notices))
 
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)

@@ -217,12 +217,13 @@ def _offer_reaction_reply(hub, payload):
             from veil.chat.request_context import wrap_untrusted_tool_data
             notice = wrap_untrusted_tool_data(
                 'chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
-            hub.inbox.put(ChatAction('system_notice', (notice, ())))
+            reaction = (last['message_id'], payload['time'], payload['emoji'])
+            hub.inbox.put(ChatAction('system_notice', (notice, (), reaction)))
             hub.busy = True
 
 
 def publish_interaction_update(hub, chat, payload):
-    """Project interaction updates into the chat UI without sending push banners."""
+    """Project interaction updates into the chat UI and send phone push when warranted."""
     kind = payload.get('kind')
     mid = payload.get('message_id')
     name = getattr(getattr(chat, 'cfg', None), 'name', '对方')
@@ -247,7 +248,10 @@ def publish_interaction_update(hub, chat, payload):
         period = payload.get('period') or ''
         text = f'{name} 正在回顾过去的聊天{("（" + period + "）") if period else ""}'
     if text:
-        hub.push('interaction_notice', text, message_id=mid, interaction_kind=kind)
+        event_id = hub.push('interaction_notice', text, message_id=mid, interaction_kind=kind)
+        if kind in ('favorite', 'react'):
+            from veil.autonomy import phone_push
+            phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=text, view=(hub, event_id))
 
 
 def restore_chat_timeline(hub, chat):

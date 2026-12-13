@@ -924,7 +924,7 @@ class InitialRequest:
         return estimate_request_tokens([*self.head, *h, *curr_tail, self.user], self.tool_schema, self.calibration,
                                        image_tokens=self.image_tokens)
 
-    def fit(self, *, autonomy, persist_user):
+    def fit(self, *, autonomy, persist_user, reaction_notice=None):
         chat = self.chat
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
@@ -959,7 +959,7 @@ class InitialRequest:
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
-        project_open_interaction_states(chat, self.history, model_events)
+        project_open_interaction_states(chat, self.history, model_events, reaction_notice=reaction_notice)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None

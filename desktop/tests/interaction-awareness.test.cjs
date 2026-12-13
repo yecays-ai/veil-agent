@@ -128,3 +128,33 @@ test('quick reaction bar offers preset emojis plus expand button', () => {
   const labels = bar.children.map(b => b.textContent);
   assert.deepEqual(labels, ['❤️', '😂', '🥺', '😡', '👍', '🫂', '➕']);
 });
+
+test('localStorage errors never prevent mounting veilInteractions and applyMessageUpdate syncs reactions/favorites', () => {
+  const toggle = makeElement('input');
+  const rootEl = makeElement('html');
+  const sandbox = {
+    window: { veilIcon: (name) => `<svg data-icon="${name}"></svg>` },
+    document: { createElement: makeElement, getElementById: () => toggle, documentElement: rootEl },
+    localStorage: { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } },
+    api: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    characterName: () => 'Peter',
+    composingClientId: 'client-test',
+    notify: () => {},
+    findMessageBubble: () => null,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  };
+  sandbox.globalThis = sandbox;
+  const src = fs.readFileSync(path.join(DESKTOP, 'chat-interactions.js'), 'utf8');
+  vm.runInNewContext(src, sandbox, { filename: 'chat-interactions.js' });
+  assert.equal(typeof sandbox.window.veilInteractions.applyMessageUpdate, 'function');
+
+  const bubble = makeElement('div');
+  bubble.dataset.messageId = 'm3';
+  sandbox.window.veilInteractions.applyMessageUpdate(
+    { message_id: 'm3', character_favorite: true, reactions: { character: '❤️' } },
+    { findMessageBubble: () => bubble, updateFavoriteBadge: () => {} },
+  );
+  assert.equal(bubble.classList.contains('is-character-favorite'), true);
+  assert.equal(bubble.classList.contains('has-reactions'), true);
+});

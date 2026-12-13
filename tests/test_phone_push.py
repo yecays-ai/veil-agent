@@ -66,6 +66,23 @@ class PhonePushTests(unittest.TestCase):
                 self.assertEqual(json.loads(send.call_args.kwargs['data']),
                                  {'kind': 'chat', 'title': '给你发了一条新消息', 'body': ''})
 
+    def test_interaction_push_keeps_excerpt_and_skips_a_phone_that_saw_it(self):
+        with TemporaryDirectory() as folder:
+            cfg = SimpleNamespace(id='fixture')
+            store = Store(Path(folder))
+            sub = subscription()
+            phone_push.web_push_settings(store.root, cfg.id, {'subscription': sub})
+            path = phone_push._web_state_path(store.root, cfg.id)
+            excerpt = 'Peter 收藏了你的消息：「虚构的摘录」'
+            view = (object(), 17)
+            with (patch('pywebpush.webpush', return_value=SimpleNamespace(status_code=201)) as send,
+                  patch.object(phone_push, '_phone_saw_message', side_effect=[False, True])):
+                self.assertTrue(phone_push._deliver_web(path, sub, cfg, 'interaction', store, None, view, excerpt))
+                self.assertFalse(phone_push._deliver_web(path, sub, cfg, 'interaction', store, None, view, excerpt))
+            send.assert_called_once()
+            self.assertEqual({'kind': 'interaction', 'title': '互动提醒', 'body': excerpt},
+                             json.loads(send.call_args.kwargs['data']))
+
     def test_web_push_encrypts_payload_and_never_follows_redirects(self):
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat

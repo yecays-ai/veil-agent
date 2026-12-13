@@ -75,7 +75,7 @@ def _append_event(chat, payload, *, offer_reply=False):
     if event.get('actor') == 'user' and callable(callback):
         row = _find_chat_row(chat, event['message_id']) if event.get('message_id') else None
         if item := interaction_activity(chat, event, row):
-            callback({'kind': 'user_activity', **item, 'offer_reply': offer_reply})
+            callback({'kind': 'user_activity', **item, 'offer_reply': offer_reply, 'emoji': event.get('emoji')})
     return event
 
 
@@ -156,7 +156,7 @@ def _voice_status_label(voice, reader):
     return ''
 
 
-def project_open_interaction_states(chat, history, events):
+def project_open_interaction_states(chat, history, events, *, reaction_notice=None):
     """Attach current voice receipt & reaction state to visible open messages for the model."""
     if not events:
         return
@@ -179,9 +179,10 @@ def project_open_interaction_states(chat, history, events):
             label = _voice_status_label(state['voice'], reader)
             if label:
                 notes.append(label)
-        if state.get('reactions'):
-            parts = [f'{reader if who == "user" else "you"}: {emoji}'
-                     for who, emoji in state['reactions'].items()]
+        parts = [f'{reader if who == "user" else "you"}: {emoji}'
+                 for who, emoji in state.get('reactions', {}).items()
+                 if not (reaction_notice and who == 'user' and mid == reaction_notice[0] and emoji == reaction_notice[2])]
+        if parts:
             notes.append('Reactions: ' + ', '.join(parts))
         if state.get('character_favorite'):
             notes.append('Favorited by you')
@@ -198,7 +199,7 @@ def _bucket_key(stamp):
     return local.strftime(f'%Y-%m-%d %H:{minute:02d}')
 
 
-def _describe_user_event(event, reader, character, row=None):
+def _describe_user_event(event, reader, character, row=None, *, include_partial=False):
     from veil.life.life_state import local_time_label
     kind = event['kind']
     if kind == 'typing_cancelled':
@@ -206,45 +207,50 @@ def _describe_user_event(event, reader, character, row=None):
     owner = f' {character} 的' if row and row.get('role') == 'assistant' else '自己的' if row else '一条'
     when = local_time_label(row['time']) if row and row.get('time') else ''
     excerpt = _snippet(row['content']) if row and not row.get('recalled') else ''
-    target = owner
     quote = f'「{excerpt}」' if excerpt else ''
+    voice_action = '完整听了' if event.get('state') == 'played_complete' else (
+        '听了部分' if include_partial else '')
     actions = {
-        'react': f'给{target}消息贴了 {event.get("emoji", "")}',
-        'unreact': f'取消了在{target}消息上的表情',
-        'favorite': f'收藏了{target}消息',
-        'unfavorite': f'取消收藏了{target}消息',
-        'voice_transcript': f'查看了{target}语音转文字',
+        'react': f'给{owner}消息贴了 {event.get("emoji", "")}',
+        'unreact': f'取消了在{owner}消息上的表情',
+        'favorite': f'收藏了{owner}消息',
+        'unfavorite': f'取消收藏了{owner}消息',
+        'voice_transcript': f'查看了{owner}语音转文字',
+        'voice_played': f'{voice_action}{owner}语音' if voice_action else '',
+        'voice_replayed': f'又听了一遍{owner}语音',
     }
-    if kind == 'voice_played':
-        return f'{reader} 听了一条语音' if event.get('state') == 'played_complete' else ''
-    if kind == 'voice_replayed':
-        return f'{reader} 又听了一遍语音'
-    if kind in actions:
-        return (f'{reader} {actions[kind]}{quote}'
+    action = actions.get(kind, '')
+    if action:
+        return (f'{reader} {action}{quote}'
                 + (f'（原消息 {when}）' if when and when != local_time_label(event['at']) else ''))
     return ''
 
 
-def interaction_activity(chat, event, row=None):
-    text = _describe_user_event(event, user_name(chat.cfg), chat.cfg.name, row)
+def interaction_activity(chat, event, row=None, *, include_partial=False):
+    text = _describe_user_event(event, user_name(chat.cfg), chat.cfg.name, row, include_partial=include_partial)
     return {'text': text, 'time': event['at'], 'message_id': event.get('message_id')} if text else None
 
 
-def recent_interaction_activity(chat, *, after=''):
+def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False):
     cutoff = _parse_iso(after)
     events = [event for event in read_interactions(chat) if event.get('actor') == 'user'
-              and (cutoff is None or (at := _parse_iso(event['at'])) is not None and at > cutoff)]
+              and (cutoff is None or (at := _parse_iso(event['at'])) is not None and at > cutoff)
+              and not (exclude and event['kind'] == 'react'
+                       and (event.get('message_id'), event['at'], event.get('emoji')) == exclude)]
     if not events:
         return []
     rows = {row['message_id']: row for row in chat._chat_rows()}
+    completed = {event['message_id'] for event in events
+                 if event.get('state') == 'played_complete'} if include_partial else set()
     return [item for event in events[-80:]
-            if (item := interaction_activity(chat, event, rows.get(event.get('message_id'))))]
+            if (item := interaction_activity(chat, event, rows.get(event.get('message_id')),
+                       include_partial=include_partial and event.get('message_id') not in completed))]
 
 
-def private_interaction_notices(chat, *, after=''):
+def private_interaction_notices(chat, *, after='', exclude=None):
     from veil.life.life_state import local_time_label
     buckets = OrderedDict()
-    for item in recent_interaction_activity(chat, after=after):
+    for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True):
         buckets.setdefault(_bucket_key(item['time']), []).append(item)
     notices = []
     for items in buckets.values():
@@ -263,18 +269,29 @@ def record_user_reaction(chat, message_id, emoji):
     if row is None or row.get('role') not in ('user', 'assistant') or row.get('recalled'):
         raise UserError('这条消息无法添加表情回应。')
     cleaned = _clean_emoji(emoji)
-    current = project_message_states(chat).get(mid, {}).get('reactions', {}).get('user', '')
+    reactions = {}
+    reacted_before = False
+    for event in read_interactions(chat):
+        if event.get('message_id') != mid:
+            continue
+        kind, actor = event.get('kind'), event.get('actor')
+        if kind == 'react' and actor in ('user', 'character') and event.get('emoji'):
+            reactions[actor] = event['emoji']
+            if actor == 'user':
+                reacted_before = True
+        elif kind == 'unreact' and actor in ('user', 'character'):
+            reactions.pop(actor, None)
+    current = reactions.get('user', '')
     if not cleaned or cleaned == current:
         if current:
             _append_event(chat, {'kind': 'unreact', 'actor': 'user', 'message_id': mid, 'emoji': current})
+            reactions.pop('user', None)
     else:
-        offer_reply = row['role'] == 'assistant' and not current and not any(
-            event.get('kind') == 'react' and event.get('actor') == 'user' and event.get('message_id') == mid
-            for event in read_interactions(chat)
-        )
+        offer_reply = row['role'] == 'assistant' and not current and not reacted_before
         _append_event(chat, {'kind': 'react', 'actor': 'user', 'message_id': mid, 'emoji': cleaned},
                       offer_reply=offer_reply)
-    return project_message_states(chat).get(mid, {}).get('reactions', {})
+        reactions['user'] = cleaned
+    return reactions
 
 
 def record_user_favorite_event(chat, message_id, favorite):
@@ -321,7 +338,7 @@ def record_typing_cancelled(chat):
     return True
 
 
-def record_character_chat_review(chat, *, keywords=None, since=None, until=None, found=False):
+def record_character_chat_review(chat, *, since=None, until=None, found=False):
     """Record when the character actively searches/browses old chat history (not normal context loading)."""
     if not found:
         return False
@@ -379,29 +396,34 @@ def execute_message_interact(chat, raw_arguments):
             emoji = _clean_emoji(args.get('emoji'))
         except UserError:
             return 'Invalid emoji for reaction.', '被拒绝', 'message_interact'
-        current = states.get(mid, {}).get('reactions', {}).get('character', '')
+        reactions = dict(states.get(mid, {}).get('reactions') or {})
+        current = reactions.get('character', '')
         if not emoji:
             if not current:
                 return 'You had no reaction on that message.', '成功', 'message_interact'
             _append_event(chat, {'kind': 'unreact', 'actor': 'character', 'message_id': mid, 'emoji': current})
-            updated = project_message_states(chat).get(mid, {}).get('reactions', {})
+            reactions.pop('character', None)
             if callable(callback):
-                callback({'kind': 'unreact', 'message_id': mid, 'reactions': updated})
+                callback({'kind': 'unreact', 'message_id': mid, 'reactions': reactions})
             return f'Removed your {current} reaction from chat:{mid}.', '成功', 'message_interact'
         _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
-        updated = project_message_states(chat).get(mid, {}).get('reactions', {})
+        reactions['character'] = emoji
         chat.interaction_reply_ids.add(mid)
+        soft_notice = (current != emoji
+                       and (_is_older_message(chat, mid) or bool(getattr(chat, 'autonomy_mode', False))))
         if callable(callback):
             callback({
-                'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': updated,
+                'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': reactions,
                 'excerpt': excerpt, 'message_time': row.get('time'),
-                'soft_notice': _is_older_message(chat, mid) or bool(getattr(chat, 'autonomy_mode', False)),
+                'soft_notice': soft_notice,
             })
         return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
 
     favorite = args.get('favorite')
     if type(favorite) is not bool:
         return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'message_interact'
+    if bool(states.get(mid, {}).get('character_favorite')) == favorite:
+        return f'Favorite state is already set for chat:{mid}.', '成功', 'message_interact'
     _append_event(chat, {
         'kind': 'favorite' if favorite else 'unfavorite',
         'actor': 'character',

@@ -213,15 +213,50 @@
     return false;
   }
 
+  function applyMessageUpdate(e, helpers) {
+    const node = helpers.findMessageBubble(e.message_id);
+    if (!node) return;
+    if (e.edited === true && typeof e.text === 'string') {
+      const head = node.querySelector(':scope > .msg-assistant-head');
+      node.dataset.messageText = e.text;
+      node.replaceChildren();
+      node.classList.remove('sticker-msg');
+      if (!helpers.stickerBubble(node, e.text)) node.innerHTML = helpers.render(e.text);
+      if (head) node.prepend(head);
+      helpers.updateFavoriteBadge(node, node.dataset.favorite === 'true');
+      updateCharacterFavorite(node, node.dataset.characterFavorite === 'true');
+      renderReactions(node, parseReactions(node));
+      helpers.drawMessageQuote(node);
+      if (!e.virtual_card) helpers.queueBubbleTranslation(node, e.text);
+      helpers.refreshMessageQuotes(e.message_id, e.text);
+    }
+    if (e.virtual_card) {
+      if (typeof e.text === 'string' && e.text) node.dataset.messageText = e.text;
+      helpers.renderVirtualCard(node, e.virtual_card);
+    }
+    if (typeof e.favorite === 'boolean') helpers.updateFavoriteBadge(node, e.favorite);
+    if (typeof e.character_favorite === 'boolean') updateCharacterFavorite(node, e.character_favorite);
+    if (e.reactions && typeof e.reactions === 'object') renderReactions(node, e.reactions);
+  }
+
+  const ACTIVITY_KEY = 'veil-show-interaction-activity';
   const activityToggle = document.getElementById?.('show-interaction-activity');
   if (activityToggle) {
-    const applyActivityVisibility = () => document.documentElement.classList.toggle('show-interaction-activity', activityToggle.checked);
-    activityToggle.checked = localStorage.getItem('veil-show-interaction-activity') === 'true';
+    const setActivityVisibility = enabled => {
+      activityToggle.checked = enabled;
+      document.documentElement.classList.toggle('show-interaction-activity', enabled);
+    };
+    let initial = false;
+    try { initial = localStorage.getItem(ACTIVITY_KEY) === 'true'; } catch (_) {}
+    setActivityVisibility(initial);
     activityToggle.addEventListener('change', () => {
-      localStorage.setItem('veil-show-interaction-activity', String(activityToggle.checked));
-      applyActivityVisibility();
+      const enabled = activityToggle.checked;
+      try { localStorage.setItem(ACTIVITY_KEY, String(enabled)); } catch (_) {}
+      setActivityVisibility(enabled);
     });
-    applyActivityVisibility();
+    window.addEventListener?.('storage', event => {
+      if (event.key === ACTIVITY_KEY) setActivityVisibility(event.newValue === 'true');
+    });
   }
 
   function activityLine(event) {
@@ -230,12 +265,14 @@
     const icon = document.createElement('span');
     icon.className = 'chat-interaction-icon';
     icon.setAttribute('aria-hidden', 'true');
-    icon.innerHTML = window.veilIcon('info', 14);
+    icon.innerHTML = typeof window.veilIcon === 'function' ? window.veilIcon('info', 14) : 'i';
     const time = document.createElement('time');
-    time.dateTime = event.time;
     const stamp = new Date(event.time);
-    const date = stamp.toDateString() === new Date().toDateString() ? {} : {month:'numeric', day:'numeric'};
-    time.textContent = stamp.toLocaleString([], {...date, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+    if (Number.isFinite(stamp.getTime())) {
+      time.dateTime = event.time;
+      const date = stamp.toDateString() === new Date().toDateString() ? {} : { month: 'numeric', day: 'numeric' };
+      time.textContent = stamp.toLocaleString([], { ...date, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    }
     const detail = document.createElement('span');
     const text = document.createElement('span');
     text.textContent = event.text;
@@ -247,6 +284,7 @@
 
   window.veilInteractions = {
     activityLine,
+    applyMessageUpdate,
     renderReactions,
     updateCharacterFavorite,
     buildReactionBar,

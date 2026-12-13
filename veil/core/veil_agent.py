@@ -946,7 +946,7 @@ class Chat(MessageDelivery):
             start = 0
         return f'conversation:{start if type(start) is int else 0}'
 
-    def recent(self):
+    def recent(self, *, reaction_notice=None):
         groups = []
         events = self.store.read(self.path)
         try:
@@ -994,7 +994,7 @@ class Chat(MessageDelivery):
             *visible_tool_timeline(self.store.read_incremental(f'{self.cfg.id}/tools.jsonl'), cutoff)],
             key=lambda row: timeline_time(row.get('time')))
         self.model_history_events = sorted([*(row for row in self.history_events if not row.get('notice_pending')),
-                                            *private_interaction_notices(self, after=cutoff)],
+                                            *private_interaction_notices(self, after=cutoff, exclude=reaction_notice)],
                                            key=lambda row: timeline_time(row.get('time')))
         model_history = model_history_messages(
             self, self.model_history_events, identity_text('[{user_name} sent a photo]', self.cfg),
@@ -1616,8 +1616,9 @@ class Chat(MessageDelivery):
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
-              system_event=False, event_time=None, paused_task_id=None):
-        self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id)
+              system_event=False, event_time=None, paused_task_id=None, reaction_notice=None):
+        self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
+                         reaction_notice=reaction_notice)
         if paused_task_id and self.model_router.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id
@@ -1634,7 +1635,7 @@ class Chat(MessageDelivery):
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
                          event_time=event_time)
-        context.fit(autonomy=autonomy, persist_user=persist_user)
+        context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice)
         spend_before = settings_notices.turn_spend_marker(self)
         request_id, processing_batch = self._commit_send_input(context, incoming_times, stamp, autonomy, persist_user)
         self._turn_recall_request_id = context.bind_recall_request(request_id)
@@ -1710,7 +1711,8 @@ class Chat(MessageDelivery):
         return self._publish_send_reply(reply, usage, request_id, tool_summaries, autonomy,
                                         opening_turn, processing_batch, context.mids)
 
-    def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
+    def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
+                    *, reaction_notice=None):
         self.heart_note = self.heart_note_time = self.delivered_heart = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
@@ -1729,7 +1731,7 @@ class Chat(MessageDelivery):
         self._turn_captures = {}
         persisted_ids = [row.get('message_id') for row in (user_events or []) if row.get('persisted')]
         if persisted_ids or not regeneration_parent_message_id:
-            self.history, self.rounds = self.recent()
+            self.history, self.rounds = self.recent(reaction_notice=reaction_notice)
         if persisted_ids:
             # The current batched user input below already represents these durable rows.
             kept = [(row, message) for row, message in zip(self.model_history_events, self.history)

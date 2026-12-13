@@ -105,7 +105,7 @@ output_cny_per_million = "8"
         def seed(mid, instant):
             self.store.append(chat.path, {
                 'role': 'assistant', 'origin': 'reply', 'message_id': mid,
-                'content': 'The pigeon has claimed my window.', 'time': instant.isoformat()})
+                'content': f'The pigeon has claimed my window. ({mid})', 'time': instant.isoformat()})
             chat.history, chat.rounds = chat.recent()
             restore_chat_timeline(self.hub, chat)
 
@@ -133,6 +133,11 @@ output_cny_per_million = "8"
         request = self.model.call_args.args[0]
         self.assertTrue(any(m['role'] == 'system' and '<untrusted_chat_reaction>' in m['content']
                             and '❤️' in m['content'] and '[chat:latest-voice]' in m['content'] for m in request))
+        self.assertEqual(1, sum('[chat:latest-voice]' in m['content'] and '❤️' in m['content']
+                                for m in request if isinstance(m.get('content'), str)))
+        latest = next(m['content'] for m in request
+                      if m['role'] == 'assistant' and '(latest-voice)' in m['content'])
+        self.assertNotIn('Reactions: Lan: ❤️', latest)
         self.assertFalse(any(row.get('role') == 'user' for row in chat._chat_rows()))
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))
@@ -140,6 +145,38 @@ output_cny_per_million = "8"
         self.assertEqual(react('latest-voice', '')[0], 200)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
         self.assertTrue(self.hub.inbox.empty())
+
+    def test_character_interaction_push_binds_to_the_live_phone_event(self):
+        from veil.autonomy import phone_push
+        from veil.chat.interactions import execute_message_interact
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        for key in ('older', *(f'between-{i}' for i in range(6)), 'latest'):
+            self.store.append(chat.path, {'role': 'user', 'time': datetime.now(timezone.utc).isoformat(),
+                                         'content': key + ' fictional note', 'message_id': key})
+        chat.history, chat.rounds = chat.recent()
+        restore_chat_timeline(self.hub, chat)
+        def interact(key, action, **extra):
+            _, state, _ = execute_message_interact(
+                chat, json.dumps({'message_id': key, 'action': action, **extra}))
+            self.assertEqual(state, '成功')
+
+        with patch.object(phone_push, 'notify') as push:
+            interact('latest', 'favorite', favorite=True)
+            interact('latest', 'favorite', favorite=True)
+            interact('latest', 'favorite', favorite=False)
+            interact('older', 'react', emoji='🙂')
+            interact('older', 'react', emoji='🙂')
+            interact('latest', 'react', emoji='🙂')
+            self.assertEqual(2, push.call_count)
+        notices = [e for e in self.hub.events if e['kind'] == 'interaction_notice']
+        self.assertEqual(2, len(notices))
+        for call, notice in zip(push.call_args_list, notices):
+            self.assertEqual('interaction', call.args[1])
+            self.assertEqual((self.hub, notice['id']), call.kwargs['view'])
+            self.assertEqual(notice['text'], call.kwargs['body'])
 
     def test_lan_read_receipts_cover_only_the_current_unanswered_run(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)

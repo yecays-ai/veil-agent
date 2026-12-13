@@ -155,13 +155,10 @@ function showEvent(e,motion=false){
   }
   if(e.kind==='interaction_notice'){window.veilInteractions?.handleInteractionNotice(e);return}
   if(e.kind==='interaction_activity'){scrollIfFollowing(()=>col.insertBefore(window.veilInteractions.activityLine(e),timelineEnd()));return}
-  if(e.kind==='message_updated'){const node=findMessageBubble(e.message_id);if(node){
-      if(e.edited===true&&typeof e.text==='string'){const head=node.querySelector(':scope > .msg-assistant-head');node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);if(head)node.prepend(head);updateFavoriteBadge(node,node.dataset.favorite==='true');window.veilInteractions?.updateCharacterFavorite(node,node.dataset.characterFavorite==='true');window.veilInteractions?.renderReactions(node,JSON.parse(node.dataset.reactions||'{}'));drawMessageQuote(node);if(!e.virtual_card)queueBubbleTranslation(node,e.text);refreshMessageQuotes(e.message_id,e.text)}
-      if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
-      if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
-      if(typeof e.character_favorite==='boolean')window.veilInteractions?.updateCharacterFavorite(node,e.character_favorite);
-      if(e.reactions&&typeof e.reactions==='object')window.veilInteractions?.renderReactions(node,e.reactions);
-    }return}
+  if(e.kind==='message_updated'){
+    window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
+    return;
+  }
   if(e.kind==='voice_status'&&e.media?.id){
     const node=[...col.querySelectorAll('.msg')].find(item=>item.dataset.mediaId===e.media.id);
     if(node)updateVoiceMessage(node,e.media);
