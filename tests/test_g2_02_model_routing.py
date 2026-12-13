@@ -549,22 +549,29 @@ class G202ModelRoutingTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(
             CHARACTER_TOML + '\n[tool_aliases]\nsend_message = "bubble_up"\n', encoding='utf-8')
 
-        phase = {'ready': False, 'called': False}
+        phase = {'ready': False, 'called': False, 'ordinary': False}
 
         def endpoint(req):
+            if phase['ordinary']:
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Back to ordinary chat.'))
             if not phase['ready']:
                 return httpx.Response(503, json={'error': {'message': 'offline until after wake'}})
             if not phase['called']:
                 phase['called'] = True
                 self.assertFalse(any(m.get('role') == 'tool' for m in req['messages']))
                 self.assertTrue(any(t['function']['name'] == 'bubble_up' for t in req['tools']))
-                return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[
                     _tool_call('resume-send', 'bubble_up', {'text': 'A real resumed bubble.'})
                 ]))
-            self.assertTrue(any(m.get('role') == 'tool' and 'Sent.' in str(m.get('content')) for m in req['messages']))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Finished the wake.'))
+            self.assertTrue(any(m.get('role') == 'tool' and 'queued' in str(m.get('content')) for m in req['messages']))
+            return httpx.Response(200, json=_completion_json(req['model'], 'Finished the wake.'))
 
-        harness = FakeProviderHarness({'fake-primary': endpoint, 'fake-backup': endpoint})
+        def primary(req):
+            if not phase['ordinary']:
+                return httpx.Response(503, json={'error': {'message': 'primary is offline'}})
+            return endpoint(req)
+
+        harness = FakeProviderHarness({'fake-primary': primary, 'fake-backup': endpoint})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
         activity = ActivityState(store.root / 'test' / 'resident-state.json')
         hub = Hub('Test', activity)
@@ -588,15 +595,34 @@ class G202ModelRoutingTests(unittest.TestCase):
         restarted.activity_enabled = activity.enabled
         due = restarted.model_router.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
+        normal_output, normal_approval = restarted.output, restarted.approval
+        reopened_hub.set_typing(True)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             settings_notices.paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
+        reopened_hub._flush_autonomy_messages()
+        self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
+                             for row in store.read('test/chat.jsonl')))
+        self.assertFalse(any(event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
+        reopened_hub.set_typing(False)
+        reopened_hub._flush_autonomy_messages()
+        reopened_hub._flush_autonomy_messages()
         task = restarted.model_router.paused_task()
         self.assertEqual(task['status'], 'completed', str(restarted.last_tool_summaries) or task.get('failure_reason'))
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]['autonomy_run_id'], waiting['autonomy_run_id'])
         self.assertTrue(any(event.get('kind') == 'assistant' and event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
+        self.assertEqual(restarted.last_actual_model['model'], 'fake-backup')
         self.assertIsNone(restarted.autonomy_run_id)
+        self.assertIs(restarted.output, normal_output)
+        self.assertIs(restarted.approval, normal_approval)
+        phase['ordinary'] = True
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            reply = restarted.send('Are you back?')
+        self.assertEqual(reply, 'Back to ordinary chat.')
+        ordinary = next(row for row in reversed(store.read('test/chat.jsonl')) if row.get('role') == 'assistant')
+        self.assertEqual(ordinary['content'], reply)
+        self.assertFalse(ordinary.get('autonomy_run_id'))
 
     def test_7_all_candidates_fail_saves_paused_task_restart_resumes_and_cancel_stops(self):
         tools = FakeTools()

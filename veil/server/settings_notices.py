@@ -830,14 +830,10 @@ def paused_task_due(chat, task, output, *, runner=None):
         if task.get('autonomy'):
             if not run_id:
                 raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
-            fields = dict(autonomy_run_id=run_id, autonomy_message_output=output)
-            if runner is not None:
-                fields.update(autonomy_message_lock=runner.hub.cond,
-                              autonomy_composing_active=runner.hub.is_user_composing,
-                              autonomy_should_yield=runner.should_yield)
-            previous = {key: getattr(chat, key) for key in fields}
-            try:
-                vars(chat).update(fields)
+            with chat.background_turn(
+                    run_id, on_message=output, gate=runner.hub.cond if runner else None,
+                    is_composing=runner.hub.is_user_composing if runner else None,
+                    should_yield=runner.should_yield if runner else None):
                 with chat.budget.autonomous(chat.cfg.id):
                     chat.send(
                         task.get('input_text') or task.get('goal') or 'continue',
@@ -849,9 +845,6 @@ def paused_task_due(chat, task, output, *, runner=None):
                             if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
                 if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
                     raise UserError('续跑尝试发送消息，但都没有送达。')
-            finally:
-                vars(chat).update(previous)
-                chat.autonomy_mode = False
         else:
             reply = chat.send(
                 task.get('input_text') or task.get('goal') or 'continue',
