@@ -1086,7 +1086,6 @@ class ApiRoutes:
         '/api/diagnostics/overview': ('_get_diagnostics_overview', False),
         '/api/diagnostics/links': ('_get_diagnostics_links', False),
         '/api/desktop-icons/snapshots': ('_get_desktop_icon_snapshots', False),
-        '/api/desktop-tidy/runs': ('_get_desktop_tidy_runs', False),
         '/api/events': ('_get_events', True),
         '/api/mcp': ('_get_mcp', True),
         '/api/request-snapshots': ('_get_request_snapshots', True),

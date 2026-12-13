@@ -532,11 +532,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send(400, {'error': str(exc)})
 
-    def _get_desktop_tidy_runs(self):
-        tidy = getattr(getattr(self.hub.chat, 'tools', None), 'desktop_tidy', None)
-        runs = tidy.list_runs(limit=20) if tidy is not None else []
-        self._send(200, {'ok': True, 'runs': runs})
-
     def _post_desktop_tidy_revert(self, body):
         tidy = getattr(getattr(self.hub.chat, 'tools', None), 'desktop_tidy', None)
         if tidy is None:
