@@ -23,7 +23,12 @@ from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, c
 
 def sent_facts(messages):
     # The stable facts follow the persona; the per-request part (time, ledger) is the last system message.
-    return messages[1]['content'] + '\n' + messages[-2]['content']
+    from veil import prompts
+    heart_prompt = prompts.text('memory.heart').strip()
+    ledger = messages[-2]['content']
+    if heart_prompt:
+        ledger = ledger.partition('\n\n' + heart_prompt)[0]
+    return messages[1]['content'] + '\n' + ledger
 
 
 def recovered_spend(store):
@@ -175,6 +180,80 @@ output_cny_per_million = "8"
         system_texts = [str(item.get('content')) for item in messages if item.get('role') == 'system']
         self.assertFalse(any('Program-generated capability update:' in text for text in system_texts))
         self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
+
+    def test_heart_note_stays_private_and_can_be_released(self):
+        note = "Still happy about our joke yesterday. I want to draw that cat."
+        self.model.side_effect = [(text, 100, 20, 10) for text in (
+            'hi<heart>' + note + '</heart>', 'hello', 'ok<heart/>', 'done<heart>unfinished')]
+        self.assertEqual(self.chat.send('first'), 'hi')
+        self.assertEqual(self.chat.history_events[-1]['heart_note'], note)
+        from veil.server.chat_timeline import post_message_action
+        from veil.server.mobile_gateway import valid_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
+        body = {'action': 'heart', 'message_id': self.chat.last_reply_message_id}
+        self.assertTrue(valid_message_action(body))
+        post_message_action(handler, body)
+        self.assertEqual(handler._send.call_args.args[1]['note'], note)
+        for text in ('second', 'third'):
+            self.chat.send(text)
+            self.assertIn(note, str(self.model.call_args))
+            self.assertNotIn(note, self.chat.last_self)
+        self.assertEqual(self.chat.send('fourth'), 'done')
+        self.assertNotIn(note, str(self.model.call_args))
+        self.assertEqual(self.model.call_count, 4)
+
+    def test_replaced_heart_does_not_follow_regeneration(self):
+        from test_free_reply import _text_message, _tool_message
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.model.side_effect = [(response, 100, 20, 0) for response in (
+            _text_message('<heart>An earlier thought from an autonomous wake.</heart>'),
+            _tool_message(('send', 'send_message', {'text': 'yes<heart>drawing a purple cat</heart>', 'done': False})),
+            _text_message('<heart>Private follow-up to the purple cat.</heart>'),
+            _text_message('meow'), _text_message('okay'))]
+        chat.send('wake', autonomy=True, persist_user=False)
+        chat.send('a cat')
+        row = chat.history_events[-1]
+        self.assertEqual(row['heart_note'], 'drawing a purple cat')
+        self.assertEqual(row['heart_followup']['heart_note'], 'Private follow-up to the purple cat.')
+        self.store.append(chat.path, {'role': 'assistant', 'content': 'Printed successfully.',
+                                     'message_id': 'kept-receipt', 'request_id': row['request_id'],
+                                     'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
+        chat.history, chat.rounds = chat.recent()
+        user, removed = chat.prepare_regeneration(row['message_id'])
+        chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+
+        def assert_prior_heart():
+            request = str(self.model.call_args)
+            self.assertNotIn('drawing a purple cat', request)
+            self.assertNotIn('Private follow-up to the purple cat.', request)
+            self.assertNotIn('A heart on the receipt.', request)
+            self.assertIn('Printed successfully.', request)
+            self.assertIn('An earlier thought from an autonomous wake.', request)
+
+        assert_prior_heart()
+        chat.finish_regeneration(removed)
+        chat.send('and now?')
+        assert_prior_heart()
+
+    def test_heart_clear_survives_a_rolled_history_and_delayed_bubble(self):
+        from datetime import datetime, timedelta
+        cfg = replace(self.cfg, history_rounds=1, tools=None)
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.model.return_value = ('<heart>Before the clear.</heart>', 120, 15, 0)
+        self.assertEqual(chat.send('wake', autonomy=True, persist_user=False), '')
+        self.model.return_value = ('okay<heart/>', 120, 15, 0)
+        chat.send('We are okay now.')
+        self.assertIn('Before the clear.', str(self.model.call_args))
+        clear = chat.history_events[-1]['heart_note_time']
+        older = (datetime.fromisoformat(clear) - timedelta(seconds=3)).isoformat()
+        self.store.append(chat.path, {'role': 'assistant', 'content': 'Delayed hello.',
+                                     'heart_note': 'An update written before the clear.', 'heart_note_time': older})
+        self.model.return_value = ('okay', 120, 15, 0)
+        chat.history, chat.rounds = chat.recent()
+        for text in ('And now?', 'Another topic.', 'Anything new?'):
+            chat.send(text)
+            self.assertNotIn('Earlier private feeling, not a current fact:', str(self.model.call_args))
 
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
@@ -332,7 +411,7 @@ output_cny_per_million = "8"
         self.assertEqual(reopened.rounds, 1)
         reopened.send('Continue')
         messages = self.model.call_args.args[0]
-        self.assertEqual([without_time(m['content']) for m in messages[2:-2]], ['虚构的中文消息', 'A fictional reply'])
+        self.assertEqual([without_time(m['content']) for m in messages[:-1] if m['role'] != 'system'], ['虚构的中文消息', 'A fictional reply'])
         self.assertEqual(messages[-2]['role'], 'system')
         self.assertEqual(without_time(messages[-1]['content']), 'Continue')
         rows = self.store.read('test/chat.jsonl')
@@ -693,13 +772,17 @@ output_cny_per_million = "8"
         cfg = replace(self.cfg, tools=None)
         store = Store(self.root / 'empty-reply-usage-data')
         budget = Budget(store)
-        chat = Chat(cfg, store, budget, lambda *_a, **_kw: ('', 120, 15, 0), output=lambda *_a: None)
-        with self.assertRaises(EmptyReplyError):
-            chat.send('hello')
-        day, _, pending = budget.totals()
+        model = Mock()
+        chat = Chat(cfg, store, budget, model, output=lambda *_a: None)
         expected = (Decimal(120) * cfg.provider['input_cny_per_million']
                     + Decimal(15) * cfg.provider['output_cny_per_million']) / Decimal(1_000_000)
-        self.assertEqual((day, pending), (expected, Decimal('0')))
+        for index, text in enumerate(('', '<heart>A note without a reply.</heart>'), 1):
+            with self.subTest(text=text):
+                model.return_value = (text, 120, 15, 0)
+                with self.assertRaises(EmptyReplyError):
+                    chat.send('hello')
+                day, _, pending = budget.totals()
+                self.assertEqual((day, pending), (expected * index, Decimal('0')))
 
     def test_cancelled_calendar_reminder_is_not_sent_when_cancelled_during_generation(self):
         outputs = []

@@ -69,7 +69,7 @@ def valid_message_action(body):
     if not isinstance(body, dict):
         return False
     action = body.get('action')
-    if action == 'memory':
+    if action in ('memory', 'heart'):
         item = body.get('message_id')
         return (set(body) == {'action', 'message_id'} and isinstance(item, str)
                 and MESSAGE_ID.fullmatch(item) is not None)

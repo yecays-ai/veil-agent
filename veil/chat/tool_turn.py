@@ -420,7 +420,8 @@ class ToolTurn:
         reasoning = message_field(message, reasoning_field_for(self.active_cfg.provider))
         thought = (reasoning.strip()[:MAX_THOUGHT_CHARS]
                    if isinstance(reasoning, str) and reasoning.strip() else '')
-        if thought:
+        # A tagged draft can include private text outside its delimiters, even past the preview cutoff.
+        if thought and '<heart' not in reasoning.lower() and '</heart' not in reasoning.lower():
             chat._trace(thought, 'thought')
         if finish and finish[0] == 'length':
             chat.tool_stop_reason = '模型回复达到输出上限，结果不完整。'
@@ -433,6 +434,7 @@ class ToolTurn:
             return self._continue_truncated_text(step, message, prompt, completion)
         if not message.tool_calls:
             return self._handle_text_reply(step, message, prompt, completion, finish)
+        message.content = chat.separate_heart(message.content)
         return self._run_tool_batch(step, message)
 
     def _retry_truncated_tools(self, step, message, prompt, completion):
@@ -507,6 +509,7 @@ class ToolTurn:
             content = join_reply_continuation(self.continuation_prefix, content)
             self.continuation_prefix = ''
             chat.tool_stop_reason = ''
+        content = chat.separate_heart(content)
         if (not self.autonomy and chat.force_reply and not content.strip()
                 and not self.mixed_sent_messages and step + 1 < self.max_steps):
             try:
@@ -1134,7 +1137,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
         stopped = not autonomy and chat.user_stop.is_set()
         if steered is None and not stopped:
-            if not isinstance(reply, str) or not reply.strip():
+            reply = chat.separate_heart(reply)
+            if not isinstance(reply, str) or (not reply.strip() and not (autonomy and chat.heart_note is not None)):
                 try:
                     chat.budget.settle(
                         reservation, active_cfg, prompt, completion, cached,

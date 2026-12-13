@@ -787,10 +787,9 @@ class InitialRequest:
             if self.resume_context:
                 checkpoint_context = {'role': 'system', 'content':
                     'Investigation checkpoint: ' + self.resume_context}
-        from veil.brain.recent_experiences import recent_experience_context
+        from veil.brain.recent_experiences import latest_heart_note, recent_experience_context
         experiences = recent_experience_context(
-            chat.store, chat.cfg, now_stamp=stamp,
-            for_autonomy=autonomy and not chat.glance_mode)
+            chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
         if experiences:
             runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
         tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)
@@ -811,6 +810,15 @@ class InitialRequest:
             *([('virtual_cards', card_context_msg)] if card_context_msg else []),
             *runtime_auxiliary,
         ]
+        heart_prompt = prompts.text('memory.heart').strip()
+        chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
+        if chat.heart_enabled:
+            replies = [row for row in chat.store.read_incremental(chat.path)
+                       if chat.replaceable_reply(row) and not chat.is_replaced_reply(row)]
+            note = latest_heart_note(chat.store, chat.cfg, replies)
+            if note:
+                heart_prompt += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
+            auxiliary_pairs.append(('memory.heart', {'role': 'system', 'content': heart_prompt}))
         self.auxiliary_context = []
         for label, message in auxiliary_pairs:
             self.labels[id(message)] = label
@@ -854,8 +862,9 @@ class InitialRequest:
         if reply_later_batch and extra_context:
             self.runtime_required.append({'role': 'system', 'content': extra_context})
             self.labels[id(self.runtime_required[-1])] = 'extra'
-        self.runtime_required.append({'role': 'system', 'content': changing})
-        self.labels[id(self.runtime_required[-1])] = 'time_ledger'
+        self.time_ledger = {'role': 'system', 'content': changing}
+        self.runtime_required.append(self.time_ledger)
+        self.labels[id(self.time_ledger)] = 'time_ledger'
 
         user_content = chat._user_content(text, media, user_events)
         self.valid_transient = [uri for uri in (transient_images or ())
@@ -1039,7 +1048,14 @@ class InitialRequest:
             opening = isinstance(content, str) and content.startswith(prompts.text('memory.opening.head'))
             self.labels[id(message)] = 'memory.opening' if opening else 'memory.recalled'
         self.labels.setdefault(id(self.user), 'user')
-        tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
+        # Fit the heart independently, then use the existing volatile ledger block.
+        auxiliary = []
+        for message in self.auxiliary_context:
+            if self.labels.get(id(message)) == 'memory.heart':
+                self.time_ledger['content'] += '\n\n' + message['content']
+            else:
+                auxiliary.append(message)
+        tail = [*auxiliary, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # Ticket 403: the source label of every block, for the request snapshot.
 

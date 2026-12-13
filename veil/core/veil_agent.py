@@ -46,9 +46,8 @@ from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata,
     safe_tool_activity_detail,
 )
-from veil.chat.delivery import MessageDelivery, memory_ref_fields, saving
+from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
-from veil.chat.bubble_split import split_bubbles
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError, connection_pool
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
@@ -1716,6 +1715,7 @@ class Chat(MessageDelivery):
                                         opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id):
+        self.heart_note = self.heart_note_time = self.delivered_heart = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted, self.last_actual_model = False, None
@@ -1845,44 +1845,6 @@ class Chat(MessageDelivery):
                     'state': 'pending', 'at': now()})
                 self.last_send_persisted = True
         return request_id, processing_batch
-
-    def _publish_send_reply(self, reply, usage, request_id, tool_summaries, autonomy,
-                            opening_turn, processing_batch, message_ids):
-        with saving():
-            if not isinstance(reply, str):
-                raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-            if not reply.strip() and not (autonomy and self.tool_mode and (
-                    tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
-                if (autonomy or not self.tool_mode or self.force_reply
-                        or not (self.sent_messages or self.silent_chosen or self.reply_later_called or self.tool_stop_reason)):
-                    raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
-                self.reply_displayed = True
-                reply = ''
-            self.last_tool_summaries = tool_summaries
-            if autonomy and isinstance(reply, str) and reply.strip():
-                self.autonomy_reply_delivered = True
-            if not autonomy and not self.reply_displayed:
-                should_split = (self.cfg.tools or {}).get('split_bubbles', True)
-                parts = ([p for p in split_bubbles(reply) if isinstance(p, str) and p.strip()] or [reply]) if should_split else [reply]
-                self.last_reply_request_id = request_id
-                self.last_reply_bubbles = []
-                for part in parts:
-                    msg_id = uuid.uuid4().hex
-                    event = {'role': 'assistant', 'content': part,
-                        'request_id': request_id, 'origin': 'reply',
-                        'message_id': msg_id,
-                        **memory_ref_fields(self)}
-                    if self.regeneration_parent_message_id:
-                        event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-                    self.store.append(self.path, event)
-                    self.last_reply_bubbles.append((part, msg_id))
-                self.last_reply_message_id = self.last_reply_bubbles[-1][1]
-                self.reply_row_saved = True
-            if not self.tool_mode:
-                reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
-                self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
-                                   tolerate_over_bound=True, usage_status=usage_status)
-        return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
     @staticmethod
     def tool_arguments(raw):

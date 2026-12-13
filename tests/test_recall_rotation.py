@@ -16,7 +16,8 @@ from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
                              front_matter, rotate, settings)
-from veil.core.veil_agent import Budget, Character, Store, memory_ref_fields
+from veil.chat.delivery import memory_ref_fields
+from veil.core.veil_agent import Budget, Character, Store
 
 
 def seed_brain_rows(db_path, rows, vectors=None):
@@ -395,7 +396,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(state.snapshot(), {'turn': 0, 'last': {}})
 
     def test_reply_row_carries_kinds_only_for_its_refs(self):
-        chat = Mock(turn_memory_refs=['a'], turn_memory_kinds={'a': 'random', 'b': 'search'})
+        chat = Mock(turn_memory_refs=['a'], turn_memory_kinds={'a': 'random', 'b': 'search'}, heart_note=None)
         self.assertEqual(memory_ref_fields(chat), {'memory_refs': ['a'], 'memory_ref_kinds': {'a': 'random'}})
 
 

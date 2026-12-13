@@ -7,12 +7,13 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'chat.js'), 'utf8');
 const voiceSource = fs.readFileSync(path.join(__dirname, '..', 'chat-voice.js'), 'utf8');
-function functionSource(start, end) {
-  return source.slice(source.indexOf(start), source.indexOf(end));
+const inspectionSource = fs.readFileSync(path.join(__dirname, '..', 'chat-inspection.js'), 'utf8');
+function functionSource(start, end, text = source) {
+  return text.slice(text.indexOf(start), text.indexOf(end));
 }
 const sandbox = {};
 vm.runInNewContext(functionSource('function esc(s)', 'function formatAttachmentSize(') + voiceSource +
-  functionSource('function memoryDisplay(raw)', 'async function readRawMemory(') +
+  functionSource('function memoryDisplay(raw)', 'async function readRawMemory(', inspectionSource) +
   '\nthis.render=render; this.memoryDisplay=memoryDisplay; this.formatVoiceTime=formatVoiceTime;', sandbox);
 
 test('quote displays the referenced text as a bubble and keeps the answer separate', () => {
