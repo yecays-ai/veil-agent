@@ -2,10 +2,13 @@
 from dataclasses import replace
 import json
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 import tempfile
+from threading import Thread
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from veil.chat.history_compaction import (
     CHUNK_ROUNDS,
@@ -228,6 +231,71 @@ class HistoryCompactionTests(unittest.TestCase):
         compact_pending_chunks(chat, sync=True)
         context = compacted_history_context(chat, schedule=False)
         self.assertIn('First [chat:u_r1].\n- Second [chat:u_r2].', context)
+
+    def test_legacy_chat_reference_resolves_through_real_search(self):
+        wanted = ''
+
+        def bg(messages, **kwargs):
+            self.assertIn(f'[chat:{wanted}]', messages[-1]['content'])
+            return f'Old plan [chat:{wanted}]', 80, 25, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        old = {'role': 'user', 'content': 'A tiny paper hat.', 'time': '2026-12-02T09:00:00+00:00'}
+        chat.store.append(chat.path, old)
+        wanted = chat._message_id(old)
+        _seed_rounds(chat, 23)
+        saved, = compact_pending_chunks(chat, sync=True)
+        self.assertIn(f'[chat:{wanted}]', saved['summary'])
+        from veil.chat.chat_search import execute_chat_search
+        from veil.chat.request_context import wrap_untrusted_tool_data
+        out, *_ = execute_chat_search(chat, {'message_id': wanted}, wrap_untrusted_tool_data)
+        self.assertIn(old['content'], out)
+
+    def test_provider_over_bound_settles_and_saves(self):
+        def bg(*args, **kwargs):
+            return 'Usable summary.', 12001, 281, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        saved, = compact_pending_chunks(chat, sync=True)
+        self.assertEqual(saved['summary'], 'Usable summary.')
+        self.assertFalse(compact_pending_chunks(chat, sync=True))
+        settlement = chat.store.read_incremental('costs.jsonl')[-1]
+        self.assertEqual(settlement['accounting'], 'usage-over-bound')
+        self.assertEqual((settlement['prompt_tokens'], settlement['completion_tokens']), (12001, 281))
+
+    def test_worker_keeps_autonomy_and_glance_caps(self):
+        for category, scope in [('autonomy', 'autonomous'), ('glance', 'glancing')]:
+            with self.subTest(category=category), tempfile.TemporaryDirectory() as d:
+                calls = []
+
+                def bg(*args, **kwargs):
+                    calls.append(True)
+                    return 'Usable summary.', 80, 25, 0, 'stop'
+
+                chat, _ = _make_chat(Path(d), bg_model=bg)
+                _seed_rounds(chat, 24)
+                workers = []
+                def make_thread(**kwargs):
+                    worker = Thread(**kwargs)
+                    workers.append(worker)
+                    return worker
+
+                def run_worker(cap):
+                    with patch('veil.chat.history_compaction.threading.Thread', side_effect=make_thread):
+                        with getattr(chat.budget, scope)(chat.cfg.id, daily=cap):
+                            compact_pending_chunks(chat)
+                        self.assertTrue(workers)
+                        workers[-1].join(timeout=5)
+                        self.assertFalse(workers[-1].is_alive())
+
+                run_worker(Decimal('0'))
+                self.assertEqual(calls, [])
+                self.assertEqual(chat.store.read_incremental('costs.jsonl'), [])
+                chat._compaction_retry_at = 0
+                run_worker(Decimal('1'))
+                self.assertEqual(calls, [True])
+                self.assertEqual(chat.store.read_incremental('costs.jsonl')[0]['category'], category)
 
 
 if __name__ == '__main__':

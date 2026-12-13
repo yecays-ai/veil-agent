@@ -1,4 +1,5 @@
 """Immutable 20-round chunk compaction for chat turns that rolled out of the active window."""
+from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -68,7 +69,7 @@ def _format_chunk_input(chat, chunk_groups):
     for group in chunk_groups:
         for row in group:
             who = reader if row.get('role') == 'user' else char
-            mid = row.get('message_id')
+            mid = chat._message_id(row)
             ref = f'[chat:{mid}] ' if isinstance(mid, str) and mid else ''
             text = ' '.join(str(row.get('content') or '').split())
             if not text:
@@ -144,6 +145,8 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     try:
         reply, input_tok, output_tok, cached_tok, finish, *_ = model_fn(
             messages, max_tokens=SUMMARY_MAX_TOKENS, detail=True)
+        chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok,
+                           tolerate_over_bound=True)
     except Exception as exc:
         if isinstance(exc, RequestNotSent) or getattr(exc, 'not_sent', False):
             chat.budget.release_not_sent(reservation)
@@ -153,7 +156,6 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         record['skipped'] = 'usage-unknown'
         logging.debug('History chunk compaction failed for %s', chunk_id, exc_info=True)
     else:
-        chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok)
         text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
         summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
         summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
@@ -185,10 +187,17 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
             return []
         _IN_FLIGHT.add(key)
 
+    budget = chat.budget
+    character = getattr(budget.local, 'autonomy', None)
+    category = getattr(budget.local, 'category', None) or ('autonomy' if character else 'chat')
+    activity_scope = {'autonomy': budget.autonomous, 'glance': budget.glancing}.get(category)
+
     def run():
         record = None
         try:
-            record = _summarize_one(chat, cid, idx, grp)
+            # A worker inherits the activity cap, not a temporary grant scoped to the triggering run.
+            with activity_scope(character or chat.cfg.id) if activity_scope else nullcontext():
+                record = _summarize_one(chat, cid, idx, grp)
         except Exception:
             logging.exception('History chunk compaction could not finish for %s', cid)
         finally:
