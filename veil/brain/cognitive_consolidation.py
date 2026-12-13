@@ -577,6 +577,8 @@ class CognitiveConsolidator:
                         rec['candidate_links'] = payload.get('candidate_links') or []
                     if not payload.get('story_pending'):
                         rec['source_stage'] = payload.get('story_through_id')
+                    if not payload.get('first_at_known', True):
+                        rec['first_at'] = ''
                     events_by_mem[er['memory_id']] = rec
             if events_by_mem and 'event_stages' in tables:
                 event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
@@ -675,6 +677,7 @@ class CognitiveConsolidator:
                     'event_id': ev_id,
                     'candidate_links': (ev or {}).get('candidate_links', []),
                     'event_status': str(ev.get('status') or '') if ev else '',
+                    'event_first_at': (ev or {}).get('first_at') or '',
                     'event_title': str(ev.get('title') or '') if ev else '',
                     'event_story': str(ev.get('story') or '') if ev else '',
                     'stage_count': sc,
@@ -889,6 +892,8 @@ class CognitiveConsolidator:
                 item['meaning'] = _clip(m['meaning'], 120)
             if m['event_id']:
                 item['event_ref'] = 'event:' + m['event_id']
+                if m.get('event_first_at'):
+                    item['event_first_at'] = m['event_first_at']
                 item['stage_count'] = m['stage_count']
                 item['status'] = m.get('event_status')
                 item['locked'] = bool(m.get('locked'))
@@ -1401,7 +1406,10 @@ class CognitiveConsolidator:
                 summary['rejected_ungrounded'] += 1
                 continue
             story = op.get('story')
-            if not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
+            source_at, target_at = (_parse_dt(m.get('event_first_at')) for m in (source, target))
+            if source_at and target_at and source_at < target_at:
+                entry['outcome'] = 'would_reverse_timeline'
+            elif not story or not source.get('whole') or not target.get('whole') or _contains_secret(story):
                 entry['outcome'] = 'needs_full_revision'
             else:
                 entry['outcome'] = ('events_unavailable' if events is None else events.attach_memory(
@@ -1525,8 +1533,6 @@ class CognitiveConsolidator:
             detail = 'No Dream run was recorded. The reason is not known.'
         return {'date': previous.date().isoformat(), 'summary': detail}
 
-    _inputs_summary_for = staticmethod(inputs_summary_for)
-
     @staticmethod
     def _serialize_sent_batch(batch):
         """Serialize the exact sent batch into a durable JSON-safe pending-commit checkpoint."""
@@ -1536,7 +1542,7 @@ class CognitiveConsolidator:
             'anchor_memories': list(batch['anchor_memories']),
             'autonomy_items': list(batch['autonomy_items']),
             'batch_refs': sorted(batch['batch_refs']),
-            'inputs_summary': CognitiveConsolidator._inputs_summary_for(batch),
+            'inputs_summary': inputs_summary_for(batch),
             'existing_cognition': {s: (batch.get('existing_cognition') or {}).get(s, '') for s in ('facts', 'growth')},
             'active_memory_ids': list(batch.get('active_memory_ids') or []),
             'active_autonomy_ids': list(batch.get('active_autonomy_ids') or []),
@@ -1599,7 +1605,7 @@ class CognitiveConsolidator:
             run_id = str(pending.get('run_id') or 'cons-resume')
             started_at = str(pending.get('started_at') or self._now())
             trigger = str(pending.get('trigger') or 'manual')
-            inputs_summary = dict(sent_batch.get('inputs_summary') or self._inputs_summary_for(sent_batch))
+            inputs_summary = dict(sent_batch.get('inputs_summary') or inputs_summary_for(sent_batch))
             orig_cost = round(float(pending.get('cost_cny') or 0.0), 6)
             prompt_tok = pending.get('prompt_tokens')
             completion_tok = pending.get('completion_tokens')
@@ -1734,7 +1740,7 @@ class CognitiveConsolidator:
             run_id = 'cons-' + uuid.uuid4().hex[:10]
             started_at = self._now()
             start_mono = time.monotonic()
-            initial_inputs = self._inputs_summary_for(batch)
+            initial_inputs = inputs_summary_for(batch)
 
             with self.mutex:
                 fresh = self._load_state()
@@ -1754,7 +1760,7 @@ class CognitiveConsolidator:
                 batch, cap, int(values['timeout_seconds']), stopped,
             )
             sent_batch = model_res.get('sent_batch') or batch
-            inputs_summary = self._inputs_summary_for(sent_batch)
+            inputs_summary = inputs_summary_for(sent_batch)
             finished_at = self._now()
             duration_ms = int((time.monotonic() - start_mono) * 1000)
             today = finished_at[:10]

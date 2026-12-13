@@ -309,8 +309,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(result['event_closures'], closures)
 
     def test_dream_uses_live_stage_quote_to_find_and_continue_an_old_event(self):
-        for recalled in (False, True):
-            with self.subTest(recalled=recalled), tempfile.TemporaryDirectory() as tmp:
+        for action in ('forward', 'recall', 'reverse'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
                 now = ['2026-12-13T23:40:00+08:00']
                 store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
                 native = NativeMemoryTools(memory, 8192, model=StubModel())
@@ -321,12 +321,13 @@ class Phase4M3DreamTests(unittest.TestCase):
                 def model(messages, **kwargs):
                     data = json.loads(messages[-1]['content'])
                     calls.append(data)
-                    if recalled:
+                    if action == 'recall':
                         return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
                     item, = data['new_experiences']
                     target = data['related_past_anchors'][0]
                     self.assertEqual(item['source_chat']['text'], source)
                     self.assertEqual(target['title'], 'Zurich copper key celestial stamp')
+                    self.assertLess(target['event_first_at'], item['event_first_at'])
                     self.assertEqual(len(data['related_past_anchors']), 4)
                     self.assertTrue({a['title'] for a in fallback[:2]} <=
                                     {a['title'] for a in data['related_past_anchors']})
@@ -337,7 +338,8 @@ class Phase4M3DreamTests(unittest.TestCase):
                         'text': 'I should check where a key went before assuming it is gone.',
                         'evidence_refs': [item['source_chat']['ref']], 'reason': 'Avery gave the actual location.',
                     }], 'event_moves': [
-                        {'memory_ref': item['ref'], 'to_event_ref': target['event_ref'],
+                        {'memory_ref': target['ref'] if action == 'reverse' else item['ref'],
+                         'to_event_ref': item['event_ref'] if action == 'reverse' else target['event_ref'],
                          'story': 'I was wrong about the copper key. She kept it safe in her blue envelope.',
                          'reason': 'She corrected the earlier whereabouts of that same key.'}
                     ]}), 120, 20, 0, 'stop'
@@ -372,16 +374,21 @@ class Phase4M3DreamTests(unittest.TestCase):
                                         events.events()[linked]['memory_id'])
                     with patch.object(cons, '_source_chats', return_value={}):
                         fallback = cons.select_batch(cons._load_state(), cons.settings())['anchor_memories']
-                    if recalled:
+                    if action == 'recall':
                         (store.root / cfg.id / 'chat.jsonl').write_text(
                             json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
                     out = cons.run_once(trigger='scheduled')
                     self.assertTrue(out['ok'], out)
                     self.assertEqual(len(calls), 1)
-                    if recalled:
+                    if action == 'recall':
                         self.assertNotIn('source_chat', calls[0]['new_experiences'][0])
                         self.assertTrue(calls[0]['related_past_anchors'])
                         self.assertEqual(len(events.stages(old)), 1)
+                    elif action == 'reverse':
+                        self.assertEqual(out['results']['event_moves'][0]['outcome'], 'would_reverse_timeline')
+                        self.assertEqual(len(events.stages(old)), 1)
+                        self.assertEqual(len(events.stages(saved['event_id'])), 1)
+                        self.assertIsNotNone(events.detail(old))
                     else:
                         self.assertEqual(out['results']['rejected_ungrounded'], 0)
                         self.assertEqual(out['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
