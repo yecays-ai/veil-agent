@@ -6,7 +6,6 @@ Deleting is not offered to the model: /delete stays with the user.
 import unicodedata
 import json
 import logging
-from datetime import datetime
 import hashlib
 import re
 from sqlite3 import Error as SQLiteError
@@ -18,65 +17,19 @@ from veil.brain.storage.brain_writer import WriteConflict
 from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
+from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
+from veil.brain.storage.veil_brain import parse_frontmatter
 from veil.brain.memory_tool_protocol import (
     HOLD, SEARCH, TRACE, PINNED_LIMIT, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
     NATIVE_TOOLS,
 )
 
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
-# Ticket 421: Peter's own save is no longer capped at 600 characters. The real ceiling is the model's
-# output budget (a tool call cannot be longer than the answer it came in), so the program only guards
-# against a payload the model could not have written. 0 means no fixed character cap.
-MEMORY_CHARS = 0
-CATALOG_PAGE = 5
 MERGED_MEMORY_LIMIT_BYTES = 48 * 1024
 
 DESCRIPTION = ('Memory tools are separate from file access. Use hold to save lasting experience and '
                'breath_search to find a known memory; use trace for edits and the catalog/timeline tools '
                'for library status. Archived or deleted memories are withheld by the program. ')
-
-
-def _unquote(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        try:
-            return json.loads(value)
-        except ValueError:
-            return value[1:-1]
-    return value
-
-
-def parse_frontmatter(raw):
-    """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
-    lines = raw.splitlines()
-    if not lines or lines[0].strip() != '---':
-        return {}, raw
-    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
-    if end is None:
-        return {}, raw
-    meta, key = {}, None
-    for line in lines[1:end]:
-        if not line.strip():
-            continue
-        if not line[:1].isspace() and not line.startswith('- '):
-            key, _, value = line.partition(':')
-            key = key.strip()
-            meta[key] = _unquote(value) if value.strip() else []
-        elif key is None:
-            continue
-        elif line.lstrip().startswith('- ') and isinstance(meta[key], list):
-            meta[key].append(_unquote(line.lstrip()[2:]))
-        elif isinstance(meta[key], str):
-            # A long scalar wrapped onto indented continuation lines.
-            meta[key] += ' ' + line.strip()
-    for name, value in meta.items():
-        if isinstance(value, str) and value.startswith('[') and value.endswith(']'):
-            meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
-        elif isinstance(value, str):
-            meta[name] = _unquote(value)
-    return meta, '\n'.join(lines[end + 1:])
 
 
 MONTHS = {name: index for index, names in enumerate(
@@ -114,6 +67,7 @@ from veil.brain.storage.brain_authority import EditedMemoryBody
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
+        self.lookup = MemoryLookup(memory)
         self.model = model if callable(model) else None
         self.search_results = {}
         self.description = DESCRIPTION
@@ -144,19 +98,17 @@ class NativeMemoryTools:
 
     def _memory_limit(self):
         """Ticket 421: a long memory is allowed; the ceiling is the real budget of a tool turn."""
-        if not MEMORY_CHARS:
-            try:
-                model_tokens = int(getattr(self.memory.cfg, 'max_output_tokens', 0) or 0)
-            except (TypeError, ValueError):
-                model_tokens = 0
-            try:
-                tool_tokens = int((getattr(self.memory.cfg, 'tools', None) or {}).get(
-                    'max_output_tokens', 0) or 0)
-            except (TypeError, ValueError):
-                tool_tokens = 0
-            tokens = max(model_tokens, tool_tokens)
-            return tokens * 4 if tokens > 0 else 0
-        return MEMORY_CHARS
+        try:
+            model_tokens = int(getattr(self.memory.cfg, 'max_output_tokens', 0) or 0)
+        except (TypeError, ValueError):
+            model_tokens = 0
+        try:
+            tool_tokens = int((getattr(self.memory.cfg, 'tools', None) or {}).get(
+                'max_output_tokens', 0) or 0)
+        except (TypeError, ValueError):
+            tool_tokens = 0
+        tokens = max(model_tokens, tool_tokens)
+        return tokens * 4 if tokens > 0 else 0
 
     def _too_long(self, text):
         limit = self._memory_limit()
@@ -174,9 +126,16 @@ class NativeMemoryTools:
 
     def invoke(self, name, args, approval=None, *, should_stop=None):
         try:
-            handlers = {'hold': self._hold, 'breath_search': self._search, 'memory_catalog': self._catalog,
-                        'memory_read': self._read, 'memory_history': self._history, 'memory_timeline': self._timeline}
-            if name in handlers: return handlers[name](args)
+            readers = {'memory_catalog': self.lookup.catalog, 'memory_read': self.lookup.read,
+                       'memory_history': self.lookup.history}
+            if name in readers:
+                return readers[name](args, self.max_result_bytes)
+            if name == 'memory_timeline':
+                return self.lookup.timeline(args, self.events)
+            if name == 'hold':
+                return self._hold(args)
+            if name == 'breath_search':
+                return self._search(args)
             if name == 'trace': return self._trace(args, approval, should_stop=should_stop)
             return ('This tool is not authorized for the current role. Choose an available tool; '
                     'permissions cannot be bypassed.'), '被拒绝', self.preview_summary(name, args)
@@ -184,26 +143,6 @@ class NativeMemoryTools:
             return str(exc), '出错', self.preview_summary(name, args)
         except Exception:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
-
-    def _visible_records(self):
-        from veil.brain.storage.brain_read import BrainRead
-        try:
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                entries = reader.panel_entries(limit=10000)
-                records = {}
-                for entry in entries:
-                    if self._public_memory(entry):
-                        records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
-                return records
-        except Exception:
-            return {}
-
-    @staticmethod
-    def _public_memory(row):
-        return (row and not row.get('is_hidden') and not row.get('delete_pending')
-                and not row.get('is_deleted') and not row.get('is_tombstone')
-                and row['bucket'] in ('dynamic', 'permanent')
-                and (row.get('type') or row['bucket']).casefold() in ('dynamic', 'permanent', 'feel'))
 
     def _visible_id(self, memory_id):
         """Existence by ID, never by a bounded list; same bucket/delete rules as the page."""
@@ -336,178 +275,10 @@ class NativeMemoryTools:
         return (False, '这次没能确认删除结果；这条已经不会再被想起，稍后可以再删一次。') if failure \
             else (True, '已删除。')
 
-    @staticmethod
-    def _date_bound(value, *, upper):
-        """Parse an optional YYYY-MM-DD bound; None when empty. Raises ValueError when invalid."""
-        if value in (None, ''):
-            return None
-        if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value.strip()):
-            raise ValueError('dates must be YYYY-MM-DD')
-        day = datetime.strptime(value.strip(), '%Y-%m-%d')
-        return day.replace(hour=23, minute=59, second=59, microsecond=999999) if upper else day
-
-    @staticmethod
-    def _created_of(raw):
-        """Creation time as written in the memory (local time, offset dropped); None if unreadable."""
-        created = parse_frontmatter(raw)[0].get('created')
-        if not isinstance(created, str) or not created.strip():
-            return None
-        try:
-            return datetime.fromisoformat(created.strip().replace('Z', '+00:00')).replace(tzinfo=None)
-        except ValueError:
-            return None
-
     def _pinned_ids(self):
         from veil.brain.storage.brain_read import BrainRead
         with BrainRead(self.memory.brain_authority.db_path) as reader:
             return set(reader.pinned_ids())
-
-    def library_stats(self, records=None):
-        """One status line for memory_catalog: counts, newest write and size from Brain."""
-        records = self._visible_records() if records is None else records
-        events = sum(1 for _, raw in records.values() if 'import_marker:' in raw[:600])
-        stamps = []
-        for _, raw in records.values():
-            stamp = self._created_of(raw)
-            if stamp is not None:
-                stamps.append(stamp)
-        from veil.brain.storage.brain_read import BrainRead
-        try:
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                archived = len(reader.archived(limit=10000))
-        except Exception:
-            archived = 0
-        size = sum(len(raw.encode('utf-8')) for _, raw in records.values())
-        newest = max(stamps).strftime('%Y-%m-%d') if stamps else ''
-        parts = [f'{len(records)} memories']
-        if events:
-            parts.append(f'{events} events')
-        if archived:
-            parts.append(f'{archived} archived')
-        if newest:
-            parts.append(f'newest {newest}')
-        if size:
-            parts.append(f'{max(1, round(size / 1024 / 1024))} MB')
-        return ', '.join(parts)
-
-    def _catalog(self, args):
-        after = args.get('after', '')
-        if not isinstance(after, str) or (after and not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', after)):
-            return 'The memory catalog cursor is invalid. Restart the listing without a cursor.', '被拒绝', 'memory_catalog'
-        order = args.get('order', 'id')
-        if order not in ('id', 'newest', 'oldest'):
-            return 'order must be "id", "newest" or "oldest".', '被拒绝', 'memory_catalog'
-        try:
-            created_from = self._date_bound(args.get('created_from'), upper=False)
-            created_to = self._date_bound(args.get('created_to'), upper=True)
-        except ValueError:
-            return 'created_from and created_to must be dates written YYYY-MM-DD.', '被拒绝', 'memory_catalog'
-        if created_from and created_to and created_from > created_to:
-            return 'created_from cannot be later than created_to.', '被拒绝', 'memory_catalog'
-        records = self._visible_records()
-        stats = self.library_stats(records)
-        stamps = {key: self._created_of(raw) for key, (_, raw) in records.items()}
-        if created_from or created_to:
-            # A memory whose creation time cannot be read cannot prove it is inside the period: leave it out.
-            matching = [key for key, stamp in stamps.items() if stamp is not None
-                        and (not created_from or stamp >= created_from) and (not created_to or stamp <= created_to)]
-        else:
-            matching = list(records)
-        if order == 'id':
-            keys = sorted(matching)
-            keys = [key for key in keys if key > after]
-        else:
-            keys = sorted(matching, key=lambda key: (stamps[key] or datetime.min, key), reverse=order == 'newest')
-            if after:
-                if after not in keys:
-                    return ('The catalog cursor no longer points to a listed memory. '
-                            'Restart the listing without a cursor.'), '被拒绝', 'memory_catalog'
-                keys = keys[keys.index(after) + 1:]
-        page = []
-        for key in keys[:CATALOG_PAGE]:
-            stamp = stamps[key]
-            item = {'memory_id': key, 'title': records[key][0][:80], 'created': stamp.strftime('%Y-%m-%d') if stamp else ''}
-            candidate = page + [item]
-            result = json.dumps({'stats': stats, 'total': len(matching), 'items': candidate,
-                                 'next_after': key if len(keys) > len(candidate) else ''}, ensure_ascii=False)
-            if len(result.encode('utf-8')) > self.max_result_bytes:
-                break
-            page = candidate
-        if keys and not page:
-            return 'The result limit is too small to return one complete catalog entry.', '出错', 'memory_catalog'
-        cursor = page[-1]['memory_id'] if len(keys) > len(page) else ''
-        return json.dumps({'stats': stats, 'total': len(matching), 'items': page, 'next_after': cursor}, ensure_ascii=False), '成功', '记忆目录'
-
-    def _read(self, args):
-        key, offset = args.get('memory_id'), args.get('offset', 0)
-        if not isinstance(key, str) or type(offset) is not int or offset < 0:
-            return 'The memory ID or content offset is invalid.', '被拒绝', 'memory_read'
-        record = self._visible_records().get(key)
-        if record is None:
-            return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'
-        title, raw = record
-        version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-        if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
-            return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'
-        if offset > len(raw):
-            return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'memory_read'
-        from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
-        end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
-        while True:
-            if end == offset and offset < len(raw):
-                return 'The result limit is too small to return any memory text.', '出错', 'memory_read'
-            result = json.dumps({'memory_id': key, 'offset': offset, 'text': raw[offset:end],
-                                 'next_offset': end if end < len(raw) else None, 'version': version}, ensure_ascii=False)
-            if len(result.encode('utf-8')) <= self.max_result_bytes:
-                self.memory.mark_surfaced([key])
-                return result, '成功', f'{title[:80]}（{key}）'
-            if end <= offset:
-                return 'The result limit is too small to return the requested memory content.', '出错', 'memory_read'
-            end = offset + (end - offset) // 2
-
-    def _timeline(self, args):
-        event_id = args.get('event_id')
-        if self.events is None:
-            return 'The event timeline is not available for this role.', '被拒绝', 'memory_timeline'
-        if not isinstance(event_id, str) or not event_id.strip():
-            return 'event_id is required.', '被拒绝', 'memory_timeline'
-        text = self.events.timeline(event_id.strip(), offset=args.get('offset') or 0,
-                                    limit=args.get('limit'))
-        if not text:
-            return 'No experience with that id; nothing was read.', '被拒绝', event_id[:40]
-        rendered, next_offset, total = text
-        feedback = rendered + f'\nnext_offset: {next_offset}' + ('' if next_offset is not None else f'\ntotal: {total}')
-        return MemoryToolResult(feedback, event_id.strip(), stage_count=total), '成功', event_id[:40]
-
-    def _history(self, args):
-        memory_id = args.get('memory_id')
-        # Do not authorize historical text from an older cached visibility result.
-        # The current record is the authority, the same as automatic recall.
-        if (not isinstance(memory_id, str) or not self.memory.refresh_visibility(memory_id)
-                or not self.memory.visible([(memory_id, '')])):
-            return 'This memory is archived, deleted, or unavailable.', '被拒绝', str(memory_id or 'memory_history')
-        entry = self.memory._brain_read(lambda reader: reader.memory(memory_id))
-        if not self._public_memory(entry):
-            return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
-        summary = entry.get('title') or entry.get('name') or memory_id
-        rows = [row for row in self.memory.store.read(f'{self.memory.cfg.id}/memory-versions.jsonl')
-                if row.get('memory_id') == memory_id]
-        if not rows:
-            return 'This memory has no earlier versions edited by you.', '成功', f'历史：{summary}'
-        rendered = '\n\n---\n\n'.join(
-            f"Time: {row['time']}\nChanged fields: {', '.join(row['fields']) or 'not recorded'}\n"
-            f"Reason for this operation: {row.get('operation_reason') or 'not provided'}\n"
-            f"Why this memory matters (why_remembered): {row.get('why_remembered') or 'not provided'}\n"
-            + (f"Legacy undifferentiated reason field: {row['reason']}\n" if row.get('reason') else '')
-            + f"Complete memory before the change:\n{row['old_content']}"
-            for row in rows)
-        return self._bounded(rendered), '成功', f'历史：{summary}（{len(rows)} 个旧版本）'
-
-    def _bounded(self, result):
-        raw = result.encode('utf-8')
-        if len(raw) <= self.max_result_bytes:
-            return result
-        return raw[:self.max_result_bytes].decode('utf-8', errors='ignore') + '\n[truncated]'
 
     def _trace(self, args, approval, *, by_lan=False, should_stop=None):
         memory_id = args.get('bucket_id')
@@ -640,9 +411,9 @@ class NativeMemoryTools:
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
         if (isinstance(result, EditedMemoryBody)
                 and not any(safe_args.get(key) for key in ('merge_into', 'archive', 'restore'))):
-            feedback = MemoryToolResult(self._bounded(feedback), memory_id, edited=True)
+            feedback = MemoryToolResult(bound_memory_result(feedback, self.max_result_bytes), memory_id, edited=True)
         else:
-            feedback = self._bounded(feedback)
+            feedback = bound_memory_result(feedback, self.max_result_bytes)
         return feedback, '成功', f'{summary}（旧版本已留档）'
 
     def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
@@ -1142,8 +913,8 @@ class NativeMemoryTools:
             return 'The search query must be non-empty text.', '被拒绝', 'breath_search'
         search_args = {'query': query.strip(), 'mode': 'automatic', 'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS}
         try:
-            start = self._date_bound(args.get('date_from'), upper=False)
-            end = self._date_bound(args.get('date_to'), upper=True)
+            start = date_bound(args.get('date_from'), upper=False)
+            end = date_bound(args.get('date_to'), upper=True)
         except ValueError:
             return 'date_from and date_to must be dates written YYYY-MM-DD.', '被拒绝', 'breath_search'
         if start and end and start > end:
