@@ -284,7 +284,7 @@ class Chat(MessageDelivery):
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, runtime_monitor=None, background_model=None):
         prompts.validate()  # ticket 400: a missing or duplicate instruction entry must fail loudly here
-        self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
+        self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.budget.cfg = cfg
         self.pending_model, self._model_revision = None, getattr(getattr(cfg, 'models', None), 'revision', None)
         self.model_lock = threading.Lock()
