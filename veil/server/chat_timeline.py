@@ -2,28 +2,46 @@
 from datetime import datetime
 
 from veil.chat.delivery import read_reply_later
-from veil.core.agent_types import ChatOutput, UserError, now
+from veil.core.agent_types import ChatOutput, UserError, now, timeline_time
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
+REACTION_REPLY_WINDOW_SECONDS = 300
+
+
+class ChatAction:
+    def __init__(self, action, payload):
+        self.action = action
+        self.payload = payload
 
 
 def post_message_action(handler, body):
     action, message_id = body.get('action'), body.get('message_id')
-    if action == 'read':
-        from veil.chat.delivery import record_read_receipts
+    if action in ('read', 'react', 'voice_state'):
         if handler.hub.chat is None:
             handler._send(409, {'ok': False})
             return
         try:
             with handler.hub.cond:
-                record_read_receipts(handler.hub.chat, body.get('message_ids'))
+                if action == 'read':
+                    from veil.chat.delivery import record_read_receipts
+                    record_read_receipts(handler.hub.chat, body.get('message_ids'))
+                    extra = {}
+                elif action == 'react':
+                    from veil.chat.interactions import record_user_reaction
+                    reactions = record_user_reaction(handler.hub.chat, message_id, body.get('emoji', ''))
+                    handler.hub.push('message_updated', '', message_id=message_id, reactions=reactions)
+                    extra = {'reactions': reactions}
+                else:
+                    from veil.chat.interactions import record_voice_state
+                    voice = record_voice_state(handler.hub.chat, message_id, body.get('state'))
+                    extra = {'voice': voice}
         except UserError as exc:
             handler._send(400, {'ok': False, 'error': str(exc)})
         except OSError:
-            handler._send(503, {'ok': False, 'error': '已读未能保存。'})
+            handler._send(503, {'ok': False, 'error': '互动状态未能保存。'})
         else:
-            handler._send(200, {'ok': True})
+            handler._send(200, {'ok': True, **extra})
         return
     if action == 'heart':
         try:
@@ -53,6 +71,13 @@ def post_message_action(handler, body):
     accepted = result in ('已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。',
                           '消息已更新。', '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。',
                           '虚拟卡片状态已更新。')
+    if accepted and action == 'favorite' and handler.hub.chat is not None:
+        from veil.chat.interactions import record_user_favorite_event
+        try:
+            with handler.hub.cond:
+                record_user_favorite_event(handler.hub.chat, message_id, body.get('favorite'))
+        except OSError:
+            pass
     handler._send(200 if accepted else 409,
                {'ok': accepted, 'message': result, 'action': action if accepted else None})
     return
@@ -180,18 +205,75 @@ def project_timeline_quotes(chat, events):
             for row in events]
 
 
+def _offer_reaction_reply(hub, payload):
+    # One ordinary chat opportunity; when Lan is already speaking, let her message carry the reaction.
+    with hub.cond:
+        if not hub.ready or hub.busy or hub.stopping or hub.stopped or hub.is_user_composing():
+            return
+        last = next((row for row in reversed(hub.events)
+                     if row['kind'] in ('user', 'assistant') and row.get('message_id')), None)
+        if (last and last['kind'] == 'assistant' and last['message_id'] == payload['message_id']
+                and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS):
+            from veil.chat.request_context import wrap_untrusted_tool_data
+            notice = wrap_untrusted_tool_data(
+                'chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
+            hub.inbox.put(ChatAction('system_notice', (notice, ())))
+            hub.busy = True
+
+
+def publish_interaction_update(hub, chat, payload):
+    """Project interaction updates into the chat UI without sending push banners."""
+    kind = payload.get('kind')
+    mid = payload.get('message_id')
+    name = getattr(getattr(chat, 'cfg', None), 'name', '对方')
+    if kind == 'user_activity':
+        hub.push('interaction_activity', payload['text'], time=payload['time'])
+        if payload.get('offer_reply'):
+            _offer_reaction_reply(hub, payload)
+        return
+    if kind in ('react', 'unreact') and mid:
+        hub.push('message_updated', '', message_id=mid, reactions=payload.get('reactions') or {})
+    elif kind in ('favorite', 'unfavorite') and mid:
+        hub.push('message_updated', '', message_id=mid,
+                 character_favorite=bool(payload.get('character_favorite')))
+    excerpt = payload.get('excerpt') or ''
+    quote = f'「{excerpt}」' if excerpt else ''
+    text = ''
+    if kind == 'favorite' and payload.get('soft_notice'):
+        text = f'{name} 收藏了你的消息{("：" + quote) if quote else ""}'
+    elif kind == 'react' and payload.get('soft_notice'):
+        text = f'{name} 给消息贴了 {payload.get("emoji", "")}{(" " + quote) if quote else ""}'
+    elif kind == 'chat_review' and payload.get('soft_notice'):
+        period = payload.get('period') or ''
+        text = f'{name} 正在回顾过去的聊天{("（" + period + "）") if period else ""}'
+    if text:
+        hub.push('interaction_notice', text, message_id=mid, interaction_kind=kind)
+
+
 def restore_chat_timeline(hub, chat):
-    for message in chat.history_events:
+    from veil.chat.interactions import project_message_states, recent_interaction_activity
+    chat.interaction_updated = lambda payload: publish_interaction_update(hub, chat, payload)
+    states = project_message_states(chat)
+    cutoff = getattr(chat, 'history_window', {}).get('cutoff', '')
+    activities = [{'role': 'interaction_activity', 'content': item['text'], 'time': item['time']}
+                  for item in recent_interaction_activity(chat, after=cutoff)]
+    for message in sorted([*chat.history_events, *activities], key=lambda row: timeline_time(row['time'])):
+        if message['role'] == 'interaction_activity':
+            hub.push('interaction_activity', message['content'], time=message['time'], history=True)
+            continue
         media = message.get('media') or (hub.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)
         if message['role'] == 'assistant' and isinstance(media, dict):
             media = hub.register_voice_media(media)
         attachments = timeline_attachments(hub, message.get('attachments'))
+        state = states.get(message['message_id']) or {}
 
         hub.push(message['role'], message['content'], time=message['time'], history=True,
                  message_id=message['message_id'], request_id=message.get('request_id'),
                  favorite=message.get('favorite') is True,
                  memory_refs=message.get('memory_refs', []),
+                 **({'reactions': state['reactions']} if state.get('reactions') else {}),
+                 **({'character_favorite': True} if state.get('character_favorite') else {}),
                  **({'attachments': attachments} if attachments else {}),
                  **({'recalled': True} if message.get('recalled') else
                     {'reply_to': message['reply_to']} if message.get('reply_to') else {}),

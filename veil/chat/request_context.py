@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from veil import prompts
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
 from veil.chat.delivery import project_open_read_receipts
+from veil.chat.interactions import project_open_interaction_states
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
 from veil.core.facts import (
@@ -168,11 +169,12 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
         if message['role'] == 'user' and isinstance(content, str):
             # Strip the retired channel tag from the model view before formatting the timeline.
             content = content.removeprefix('[Lan sent this on QQ; she is away from the computer.]\n')
-        if (message.get('origin') in ('approval_receipt', 'tool_receipt')
+        if (message.get('origin') in ('approval_receipt', 'tool_receipt', 'private_interaction_notice')
                 or message.get('notice_kind') == 'interrupted_wake'):
             original = message.get('private_original')
             data = content + ('\nPrinted text: ' + original if original else '')
-            content = wrap_untrusted_tool_data('timeline_receipt', 'Chat timeline:', data)
+            label = 'Private notification · Interaction:' if message.get('private_notice') else 'Chat timeline:'
+            content = wrap_untrusted_tool_data('timeline_receipt', label, data)
         if (message['role'] == 'assistant' and isinstance(message.get('media'), dict)
                 and message['media'].get('mime') == 'audio/mpeg'):
             content = '[voice message] ' + content
@@ -957,6 +959,7 @@ class InitialRequest:
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
+        project_open_interaction_states(chat, self.history, model_events)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None
@@ -1063,7 +1066,7 @@ class InitialRequest:
         ids = [row['message_id'] for row in rows if row.get('message_id') and row.get('persisted')]
         if not ids:
             return None
-        block = {'role': 'system', 'content': 'Current user message IDs in order (send_message.reply_to): '
+        block = {'role': 'system', 'content': 'Current user message IDs in order (send_message.reply_to / message_interact): '
                  + ', '.join('chat:' + mid for mid in ids)}
         self.labels[id(block)] = 'quote_targets'
         messages.insert(len(messages) if index is None else index, block)

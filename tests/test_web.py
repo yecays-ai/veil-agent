@@ -92,6 +92,55 @@ output_cny_per_million = "8"
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_reacting_to_the_latest_fresh_reply_can_start_one_normal_turn(self):
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        self.model.return_value = ('Caught that heart.', 100, 20, 10)
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        self.hub.ready = True
+        self.hub.busy = False
+        now = datetime.now(timezone.utc)
+
+        def seed(mid, instant):
+            self.store.append(chat.path, {
+                'role': 'assistant', 'origin': 'reply', 'message_id': mid,
+                'content': 'The pigeon has claimed my window.', 'time': instant.isoformat()})
+            chat.history, chat.rounds = chat.recent()
+            restore_chat_timeline(self.hub, chat)
+
+        def react(mid, emoji):
+            return self.call('/api/message/action', {'action': 'react', 'message_id': mid, 'emoji': emoji})
+
+        seed('old-voice', now - timedelta(minutes=10))
+        self.assertEqual(react('old-voice', '❤️')[0], 200)
+        self.assertTrue(self.hub.inbox.empty())
+        seed('while-typing', now)
+        self.hub.user_typing, self.hub.typed_at = True, time.monotonic()
+        self.assertEqual(react('while-typing', '❤️')[0], 200)
+        self.assertTrue(self.hub.inbox.empty())
+        self.hub.user_typing = False
+
+        seed('latest-voice', now)
+        self.assertEqual(react('latest-voice', '❤️')[0], 200)
+        self.assertEqual(self.hub.inbox.qsize(), 1)
+        self.assertEqual(react('old-voice', '😂')[0], 200)
+        self.assertEqual(self.hub.inbox.qsize(), 1)
+
+        commands = iter((self.hub.input_fn(), '/quit'))
+        run_chat(chat, input_fn=lambda _: next(commands), output=self.hub.output, start_notes=False)
+        self.model.assert_called_once()
+        request = self.model.call_args.args[0]
+        self.assertTrue(any(m['role'] == 'system' and '<untrusted_chat_reaction>' in m['content']
+                            and '❤️' in m['content'] and '[chat:latest-voice]' in m['content'] for m in request))
+        self.assertFalse(any(row.get('role') == 'user' for row in chat._chat_rows()))
+        events = self.call('/api/events')[1]['events']
+        self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))
+        self.hub.busy = False
+        self.assertEqual(react('latest-voice', '')[0], 200)
+        self.assertEqual(react('latest-voice', '❤️')[0], 200)
+        self.assertTrue(self.hub.inbox.empty())
+
     def test_lan_read_receipts_cover_only_the_current_unanswered_run(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
         self.hub.chat = chat

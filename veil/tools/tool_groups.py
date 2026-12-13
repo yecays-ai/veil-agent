@@ -11,7 +11,7 @@ a tool the program defines is missing here or the text carried on every request 
 
 ALWAYS_ON = frozenset({
     # talking to the user & tangible gestures (printer note, mini-game/page preview, desktop note)
-    'send_message', 'recall_message', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
+    'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
     'mcp__printer__print_note', 'open_lab_game', 'preview_lab_page', 'desktop_create_file',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',

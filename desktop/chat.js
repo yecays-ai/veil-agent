@@ -153,23 +153,15 @@ function showEvent(e,motion=false){
     refreshMessageQuotes(e.message_id,null);
     return;
   }
-  if(e.kind==='message_updated'){
-    const node=findMessageBubble(e.message_id);
-    if(node){
-      if(e.edited===true&&typeof e.text==='string'){
-        const head=node.querySelector(':scope > .msg-assistant-head');
-        node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');
-        if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);
-        if(head)node.prepend(head);
-        updateFavoriteBadge(node,node.dataset.favorite==='true');drawMessageQuote(node);
-        if(!e.virtual_card)queueBubbleTranslation(node,e.text);
-      }
-      if(e.edited===true&&typeof e.text==='string')refreshMessageQuotes(e.message_id,e.text);
-    if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
+  if(e.kind==='interaction_notice'){window.veilInteractions?.handleInteractionNotice(e);return}
+  if(e.kind==='interaction_activity'){scrollIfFollowing(()=>col.insertBefore(window.veilInteractions.activityLine(e),timelineEnd()));return}
+  if(e.kind==='message_updated'){const node=findMessageBubble(e.message_id);if(node){
+      if(e.edited===true&&typeof e.text==='string'){const head=node.querySelector(':scope > .msg-assistant-head');node.dataset.messageText=e.text;node.replaceChildren();node.classList.remove('sticker-msg');if(!stickerBubble(node,e.text))node.innerHTML=render(e.text);if(head)node.prepend(head);updateFavoriteBadge(node,node.dataset.favorite==='true');window.veilInteractions?.updateCharacterFavorite(node,node.dataset.characterFavorite==='true');window.veilInteractions?.renderReactions(node,JSON.parse(node.dataset.reactions||'{}'));drawMessageQuote(node);if(!e.virtual_card)queueBubbleTranslation(node,e.text);refreshMessageQuotes(e.message_id,e.text)}
+      if(e.virtual_card){if(typeof e.text==='string'&&e.text)node.dataset.messageText=e.text;renderVirtualCard(node,e.virtual_card)}
       if(typeof e.favorite==='boolean')updateFavoriteBadge(node,e.favorite);
-    }
-    return;
-  }
+      if(typeof e.character_favorite==='boolean')window.veilInteractions?.updateCharacterFavorite(node,e.character_favorite);
+      if(e.reactions&&typeof e.reactions==='object')window.veilInteractions?.renderReactions(node,e.reactions);
+    }return}
   if(e.kind==='voice_status'&&e.media?.id){
     const node=[...col.querySelectorAll('.msg')].find(item=>item.dataset.mediaId===e.media.id);
     if(node)updateVoiceMessage(node,e.media);
@@ -433,7 +425,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
     if(event?.recalled){d.classList.add('recalled');d.textContent='已撤回这条消息'}
     else if(event?.reply_to)setMessageQuote(d,event.reply_to,event.quote_text);
-    updateFavoriteBadge(d,d.dataset.favorite==='true');
+    updateFavoriteBadge(d,d.dataset.favorite==='true');if(event?.character_favorite)window.veilInteractions?.updateCharacterFavorite(d,true);if(event?.reactions)window.veilInteractions?.renderReactions(d,event.reactions);
     d.classList.toggle('is-selected',selectedMessageIds.has(messageId));
     if(!preview)previousMessage={kind,time:stamp};
     if(kind==='assistant'&&!media&&!virtualCard&&!virtualCardEvent)queueBubbleTranslation(d,text);
@@ -588,6 +580,7 @@ function showMessageActions(event,node){
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-action-backdrop';backdrop.setAttribute('aria-label','Close message actions');backdrop.onclick=closeMessageActions;
   const selected=node.cloneNode(true);selected.classList.remove('is-selected');selected.classList.add('chat-action-selected');selected.removeAttribute('data-message-id');selected.removeAttribute('tabindex');selected.setAttribute('aria-hidden','true');
   const menu=document.createElement('div');menu.className='chat-message-actions';menu.setAttribute('role','menu');menu.setAttribute('aria-label','Message actions');
+  const reactionBar=window.veilInteractions?.buildReactionBar(node,closeMessageActions);if(reactionBar)menu.appendChild(reactionBar);
   for(const [action,label,iconName,disabled] of actions){
     const button=document.createElement('button');button.type='button';button.className='chat-action-item'+(action==='delete'?' danger':'');button.setAttribute('role','menuitem');
     button.disabled=disabled===true;
@@ -601,7 +594,7 @@ function showMessageActions(event,node){
       }
       if(action==='transcribe'){
         const text=node.querySelector('.msg-voice .voice-transcript');
-        if(text)text.hidden=!text.hidden;
+        if(text){text.hidden=!text.hidden;if(!text.hidden&&!user)window.veilInteractions?.reportVoiceState(node.dataset.messageId,'transcript_viewed')}
         closeMessageActions();return;
       }
       if(action==='quote'){closeMessageActions();quoteMessage(node);return}
@@ -1366,7 +1359,7 @@ async function send(text){
       renderBubbleWithMotion(event,()=>scrollIfFollowing(()=>{
         const node=add('user',text,null,new Date().toISOString(),null,null,requestId,false,[],null,null,true);
         pendingTextBubbles.set(requestId,node);
-        box.value='';resizeBox();reportTyping(false);
+        window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);
         if(pendingQuote===quote)clearQuote();
         return node;
       }),true);
@@ -1385,7 +1378,7 @@ async function send(text){
     }else{
       if(fromBox){
         if(preview||box.value.trim()===draftText){
-          if(!preview){box.value='';resizeBox();reportTyping(false);if(pendingQuote===quote)clearQuote()}
+          if(!preview){window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);if(pendingQuote===quote)clearQuote()}
         }
         draftRequests.delete(payloadKey);
       }
@@ -1418,7 +1411,7 @@ sendBtn.onclick=()=>sendBtn.dataset.mode==='stop'?stopTurn():send();
 box.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(sendBtn.dataset.mode!=='stop')send()}
 });
-box.addEventListener('input',()=>{resizeBox();setBusy(busy)});
+box.addEventListener('input',()=>{resizeBox();setBusy(busy)});window.veilInteractions?.trackDraftInput(box);
 if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>setBusy(busy));
 let typingTimer=null,lastTyping=null,lastTypingAt=0;
 function reportTyping(value){
