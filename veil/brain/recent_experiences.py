@@ -245,14 +245,11 @@ def _attach_glance_causality(items, now_stamp=None):
     return enriched
 
 
-def latest_heart_note(store, cfg, history, replaced=()):
-    replies = [row for row in history if row.get('role') == 'assistant' and not row.get('recalled')
-               and row.get('message_id') not in replaced]
-    requests = {row.get('request_id') for row in replies}
+def latest_heart_note(store, cfg, replies):
     with store.mutex:
-        notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart'
-                 and (not row.get('request_id') or row['request_id'] in requests)]
+        notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart']
     notes.extend(row for row in replies if 'heart_note' in row)
+    notes.extend(row['heart_followup'] for row in replies if row.get('heart_followup') is not None)
     dated = [(stamp, row) for row in notes
              if (stamp := _timestamp(row.get('heart_note_time') or row.get('time'))) is not None]
     if dated:

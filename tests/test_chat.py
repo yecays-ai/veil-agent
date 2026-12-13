@@ -197,21 +197,38 @@ output_cny_per_million = "8"
         self.assertEqual(self.model.call_count, 4)
 
     def test_replaced_heart_does_not_follow_regeneration(self):
-        self.model.return_value = ('yes<heart>drawing a purple cat</heart>', 100, 20, 10)
-        self.chat.send('a cat')
-        from veil.brain.recent_experiences import record_experience
-        request_id = self.chat.history_events[-1]['request_id']
-        record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', 'time': self.budget.clock(),
-                                                'heart_note': 'Private follow-up to the purple cat.', 'request_id': request_id})
-        user, removed = self.chat.prepare_regeneration(self.chat.last_reply_message_id)
-        self.model.return_value = ('meow', 100, 20, 10)
-        self.chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
-        self.assertNotIn('drawing a purple cat', str(self.model.call_args))
-        self.chat.finish_regeneration(removed)
-        self.assertNotIn('Private follow-up to the purple cat.', str(self.model.call_args))
-        self.chat.send('and now?')
-        self.assertNotIn('drawing a purple cat', str(self.model.call_args))
-        self.assertNotIn('Private follow-up to the purple cat.', str(self.model.call_args))
+        from test_free_reply import _text_message, _tool_message
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        self.model.side_effect = [(response, 100, 20, 0) for response in (
+            _text_message('<heart>An earlier thought from an autonomous wake.</heart>'),
+            _tool_message(('send', 'send_message', {'text': 'yes<heart>drawing a purple cat</heart>', 'done': False})),
+            _text_message('<heart>Private follow-up to the purple cat.</heart>'),
+            _text_message('meow'), _text_message('okay'))]
+        chat.send('wake', autonomy=True, persist_user=False)
+        chat.send('a cat')
+        row = chat.history_events[-1]
+        self.assertEqual(row['heart_note'], 'drawing a purple cat')
+        self.assertEqual(row['heart_followup']['heart_note'], 'Private follow-up to the purple cat.')
+        self.store.append(chat.path, {'role': 'assistant', 'content': 'Printed successfully.',
+                                     'message_id': 'kept-receipt', 'request_id': row['request_id'],
+                                     'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
+        chat.history, chat.rounds = chat.recent()
+        user, removed = chat.prepare_regeneration(row['message_id'])
+        chat.send(user['content'], persist_user=False, regeneration_parent_message_id=user['message_id'])
+
+        def assert_prior_heart():
+            request = str(self.model.call_args)
+            self.assertNotIn('drawing a purple cat', request)
+            self.assertNotIn('Private follow-up to the purple cat.', request)
+            self.assertNotIn('A heart on the receipt.', request)
+            self.assertIn('Printed successfully.', request)
+            self.assertIn('An earlier thought from an autonomous wake.', request)
+
+        assert_prior_heart()
+        chat.finish_regeneration(removed)
+        chat.send('and now?')
+        assert_prior_heart()
 
     def test_heart_clear_survives_a_rolled_history_and_delayed_bubble(self):
         from datetime import datetime, timedelta

@@ -813,8 +813,9 @@ class InitialRequest:
         heart_prompt = prompts.text('memory.heart').strip()
         chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
         if chat.heart_enabled:
-            replaced = chat.regeneration_replaced_ids if chat.regeneration_parent_message_id else ()
-            note = latest_heart_note(chat.store, chat.cfg, chat.store.read(chat.path), replaced)
+            replies = [row for row in chat.store.read_incremental(chat.path)
+                       if chat.replaceable_reply(row) and not chat.is_replaced_reply(row)]
+            note = latest_heart_note(chat.store, chat.cfg, replies)
             if note:
                 heart_prompt += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
             auxiliary_pairs.append(('memory.heart', {'role': 'system', 'content': heart_prompt}))

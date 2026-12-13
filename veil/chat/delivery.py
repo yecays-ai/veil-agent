@@ -64,8 +64,6 @@ def memory_ref_fields(chat):
     refs = list(getattr(chat, 'turn_memory_refs', []) or [])
     kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
     fields = {'memory_refs': refs}
-    if getattr(chat, 'heart_note', None) is not None:
-        fields.update(heart_note=chat.heart_note, heart_note_time=chat.heart_note_time)
     labelled = {key: kinds[key] for key in refs if isinstance(kinds.get(key), str)}
     if labelled:
         fields['memory_ref_kinds'] = labelled
@@ -87,6 +85,10 @@ def read_reply_later(chat):
 
 
 class MessageDelivery:
+    def _heart_fields(self):
+        note = getattr(self, 'heart_note', None)
+        return {} if note is None else {'heart_note': note, 'heart_note_time': self.heart_note_time}
+
     def separate_heart(self, text):
         """Strip private output before splitting, speech or delivery, even on truncation."""
         if not isinstance(text, str) or ('<heart' not in text.lower() and '</heart' not in text.lower()):
@@ -362,26 +364,38 @@ class MessageDelivery:
                     event = {'role': 'assistant', 'content': part,
                         'request_id': request_id, 'origin': 'reply',
                         'message_id': msg_id,
-                        **memory_ref_fields(self)}
+                        **memory_ref_fields(self), **self._heart_fields()}
                     if self.regeneration_parent_message_id:
                         event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
                     self.store.append(self.path, event)
                     self.last_reply_bubbles.append((part, msg_id))
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
-            # A silent wake or a note written after the last tool delivery has no bubble of its own.
             if (self.heart_note is not None and self.heart_note != self.delivered_heart
                     and (autonomy or self.reply_displayed)
                     and not self.autonomy_interrupted and not self.user_stop.is_set()):
-                from veil.brain.recent_experiences import record_experience
-                record_experience(self.store, self.cfg, {
-                    'kind': 'heart', 'id': 'heart', 'time': self.heart_note_time,
-                    'heart_note': self.heart_note, 'request_id': None if autonomy else request_id})
+                self._save_followup_heart(request_id, autonomy)
             if not self.tool_mode:
                 reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
                 self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
                                    tolerate_over_bound=True, usage_status=usage_status)
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
+
+    def _save_followup_heart(self, request_id, autonomy):
+        note = {'heart_note': self.heart_note, 'time': self.heart_note_time}
+        if autonomy:
+            from veil.brain.recent_experiences import record_experience
+            record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
+            return
+        # A late private note belongs to its reply, not to an autonomous wake
+        # or a permanent side-effect receipt. The original bubble snapshot stays as it was.
+        with self.store.mutex:
+            rows = self.store.read_incremental(self.path)
+            for index in range(len(rows) - 1, -1, -1):
+                row = rows[index]
+                if row.get('request_id') == request_id and self.replaceable_reply(row):
+                    self.store.update_record(self.path, index, {'heart_followup': note})
+                    break
 
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
@@ -840,7 +854,9 @@ class MessageDelivery:
             output = (self.autonomy_message_output if autonomy else None) or self.output
             if print_receipt:
                 event.update(print_receipt=True, print_proof_id=print_receipt)
-            elif autonomy and (pending or (callable(self.autonomy_composing_active)
+            else:
+                event.update(self._heart_fields())
+            if not print_receipt and autonomy and (pending or (callable(self.autonomy_composing_active)
                                            and self.autonomy_composing_active())):
                 if pending is None:
                     pending = self._held_autonomy_messages = {}
