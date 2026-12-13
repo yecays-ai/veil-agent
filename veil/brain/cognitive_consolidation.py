@@ -39,6 +39,7 @@ from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
     _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
+    parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.storage.brain_lock import write_lock
@@ -55,17 +56,12 @@ MAX_INPUT_TOKENS = 24_000  # UTF-8 byte ceiling for _fit_messages; 16KB was too 
 # then reported as invalid_response. Reserve and settle both use request_cfg below, so raising
 # this ceiling keeps the budget reservation consistent with the request.
 MAX_OUTPUT_TOKENS = 2_048
-MAX_RESPONSE_CHARS = 32_000
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
 MAX_PROCESSED_BATCHES = 500
-MAX_COGNITION_UPDATES = 4
 DREAM_WINDOW = timedelta(hours=8)
 MAX_COMMIT_ATTEMPTS = 3
 MAX_PENDING_COGNITION = 60
-
-_CODE_FENCE = chr(96) * 3
-_VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
@@ -166,67 +162,6 @@ def load_persisted(store, role):
         if validated is not None:
             out[key] = validated
     return out
-
-
-def _unique_object(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError('duplicate JSON key')
-        obj[key] = value
-    return obj
-
-
-def parse_consolidation_output(raw_text):
-    """Strict parser for the consolidation analyzer's JSON output."""
-    if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_RESPONSE_CHARS:
-        raise ValueError('invalid_response_size')
-    text = raw_text.strip()
-    if text.startswith(_CODE_FENCE) and text.endswith(_CODE_FENCE):
-        newline = text.find('\n')
-        inner = text[newline + 1:-3].strip() if newline != -1 else ''
-        if inner:
-            text = inner
-    parsed = json.loads(text, object_pairs_hook=_unique_object)
-    if not isinstance(parsed, dict):
-        raise ValueError('response_not_object')
-    allowed = {'cognition_updates', 'type'} if parsed.get('type') == 'json_object' else {'cognition_updates'}
-    if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures'} != allowed:
-        raise ValueError('unexpected_or_missing_top_keys')
-
-    raw_updates = parsed.get('cognition_updates', [])
-    if not isinstance(raw_updates, list):
-        raise ValueError('invalid_cognition_updates')
-    updates = dream_profile.parse_updates(raw_updates, MAX_COGNITION_UPDATES, _VALID_SECTIONS)
-
-    # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
-    moves, closures = [], []
-    for key, out, fields in (('event_moves', moves, ('memory_ref', 'to_event_ref')),
-                             ('event_closures', closures, ('event_ref',))):
-        rows = parsed.get(key, [])
-        if not isinstance(rows, list):
-            raise ValueError('invalid_' + key)
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            values = {name: str(row.get(name) or '').strip() for name in fields}
-            reason = str(row.get('reason') or '').strip()
-            if not reason or any(not value for value in values.values()):
-                continue
-            if key == 'event_moves' and isinstance(row.get('story'), str):
-                values['story'] = row['story'].strip()
-            if key == 'event_closures':
-                ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
-                if not isinstance(ref, str) or not ref.startswith('chat:') or not ending_quote(quote):
-                    continue
-                values.update(evidence_ref=ref, evidence_quote=quote)
-            out.append({**values, 'reason': reason[:300]})
-
-    return {
-        'cognition_updates': updates,
-        'event_moves': moves,
-        'event_closures': closures,
-    }
 
 
 class CognitiveConsolidator:
@@ -1297,6 +1232,7 @@ class CognitiveConsolidator:
         summary = {
             'cognition_updates': [],
             'event_moves': [],
+            'event_revisions': [],
             'event_closures': [],
             'reverify': {'checked': False, 'changed': False},
             'rejected_ungrounded': 0,
@@ -1429,14 +1365,44 @@ class CognitiveConsolidator:
         events.locked = sidecar.locked
         return events
 
+    @staticmethod
+    def _revise_event(events, mem, op):
+        if events is None:
+            return 'events_unavailable'
+        story = ' '.join(op.get('story', '').split())
+        if not mem.get('whole') or not story or _contains_secret(story):
+            return 'needs_full_revision'
+        event = events.events().get(mem['event_id']) or {}
+        if (event.get('memory_id') != mem['id'] or event.get('story_pending')
+                or event.get('status') not in ('open', 'uncertain')
+                or len(events.stages(mem['event_id'])) != mem['stage_count']):
+            return 'conflict'
+        if story == ' '.join(mem['event_story'].split()):
+            return 'unchanged'
+        if events.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'],
+                         seen_story=mem['event_story']):
+            return 'revised'
+        if events.last_revise_status == 'write_failed':
+            raise RuntimeError('event_revision_write_failed')
+        return events.last_revise_status
+
     def _apply_event_ops(self, parsed, batch, summary):
         moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
-        if not moves and not closures:
+        revisions = parsed.get('event_revisions') or []
+        if not moves and not closures and not revisions:
             return
         events = self._dream_events()
         batch_refs = batch['batch_refs']
         shown = batch['mem_by_id']
         targets = {'event:' + m['event_id']: m for m in shown.values() if m.get('event_id')}
+        for op in revisions:
+            ref = op['memory_ref']
+            mem = shown.get(ref.removeprefix('memory:'))
+            if not mem or ref not in batch_refs or not mem.get('event_id'):
+                summary['rejected_ungrounded'] += 1
+                continue
+            outcome = self._revise_event(events, mem, op)
+            summary['event_revisions'].append({'memory_ref': ref, 'outcome': outcome})
         for op in moves:
             entry = {'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref']}
             source = shown.get(op['memory_ref'].removeprefix('memory:'))

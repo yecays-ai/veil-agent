@@ -34,7 +34,7 @@ class P8MemorySubtractionTests(unittest.TestCase):
             'importance_proposals': [{'memory_id': 'm1', 'proposed_importance': 10}],
         }))
         self.assertEqual(set(parsed), {'cognition_updates',
-                                       'event_moves', 'event_closures'})
+                                       'event_moves', 'event_closures', 'event_revisions'})
 
     def test_shared_json_parser_survives_removed_short_notes_module(self):
         self.assertIsNone(parse_json_object('draft {"entries": []} then {"entries": [1]}'))

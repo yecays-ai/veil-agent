@@ -1,6 +1,9 @@
-"""Persistent Dream state and redacted run log serialization."""
+"""Dream reply parsing, persistent state and redacted run log serialization."""
+import json
 import re
 from datetime import datetime, timezone
+
+from veil.brain import dream_profile
 
 
 POLICY_VERSION = 's6-3.v1'
@@ -20,6 +23,75 @@ def ending_quote(text):
     return (isinstance(text, str) and len(text) <= 120
             and not any(cue in text for cue in ('如果', '假如', '以为', '听说', '据说', '好像', '没有', '并未'))
             and bool(_ENDING.fullmatch(text)))
+
+
+MAX_RESPONSE_CHARS = 32_000
+MAX_COGNITION_UPDATES = 4
+_CODE_FENCE = chr(96) * 3
+_VALID_SECTIONS = frozenset({'relationship', 'growth', 'facts'})
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError('duplicate JSON key')
+        obj[key] = value
+    return obj
+
+
+def parse_consolidation_output(raw_text):
+    """Strict parser for the consolidation analyzer's JSON output."""
+    if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_RESPONSE_CHARS:
+        raise ValueError('invalid_response_size')
+    text = raw_text.strip()
+    if text.startswith(_CODE_FENCE) and text.endswith(_CODE_FENCE):
+        newline = text.find('\n')
+        inner = text[newline + 1:-3].strip() if newline != -1 else ''
+        if inner:
+            text = inner
+    parsed = json.loads(text, object_pairs_hook=_unique_object)
+    if not isinstance(parsed, dict):
+        raise ValueError('response_not_object')
+    allowed = {'cognition_updates', 'type'} if parsed.get('type') == 'json_object' else {'cognition_updates'}
+    if set(parsed.keys()) - {'importance_proposals', 'experience_candidates', 'event_moves', 'event_closures', 'event_revisions'} != allowed:
+        raise ValueError('unexpected_or_missing_top_keys')
+
+    raw_updates = parsed.get('cognition_updates', [])
+    if not isinstance(raw_updates, list):
+        raise ValueError('invalid_cognition_updates')
+    updates = dream_profile.parse_updates(raw_updates, MAX_COGNITION_UPDATES, _VALID_SECTIONS)
+
+    # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
+    moves, closures, revisions = [], [], []
+    for key, out, fields in (('event_moves', moves, ('memory_ref', 'to_event_ref')),
+                             ('event_revisions', revisions, ('memory_ref',)),
+                             ('event_closures', closures, ('event_ref',))):
+        rows = parsed.get(key, [])
+        if not isinstance(rows, list):
+            raise ValueError('invalid_' + key)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            values = {name: str(row.get(name) or '').strip() for name in fields}
+            reason = str(row.get('reason') or '').strip()
+            if not reason or any(not value for value in values.values()):
+                continue
+            if key in ('event_moves', 'event_revisions') and isinstance(row.get('story'), str):
+                values['story'] = row['story'].strip()
+            if key == 'event_closures':
+                ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
+                if not isinstance(ref, str) or not ref.startswith('chat:') or not ending_quote(quote):
+                    continue
+                values.update(evidence_ref=ref, evidence_quote=quote)
+            out.append({**values, 'reason': reason[:300]})
+
+    return {
+        'cognition_updates': updates,
+        'event_moves': moves,
+        'event_revisions': revisions,
+        'event_closures': closures,
+    }
 
 
 def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
@@ -137,6 +209,7 @@ def _redact_run_for_log(record):
                 }
                 for u in (res.get('cognition_updates') or []) if isinstance(u, dict)
             ],
+            'event_revisions': [dict(item) for item in (res.get('event_revisions') or []) if isinstance(item, dict)],
             'event_moves': [dict(item) for item in (res.get('event_moves') or []) if isinstance(item, dict)],
             'event_closures': [dict(item) for item in (res.get('event_closures') or []) if isinstance(item, dict)],
         }

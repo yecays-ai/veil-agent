@@ -16,6 +16,7 @@ Rules:
    - Locked or user-authored rules are skipped by night maintenance: leave them and organize the rest.
    - Return at most four concise updates. If space is tight, condense your existing notes before adding more. Skip protected items without stopping the other work.
    - Stay within section_capacity and preserve each paragraph of existing_cognition.lan_text exactly. Rewrites need no replace_id.
+Optional event_revisions: if your understanding changed or you want to tidy one complete, unlocked open memory, use its ref as memory_ref and give the full replacement story and reason. Leave it out when there is nothing to change. Use each event only once across actions.
 4. event_moves: reconsider uncertain groupings and duplicates in either list. Move a single-stage memory_ref to another event_ref only for the same continuing experience, with both texts untruncated. Write the complete revised story in your own first-person voice, keeping meaningful changes and dropping repetition. Stages stay available. Use each event once.
 5. event_closures: event_ref of an event whose matter has really ended, with nothing still waiting on it. Only use that event's ending_evidence. Copy its chat reference as evidence_ref and the full, exact quoted statement as evidence_quote. The quote must show the whole matter ended, not just a step; explain what ended. Silence, elapsed time, or an old last_active date never count as ending evidence. When unsure leave it open.
 6. If nothing needs changing, return empty lists. Do not retry an unchanged night.
@@ -34,6 +35,7 @@ Return ONLY strict JSON with exact top-level keys:
       "claim_status": "evidence_backed" | "uncertain"
     }
   ],
+  "event_revisions": [],
   "event_moves": [
     {"memory_ref": "memory:...", "to_event_ref": "event:...", "story": "complete revised memory", "reason": "why this continues that matter"}
   ],

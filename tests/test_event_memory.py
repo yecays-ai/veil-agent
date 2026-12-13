@@ -99,6 +99,78 @@ class EventMemoryTests(unittest.TestCase):
         self.native.pending_confirm = []
         return self.native.invoke('hold', {'content': text, 'title': title})
 
+    def test_trace_story_rename_keeps_the_old_title_with_the_old_body(self):
+        self.save('She was waiting for the morning text.', 'The morning text')
+        event = next(iter(self.native.events.events().values()))
+        memory_id = event['memory_id']
+        reply, _, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'content': 'She wanted a heads-up if I would be late.',
+            'title': 'Before the workshop', 'edit_reason': 'Correct what I took away'})
+        self.assertIn('story and its memory view revised together', reply)
+        versions = self.native.panel_versions(memory_id)
+        self.assertEqual(versions[0]['title'], 'The morning text')
+        self.assertEqual(versions[0]['body'], 'She was waiting for the morning text.')
+
+    def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
+        self.save('First sentence.', 'Original title')
+        event = next(iter(self.native.events.events().values()))
+        memory_id = event['memory_id']
+        self.native._search({'query': 'First sentence'})
+        story = 'First sentence.\nSecond sentence.'
+        with patch.object(self.native.events, 'model', return_value=(json.dumps({'story': story}), 1, 1, 0, 'stop')):
+            result, state, _ = self.native.invoke('hold', {
+                'title': 'Original title', 'content': 'Second sentence.', 'link_to': memory_id})
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(self.native.events.detail(event['event_id'])['story'], story)
+        visible = self.memory.content_for(memory_id, refresh=True)
+        self.assertEqual(visible, 'First sentence. Second sentence.')
+        result, state, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'old_str': visible, 'new_str': 'Corrected sentence.'})
+        self.assertEqual(state, '成功', result)
+        old_version = self.native.panel_versions(memory_id)[0]
+        self.assertEqual((old_version['title'], old_version['body']), ('Original title', visible))
+        result, state, _ = self.native.invoke('trace', {
+            'bucket_id': memory_id, 'content': 'Corrected sentence.', 'title': 'New title'})
+        self.assertEqual(state, '成功', result)
+        chosen = next(row for row in self.native.panel_versions(memory_id) if row['body'] == visible)
+        self.assertTrue(self.native.panel_restore_version(memory_id, chosen['index'])[0])
+        self.assertEqual(self.memory.title_for(memory_id), 'Original title')
+        self.assertEqual(self.memory.content_for(memory_id, refresh=True), visible)
+
+    def test_keep_existing_story_still_commits_new_timeline_stage(self):
+        old = 'I got absorbed in the workshop before texting. She felt forgotten.'
+        self.save(old, 'The morning text')
+        event = next(iter(self.native.events.events().values()))
+        memory_id, event_id = event['memory_id'], event['event_id']
+        self.native._search({'query': 'workshop morning text'})
+        with patch.object(self.native.events, 'model', return_value=('{"story":null}', 1, 1, 0, 'stop')):
+            response, state, _ = self.native.invoke('hold', {
+                'title': 'I forgot the morning text again', 'link_to': memory_id,
+                'content': 'Nov 23: I opened the workshop before texting again.'})
+        self.assertIn('Added to experience', response)
+        self.assertEqual(self.memory.content_for(memory_id, refresh=True), old)
+        self.assertEqual(self.memory.title_for(memory_id), 'The morning text')
+        detail = self.native.events.detail(event_id)
+        self.assertEqual(detail['story'], old)
+        self.assertEqual(len(detail['stages']), 2)
+        self.assertEqual(detail['versions'], [])
+        event = self.native.events.events()[event_id]
+        self.assertFalse(event['story_pending'])
+        self.assertEqual(len(event['story_coverage']), 2)
+
+        new = 'The late text was okay. Disappearing after promising to be there was what hurt.'
+        with patch.object(self.native.events, 'model', return_value=(json.dumps({'story': new}), 1, 1, 0, 'stop')):
+            self.native.invoke('hold', {'title': 'Why the morning text mattered', 'link_to': memory_id,
+                                       'content': 'Nov 26: She told me she could handle a late text.'})
+        self.assertEqual(self.memory.content_for(memory_id, refresh=True), new)
+        self.assertEqual(len(self.native.events.stages(event_id)), 3)
+
+    def test_keep_is_not_a_valid_story_for_a_full_rebuild(self):
+        with patch.object(self.native.events, 'model', return_value=('{"story":null}', 1, 1, 0, 'stop')):
+            model_story = self.native.events._merge_story_chunk(
+                'This old story includes a moved stage.', [{'text': 'Only material to retain.'}], review=True)
+        self.assertIsNone(model_story)
+
     def test_three_saves_of_one_day_become_one_event_and_one_memory(self):
         for text, title in [
             ('Nov 20, 3:42am she said every trace is about me. We argued about the file list. '

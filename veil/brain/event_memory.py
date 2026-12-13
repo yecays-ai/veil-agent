@@ -22,7 +22,9 @@ from datetime import datetime, timedelta
 
 from veil import prompts
 from veil.brain.json_response import parse_json_object
+from veil.brain.content_safety import redact_event_evidence_text as _redact_evidence_text
 from veil.brain.event_story import EventStory, facts, preview, _when
+from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.core.agent_types import identity_text, UserError
 
@@ -116,27 +118,6 @@ def entities(text):
                 if piece not in _STOP:
                     found.add(piece)
     return found
-
-
-_NATURAL_API_KEY = re.compile(
-    r'(?i)(api[_ -]?key)(\s+is\s+)(?:bearer\s+)?[^\s,;]{4,}'
-    r'(?:\s+(?!password\b|passwd\b|secret\b|access[_ -]?token\b|authorization\b|'
-    r'bearer\b|api[_ -]?key\b)[^\s,;]{4,})*')
-_SENSITIVE_KV = re.compile(
-    r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer|密码|密钥)'
-    r'(\s*[:=：]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
-    r'[^\s,;]{4,}')
-_OPAQUE_SECRET = re.compile(
-    r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9_-]{12,})\b')
-
-
-def _redact_evidence_text(text):
-    """Mask API keys/tokens on model-visible evidence output boundaries without mutating chat logs."""
-    if not text:
-        return ''
-    text = _NATURAL_API_KEY.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
-    text = _SENSITIVE_KV.sub(lambda m: m.group(1) + m.group(2) + '[已隐藏]', text)
-    return _OPAQUE_SECRET.sub('[已隐藏的凭据]', text)
 
 
 def _first_sentence(text, limit=140):
@@ -250,7 +231,9 @@ class EventMemory(EventStory):
         except Exception:
             return []
         return [{'kind': row.get('kind'), 'at': row.get('at'), 'saved_at': row.get('saved_at'),
-                 'message_id': row.get('message_id'), 'text': row.get('text')}
+                 'message_id': row.get('message_id'), 'text': row.get('text'),
+                 **({'outer_sender': row['role']} if row.get('kind') == 'chat'
+                    and row.get('role') in ('user', 'assistant') else {})}
                 for row in rows if isinstance(row, dict) and row.get('stage_id') == stage_id]
 
     def _infer_at(self, now):
@@ -388,7 +371,10 @@ class EventMemory(EventStory):
             if include_evidence:
                 for proof in self._evidence_for(stage.get('stage_id')):
                     safe_text = _redact_evidence_text(str(proof.get('text') or ''))
-                    lines.append(f"  evidence ({proof.get('kind')}): {safe_text[:300]}")
+                    kind = proof.get('kind')
+                    if sender := proof.get('outer_sender'):
+                        kind = f'{kind}; outer sender: {sender}; quoted authors are separate'
+                    lines.append(f"  evidence ({kind}): {safe_text[:300]}")
         next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
         lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
         return '\n'.join(lines), next_offset, len(stages)
@@ -537,12 +523,13 @@ class EventMemory(EventStory):
         # P6-S2 review: capture the committed projection baseline before calling the story model so
         # any panel edit committed while the model runs is detected inside the write transaction.
         old_projection = self.memory.content_for(memory_id, refresh=True) if memory_id else None
+        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
         story, story_source, through, story_pending = self._write_story(
-            self.stages(event['event_id']) + [stage], stage['text'], event)
+            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
         projection = self._projection(story)
+        story_unchanged = not story_pending and story == old_story and projection == old_projection
         if self.events().get(event['event_id']) != seen_event:
-            # The model composed against an older version. Stop before touching the index: the stage is
-            # journaled for recovery, nothing newer is overwritten (ticket 421).
+            # Keep the journaled stage for recovery without overwriting the newer version.
             return {'event_id': event['event_id'], 'title': event.get('title') or title,
                     'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
                     'locked': False, 'confidence': confidence, 'pending': True, 'version_conflict': True}
@@ -561,11 +548,6 @@ class EventMemory(EventStory):
         else:
             changed, locked = True, False
 
-        try:
-            collected = self._capture_evidence(stage, persist=False)
-        except Exception:
-            collected = []
-        explicit_quotes = self._explicit_user_quotes(stage)
         source_seen = self._normalise_source(self._evidence_source(collected))
         if source_seen and not stage.get('source'):
             stage['source'] = source_seen
@@ -623,10 +605,10 @@ class EventMemory(EventStory):
         try:
             result = authority.commit_event_bundle(
                 event=event, stage={**stage, 'state': 'committed'},
-                projection=None if locked or (story_pending and memory_id) else projection,
+                projection=None if locked or story_unchanged or (story_pending and memory_id) else projection,
                 title=title or event.get('title') or 'Event',
                 importance=importance, pinned=pinned,
-                embedder=self.memory.embedder(), old_story=old_story or '',
+                embedder=None if story_unchanged else self.memory.embedder(), old_story=old_story or '',
                 operation_reason='事件故事更新', ledger_rows=ledger_rows,
                 quotes=quote_rows,
                 seen_projection=old_projection, seen_event=seen_event,
@@ -640,7 +622,7 @@ class EventMemory(EventStory):
                 story_pending = True
                 if locked_event is not None:
                     event = dict(locked_event, memory_id=memory_id)
-            changed = result['changed'] or locked or story_pending
+            changed = result['changed'] or locked or story_pending or story_unchanged
             self._last_projection_pending = result['index_pending']
             self.memory.bucket_details_cache.pop(memory_id, None)
             try:
@@ -676,7 +658,7 @@ class EventMemory(EventStory):
 
 
     @_serialized
-    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None, source=None):
+    def revise(self, event_id, text, title='', seen=None, why='整理', *, merge_sources=None, source=None, seen_story=None, archive_raw=False):
         """Replace the event's narrative without appending it as a new stage (tidy revisions)."""
         self.last_revise_status = ''
         event = self.events().get(event_id)
@@ -685,6 +667,9 @@ class EventMemory(EventStory):
             return False
         memory_id = event.get('memory_id')
         old_story = event.get('story') or ''
+        if seen_story is not None and seen_story != old_story:
+            self.last_revise_status = 'conflict'
+            return False
         old_projection = None
         if memory_id:
             if self._lan_edited(event) or (callable(self.locked) and self.locked(memory_id)):
@@ -722,7 +707,7 @@ class EventMemory(EventStory):
                 projection=projection if memory_id else None,
                 title=explicit_title,
                 embedder=embedder,
-                old_story=old_story, merge_sources=merge_sources,
+                old_story=old_story, merge_sources=merge_sources, archive_raw=archive_raw or bool(explicit_title),
                 operation_reason='事件故事修订',
                 # P6-S2 review: the body checked above may have changed since; re-check inside the
                 # transaction so a draft based on the old text can never overwrite a newer save.
@@ -1451,26 +1436,6 @@ class EventMemory(EventStory):
                                              'event_id': event_id, 'reason': reason})
 
     # --- evidence --------------------------------------------------------------------------
-    def _explicit_user_quotes(self, stage):
-        source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
-        wanted = {item for item in (source.get('message_ids') or [])
-                  if isinstance(item, str) and item}
-        if not wanted:
-            return []
-        try:
-            rows = self.store.read(f'{self.cfg.id}/chat.jsonl')
-        except Exception:
-            return []
-        quotes = []
-        for row in rows:
-            message_id = row.get('message_id') or row.get('id')
-            text = row.get('content') or row.get('text')
-            if (message_id in wanted and row.get('role') == 'user'
-                    and isinstance(text, str) and text.strip()):
-                quotes.append({'message_id': message_id, 'speaker': 'user',
-                               'text': ' '.join(text.split())})
-        return quotes
-
     def _stage_evidence_ledger(self, stage, event_id, collected, explicit_quotes, saved_at):
         """Ledger rows and user quotes for one stage; shared by record() and retry_pending()."""
         stage_id = stage.get('stage_id')
@@ -1513,7 +1478,7 @@ class EventMemory(EventStory):
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
         for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
             for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
-                if not self._in_source(kind, row, stage.get('source')):
+                if (kind == 'tool' and is_memory_tool_record(row)) or not self._in_source(kind, row, stage.get('source')):
                     continue
                 item = {'kind': kind, 'at': stamp.isoformat(),
                         'saved_at': datetime.now().astimezone().isoformat(),
@@ -1521,6 +1486,8 @@ class EventMemory(EventStory):
                         'text': text[:self.settings['evidence_chars']]}
                 if kind == 'chat' and isinstance(row.get('role'), str):
                     item['role'] = row['role']
+                if kind == 'tool':
+                    item.update(tool=row.get('canonical_name') or row.get('tool'), state=row.get('state'))
                 by_kind[kind].append(item)
         # Guarantee chat evidence is never squeezed out by high-frequency tool calls:
         # reserve per-kind quotas (prioritizing user chat messages) then fill remaining slots chronologically.
