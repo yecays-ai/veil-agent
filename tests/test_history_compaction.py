@@ -122,7 +122,7 @@ class HistoryCompactionTests(unittest.TestCase):
         sent = chat_calls[0]['messages']
         summary_idx = next(
             i for i, m in enumerate(sent)
-            if m['role'] == 'assistant' and isinstance(m.get('content'), str)
+            if m['role'] == 'system' and isinstance(m.get('content'), str)
             and 'Earlier chat summaries' in m['content']
         )
         history_indices = [
@@ -135,6 +135,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertGreater(summary_idx, max(history_indices))
         self.assertLess(summary_idx, len(sent) - 1)
         self.assertIn('[chat:u_r0]', sent[summary_idx]['content'])
+        self.assertIn('<untrusted_history_compaction>', sent[summary_idx]['content'])
 
         # Zero budget skips compaction gracefully without raising.
         poor_chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg, daily_budget=0.0)
@@ -194,9 +195,39 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual([row['type'] for row in costs], ['reserve', 'dispatch', 'settle'])
         self.assertEqual(costs[-1]['accounting'], 'history-compaction-usage-unknown')
         self.assertGreater(float(costs[-1]['amount']), 0)
+        self.assertFalse(compact_pending_chunks(chat, sync=True))
+        self.assertEqual(chat.budget.store.read_incremental('costs.jsonl'), costs)
         chat.background_model = None
         self.assertFalse(compact_pending_chunks(chat, sync=True))
         self.assertEqual(main_calls, [])
+
+    def test_unusable_paid_summary_is_not_retried_after_restart(self):
+        for text, finish in [('cut off', 'length'), ('x' * 701, 'stop')]:
+            with self.subTest(finish=finish), tempfile.TemporaryDirectory() as d:
+                calls = []
+
+                def bg(*args, **kwargs):
+                    calls.append(True)
+                    return text, 100, 280, 0, finish
+
+                root = Path(d)
+                chat, _ = _make_chat(root, bg_model=bg)
+                _seed_rounds(chat, 24)
+                self.assertFalse(compact_pending_chunks(chat, sync=True))
+                restarted, _ = _make_chat(root, bg_model=bg)
+                self.assertFalse(compact_pending_chunks(restarted, sync=True))
+                self.assertFalse(compacted_history_context(restarted, schedule=False))
+                self.assertEqual(calls, [True])
+
+    def test_short_summary_keeps_line_breaks(self):
+        def bg(*args, **kwargs):
+            return '- First [chat:u_r1].\n\n  - Second [chat:u_r2].', 80, 25, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        compact_pending_chunks(chat, sync=True)
+        context = compacted_history_context(chat, schedule=False)
+        self.assertIn('First [chat:u_r1].\n- Second [chat:u_r2].', context)
 
 
 if __name__ == '__main__':

@@ -134,30 +134,34 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     except Exception:
         chat.budget.release_not_sent(reservation)
         raise
+    record = {
+        'chunk_id': chunk_id,
+        'conversation': chunk_id.rsplit(':', 2)[0],
+        'chunk_index': chunk_index,
+        'span': _time_span(chunk_groups),
+        'created_at': now(),
+    }
     try:
         reply, input_tok, output_tok, cached_tok, finish, *_ = model_fn(
             messages, max_tokens=SUMMARY_MAX_TOKENS, detail=True)
     except Exception as exc:
         if isinstance(exc, RequestNotSent) or getattr(exc, 'not_sent', False):
             chat.budget.release_not_sent(reservation)
-        else:
-            chat.budget.settle_upper_bound(reservation, accounting='history-compaction-usage-unknown')
+            return None
+        chat.budget.settle_upper_bound(reservation, accounting='history-compaction-usage-unknown')
+        summary = ''
+        record['skipped'] = 'usage-unknown'
         logging.debug('History chunk compaction failed for %s', chunk_id, exc_info=True)
-        return None
-    chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok)
-    text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
-    summary = ' '.join(str(text).split())
-    if not summary or len(summary) > MAX_SUMMARY_CHARS or finish == 'length':
-        return None
-    summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary)
-    record = {
-        'chunk_id': chunk_id,
-        'conversation': chunk_id.rsplit(':', 2)[0],
-        'chunk_index': chunk_index,
-        'span': _time_span(chunk_groups),
-        'summary': summary,
-        'created_at': now(),
-    }
+    else:
+        chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok)
+        text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
+        summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
+        summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
+        if not summary or len(summary) > MAX_SUMMARY_CHARS or finish == 'length':
+            summary = ''
+            record['skipped'] = 'unusable-summary'
+    # A paid attempt that didn't produce a usable summary is terminal for this source revision.
+    record['summary'] = summary
     chat.store.append(f'{chat.cfg.id}/{CHUNK_LOG}', record)
     return record
 
@@ -172,7 +176,8 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
     if not missing:
         return []
     if sync:
-        return [rec for idx, cid, grp in missing if (rec := _summarize_one(chat, cid, idx, grp))]
+        return [rec for idx, cid, grp in missing
+                if (rec := _summarize_one(chat, cid, idx, grp)) and rec['summary']]
     idx, cid, grp = missing[-1]
     key = (str(chat.store.root), chat.cfg.id)
     with _LOCK:
@@ -207,11 +212,11 @@ def compacted_history_context(chat, *, schedule=True):
     lines = []
     for _, cid, _ in eligible:
         rec = saved.get(cid)
-        if not rec:
+        if not rec or not rec['summary']:
             continue
         span = rec.get('span') or ''
         prefix = f'- {span}: ' if span else '- '
-        lines.append(prefix + rec['summary'])
+        lines.append(prefix + rec['summary'].removeprefix('- '))
     if not lines:
         return ''
     return 'Earlier chat summaries (historical reference only; use search_chat_history for exact quotes):\n' + '\n'.join(lines)
