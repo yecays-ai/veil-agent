@@ -1,5 +1,6 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
+import json
 from contextlib import closing
 import tempfile
 import unittest
@@ -151,7 +152,9 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         self.assertEqual(self._library_item(active['memory_id'])['why'], '正确的理由')
 
     def test_panel_lock_edit_and_delete_work_against_brain(self):
-        self.assertIn(self.target, self.tools._visible_records())
+        payload, state, _ = self.tools.invoke('memory_read', {'memory_id': self.target})
+        self.assertEqual(state, '成功')
+        self.assertEqual(json.loads(payload)['memory_id'], self.target)
         ok, _ = self.tools.panel_lock(self.target, True)
         self.assertTrue(ok)
         ok, _ = self.tools.panel_edit(self.target, {'content': 'edited on page'})
