@@ -20,7 +20,7 @@ from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_tool_protocol import (
     HOLD, SEARCH, TRACE, PINNED_LIMIT, MEMORY_CATALOG, MEMORY_HISTORY, MEMORY_READ, MEMORY_TIMELINE, MemoryToolResult,
-    NATIVE_TOOLS,
+    NATIVE_TOOLS, render_memory_read_page,
 )
 
 CONTENT_LIMIT, TITLE_LIMIT, WHY_LIMIT = 1500, 100, 500
@@ -442,28 +442,26 @@ class NativeMemoryTools:
         key, offset = args.get('memory_id'), args.get('offset', 0)
         if not isinstance(key, str) or type(offset) is not int or offset < 0:
             return 'The memory ID or content offset is invalid.', '被拒绝', 'memory_read'
-        record = self._visible_records().get(key)
-        if record is None:
-            return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'
-        title, raw = record
-        version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-        if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
-            return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'
-        if offset > len(raw):
-            return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'memory_read'
-        from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS
-        end = min(len(raw), offset + MEMORY_READ_PAGE_CHARS)
-        while True:
-            if end == offset and offset < len(raw):
-                return 'The result limit is too small to return any memory text.', '出错', 'memory_read'
-            result = json.dumps({'memory_id': key, 'offset': offset, 'text': raw[offset:end],
-                                 'next_offset': end if end < len(raw) else None, 'version': version}, ensure_ascii=False)
-            if len(result.encode('utf-8')) <= self.max_result_bytes:
-                self.memory.mark_surfaced([key])
-                return result, '成功', f'{title[:80]}（{key}）'
-            if end <= offset:
-                return 'The result limit is too small to return the requested memory content.', '出错', 'memory_read'
-            end = offset + (end - offset) // 2
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            record = reader.memory(key)
+            if not self._public_memory(record):
+                return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'
+            title, raw = record.get('title') or record.get('name') or key, record['raw_markdown'] or ''
+            version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
+            if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
+                return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'
+            if offset > len(raw):
+                return 'The requested offset is beyond the current memory length. Re-read it from offset=0.', '被拒绝', 'memory_read'
+            try:
+                related = reader.related_memory_refs(key, self._public_memory) if offset == 0 else []
+            except SQLiteError:
+                related = []
+        result = render_memory_read_page(key, raw, offset, version, related, self.max_result_bytes)
+        if result is None:
+            return 'The result limit is too small to return the requested memory content.', '出错', 'memory_read'
+        self.memory.mark_surfaced([key])
+        return result, '成功', f'{title[:80]}（{key}）'
 
     def _timeline(self, args):
         event_id = args.get('event_id')
