@@ -85,6 +85,32 @@ def read_reply_later(chat):
 
 class MessageDelivery:
 
+    @contextmanager
+    def background_turn(self, run_id, *, gate=None, is_composing=None, should_yield=None,
+                        approval=None, on_message=None, glance_steps=None):
+        """Bind the delivery policy for one background turn; keep queued bubbles after exit."""
+        deferred = []
+        bindings = {
+            'autonomy_run_id': run_id,
+            'autonomy_message_output': self.output if on_message is None else on_message,
+            'autonomy_deferred_thoughts': deferred,
+        }
+        if gate is not None:
+            bindings.update(autonomy_message_lock=gate, autonomy_composing_active=is_composing,
+                            autonomy_should_yield=should_yield)
+        if approval is not None:
+            # Only explicit deliveries reach the user; thoughts and the final activity note do not.
+            bindings.update(output=lambda *_: None, approval=approval)
+        if glance_steps is not None:
+            bindings.update(glance_mode=True, glance_tool_limit=glance_steps)
+        previous = {key: getattr(self, key) for key in bindings}
+        vars(self).update(bindings)
+        try:
+            yield deferred
+        finally:
+            vars(self).update(previous)
+            self.autonomy_mode = False
+
     def is_replaced_reply(self, row):
         return bool(getattr(self, 'regeneration_parent_message_id', None)
                     and row.get('message_id') in getattr(self, 'regeneration_replaced_ids', ()))
