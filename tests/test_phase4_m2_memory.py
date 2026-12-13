@@ -55,7 +55,8 @@ class Phase4M2MemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'data')
             cfg = SimpleNamespace(id='fake', name='Peter', user='Lan')
-            lc = LearnedContext(store.root, 'fake', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'})
+            lc = LearnedContext(store.root, 'fake', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
+                                                     'facts_max_bytes': 1800})
 
             # Fill 'facts' right up to its 1800-byte budget (with one Lan-authored paragraph + one Peter-authored paragraph).
             lan_para = 'Lan prefers concise updates.'

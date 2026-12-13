@@ -154,7 +154,7 @@ ENTRIES = (
           '请求第 4 段内', max_bytes=800),
     _text('memory.learned.facts', 'memory', '「重要事实」小标题',
           '请求第 4 段内', max_bytes=800),
-    _text('memory.relationship.capture', 'memory', '持久关系认知的对话内提取指引',
+    _text('memory.relationship.capture', 'memory', '对话中学习个人偏好与关系共识',
           '仅在有可引用的当前用户消息且认知工具可用时，放在普通聊天本轮正文之前', max_bytes=1200),
     _text('memory.consolidation.prompt', 'memory', '后台认知巩固与经验提炼提示词',
           '旁路请求：定期结合新旧经历与现有认知，提炼认知更新与经验候选', max_bytes=6000,

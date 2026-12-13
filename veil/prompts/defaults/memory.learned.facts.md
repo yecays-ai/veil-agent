@@ -1,1 +1,1 @@
-IMPORTANT FACTS (stable preferences; not relationship agreements):
+IMPORTANT FACTS ABOUT THE USER (learned preferences and routines, not relationship agreements). Use what is relevant naturally; what the user says now takes precedence. Do not infer their current state from a general habit or the clock.

@@ -58,6 +58,55 @@ def _record_user_evidence(cons, event_id, message_id, text):
 
 
 class Phase4M3DreamTests(unittest.TestCase):
+    def test_dream_accepts_observed_json_mode_marker_only(self):
+        from veil.brain.cognitive_consolidation import parse_consolidation_output
+        response = {'type': 'json_object', 'cognition_updates': [], 'event_moves': [], 'event_closures': []}
+        self.assertEqual(parse_consolidation_output(json.dumps(response))['cognition_updates'], [])
+        for unexpected in ({'type': 'other'}, {'unknown': True}):
+            with self.assertRaisesRegex(ValueError, 'unexpected_or_missing_top_keys'):
+                parse_consolidation_output(json.dumps({**response, **unexpected}))
+
+    def test_dream_learns_a_routine_from_separate_experiences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            for title, detail in [('Monday', 'At 2am she started packing orders.'),
+                                  ('Friday', 'At 3am she drew a poster for the Oslo conference.')]:
+                self.assertEqual(native.invoke('hold', {
+                    'title': title, 'content': detail, 'why_remembered': 'Shared work session',
+                })[1], '成功')
+
+            note = 'She often works late at night.'
+            cited = set()
+
+            def dream(messages, **kwargs):
+                experiences = json.loads(messages[-1]['content'])['new_experiences']
+                self.assertEqual({m['title'] for m in experiences}, {'Monday', 'Friday'})
+                cited.update(m['ref'] for m in experiences)
+                return json.dumps({'cognition_updates': [{
+                    'kind': 'rewrite', 'section': 'facts', 'text': note,
+                    'reason': 'Two separate late work sessions.',
+                    'evidence_refs': [m['ref'] for m in experiences],
+                    'claim_status': 'evidence_backed',
+                }]}), 150, 40, 0, 'stop'
+
+            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
+                                         profile=profile, now_fn=budget.clock)
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            result = cons.run_once(trigger='scheduled')
+            self.assertTrue(result['ok'], result)
+            version = profile.read_version_history()[0]
+            self.assertEqual({ref for ref in version['sources'] if ref.startswith('memory:')}, cited)
+            cfg.autonomy = {'daily_max_runs': 12, 'daily_budget_cny': Decimal('3')}
+            for autonomy in (False, True):
+                model = _ScriptedModel()
+                chat = Chat(cfg, store, budget, model, memory=memory)
+                self.addCleanup(chat.stop_memory_background_tasks)
+                chat.send('Wake up' if autonomy else 'Hello', autonomy=autonomy)
+                self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
+                                    and note in m['content'] for m in model.calls[0]))
+
     def test_ending_evidence_excludes_non_assertions(self):
         from veil.brain.consolidation_state import ending_quote
 

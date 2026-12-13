@@ -1,7 +1,7 @@
 """Peter's profile tools: one on-demand manifest, one atomic editor, and ongoing items."""
 
 SECTION_PARAM = {'type': 'string', 'enum': ['facts', 'growth', 'relationship'],
-                 'description': ('facts = stable facts and preferences about the user; '
+                 'description': ('facts = About the user: stable preferences, routines and useful personal details; '
                                  'growth = your own lessons and reflections from experience; '
                                  'relationship = shared agreements, boundaries and habits.')}
 RELATIONSHIP_STATUS = {'type': 'string', 'enum': ['confirmed', 'uncertain'],
@@ -10,9 +10,9 @@ RELATIONSHIP_STATUS = {'type': 'string', 'enum': ['confirmed', 'uncertain'],
                                        'An independent check may be needed; do not claim confirmation while '
                                        'pending. Use uncertain for your own unconfirmed reading.')}
 RELATIONSHIP_SOURCES = {'type': 'array', 'items': {'type': 'string'},
-                        'description': ('relationship only: evidence refs pointing to the user\'s words, '
-                                        'like chat:<message_id>, event:<id>, memory:<id>. '
-                                        'Without verifiable user evidence it stays uncertain.')}
+                        'description': ('For facts, cite the original user chat:<message_id> when learning from chat. '
+                                        'For relationship, chat:, event: or memory: can trace to the user; '
+                                        'without verifiable user evidence the item stays uncertain.')}
 
 PROFILE_MANIFEST = {'type': 'function', 'function': {
     'name': 'profile_manifest',

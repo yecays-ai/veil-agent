@@ -52,9 +52,9 @@ class BudgetAndMigrationTests(unittest.TestCase):
 
     def test_four_independent_budgets_and_utf8_bytes(self):
         self.assertEqual(self.lc.section_budgets, SECTION_BUDGETS)
-        self.assertEqual(self.lc.max_bytes, 7200)
-        # Fill facts to 1790B (close to 1800B) and growth to 2990B (close to 3000B)
-        self.lc.save_section('facts', '你' * 596)   # 1788 UTF-8 bytes
+        self.assertEqual(self.lc.max_bytes, 8400)
+        # Both sections can nearly fill without crowding out independent sections.
+        self.lc.save_section('facts', '你' * 996)   # 2988 UTF-8 bytes
         self.lc.save_section('growth', '我' * 996)  # 2988 UTF-8 bytes
         # relationship and ongoing must still accept new items freely!
         _, s1, _ = add_note(self.lc, 'relationship', '说话直接一点，不要绕弯子。', status='uncertain')
@@ -62,7 +62,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.assertEqual(s1, '成功')
         self.assertEqual(s2, '成功')
         st = self.lc.status()
-        self.assertEqual(st['budgets']['sections']['facts']['used_bytes'], 1788)
+        self.assertEqual(st['budgets']['sections']['facts']['used_bytes'], 2988)
         self.assertEqual(st['budgets']['sections']['growth']['used_bytes'], 2988)
         self.assertFalse(st['capacity_degraded'])
 
@@ -70,7 +70,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.lc.read()
         path = self.root / 'peter' / 'learned-context.json'
         raw = json.loads(path.read_text(encoding='utf-8'))
-        raw['facts']['text'] = ('a' * 1600) + ('b' * 500)  # exceeds 1800B
+        raw['facts']['text'] = ('a' * 2800) + ('b' * 500)  # exceeds 3000B
         path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
 
         # Must still load cleanly and report capacity_degraded on facts only
@@ -122,7 +122,7 @@ class BudgetAndMigrationTests(unittest.TestCase):
         )
         cfg = load_character(self.root, 'peter')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
-        self.assertEqual(cfg.profile['max_bytes'], 7200)
+        self.assertEqual(cfg.profile['max_bytes'], 8400)
         self.assertEqual(cfg.profile['legacy_max_bytes'], 3000)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 
@@ -198,7 +198,7 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
         path = self.root / 'peter' / 'learned-context.json'
         self.lc.read()  # materialize the file before writing Peter's own (unlocked) passage
         raw = json.loads(path.read_text(encoding='utf-8'))
-        raw['facts']['text'] = 'a' * 1678 + 'ZZMARKERZZ' + 'a' * 102  # 1790 bytes
+        raw['facts']['text'] = 'a' * (limit - 22) + 'ZZMARKERZZ' + 'aa'  # 10 bytes free
         raw['facts'].pop('lan_text', None)
         path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
         # One CJK character costs three UTF-8 bytes; the second reaches the limit exactly.
