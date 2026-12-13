@@ -1,0 +1,42 @@
+#phone-chat-theme { display: none; }
+html.mobile #phone-chat-theme { display: block; }
+#phone-chat-theme { --theme-pill-size: 30px; }
+#together-view { overflow: auto; }
+.together-sheet { width: min(760px, 100%); margin-inline: auto; padding: clamp(20px, 5vw, 60px); }
+.together-masthead { border-bottom: 1px solid var(--veil-rule); padding: 18px 0 26px; }
+.together-masthead p, .together-notes p { margin: 0; color: var(--veil-soft); }
+.together-masthead h2 { margin: 8px 0 0; font: 500 clamp(27px, 6vw, 58px)/1.16 Georgia, serif; }
+.together-spark { display: flex; gap: 12px; align-items: center; padding: 20px 0; }
+.together-spark > span { font-size: 30px; color: var(--veil-accent); }
+.together-spark small { display: block; margin-top: 4px; color: var(--veil-soft); }
+.together-notes h3 { margin: 2px 0 6px; }
+#together-calendar { overflow-x: auto; margin: 15px 0 8px; padding: 3px; }
+.together-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); grid-auto-columns: 12px; gap: 3px; width: max-content; }
+#together-calendar .together-grid > * { width: 12px; height: 12px; min-width: 0; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 2px; background: var(--veil-rule); }
+#together-calendar .together-grid [data-intensity="1"] { background: color-mix(in srgb, var(--veil-accent) 25%, var(--veil-paper)); }
+#together-calendar .together-grid [data-intensity="2"] { background: color-mix(in srgb, var(--veil-accent) 48%, var(--veil-paper)); }
+#together-calendar .together-grid [data-intensity="3"] { background: color-mix(in srgb, var(--veil-accent) 72%, var(--veil-paper)); }
+#together-calendar .together-grid [data-intensity="4"] { background: var(--veil-accent); }
+#together-date { margin-top: 26px; }
+#together-date form { margin-top: 8px; }
+#chat-search { width: min(540px, calc(100vw - 28px)); max-height: 75dvh; margin: auto; padding: 18px; color: var(--veil-ink); background: var(--veil-paper); border: 1px solid var(--veil-rule); border-radius: 16px; }
+#chat-search::backdrop { background: rgb(26 17 27 / 38%); }
+#chat-search header, #chat-search form:not([hidden]) { display: flex; align-items: center; gap: 8px; }
+#chat-search header { justify-content: space-between; margin-bottom: 10px; }
+#chat-search h2 { margin: 0; font-size: 18px; }
+#chat-search input { flex: 1; min-width: 0; }
+#chat-search button, #chat-search input, #together-date input, #together-date button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--veil-rule); border-radius: 8px; padding: 8px; }
+#chat-search .archive-message { display: block; width: 100%; border-width: 0 0 1px; border-radius: 0; text-align: start; padding: 12px 4px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.archive-message small { display: block; margin-bottom: 4px; color: var(--veil-soft); }
+#chat-search .archive-hit { background: var(--veil-accent-soft); }
+
+.together-keepsakes { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; margin-top: 18px; }
+.together-keepsakes article { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 13px 12px 11px; }
+.together-keepsakes p { color: var(--veil-soft); font-size: 12px; margin: 0; }
+.together-note-card { background: color-mix(in srgb, var(--veil-accent) 9%, var(--veil-paper)); border-radius: 10px 13px 13px 6px; }
+.together-note-card blockquote { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.together-note-card > div { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; }
+.together-ticket-card { border: 1px dashed var(--veil-rule-strong); border-radius: 8px; background: var(--veil-paper); }
+.together-ticket-card strong { font: 500 25px/1 Georgia, serif; }
+.together-ticket-card span { color: var(--veil-soft); font-size: 11px; }
+.together-ticket-card button { align-self: start; margin-top: auto; }

@@ -503,6 +503,10 @@ function allowedChatRequest(pathname, method) {
     const keys = [...url.searchParams.keys()];
     if (url.pathname === '/api/events') return keys.length === 1 && keys[0] === 'after' && /^\d+$/.test(url.searchParams.get('after'));
     if (url.pathname === '/api/life' || url.pathname === '/api/stickers' || url.pathname === '/api/workbench' || url.pathname === '/api/windows-apps' || url.pathname === '/api/peter-page' || url.pathname === '/api/pending-approvals') return keys.length === 0;
+    if (url.pathname === '/api/chat/together') return keys.length === 0;
+    if (url.pathname === '/api/chat/search') {
+      return keys.every(key => ['q', 'id', 'offset', 'day'].includes(key));
+    }
     if (url.pathname === '/api/memory/events') return keys.length === 0;
     if (url.pathname === '/api/memory/event') {
       return keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,80}$/.test(url.searchParams.get('id') || '');
@@ -591,7 +595,7 @@ function allowedChatRequest(pathname, method) {
   }
   return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
     '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
-    '/api/message/action', '/api/chat/translate', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
+    '/api/message/action', '/api/chat/translate', '/api/chat/together', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
     '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/workbench', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',

@@ -4,7 +4,7 @@
 
 正式 Windows 源码于北京时间 08:50 更新至 `34dd32c`（[#611](https://github.com/yecays-ai/veil-agent/pull/611)）。08:51 正式服务和桌面进程重新启动；本机健康检查确认服务就绪。这一版本包含下列已合入改动。它不代表每项都通过 iPhone 真机或长期使用验收；待验证行为见 [ACCEPTANCE.md](docs/ACCEPTANCE.md)。
 
-[#612](https://github.com/yecays-ai/veil-agent/pull/612) 仍在单独审查：一起的日子、火花、热力图和小收藏、聊天搜索、手机四套配色、语音倒数。通过本地浏览器验证，尚未合入上述正式版本。
+[#612](https://github.com/yecays-ai/veil-agent/pull/612) 单独交付：一起的日子、火花、热力图和小收藏、聊天搜索、手机四套配色、语音倒数。通过本地浏览器验证，不在上述正式运行基线。
 
 ## 最近变更
 

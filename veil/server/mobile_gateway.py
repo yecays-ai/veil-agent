@@ -18,6 +18,7 @@ from veil.server.mobile_assets import MobileAssets
 # Share feature data with the paired phone, not the desktop process/control plane.
 GET = {
     '/api/health', '/api/events', '/api/stickers', '/api/config/overview',
+    '/api/chat/search', '/api/chat/together',
     '/api/attachment-text', '/api/request-snapshot', '/api/request-snapshots',
     '/api/life', '/api/pending-approvals', '/api/peter-page', '/api/peter-page/versions',
     '/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event',
@@ -42,7 +43,7 @@ PAGE_WRITES = {
 POST = PAGE_WRITES | {
     '/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media',
     '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply',
-    '/api/life', '/api/pending-approvals', '/api/approve', '/api/stickers',
+    '/api/life', '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/chat/together',
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
 }
 PROFILE_ACTIONS = {
@@ -57,7 +58,7 @@ FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
 BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/life': 20_000, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
-               '/api/models/use': 2048}
+               '/api/models/use': 2048, '/api/chat/together': 1024}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,

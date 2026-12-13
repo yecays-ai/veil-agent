@@ -26,6 +26,8 @@ if (!window.veilDesktop) {
       });
     }
   };
+  const themePills = document.querySelector('.topbar .theme-pills');
+  document.querySelector('[data-phone-theme-pills]').replaceWith(themePills.cloneNode(true));
   const token = new URLSearchParams(location.search).get('t') || '';
   const request = async (path, body, timeoutMs = 30000) => {
     const controller = new AbortController();
@@ -179,7 +181,8 @@ if (!window.veilDesktop) {
     getBackground: async () => (await request('/api/mobile/background')).data.dataUrl || null,
     // Mobile custom CSS uses the shared browser storage, not a desktop file.
     petSize: () => Promise.resolve(null), setPetSize: no,
-    getVisualTheme: () => Promise.resolve(null), saveTheme: no,
+    getVisualTheme: async () => ({visualTheme: localStorage.getItem('veil-mobile-visual-theme')}),
+    saveTheme: async visualTheme => localStorage.setItem('veil-mobile-visual-theme', visualTheme),
     getAvatar: () => Promise.resolve(''), saveAvatar: no, clearAvatar: no,
     openNowhere: no, openMaintenance: no,
     openAttachment: async (id, filename) => {
