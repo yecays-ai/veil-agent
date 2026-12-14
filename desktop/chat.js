@@ -717,18 +717,8 @@ function activityDetails(record){
   lines.push('本次费用：¥'+record.cost_cny);
   return lines.join('\n');
 }
-const TOOL_LABELS={delegate:'委派研究',read_text_file:'读取文件',read_multiple_files:'读取多个文件',write_file:'写入文件',append_file:'追加文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
+const TOOL_LABELS={delegate:'委派研究',desktop_list:'查看桌面',desktop_find_file:'查找桌面文件',desktop_tidy_apply:'整理桌面',desktop_tidy_revert:'撤回桌面整理',desktop_icons_read:'查看桌面图标',desktop_icons_arrange:'排列桌面图标',desktop_icons_restore:'恢复桌面图标',read_text_file:'读取文件',read_multiple_files:'读取多个文件',write_file:'写入文件',append_file:'追加文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
 const NOWHERE_TOOL_LABELS={say:'记录乌有乡语录',quotes:'查看旅程语录',bury:'埋藏纪念品'};
-function activityStatus(state,detail){
-  if(state==='进行中'||state==='部分完成')return {text:state,className:'running'};
-  if(state==='成功')return {text:'成功',className:'success'};
-  // 工单 415：拒绝的原因各不相同，状态只报「被拒绝」，真实原因在展开的「执行结果」里。
-  if(state==='被拒绝')return {text:'被拒绝',className:'failure'};
-  if(state==='待选择')return {text:'待他选择',className:'running'};
-  if(state==='出错'||state==='失败')return {text:String(detail||'').startsWith('工具内部故障')?'工具内部故障':'失败',className:'failure'};
-  return {text:state||'未知',className:'neutral'};
-}
-function activityTime(value){const date=value?new Date(value):null;return date&&Number.isFinite(date.getTime())?date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'--:--:--'}
 function combinedActivity(){
   const tools=toolActivity.map(item=>({...item,kind:item.category||'tool'}));
   const autonomy=autonomyActivity.map((item,index)=>({call_id:'autonomy:'+(item.started_at||index),tool:'自主活动',path:item.result_reason||item.decision||(characterName()+' 完成了一次自主活动'),state:item.result==='完成'?'成功':item.result,detail:activityDetails(item),started_at:item.started_at,finished_at:item.finished_at,source:'自主活动',kind:'autonomy'}));
@@ -813,8 +803,16 @@ function updateActivityRow(row,item){
   const resultNote=item.result_state==='已截断'?'\n结果已截断':
     item.result_state==='结果过长'?'\n结果过长，没给模型':'';
   const resultDetail=String(item.detail||state.text);
-  const friendly=window.VeilNowhereActivity?.parse(item,toolActivity);
-  if(friendly){
+  const tidyRun=!detachedView&&!window.veilMobile?findDesktopTidyRun(item):null;
+  const friendly=tidyRun?null:window.VeilNowhereActivity?.parse(item,toolActivity);
+  if(tidyRun){
+    const tidyKey=JSON.stringify(tidyRun);
+    if(row.friendlyKey!==tidyKey||!row.values.resultContainer.querySelector('.desktop-tidy-card')){
+      row.values.resultContainer.replaceChildren(renderDesktopTidyResult(tidyRun,api,renderActivityTimeline));
+      row.friendlyKey=tidyKey;
+    }
+  }
+  else if(friendly){
     // 内容没变就复用现有 DOM，避免刷新时重建 <pre> 把滚动位置弹回顶部
     const friendlyKey=String(item.detail||'')+'\u0000'+JSON.stringify(friendly);
     if(row.friendlyKey!==friendlyKey||!row.values.resultContainer.querySelector('.nowhere-readable')){
@@ -863,8 +861,8 @@ function renderActivityTimeline(){
     else list.insertBefore(row.details,cursor);
   }
 }
-function renderActivity(record,history=[],tools=[],glances=[]){
-  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
+function renderActivity(record,history=[],tools=[],glances=[],tidyRuns=[]){
+  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];setDesktopTidyRuns(tidyRuns);renderActivityTimeline();
 }
 const CONTEXT_KINDS={chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'};
 let liveContextKey='';
@@ -1102,7 +1100,7 @@ async function poll(){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
-    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
+    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[],s.desktop_tidy_runs||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);
     renderModels(s.models);

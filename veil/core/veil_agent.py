@@ -682,6 +682,7 @@ class Chat(MessageDelivery):
         carried by the attached tool definitions. The web panel always asks for
         names so its inventory stays complete.
         """
+        from veil.tools.tool_access import capability_policy_label
         from veil.tools.tools_agent import tool_policy
         if schemas is None:
             schemas = (self._active_capability_schemas if self._capability_request_active
@@ -697,26 +698,7 @@ class Chat(MessageDelivery):
             offered_names.append(name)
             policy = (self.mcp_services.permission_for(canonical_name)
                       if canonical_name.startswith('mcp__') else tool_policy(canonical_name))
-            if policy == 'allow':
-                label = 'Direct use'
-            elif policy == 'desktop_read':
-                label = 'Direct read-only Windows observation'
-            elif policy == 'desktop_file_read':
-                label = identity_text("Direct read-only access to {user_name}'s visible Desktop files", self.cfg)
-            elif policy == 'desktop_control':
-                label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', self.cfg)
-            elif policy == 'desktop_create':
-                label = identity_text('Create files in {user_name}\'s Windows folders; rewrite or trash only your own', self.cfg)
-            elif policy == 'ask':
-                label = identity_text("Needs {user_name}'s approval where policy requires it", self.cfg)
-            elif policy == 'workspace':
-                label = 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)'
-            elif policy == 'lab':
-                label = 'Direct use on workspace pages and Lab scripts (no host scripts)'
-            elif canonical_name == 'trace':
-                label = identity_text("Deletion needs {user_name}'s approval", self.cfg)
-            else:
-                label = 'Available'
+            label = capability_policy_label(policy, canonical_name, self.cfg)
             if include_names:
                 groups.setdefault(label, []).append(name)
             else:
