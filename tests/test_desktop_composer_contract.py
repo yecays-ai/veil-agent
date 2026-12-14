@@ -412,10 +412,15 @@ class DesktopComposerContract(unittest.TestCase):
         const now = Date.parse('2026-01-01T12:00:00Z');
         let micCalls = 0;
         const replyButton={dataset:{},setAttribute(){}};
+        const mutationButton = { disabled: false };
         const ctx = vm.createContext({
           revealQueue: [], revealTimer: null, roundStartedAt: now, roundHasReply: false,
           displayedEventIds: new Set(), displayedErrorRequests: new Set(), awaitingImages: new Map(),
           messageReceipt: null, replyDotsReady: () => true,
+          messageActionLayer: { querySelectorAll(selector) {
+            assert.equal(selector, '[data-requires-idle]');
+            return [mutationButton];
+          } },
           busy: true, transcribingVoice: false, stopping: false, stopped: false, typing: null, stopReplyPending: false, stopReplyInFlight: false,
           sending: false, voiceSending: false, voiceRecorder: null, voicePermissionPending: false,
           speechRecorder: null, speechPermissionPending: false, speechState: 'idle',
@@ -470,6 +475,7 @@ class DesktopComposerContract(unittest.TestCase):
 
           // Busy + revealQueue must NOT disable voiceHold or block startVoice.
           ctx.setBusy(true);
+          assert.equal(mutationButton.disabled, true, 'message changes wait until idle');
           assert.equal(ctx.voiceHold.disabled, false, 'voiceHold stays enabled while busy');
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
           assert.equal(ctx.typing.className, 'msg assistant');
@@ -504,6 +510,7 @@ class DesktopComposerContract(unittest.TestCase):
           rendered.length = 0;
           ctx.receiveEvent({ id: 3, kind: 'assistant', text: 'queued tail' }, false);
           ctx.setBusy(false);
+          assert.equal(mutationButton.disabled, false, 'message changes return when idle');
           assert.equal(ctx.sendBtn.dataset.mode, 'stop');
           await ctx.stopTurn();
           assert.equal(ctx.sendBtn.dataset.mode, 'send');

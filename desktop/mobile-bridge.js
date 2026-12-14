@@ -232,21 +232,41 @@ if (!window.veilDesktop) {
   draft.addEventListener('blur', composerVisibilityChanged);
 
   const log = document.getElementById('log');
+  const timeColumn = document.getElementById('col');
   let timeSwipe = null;
   log.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.pointerType === 'mouse' || event.clientX < 22) return;
-    timeSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    timeSwipe = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
   });
   log.addEventListener('pointermove', event => {
     if (timeSwipe?.id !== event.pointerId) return;
-    const left = timeSwipe.x - event.clientX, vertical = Math.abs(timeSwipe.y - event.clientY);
-    if (vertical > 12 && vertical > Math.abs(left)) { finishTimeSwipe(event); return; }
-    log.classList.toggle('show-message-times', left > 18 && left > vertical * 1.5);
+    const left = timeSwipe.x - event.clientX;
+    const vertical = Math.abs(timeSwipe.y - event.clientY);
+    if (!timeSwipe.dragging) {
+      if (Math.max(Math.abs(left), vertical) < 7) return;
+      if (left <= vertical * 1.25) { timeSwipe = null; return; }
+      log.classList.add('dragging-message-times');
+      const right = timeColumn.getBoundingClientRect().right;
+      for (const bubble of timeColumn.querySelectorAll('.msg[data-clock]')) {
+        bubble.style.setProperty('--message-clock-gap', (right - bubble.getBoundingClientRect().right) + 'px');
+      }
+      timeSwipe.dragging = true;
+      log.setPointerCapture(event.pointerId);
+    }
+    const travel = Math.max(0, left - 7);
+    const stretch = Math.max(0, travel - 44);
+    const shift = Math.min(44, travel) + 12 * stretch / (stretch + 32);
+    log.style.setProperty('--message-clock-shift', shift + 'px');
+    log.style.setProperty('--message-clock-opacity', Math.min(1, travel / 30));
   });
   function finishTimeSwipe(event) {
     if (timeSwipe?.id !== event.pointerId) return;
+    if (timeSwipe.dragging) {
+      log.classList.remove('dragging-message-times');
+      log.style.removeProperty('--message-clock-shift');
+      log.style.removeProperty('--message-clock-opacity');
+    }
     timeSwipe = null;
-    log.classList.remove('show-message-times');
   }
   window.addEventListener('pointerup', finishTimeSwipe);
   window.addEventListener('pointercancel', finishTimeSwipe);
@@ -307,70 +327,6 @@ if (!window.veilDesktop) {
     syncViewport();
   }
 
-  const apps = document.getElementById('mobile-apps');
-  const navigation = document.getElementById('mobile-navigation');
-  // Swap just the changed files. The chat, composer, and appearance stay mounted.
-  const styles = [...document.querySelectorAll('link[rel="stylesheet"]')].flatMap(link => {
-    const url = new URL(link.href);
-    const name = url.pathname.match(/^\/mobile\/([\w.-]+\.css)$/)?.[1];
-    return url.origin === location.origin && name ? [{ link, url, name }] : [];
-  });
-  let checkingStyles = false;
-  const refreshStyles = async () => {
-    if (document.hidden || checkingStyles || !styles.length) return;
-    checkingStyles = true;
-    try {
-      const { ok, data } = await request('/mobile/ui-styles.json', null, 4000);
-      if (!ok) return;
-      for (const style of styles) {
-        const version = data[style.name];
-        if (typeof version !== 'string' || style.version === version || style.pending) continue;
-        const previous = style.link;
-        const next = previous.cloneNode(false);
-        style.url.searchParams.set('v', version);
-        next.href = style.url.href;
-        const timer = setTimeout(() => finish(false), 4000);
-        const finish = loaded => {
-          clearTimeout(timer);
-          next.onload = next.onerror = null;
-          style.pending = false;
-          if (!loaded) { next.remove(); return; }
-          previous.remove();
-          style.link = next;
-          style.version = version;
-        };
-        next.onload = () => finish(true);
-        next.onerror = () => finish(false);
-        style.pending = true;
-        previous.after(next);
-      }
-    } finally { checkingStyles = false; }
-  };
-  document.addEventListener('visibilitychange', refreshStyles);
-  setInterval(refreshStyles, 5000);
-  refreshStyles();
-
-  const avatar = document.querySelector('#avatar-change img.peter-avatar');
-  const headerAvatar = document.querySelector('.mobile-header-avatar');
-  const syncAvatar = () => { headerAvatar.src = avatar.getAttribute('src') || 'assets/pep.png'; };
-  new MutationObserver(syncAvatar).observe(avatar, { attributes: true, attributeFilter: ['src'] });
-  syncAvatar();
-  const closeApps = () => {
-    document.documentElement.classList.remove('mobile-apps-open');
-    apps.setAttribute('aria-expanded', 'false');
-    apps.setAttribute('aria-label', '打开应用');
-  };
-  apps.addEventListener('click', () => {
-    const open = document.documentElement.classList.toggle('mobile-apps-open');
-    apps.setAttribute('aria-expanded', String(open));
-    apps.setAttribute('aria-label', open ? '关闭应用' : '打开应用');
-  });
-  navigation.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', closeApps));
-  document.getElementById('mobile-settings').addEventListener('click', () => {
-    navigation.querySelector('[data-page="more"]').click();
-    closeApps();
-  });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeApps(); });
 }
 
 if (document.documentElement.classList.contains('mobile')) {

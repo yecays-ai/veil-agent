@@ -509,12 +509,7 @@ function removeMessageBubble(messageId){
 }
 function closeMessageActions(){
   if(!messageActionLayer)return;
-  if(messageActionLayer.positionMenu){
-    window.removeEventListener('resize',messageActionLayer.positionMenu);
-    window.removeEventListener('scroll',messageActionLayer.positionMenu,true);
-    window.visualViewport?.removeEventListener('resize',messageActionLayer.positionMenu);
-    window.visualViewport?.removeEventListener('scroll',messageActionLayer.positionMenu);
-  }
+  messageActionLayer.stopPositioning?.();
   messageActionLayer.remove();messageActionLayer=null;
   document.removeEventListener('keydown',dismissMessageActions);
 }
@@ -555,7 +550,7 @@ function showMessageEditDialog(node){
 }
 function showMessageActions(event,node){
   event.preventDefault();
-  if(busy||sending||stopping||stopped||node.classList.contains('recalled')||!node.dataset.messageId)return;
+  if(stopping||stopped||node.classList.contains('recalled')||!node.dataset.messageId)return;
   closeMessageActions();
   const voice=node.classList.contains('voice-message')||!!node.querySelector('.msg-voice');
   const transcript=node.querySelector('.msg-voice .voice-transcript');
@@ -577,10 +572,11 @@ function showMessageActions(event,node){
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-action-backdrop';backdrop.setAttribute('aria-label','Close message actions');backdrop.onclick=closeMessageActions;
   const selected=node.cloneNode(true);selected.classList.remove('is-selected');selected.classList.add('chat-action-selected');selected.removeAttribute('data-message-id');selected.removeAttribute('tabindex');selected.setAttribute('aria-hidden','true');
   const menu=document.createElement('div');menu.className='chat-message-actions';menu.setAttribute('role','menu');menu.setAttribute('aria-label','Message actions');
-  const reactionBar=window.veilInteractions?.buildReactionBar(node,closeMessageActions);if(reactionBar)menu.appendChild(reactionBar);
+  const mobileActions=document.documentElement.classList.contains('mobile'),reactionBar=window.veilInteractions.buildReactionBar(node,closeMessageActions,mobileActions);if(reactionBar&&!mobileActions)menu.appendChild(reactionBar);
   for(const [action,label,iconName,disabled] of actions){
     const button=document.createElement('button');button.type='button';button.className='chat-action-item'+(action==='delete'?' danger':'');button.setAttribute('role','menuitem');
-    button.disabled=disabled===true;
+    if(!disabled&&['edit','delete','recall','regenerate','favorite'].includes(action))button.dataset.requiresIdle='';
+    button.disabled=disabled===true||('requiresIdle' in button.dataset&&(busy||sending));
     button.innerHTML=window.veilIcon(iconName,24)+`<small>${label}</small>`;
     button.onclick=()=>{
       if(action==='delete'){closeMessageActions();showMessageDeleteConfirm(node);return}
@@ -609,23 +605,9 @@ function showMessageActions(event,node){
     };
     menu.appendChild(button);
   }
-  layer.append(backdrop,selected,menu);document.body.appendChild(layer);messageActionLayer=layer;
-  const positionMenu=()=>{
-    if(!node.isConnected){closeMessageActions();return}
-    const area=$('log').getBoundingClientRect(),bubble=node.getBoundingClientRect(),width=menu.offsetWidth,height=menu.offsetHeight,margin=8,gap=9;
-    selected.style.left=`${bubble.left}px`;selected.style.top=`${Math.max(area.top,bubble.top)}px`;selected.style.width=`${bubble.width}px`;selected.style.maxHeight=`${Math.max(0,Math.min(bubble.bottom,area.bottom)-Math.max(bubble.top,area.top))}px`;
-    const left=Math.max(area.left+margin,Math.min((bubble.left+bubble.right-width)/2,area.right-margin-width));
-    const below=area.bottom-margin-(bubble.bottom+gap),above=bubble.top-gap-area.top-margin;
-    const placeBelow=height<=below||(height>above&&below>=above);
-    const available=Math.max(0,area.bottom-area.top-2*margin);
-    const top=placeBelow?bubble.bottom+gap:bubble.top-gap-Math.min(height,available);
-    menu.style.maxHeight=`${available}px`;menu.style.overflowY='auto';
-    menu.style.left=`${left}px`;menu.style.top=`${Math.max(area.top+margin,Math.min(top,area.bottom-margin-Math.min(height,available)))}px`;
-  };
-  layer.positionMenu=positionMenu;positionMenu();
-  window.addEventListener('resize',positionMenu);window.addEventListener('scroll',positionMenu,true);
-  window.visualViewport?.addEventListener('resize',positionMenu);window.visualViewport?.addEventListener('scroll',positionMenu);
-  menu.querySelector('button')?.focus();document.addEventListener('keydown',dismissMessageActions);
+  layer.append(backdrop,selected,menu);if(mobileActions&&reactionBar){reactionBar.classList.add('is-floating');layer.append(reactionBar)}document.body.appendChild(layer);messageActionLayer=layer;
+  layer.stopPositioning=window.veilInteractions.watchMenuPosition(log,node,selected,menu,closeMessageActions,mobileActions?reactionBar:null);
+  (mobileActions&&reactionBar?reactionBar:menu).querySelector('button')?.focus({preventScroll:true});document.addEventListener('keydown',dismissMessageActions);
 }
 function showMessageDeleteConfirm(node,messageIds=null){
   const layer=document.createElement('div');layer.className='chat-confirm-layer';
@@ -1799,7 +1781,8 @@ window.veilDesktop.onShowSettings(()=>setPage('more'));
 if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more','peter','diagnostics'].includes(detachedView)){
   document.body.classList.add('detached-window');$('detached-header').hidden=false;
   $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView]));setPage(detachedView);
-}else{setPage('chat');box.focus()}
+}else if(window.veilMobile)setPage('together');
+else{setPage('chat');box.focus()}
 if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
   speechButton.disabled=true;
   setSpeechStatus('error','无法录音，检查麦克风权限');
