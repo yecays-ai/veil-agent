@@ -532,6 +532,20 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send(400, {'error': str(exc)})
 
+    def _post_desktop_tidy_revert(self, body):
+        tidy = self._desktop_tidy()
+        if tidy is None:
+            self._send(400, {'error': '桌面整理工具不可用'})
+            return
+        tidy_id = body.get('tidy_id') if isinstance(body, dict) else None
+        if not isinstance(tidy_id, str) or not tidy_id.strip():
+            self._send(400, {'error': '缺少要撤回的整理编号。'})
+            return
+        text, state, _summary = tidy.revert({'tidy_id': tidy_id})
+        runs = tidy.list_runs(limit=20)
+        status = 200 if state in ('成功', '部分撤回') else 400
+        self._send(status, {'ok': state == '成功', 'partial': state == '部分撤回', 'state': state, 'text': text, 'runs': runs})
+
     def _post_activity(self, body):
         enabled = body.get('enabled')
         if not isinstance(enabled, bool):

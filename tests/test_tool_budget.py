@@ -16,7 +16,7 @@ PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'la
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.integrations.browser_tools', 'veil.life.life_records',
-                  'veil.tools.desktop_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
+                  'veil.tools.desktop_files', 'veil.tools.desktop_tidy', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards', 'veil.system.maintenance',
                   'veil.tools.executor_opencode', 'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
                   'veil.life.lab_sandbox')
@@ -156,13 +156,13 @@ tool_groups = [{groups}]
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
-        self.assertLessEqual({'read_text_file', 'hold', 'send_message', 'expand_capability'}, names)
-        for hidden in ('trace', 'desktop_list', 'mcp__galatea_garden__get_thread',
+        self.assertLessEqual({'read_text_file', 'hold', 'send_message', 'desktop_list', 'expand_capability'}, names)
+        for hidden in ('trace', 'desktop_read_text_file', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in self.chat.tool_schemas() if item['function']['name'] == 'expand_capability')
         enum = expand['function']['parameters']['properties']['groups']['items']['enum']
-        self.assertLessEqual({'memory_admin', 'desktop_files', 'garden_forum', 'garden_play', 'nowhere',
+        self.assertLessEqual({'memory_admin', 'garden_forum', 'garden_play', 'nowhere',
                               'mcp_weather'}, set(enum))
         self.assertIn('editing or deleting one', expand['function']['description'])
         self.assertIn('tools from the weather service', expand['function']['description'])
