@@ -39,7 +39,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server import chat_timeline, settings_notices
+from veil.server import settings_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, now, timeline_time)
