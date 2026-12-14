@@ -21,7 +21,7 @@ ALWAYS_ON = frozenset({
     'ongoing_update',
     # Workspace, local execution and desktop discovery. Web search/fetch follow the role's web setting.
     'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file',
-    'run_lab_python', 'desktop_list', 'windows_observe',
+    'run_lab_python', 'desktop_list', 'windows_files', 'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing

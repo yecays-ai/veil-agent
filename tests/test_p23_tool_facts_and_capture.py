@@ -452,7 +452,7 @@ max_result_bytes = 500
         sandbox = LabPythonSandbox(lab, enabled=True,
                                    docker_check_fn=lambda: (True, '29.0', 'linux'))
         tools = SimpleNamespace(tools=sandbox.tools, lab_sandbox=sandbox, description='',
-                                capability_event=None, begin_request=sandbox.begin_request)
+                                capability_event=None)
         tools.invoke = partial(FilesystemTools.invoke, tools)
         tools.preview_summary = partial(FilesystemTools.preview_summary, tools)
         model = Mock(side_effect=[

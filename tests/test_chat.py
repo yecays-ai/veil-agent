@@ -1872,7 +1872,7 @@ output_cny_per_million = "8"
         # send_message, recall_message, card_action, stay_silent, reply_later, capability_history,
         # autonomy_history, search_chat_history, thought and the two long-task tools sit beside the authorized ones.
         offered = {item['function']['name'] for item in chat.tool_schemas()}
-        self.assertTrue(set(names) <= offered)
+        self.assertTrue(set(names) - {'read_multiple_files'} <= offered)
         self.assertIn('message_interact', offered)
         rows, costs = self.store.read('test/chat.jsonl'), self.store.read('costs.jsonl')
         chat._tool_chat.reset_mock()

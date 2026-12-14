@@ -11,13 +11,13 @@ import uuid
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
 from veil.tools.tool_access import current_execution_task
-from veil.tools.desktop_files import _sensitive_name
+from veil.tools.desktop_files import FOLDER_IDS, _sensitive_name
 from veil.life.lab_preview import _safe_lab_file
 
 ACTIVE = ('running', 'stopping')
 
 
-def python_tool():
+def python_tool(*, native_outputs=False):
     string = {'type': 'string'}
     strings = {'type': 'array', 'items': string}
     return SimpleNamespace(
@@ -25,13 +25,18 @@ def python_tool():
         description=(
             'Run Python yourself, offline. Send code and goal for a background job. '
             'Only listed project_files in your workspace appear read-only under /input/ with the same paths. '
-            'Write results in the current directory. Reuse task_id with new code to retry on the same read-only '
+            'Write results in the current directory. '
+            + ('Use outputs to deliver named results directly to Windows folders. ' if native_outputs else '')
+            + 'Reuse task_id with new code to retry on the same read-only '
             'input snapshots. Omit task_id for a fresh set of inputs. '
             'For an existing Lab script send path and Lab-relative project_files. Check or stop jobs with long_task_status.'),
         inputSchema={'type': 'object', 'properties': {
             'code': string, 'goal': string, 'path': string, 'args': strings, 'project_files': strings,
             'timeout': {'type': 'integer', 'description': 'Seconds, up to 300.'},
-            'task_id': string},
+            'task_id': string, **({'outputs': {'type': 'array', 'maxItems': 8, 'items': {
+                'type': 'object', 'properties': {'file': string, 'folder': {'type': 'string', 'enum': sorted(FOLDER_IDS)},
+                                                 'path': string},
+                'required': ['file', 'folder', 'path'], 'additionalProperties': False}}} if native_outputs else {})},
             'additionalProperties': False})
 
 
@@ -160,7 +165,7 @@ class LabJob:
         data = self.snapshot()
         return json.dumps(data, ensure_ascii=False), '成功', data['job_id']
 
-    def _snapshot_task(self, goal, files):
+    def _snapshot_task(self, goal, files, outputs):
         from veil.life.lab_sandbox import MAX_TOTAL_OUTPUT_BYTES
         task_id = uuid.uuid4().hex[:12]
         sources = {}
@@ -172,29 +177,38 @@ class LabJob:
             sources[path.relative_to(self.files.workspace).as_posix()] = data
             remaining -= len(data)
         return SimpleNamespace(id=task_id, execution_task_id=current_execution_task(), goal=goal,
-                               sources=sources, expires=time.monotonic()+1800)
+                               sources=sources, outputs=outputs, expires=time.monotonic()+1800)
 
     def _start(self, args, should_stop):
         from veil.life.lab_sandbox import MAX_SCRIPT_BYTES
         code, goal = args.get('code'), args.get('goal')
         files, argv, timeout = args.get('project_files', []), args.get('args', []), args.get('timeout', 120)
-        if (set(args) - {'code', 'goal', 'args', 'project_files', 'timeout', 'task_id'}
+        outputs = args.get('outputs', [])
+        if (set(args) - {'code', 'goal', 'args', 'project_files', 'timeout', 'task_id', 'outputs'}
                 or not isinstance(code, str) or not code.strip() or len(code.encode()) > MAX_SCRIPT_BYTES
                 or type(timeout) is not int or not 1 <= timeout <= 300
                 or not all(isinstance(items, list) and all(isinstance(s, str) for s in items)
                            for items in (files, argv))):
             raise ValueError('Provide code, goal, optional project_files, args and timeout (1–300s).')
+        if (not isinstance(outputs, list) or len(outputs) > 8 or any(
+                not isinstance(item, dict) or set(item) != {'file', 'folder', 'path'}
+                or not all(isinstance(value, str) and value.strip() for value in item.values())
+                or item['folder'] not in FOLDER_IDS for item in outputs)):
+            raise ValueError('Use outputs with a generated file, authorized Windows folder and relative destination.')
+        if outputs and not getattr(getattr(self.files, 'desktop_files', None), 'enabled', False):
+            raise ValueError('This role can keep workspace results but cannot publish into Windows folders.')
         if goal is not None and (not isinstance(goal, str) or not goal.strip() or len(goal) > 240):
             raise ValueError('Give a short goal for the task.')
         task = self.task
         if 'task_id' in args:
             if (not task or args['task_id'] != task.id or time.monotonic() >= task.expires
-                    or not set(files) <= task.sources.keys()):
+                    or not set(files) <= task.sources.keys()
+                    or ('outputs' in args and outputs != task.outputs)):
                 raise ValueError('Task expired or out of scope. Request a new task with its goal and inputs.')
         else:
             if goal is None:
                 raise ValueError('Give a short goal for the task.')
-            task = self._snapshot_task(' '.join(goal.split()), files)
+            task = self._snapshot_task(' '.join(goal.split()), files, outputs)
         with self.lock:
             if (should_stop and should_stop()) or ('task_id' in args and self.task is not task):
                 raise ValueError('Task cancelled.')
@@ -252,7 +266,7 @@ class LabJob:
         except Exception as exc:
             self._finish('出错', f'Python job failed: {type(exc).__name__}')
 
-    def publish(self, work):
+    def publish(self, work, *, export=True):
         from veil.life.lab_sandbox import LabPythonSandbox
         lab = self.sandbox.lab
         name = 'job-' + self.state['job_id']
@@ -269,8 +283,29 @@ class LabJob:
                     target.parent.mkdir(exist_ok=True)
                     folder.rename(target)
                 self.state['files'] = [f'{prefix}/{p}' for p, _ in saved]
+                outputs = getattr(self.task, 'outputs', ())
+                if export and outputs:
+                    self._publish_native(target, saved, outputs, errors)
                 self.state['status'] = 'finishing'
             return [(f'{prefix}/{p}', size) for p, size in saved], errors
+
+    def _publish_native(self, folder, saved, outputs, errors):
+        sizes = {path.partition('/')[2]: size for path, size in saved}
+        native = self.state.setdefault('native_outputs', [])
+
+        def read_output(path, limit):
+            if path not in sizes or sizes[path] > limit:
+                raise ValueError('missing or oversized output')
+            source = _safe_lab_file(folder, path, preview=False)
+            return source, source.read_bytes()
+
+        for item in outputs:
+            result, state, target = self.files.desktop_files.publish(
+                read_output, item['folder'], item['file'], item['path'])
+            if state == '成功':
+                native.append(target)
+            else:
+                errors.append(f"Could not deliver {item['file']} to {item['folder']}: {result}")
 
     def _finish(self, state, report):
         with self.lock:

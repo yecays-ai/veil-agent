@@ -13,7 +13,7 @@ let desktopTidyRuns=[];
 function setDesktopTidyRuns(runs){desktopTidyRuns=Array.isArray(runs)?runs:[]}
 function findDesktopTidyRun(item){
   const canon=item.canonical_tool||item.tool;
-  if(canon!=='desktop_tidy_apply'&&canon!=='desktop_tidy_revert')return null;
+  if(!['desktop_tidy_apply','desktop_tidy_revert','windows_files'].includes(canon))return null;
   const m=String(item.path||item.detail||'').match(/tidy-\d{8}-\d{6}-[a-f0-9]+/i);
   if(!m)return null;
   return desktopTidyRuns.find(r=>r&&r.tidy_id===m[0])||null;
@@ -107,5 +107,5 @@ function renderLabJob(job){
     output.textContent=job.tail;
     output.scrollTop=output.scrollHeight;
   }
-  $('lab-job-files').textContent=(job.paths||[]).join('\n');
+  $('lab-job-files').textContent=[...(job.native_outputs||[]),...(job.paths||[])].join('\n');
 }

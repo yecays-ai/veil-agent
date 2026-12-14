@@ -24,7 +24,8 @@ from veil.integrations.xiaohongshu_tools import XHS_TOOL_NAMES, XiaohongshuTools
 from veil.tools.desktop_files import (DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES,
                            keep_previous_version,
                            replace_file_bytes)
-from veil.tools.desktop_tidy import DESKTOP_TIDY_TOOL_NAMES, bind_desktop_tools, describe_desktop_tools
+from veil.tools.desktop_tidy import (DESKTOP_TIDY_TOOL_NAMES, FOLDED_WINDOWS_FILES, WINDOWS_FILES_TOOL,
+                                     bind_desktop_tools, describe_desktop_tools, run_windows_files)
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
 from veil.windows.windows_interaction import (
     WINDOWS_INTERACTION_TOOL_NAMES,
@@ -84,12 +85,13 @@ def _folded_file_entries(names):
 def permitted_tools(server_tools):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     server_tools = list(server_tools)
-    folded = _folded_file_entries(tool.name for tool in server_tools)
+    names = {tool.name for tool in server_tools}
+    folded = _folded_file_entries(names) | (FOLDED_WINDOWS_FILES if WINDOWS_FILES_TOOL in names else set())
     result = []
     for tool in server_tools:
         if tool.name in folded:
             continue
-        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK | DESKTOP_TIDY_TOOL_NAMES:
+        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK | DESKTOP_TIDY_TOOL_NAMES | {WINDOWS_FILES_TOOL}:
             continue
         parameters = tool.inputSchema
         if isinstance(parameters, dict) and '$schema' in parameters:
@@ -121,7 +123,7 @@ def tool_policy(name):
         return 'desktop_control'
     if name in DESKTOP_FILE_TOOL_NAMES:
         return 'desktop_create'
-    if name in DESKTOP_TIDY_TOOL_NAMES:
+    if name in DESKTOP_TIDY_TOOL_NAMES or name == WINDOWS_FILES_TOOL:
         return 'desktop_tidy'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
@@ -377,6 +379,9 @@ class FilesystemTools:
             self.tools.extend(self.lab_preview.tools)
             from veil.life.lab_sandbox import LabPythonSandbox
             self.lab_sandbox = LabPythonSandbox(self.lab, enabled=settings.get('python_sandbox', False))
+            if self.desktop_files.enabled:
+                from veil.life.lab_job import python_tool
+                self.lab_sandbox.tools[:] = [python_tool(native_outputs=True)]
             self.tools.extend(self.lab_sandbox.tools)
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
@@ -685,6 +690,8 @@ class FilesystemTools:
             if desktop_reads is None:
                 return 'Read-only Desktop file access is not available for this character or platform.', '被拒绝', name
             return desktop_reads.invoke(name, args)
+        if name == WINDOWS_FILES_TOOL and any(tool.name == name for tool in self.tools):
+            return run_windows_files(self, args, approval, should_stop)
         if name in DESKTOP_TIDY_TOOL_NAMES:
             desktop_tidy = getattr(self, 'desktop_tidy', None)
             if desktop_tidy is None:

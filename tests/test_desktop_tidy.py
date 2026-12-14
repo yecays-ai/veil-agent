@@ -55,6 +55,72 @@ class DesktopTidyTests(unittest.TestCase):
             icon_manager_for=(lambda: icon_mgr) if icon_mgr is not None else None,
         )
 
+    def test_native_composition_and_publish_use_real_folder_guards(self):
+        import json
+        from veil.tools.desktop_files import DesktopFileReadTools, DesktopFileTools
+        from veil.tools.desktop_tidy import FOLDED_WINDOWS_FILES, windows_files_schema
+        from veil.tools.tools_agent import FilesystemTools, permitted_tools
+
+        docs = self.root / 'Documents'
+        docs.mkdir()
+        roots = {'desktop': self.desktop, 'documents': docs}
+        own = DesktopFileTools(True, folder_for=roots.get)
+        own.bind_own_work(self.root / 'owned.json', self.root / 'versions', lambda: self.trash_root)
+        read = DesktopFileReadTools(True, folder_for=roots.get, platform_enabled=True)
+        tidy = self._make_tools()
+        fs = FilesystemTools.__new__(FilesystemTools)
+        fs.desktop_file_reads, fs.desktop_files, fs.desktop_tidy = read, own, tidy
+        fs.tools = [*read.tools, *own.tools, *tidy.tools, windows_files_schema()]
+        schemas = permitted_tools(fs.tools)
+        offered = {schema['function']['name'] for schema in schemas}
+        self.assertIn('windows_files', offered)
+        from veil.tools.tool_groups import BUDGET
+        self.assertLessEqual(len(json.dumps(next(s for s in schemas if s['function']['name'] == 'windows_files')).encode()),
+                             BUDGET['tool'])
+        self.assertFalse(offered & FOLDED_WINDOWS_FILES)
+        (self.desktop / 'old.txt').write_text('old original')
+        (self.desktop / 'other.txt').write_text('preserve')
+        prompts = []
+        def approve(prompt):
+            prompts.append(prompt)
+            return 'y'
+
+        result, state, summary = fs.invoke('windows_files', {
+            'folder': 'desktop', 'list': '',
+            'create': [{'path': 'new-note.txt', 'content': 'Native output'}],
+            'moves': [{'source': 'old.txt', 'action': 'trash'}],
+        }, approve)
+        self.assertEqual(state, '成功', result)
+        self.assertIn('tidy-', summary)
+        self.assertEqual([step['action'] for step in json.loads(result)], ['list', 'create', 'moves'])
+        self.assertEqual((self.desktop / 'new-note.txt').read_text(), 'Native output')
+        self.assertFalse((self.desktop / 'old.txt').exists())
+        self.assertEqual((self.desktop / 'other.txt').read_text(), 'preserve')
+        self.assertEqual(len(prompts), 1)
+        self.assertIn('old.txt', prompts[0])
+        self.assertNotIn('other.txt', prompts[0])
+        artifact = self.root / 'rows.csv'
+        artifact.write_bytes(b'sku,total\nS01,1521\n')
+        fs.read_workspace_input = lambda filename, limit: (artifact, artifact.read_bytes())
+        result, state, _ = fs.invoke('windows_files', {'folder': 'documents',
+            'publish': [{'source': 'lab/rows.csv', 'path': 'Orders/rows.csv'}]}, approve)
+        self.assertEqual(state, '成功', result)
+        self.assertEqual((docs / 'Orders/rows.csv').read_bytes(), artifact.read_bytes())
+        self.assertEqual(len(prompts), 1)
+        denied = ('../outside.csv', 'Orders/rows.csv', 'private-key.csv')
+        for path in denied:
+            result, state, _ = fs.invoke('windows_files', {'folder': 'documents',
+                'publish': [{'source': 'lab/rows.csv', 'path': path}]}, approve)
+            self.assertEqual(state, '被拒绝', result)
+        run = tidy.list_runs()[0]
+        self.assertEqual(fs.invoke('windows_files', {'undo': run['tidy_id']})[1], '成功')
+        self.assertEqual((self.desktop / 'old.txt').read_text(), 'old original')
+        result, state, _ = fs.invoke('windows_files', {'moves': [
+            {'source': 'new-note.txt', 'action': 'trash'}]}, approve)
+        self.assertEqual(state, '成功', result)
+        self.assertFalse((self.desktop / 'new-note.txt').exists())
+        self.assertEqual(len(prompts), 1)
+
     def test_fixed_plan_approval_ignores_newly_added_file_and_preserves_large_file(self):
         # Create a 1.5MB file (> 512KB old lab/trash limit) with explicit mtime
         big_img = self.desktop / 'big_photo.png'

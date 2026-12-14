@@ -119,7 +119,7 @@ class LabPythonSandbox:
         if not self.enabled:
             return "Lab Python execution is disabled by configuration.", "被拒绝", summary
 
-        if isinstance(args, dict) and (self.jobs or {'code', 'job_id', 'task_id', 'action'} & args.keys()):
+        if isinstance(args, dict) and {'code', 'job_id', 'task_id', 'action', 'outputs'} & args.keys():
             if not self.jobs or (should_stop and should_stop()):
                 return "Background execution unavailable.", "被拒绝", summary
             return self.jobs.invoke(args, should_stop)
@@ -470,7 +470,7 @@ class LabPythonSandbox:
         # 6. Only write back outputs once the container's exit is confirmed.
         generated_files, write_back_errors = [], []
         if state in ("成功", "出错") and not (timed_out or disk_exceeded or (job and should_stop())):
-            generated_files, write_back_errors = (job.publish(temp_path) if job else
+            generated_files, write_back_errors = (job.publish(temp_path, export=state == "成功") if job else
                                                   self._sync_output_files(temp_path, initial_hashes))
             if state == "成功" and write_back_errors:
                 status_desc, state = ("Partial (Exit Code: 0; file save warnings)", "部分完成") if generated_files else (

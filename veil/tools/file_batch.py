@@ -305,7 +305,7 @@ class FileBatchExecutor:
         return canonical, fingerprints, None
 
     def apply(self, *, folder_label, folder_root: Path, raw_moves, summary='', approval=input,
-              should_stop=None, before_move_hook=None, prompt_builder=None):
+              should_stop=None, before_move_hook=None, prompt_builder=None, owns_trash=None):
         """Approve once (uses=1) over the fixed list, write-ahead log, and execute same-volume moves."""
         canonical_moves, fingerprints, err = self.validate_plan(folder_root, raw_moves)
         if err:
@@ -325,20 +325,23 @@ class FileBatchExecutor:
                   else format_plan_prompt(f"{folder_label}（{folder_root}）", summary, planned_entries, self.cfg))
         denied_msg = '{user_name} 没有批准这份固定文件清单，未改动任何文件。'
 
-        grant = approvals.ask_now(
-            approval,
-            kind='action',
-            summary=short_summary,
-            scope=scope,
-            should_stop=should_stop,
-            prompt=prompt,
-        )
-        if grant.status != approvals.STATUS_APPROVED:
-            return None, '被拒绝', approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg)
-        try:
-            approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
-        except approvals.ApprovalDenied as exc:
-            return None, '被拒绝', approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg)
+        owned_trash_only = callable(owns_trash) and all(
+            item['action'] == 'trash' and owns_trash(folder_label, item['source']) for item in canonical_moves)
+        if not owned_trash_only:
+            grant = approvals.ask_now(
+                approval,
+                kind='action',
+                summary=short_summary,
+                scope=scope,
+                should_stop=should_stop,
+                prompt=prompt,
+            )
+            if grant.status != approvals.STATUS_APPROVED:
+                return None, '被拒绝', approvals.refusal_text(grant.reason, self.cfg, denied_text=denied_msg)
+            try:
+                approvals.consume(grant, expected_kind='action', expected_scope=scope, should_stop=should_stop)
+            except approvals.ApprovalDenied as exc:
+                return None, '被拒绝', approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg)
 
         extra_meta = {}
         if callable(before_move_hook):
@@ -381,6 +384,10 @@ class FileBatchExecutor:
 
             src_parts = entry['source'].split('/')
             src_abs = folder_root.joinpath(*src_parts)
+            if owned_trash_only and not owns_trash(folder_label, entry['source']):
+                skipped.append({'source': entry['source'], 'action': entry['action'],
+                                'destination': entry['destination'], 'reason': '文件身份已变，未搬运。'})
+                continue
             if entry['action'] == 'trash':
                 dst_root = trash_base
                 dst_parts = src_parts

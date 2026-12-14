@@ -164,7 +164,7 @@ def task_jobs(files, task_id):
     reader, lab = _job_handlers(files)
     scan = getattr(reader, 'scan', None)
     data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}))
-    return [{key: record[key] for key in ('job_id', 'status', 'files') if key in record}
+    return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
 

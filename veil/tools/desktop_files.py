@@ -291,6 +291,18 @@ class DesktopFileTools:
             return None, None
         return parts, f'{folder}/' + '/'.join(parts)
 
+    def owns_file(self, folder, path):
+        parts, _ = self._resolve(folder, path)
+        if not self.enabled or parts is None:
+            return False
+        try:
+            base = self.folder_for(folder)
+            if any(_is_link(base.joinpath(*parts[:end])) for end in range(len(parts) + 1)):
+                return False
+            return self._own_file(base.joinpath(*parts))
+        except OSError:
+            return False
+
     def _move_to_trash(self, args):
         folder, raw = args.get('folder'), args.get('path')
         parts, summary = self._resolve(folder, raw)
@@ -347,16 +359,36 @@ class DesktopFileTools:
         replace = args.get('replace', False)
         if not isinstance(content, str) or type(replace) is not bool:
             return 'Use folder desktop, documents or pictures, a relative path, and text content.', '被拒绝', name
+        return self._write(folder, raw, content.encode('utf-8'), replace=replace)
+
+    def publish(self, read_workspace, folder, source, target):
+        """Place a validated workspace artifact in an authorized native output folder."""
+        from veil.chat.attachment_utils import inspect_attachment
+        if not self.enabled or not isinstance(source, str) or not isinstance(target, str):
+            return 'Give a workspace source and a relative Windows output path.', '被拒绝', 'publish'
+        src, dst = PureWindowsPath(source), PureWindowsPath(target)
+        ext = dst.suffix.lower()
+        allowed = CREATE_EXTENSIONS | IMAGE_READ_EXTENSIONS
+        if (ext not in allowed or src.suffix.lower() != ext
+                or any(_sensitive_name(part) for part in (*src.parts, *dst.parts))):
+            return 'Use the same supported document or image type and a non-sensitive path.', '被拒绝', 'publish'
+        try:
+            _, data = read_workspace(source, MAX_CREATE_BYTES)
+            inspect_attachment(dst.name, data)
+        except (OSError, ValueError):
+            return 'The source is not a supported accessible workspace artifact.', '被拒绝', 'publish'
+        return self._write(folder, target, data, extensions=allowed)
+
+    def _write(self, folder, raw, data, *, replace=False, extensions=CREATE_EXTENSIONS):
         parts, summary = self._resolve(folder, raw)
         if parts is None:
             if folder not in FOLDER_IDS or not isinstance(raw, str):
-                return 'Use folder desktop, documents or pictures, a relative path, and text content.', '被拒绝', name
+                return 'Use desktop, documents or pictures and a relative output path.', '被拒绝', 'desktop_create_file'
             return ('path must be relative to the chosen folder, with valid Windows names and no "..".',
-                    '被拒绝', name)
-        if PureWindowsPath(parts[-1]).suffix.lower() not in CREATE_EXTENSIONS:
+                    '被拒绝', 'desktop_create_file')
+        if PureWindowsPath(parts[-1]).suffix.lower() not in extensions:
             return ('This file type cannot be created. Allowed extensions: '
-                    + ', '.join(sorted(CREATE_EXTENSIONS)) + '.', '被拒绝', summary)
-        data = content.encode('utf-8')
+                    + ', '.join(sorted(extensions)) + '.', '被拒绝', summary)
         if len(data) > MAX_CREATE_BYTES:
             return (f'Content is {len(data)} bytes; the limit is {MAX_CREATE_BYTES} bytes per file. '
                     'Split it into several files.', '被拒绝', summary)

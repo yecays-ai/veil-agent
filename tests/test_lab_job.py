@@ -310,6 +310,33 @@ class JobTests(NoticeFixture):
         self.assertEqual(original.read_text(), 'original')
         self.assertEqual((self.workspace / done['files'][0]).read_text(), 'corrected')
 
+    def test_python_can_deliver_to_two_native_folders_without_approval(self):
+        from veil.tools.desktop_files import DesktopFileTools
+        from veil.life.lab_sandbox import check_docker_available
+
+        if os.getenv('VEIL_TEST_LAB_DOCKER') != '1' or not check_docker_available()[0]:
+            self.skipTest('local Docker required')
+        self.sandbox._docker_check_fn = check_docker_available
+        locations = {name: self.root / name for name in ('desktop', 'documents')}
+        for path in locations.values():
+            path.mkdir()
+        self.tools.desktop_files = DesktopFileTools(True, folder_for=locations.get)
+        (locations['desktop'] / 'existing.txt').write_text('keep me', encoding='utf-8')
+        code = "open('a.csv','w').write('sku,total\\nS1,20\\n');open('b.txt','w').write('second');open('c.txt','w').write('untouched')"
+        queued = self.invoke(goal='Deposit reports in two locations', code=code, outputs=[
+            {'file': 'a.csv', 'folder': 'documents', 'path': 'Orders/orders.csv'},
+            {'file': 'b.txt', 'folder': 'desktop', 'path': 'summary.txt'},
+            {'file': 'c.txt', 'folder': 'desktop', 'path': 'existing.txt'}])
+        self.job.worker.join(40)
+        self.assertFalse(self.job.worker.is_alive())
+        result = self.invoke(job_id=queued['job_id'])
+        self.assertEqual(result['status'], 'partial', result)
+        self.assertEqual(set(result['native_outputs']), {'documents/Orders/orders.csv', 'desktop/summary.txt'}, result)
+        self.assertIn('S1,20', (locations['documents'] / 'Orders/orders.csv').read_text())
+        self.assertEqual((locations['desktop'] / 'summary.txt').read_text(), 'second')
+        self.assertEqual((locations['desktop'] / 'existing.txt').read_text(), 'keep me')
+        self.chat.approval.assert_not_called()
+
     def test_budget_refusal_leaves_result_for_chat_without_retrying(self):
         from decimal import Decimal
         self.sandbox._docker_check_fn = lambda: (False, 'offline', '')

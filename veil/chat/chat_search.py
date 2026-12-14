@@ -613,8 +613,12 @@ def mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state):
     return metadata
 
 
-def tool_activity_metadata(canonical_name, logged_name, args, result, state):
+def tool_activity_metadata(canonical_name, logged_name, args, result, state, *, private=False, lab_outputs=()):
+    if private:
+        args, result = {}, None
     metadata = nowhere_activity_metadata(canonical_name, logged_name, args, result, state)
+    if lab_outputs:
+        metadata['lab_outputs'] = [path for path in lab_outputs if safe_tool_activity_detail(path, limit=len(path)) == path]
     metadata.update(mcp_tool_fact_metadata(canonical_name, logged_name, args, result, state))
     if canonical_name == 'read_text_file' and isinstance(args, dict) and 'paths' in args and state == '成功':
         metadata['batch_read'] = True

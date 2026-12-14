@@ -190,7 +190,7 @@ class DesktopTidyTools:
                 return None
         return None
 
-    def apply(self, args, approval=input, *, should_stop=None):
+    def apply(self, args, approval=input, *, should_stop=None, owns_trash=None):
         if not self.enabled:
             return '桌面整理工具当前未启用。', '被拒绝', 'desktop_tidy_apply'
         if not isinstance(args, dict):
@@ -221,6 +221,7 @@ class DesktopTidyTools:
             approval=approval,
             should_stop=should_stop,
             before_move_hook=snapshot_icons,
+            owns_trash=owns_trash,
         )
         if record is None:
             return err, state, f'desktop_tidy_apply:{folder}'
@@ -265,6 +266,97 @@ class DesktopTidyTools:
         return f'未知桌面整理工具：{name}', '出错', name
 
 
+
+# The public host-file tool combines operations. Existing executors retain their own
+# path/ownership checks and the fixed move list is still the only original-file grant.
+WINDOWS_FILES_TOOL = 'windows_files'
+FOLDED_WINDOWS_FILES = (DESKTOP_FILE_TOOL_NAMES | DESKTOP_TIDY_TOOL_NAMES |
+                        DESKTOP_FILE_READ_TOOL_NAMES) - {'desktop_read_image'}
+
+
+def windows_files_schema():
+    text = {'type': 'string'}
+    fields = {'type': 'object', 'additionalProperties': False}
+    def rows(properties, *required):
+        return {'type': 'array', 'maxItems': MAX_MOVES_PER_PLAN,
+                'items': {**fields, 'properties': properties, 'required': list(required)}}
+    moves = rows({'source': text, 'destination': text, 'action': {'type': 'string', 'enum': ['move', 'trash']}},
+                 'source')
+    return SimpleNamespace(name=WINDOWS_FILES_TOOL,
+        description=('Combine Windows file actions in one authorized folder. Publish copies a workspace artifact. '
+                     'New files are direct; moving/trashing originals asks once. Undo takes a tidy ID.'),
+        inputSchema={**fields, 'properties': {
+            'folder': {'type': 'string', 'enum': sorted(READ_FOLDER_IDS)},
+            'list': text, 'find': text, 'read': text, 'offset': {'type': 'integer', 'minimum': 0},
+            'scan': {'type': 'integer', 'minimum': 1, 'maximum': 20},
+            'create': rows({'path': text, 'content': text, 'replace': {'type': 'boolean'}}, 'path', 'content'),
+            'publish': rows({'source': text, 'path': text}, 'source', 'path'),
+            'moves': moves, 'undo': text,
+        }})
+
+
+def run_windows_files(manager, args, approval, should_stop):
+    """Run a folder batch using the same checks as the native operations."""
+    import json
+    reads, writes, tidy = manager.desktop_file_reads, manager.desktop_files, manager.desktop_tidy
+    if not (reads.enabled and writes.enabled and tidy.enabled):
+        return 'Windows file batches are unavailable for this role.', '被拒绝', WINDOWS_FILES_TOOL
+    if not isinstance(args, dict) or set(args) - windows_files_schema().inputSchema['properties'].keys():
+        return 'Give a Windows folder and the file operations to run.', '被拒绝', WINDOWS_FILES_TOOL
+    folder = args.get('folder', 'desktop')
+    if (not isinstance(folder, str) or folder not in READ_FOLDER_IDS or set(args) <= {'folder'}
+            or ('offset' in args and 'read' not in args)):
+        return 'Use an authorized Windows folder and at least one operation.', '被拒绝', WINDOWS_FILES_TOOL
+    steps = []
+    for key, tool, target in (('list', 'desktop_list', 'path'), ('find', 'desktop_find_file', 'name'),
+                              ('read', 'desktop_read_text_file', 'path'), ('scan', 'desktop_list', 'top')):
+        if key not in args:
+            continue
+        params = {target: args[key], 'folder': folder}
+        if key == 'list' and params['path'] == '.':
+            params['path'] = ''
+        if key == 'scan':
+            subtree = args.get('list', '')
+            params.update(scan='start', path='' if subtree == '.' else subtree)
+        if key == 'read' and 'offset' in args:
+            params['offset'] = args['offset']
+        steps.append((key, reads.invoke, (tool, params)))
+    for key, tool in (('create', 'desktop_create_file'), ('publish', None)):
+        if key not in args:
+            continue
+        rows = args[key]
+        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_MOVES_PER_PLAN:
+            return f'{key} must contain a fixed nonempty list.', '被拒绝', WINDOWS_FILES_TOOL
+        for row in rows:
+            if not isinstance(row, dict) or set(row) - ({'path','content','replace'} if key == 'create' else {'source','path'}):
+                return f'Invalid {key} entry.', '被拒绝', WINDOWS_FILES_TOOL
+            if key == 'publish':
+                steps.append((key, writes.publish, (manager.read_workspace_input, folder, row.get('source'), row.get('path'))))
+            else:
+                steps.append((key, writes.invoke, (tool, {**row, 'folder': folder})))
+    if 'moves' in args:
+        steps.append(('moves', tidy.apply, ({'folder': folder, 'moves': args['moves']}, approval)))
+    if 'undo' in args:
+        if set(args) - {'folder', 'undo'} or not isinstance(args['undo'], str) or not args['undo']:
+            return 'Use undo alone, with the exact tidy ID.', '被拒绝', WINDOWS_FILES_TOOL
+        return tidy.revert({'tidy_id': args['undo']}, should_stop=should_stop)
+    receipts, summary = [], folder + ' files'
+    for step, handler, values in steps:
+        if should_stop and should_stop():
+            receipts.append({'action': step, 'state': '已停止', 'result': 'No further operation ran.'})
+            break
+        if step == 'moves':
+            result, state, target = handler(*values, should_stop=should_stop, owns_trash=writes.owns_file)
+        else:
+            result, state, target = handler(*values)
+        receipts.append({'action': step, 'state': state, 'result': str(result)})
+        if step == 'moves':
+            summary = target
+    states = {receipt['state'] for receipt in receipts}
+    state = states.pop() if len(states) == 1 else '部分完成' if states & {'成功', '部分完成'} else '出错'
+    return json.dumps(receipts, ensure_ascii=False), state, summary
+
+
 def bind_desktop_tools(tools, cfg, store, windows_interaction, lab_for, *, windows_enabled):
     role_data = store.root / cfg.id
     files = DesktopFileTools(windows_enabled)
@@ -276,11 +368,15 @@ def bind_desktop_tools(tools, cfg, store, windows_interaction, lab_for, *, windo
                             icon_manager_for=lambda: getattr(windows_interaction, 'desktop_icons_manager', None),
                             cfg=cfg)
     tools.extend([*files.tools, *reads.tools, *tidy.tools])
+    if files.enabled and reads.enabled and tidy.enabled:
+        tools.append(windows_files_schema())
     return files, reads, tidy
 
 
 def describe_desktop_tools(names, cfg):
     description = ''
+    if WINDOWS_FILES_TOOL in names:
+        names = set(names) - FOLDED_WINDOWS_FILES
     if any(name in DESKTOP_FILE_TOOL_NAMES for name in names):
         description += (identity_text("desktop_create_file creates new files in {user_name}'s Desktop, Documents or Pictures "
                         'folder without asking, and can rewrite files you created there; '
