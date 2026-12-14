@@ -2622,7 +2622,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             raw_text = input_fn('你: ')
             action = getattr(raw_text, 'action', None)
             if action == 'request_reply':
-                settings_notices.request_reply(chat, output)
+                settings_notices.request_reply(chat, raw_text.payload, output)
                 continue
             if action == 'system_notice':
                 settings_notices.deliver(chat, raw_text.payload, output)

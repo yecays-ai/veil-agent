@@ -611,8 +611,10 @@ def _finish_reply_later(chat, due, state, reason=''):
     return batch_id
 
 
-def request_reply(chat, output):
-    """Handle this button press once; do not turn a failed press into a scheduled task."""
+def request_reply(chat, queued, output):
+    """Handle this press once, unless the in-flight turn already delivered."""
+    if 'last_reply' in queued and chat_timeline.latest_reply_message_id(chat) != queued['last_reply']:
+        return
     try:
         pending_later = chat.pending_reply_later_context(cancel=True)
         current_request = chat_timeline.latest_user_request(chat)

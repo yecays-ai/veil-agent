@@ -105,6 +105,29 @@ def latest_user_request(chat):
                  if row.get('role') == 'user' and not row.get('recalled')), None)
 
 
+def latest_reply_message_id(chat):
+    return next((row.get('message_id') for row in reversed(chat.history_events)
+                 if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')), None)
+
+
+def queue_request_reply(hub):
+    with hub.cond:
+        if hub.stopping or hub.stopped:
+            return False
+        with hub.inbox.mutex:
+            if any(isinstance(item, ChatAction) and item.action == 'request_reply'
+                   for item in hub.inbox.queue):
+                return True
+        queued = {}
+        if hub.busy and not hub.autonomy_busy and hub.chat is not None:
+            queued['last_reply'] = latest_reply_message_id(hub.chat)
+        hub.inbox.put(ChatAction('request_reply', queued))
+        if hub.autonomy_busy:
+            hub.autonomy_interrupted.set()
+        hub.busy = True
+        return True
+
+
 def failed_chat_batch(chat, request_id):
     return next((row for row in _chat_processing(chat)
                  if request_id and row['request_id'] == request_id and row['state'] in ('failed', 'pending')), None)
