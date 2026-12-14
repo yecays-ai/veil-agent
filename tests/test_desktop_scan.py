@@ -102,8 +102,8 @@ class ScanTests(unittest.TestCase):
         from veil.core.veil_agent import Chat
         cfg = replace(chat.cfg, tools={'enabled': True, 'max_steps': 3},
                       desktop_file_read={'enabled': True})
-        files = FilesystemTools(chat.root, replace(cfg, tools={'enabled': False}), chat.store)
-        files.desktop_file_reads = self.reader
+        with patch('veil.tools.desktop_tidy.DesktopFileReadTools', return_value=self.reader):
+            files = FilesystemTools(chat.root, replace(cfg, tools={'enabled': False}), chat.store)
         args = json.dumps(dict(folder='downloads', scan='start'))
         function = dict(name='desktop_list', arguments=args)
         call = SimpleNamespace(id='scan', function=SimpleNamespace(**function))
