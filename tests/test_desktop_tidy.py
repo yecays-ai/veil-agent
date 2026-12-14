@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from veil.tools.desktop_tidy import DesktopTidyTools
-from veil.tools.tool_groups import ALWAYS_ON
+from veil.tools.tool_groups import ALWAYS_ON, group_of
 
 
 class FakeIconManager:
@@ -213,10 +213,12 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertEqual(self._make_tools(icon_mgr=icon_mgr).revert()[1], '成功')
         self.assertEqual(icon_mgr.restored, ['snap-test-1'])
 
-    def test_desktop_tidy_tools_are_always_on(self):
-        for name in ('desktop_list', 'desktop_find_file', 'desktop_tidy_apply', 'desktop_tidy_revert',
-                     'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore'):
-            self.assertIn(name, ALWAYS_ON)
+    def test_desktop_discovery_is_direct_and_actions_remain_discoverable(self):
+        self.assertIn('desktop_list', ALWAYS_ON)
+        for name in ('desktop_find_file', 'desktop_tidy_apply', 'desktop_tidy_revert'):
+            self.assertEqual(group_of(name), 'desktop_files')
+        for name in ('desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore'):
+            self.assertEqual(group_of(name), 'desktop_control')
 
     def test_plan_over_25_items_rejected_and_25_items_fully_shown_in_prompt(self):
         moves = []

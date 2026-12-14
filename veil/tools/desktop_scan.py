@@ -14,7 +14,7 @@ def list_schema(folders):
         name='desktop_list',
         description=(
             'List visible items, or start a recursive local size scan with scan=start. '
-            'Top files and directories are [bytes, path]. Use scan=status or stop with job_id. Results use folder-relative paths for desktop_tidy_apply.'
+            'Top files and directories are [bytes, path]. Use scan=status or stop with job_id. Open desktop_files for batch tidy and undo using the returned relative paths.'
         ),
         inputSchema={'type': 'object', 'properties': {
             'folder': {'type': 'string', 'enum': sorted(folders), 'description': 'Defaults to desktop.'},

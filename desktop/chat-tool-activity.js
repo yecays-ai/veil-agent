@@ -77,3 +77,35 @@ function renderDesktopTidyResult(run,api,rerender){
   }
   return box;
 }
+
+function renderLabJob(job){
+  const card=$('lab-job');
+  if(!card)return;
+  card.hidden=!job?.job_id;
+  if(card.hidden)return;
+  const state={running:'执行中',stopping:'正在停止',finishing:'正在保存',done:'已完成',
+    stopped:'已停止',interrupted:'已中断',failed:'执行失败',partial:'部分完成',unknown:'结果未知'};
+  $('lab-job-title').textContent=[job.goal,state[job.status]||job.status,(job.seconds||0)+' 秒'].join(' · ');
+  const stop=$('lab-job-stop');
+  stop.hidden=job.status!=='running'&&!job.can_retry;
+  if(!stop.disabled)stop.textContent=job.status==='running'?'停止任务':'结束本次授权';
+  if(stop.dataset.job!==job.job_id){
+    stop.dataset.job=job.job_id;
+    stop.disabled=false;
+    stop.textContent=job.status==='running'?'停止任务':'结束本次授权';
+    stop.onclick=async()=>{
+      stop.disabled=true;
+      try{
+        if(!(await api('/api/lab/stop',{job_id:job.job_id})).ok)throw Error();
+      }catch{
+        if(stop.dataset.job===job.job_id){stop.disabled=false;stop.textContent='停止失败，重试'}
+      }
+    };
+  }
+  const output=$('lab-job-output');
+  if(output.textContent!==job.tail){
+    output.textContent=job.tail;
+    output.scrollTop=output.scrollHeight;
+  }
+  $('lab-job-files').textContent=(job.paths||[]).join('\n');
+}

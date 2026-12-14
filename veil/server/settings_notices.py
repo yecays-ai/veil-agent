@@ -738,6 +738,9 @@ def stop_turn(hub):
             return False
         cancel_delivery = getattr(hub.chat, 'cancel_autonomy_messages', None)
         cancelled_delivery = cancel_delivery() if cancel_delivery else False
+        job = getattr(hub.chat, 'lab_job', None)
+        current = job.snapshot() if job else {}
+        stopped_job = current.get('status') == 'running' and job.stop(current['job_id'])
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
             hub.autonomy_interrupted.set()
@@ -749,7 +752,7 @@ def stop_turn(hub):
         except UserError:
             cancelled = False
         if not active:
-            return cancelled or cancelled_delivery
+            return bool(stopped_job or cancelled or cancelled_delivery)
         if hub.pending is not None:
             hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
         hub.push('notice', '已叫停，等这一步说完就停。')

@@ -121,6 +121,8 @@ class ApiRoutes:
                             env_lock.release()
             snapshot = self.hub.snapshot(after)
             if self.chat_device() != 'phone':
+                if job := getattr(self.hub.chat, 'lab_job', None):
+                    snapshot['lab_job'] = job.snapshot(desktop=True)
                 tidy = self._desktop_tidy()
                 if tidy is not None and tidy.enabled:
                     try:
@@ -696,6 +698,13 @@ class ApiRoutes:
         else:
             self._send(200, {'ok': True})
 
+    def _post_lab_stop(self, body):
+        job = getattr(self.hub.chat, 'lab_job', None)
+        if job and job.stop(body.get('job_id')):
+            self._send(200, {'ok': True})
+        else:
+            self._send(409, {'error': 'Job no longer running'})
+
     def _post_stop(self):
         if self.hub.stop_turn():
             self._send(200, {'ok': True})
@@ -1059,6 +1068,7 @@ class ApiRoutes:
         '/api/send': ('_post_send', True),
         '/api/voice/retry': ('_post_voice_retry', True),
         '/api/approve': ('_post_approve', True),
+        '/api/lab/stop': ('_post_lab_stop', True),
         '/api/stop': ('_post_stop', False),
         '/api/desktop-icons/restore': ('_post_desktop_icons_restore', True),
         '/api/desktop-tidy/revert': ('_post_desktop_tidy_revert', True),

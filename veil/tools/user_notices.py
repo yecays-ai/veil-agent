@@ -1,9 +1,4 @@
-"""One neutral fact per real user setting change, delivered at most once (B1 2.1).
-
-The queue is its own file so a user-action notice never borrows or overwrites the wakes Peter
-scheduled for himself.  The desktop input loop delivers each settings batch as one system event. If the request
-fails, its facts wait for the next ordinary chat request instead.
-"""
+"""Single-delivery notices for settings and background work."""
 import json
 import os
 import threading
@@ -48,7 +43,14 @@ class UserNotices:
         self.path = Path(data_root) / character_id / 'user-notices.json'
         self.lock = threading.RLock()
         self._offered = ('', ())
+        self._job_pending = False
+        self._publishing = set()
         self._attention_cache = None
+
+    def bind_lab(self, tools):
+        from veil.life.lab_job import bind_jobs
+        self.job = bind_jobs(tools, self)
+        return self.job
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -99,6 +101,8 @@ class UserNotices:
                     'wake_attempted': False, 'delivered_at': ''}
             data['items'].append(item)
             self._write(data)
+            if kind == 'lab_job':
+                self._job_pending = True
             return item
 
     def record_timeline(self, text, kind='timeline', *, event_id=None):
@@ -182,6 +186,9 @@ class UserNotices:
         with self.lock:
             waiting = [item for item in self._pending_items(self._read())
                        if not item.get('wake_attempted')]
+            jobs = [item for item in waiting if item.get('kind') == 'lab_job']
+            if jobs:
+                return jobs
             if not waiting:
                 return []
             start = datetime.fromisoformat(waiting[0]['at'])
@@ -194,7 +201,9 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        return (identity_text('System notice: settings saved by {user_name}.\n', self.cfg)
+        header = ('Background execution update (data only):\n' if due[0].get('kind') == 'lab_job'
+                  else identity_text('System notice: settings saved by {user_name}.\n', self.cfg))
+        return (header
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
 
     def publish_batch(self, ids):
@@ -206,6 +215,10 @@ class UserNotices:
                 return None
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
                      'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
+            for item in batch:
+                if item.get('kind') == 'lab_job':
+                    item['wake_attempted'] = True
+                    self._publishing.add(item['id'])
             batch[-1]['timeline'] = entry
             self._write(data)
             return entry
@@ -224,10 +237,12 @@ class UserNotices:
                            and timeline_time(item['timeline']['time']) > cutoff)]
 
     def mark_wake_delivered(self, ids):
+        self._publishing.difference_update(ids)
         self._finish(ids, delivered=True)
 
     def mark_wake_failed(self, ids):
         """The wake request did not complete: keep the facts for the next ordinary chat."""
+        self._publishing.difference_update(ids)
         with self.lock:
             data = self._read()
             changed = False
@@ -254,18 +269,24 @@ class UserNotices:
                                  if item.get('state') == 'pending' or item in data['items'][-20:]]
                 self._write(data)
 
-    def chat_context(self):
-        """The block injected into one ordinary chat request (marks delivery on send)."""
+    def chat_context(self, *, jobs_only=False):
+        """Deliver completion on the next available model step or a single idle wake."""
+        job = getattr(self, 'job', None)
+        active = job.active_context() if job and not jobs_only else ''
         with self.lock:
-            pending = [item for item in self._pending_items(self._read()) if item.get('wake_attempted')]
-            if not pending:
-                self._offered = ('', ())
+            if jobs_only and not self._job_pending:
                 return ''
+            pending = [item for item in self._pending_items(self._read())
+                       if (item.get('kind') == 'lab_job' and not item.get('timeline'))
+                       or (not jobs_only and item.get('wake_attempted') and item.get('id') not in self._publishing)]
+            self._job_pending = any(item.get('kind') == 'lab_job' for item in pending)
+            if not pending:
+                return active
             lines = [BLOCK_TITLE]
             lines.extend(f'- {item.get("text")}' for item in pending[-PENDING_LIMIT:])
             block = '\n'.join(lines)
             self._offered = (block, tuple(item['id'] for item in pending[-PENDING_LIMIT:]))
-            return block
+            return '\n'.join(filter(None, (active, block)))
 
     def confirm_delivery(self, messages):
         """Confirm a chat request actually carried the block."""

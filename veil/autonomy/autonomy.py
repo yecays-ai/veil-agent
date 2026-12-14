@@ -238,10 +238,10 @@ def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name
                 continue
             tool_name = canonical(tool.get('tool'))
             raw = tool.get('path')
-            if tool_name == 'read_text_file':
-                raws = [raw]
-            elif tool_name == 'read_multiple_files' and isinstance(raw, str):
+            if (tool_name == 'read_multiple_files' or tool.get('batch_read') is True) and isinstance(raw, str):
                 raws = [part.strip() for part in raw.split(',') if part.strip()]
+            elif tool_name == 'read_text_file':
+                raws = [raw]
             else:
                 continue
             for raw in raws:

@@ -488,3 +488,7 @@ html.mobile #more-view .setting-row>.setting-name{min-width:0}
 .settings-group>:is(.settings-switch-row,.settings-group-item)+:is(.settings-switch-row,.settings-group-item):not([hidden]) {border-top:1px solid var(--line)}
 .settings-group .mcp-switch {margin-inline-start:8px;min-height:40px}
 html.mobile .desktop-settings-group {display:none}
+
+#lab-job[hidden],#lab-job-stop[hidden]{display:none}
+#lab-job-output,#lab-job-files{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
+#lab-job-stop{margin-inline-start:1em}

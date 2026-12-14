@@ -1125,3 +1125,45 @@ class MCPServices:
             self.retiring = {}
         for worker in {**old, **retiring}.values():
             worker.close()
+
+
+def filesystem_server_command(workspace, *, executable=None, platform=None, root=None):
+    from veil.paths import PROJECT_ROOT
+    root = Path(root or PROJECT_ROOT)
+    server = root / '.deps' / 'filesystem' / 'node_modules' / '@modelcontextprotocol' / 'server-filesystem' / 'dist' / 'index.js'
+    windows = (platform or os.name) == 'nt'
+    try:
+        installed = server.is_file() and json.loads(
+            (server.parent.parent / 'package.json').read_text(encoding='utf-8')).get('version') == '1.0.0'
+    except (OSError, ValueError, TypeError):
+        installed = False
+    if not installed:
+        if windows:
+            raise FileNotFoundError('filesystem MCP is not installed')
+        return 'npx', ['-y', '@modelcontextprotocol/server-filesystem@1.0.0', str(workspace)]
+    args = ['node', str(server), str(workspace)]
+    if not windows:
+        return (args[0], args[1:])
+    python = Path(executable or sys.executable)
+    pythonw = python.with_name('pythonw.exe')
+    if not pythonw.is_file():
+        pythonw = python
+    proxy = PROJECT_ROOT / 'veil' / 'integrations' / 'mcp_hidden_stdio.py'
+    return str(pythonw), [str(proxy), *args]
+
+
+def open_filesystem_client(workspace):
+    """Start the pinned filesystem MCP server on the shared MCP client."""
+    command, args = filesystem_server_command(workspace)
+    worker = open_stdio_client('filesystem', command, args, start_timeout=120, call_timeout=60,
+                               survive_timeout=True)
+    raw_call = worker.call
+
+    def call(name, arguments, should_stop=None):
+        try:
+            return raw_call(name, arguments, should_stop)
+        except Exception:
+            raise RuntimeError('MCP tool failed') from None
+
+    worker.call = call
+    return worker

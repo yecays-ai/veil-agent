@@ -293,6 +293,7 @@ class Chat(MessageDelivery):
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
         self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
+        self.lab_job = self.user_notices.bind_lab(tools)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()
@@ -303,8 +304,7 @@ class Chat(MessageDelivery):
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
-        self.memory = memory
-        self.tools, self.approval, self.output, self.voice = tools, approval, output, voice
+        self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
         self._turn_captures = {}
         self.tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None))
         self.active_tool_aliases = {}

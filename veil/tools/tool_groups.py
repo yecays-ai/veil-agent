@@ -12,23 +12,16 @@ a tool the program defines is missing here or the text carried on every request 
 ALWAYS_ON = frozenset({
     # talking to the user & tangible gestures (printer note, mini-game/page preview, desktop note)
     'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
-    'mcp__printer__print_note', 'open_lab_game', 'preview_lab_page', 'desktop_create_file',
+    'mcp__printer__print_note',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
     'profile_manifest', 'profile_edit', 'autonomy_history',
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # his everyday workspace files; the rarer viewing/moving tools live in the `lab` group
-    'list_directory', 'search_files', 'read_text_file', 'write_file', 'append_file', 'create_directory',
-    'edit_file', 'delete_file',
-    # kept always-on: long_task_update names fingerprint_file as the evidence path for large files, and
-    # observing one window is core to looking at the screen (chat and glance both use it heavily)
-    'lab_file_digest', 'windows_observe',
-    # looking at the screen (read-only), finding apps, and desktop tidy/icon tools (always visible)
-    'windows_foreground', 'windows_list',
-    'desktop_list', 'desktop_find_file', 'desktop_tidy_apply', 'desktop_tidy_revert',
-    'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
+    # Workspace, local execution and desktop discovery. Web search/fetch follow the role's web setting.
+    'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file',
+    'run_lab_python', 'desktop_list', 'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -38,16 +31,19 @@ ALWAYS_ON = frozenset({
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
     'github': frozenset({'github_read'}),
-    'desktop_control': frozenset({'windows_launch', 'windows_manage', 'windows_control_action',
+    'desktop_control': frozenset({'windows_foreground', 'windows_list', 'desktop_icons_read',
+                                  'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     'build': frozenset({'workbench', 'maintenance', 'delegate'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'run_lab_python', 'move_lab_file', 'grant_append',
+    'lab': frozenset({'append_file', 'create_directory', 'delete_file', 'lab_file_digest',
+                      'open_lab_game', 'preview_lab_page', 'move_lab_file', 'grant_append',
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
-    'desktop_files': frozenset({'desktop_read_text_file', 'desktop_read_image',
+    'desktop_files': frozenset({'desktop_create_file', 'desktop_find_file', 'desktop_tidy_apply',
+                                'desktop_tidy_revert', 'desktop_read_text_file', 'desktop_read_image',
                                 'desktop_move_to_trash'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
@@ -74,7 +70,7 @@ GROUP_SUMMARIES = {
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'build': 'the workbench: running code and commands, maintaining your own code, delegating research',
-    'desktop_files': "files on the user's Windows desktop: finding, reading, and moving to the trash",
+    'desktop_files': "files on the user's Windows desktop: find, read, create, tidy, undo, trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -82,7 +78,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'your lab and workspace files: running Python, '
+    'lab': 'workspace: append, delete, create folders, fingerprint, preview, play, '
            'browsing, moving and inspecting files',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
@@ -133,6 +129,8 @@ def effective_group(name, configured):
         return None
     if group in configured:
         return group
+    if name in ('web_research', 'browser') and 'other' in configured:
+        return 'web'
     if group in SOCIAL_PARTS and 'social' in configured:
         return 'social'
     # A role that lists `other` also keeps services this table has never heard of out of every request.
@@ -149,7 +147,7 @@ def groups_named(requested, configured):
         if item == 'social' and 'social' not in configured:
             parts = [part for part in SOCIAL_PARTS if part in configured]
         for part in parts:
-            if ((part in configured or part.startswith(SERVICE_GROUP_PREFIX) and 'other' in configured)
+            if ((part in configured or (part == 'web' or part.startswith(SERVICE_GROUP_PREFIX)) and 'other' in configured)
                     and part not in opened):
                 opened.append(part)
     return opened
