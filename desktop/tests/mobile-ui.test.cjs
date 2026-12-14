@@ -108,11 +108,13 @@ test('live send paths connect confirmed messages to the shared motion renderer',
   assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
 });
 
-test('phone dots show for a pending reply without a trace once keyboard and panels close', () => {
+test('a pending phone reply keeps inspection available and waits to show dots until the keyboard closes', () => {
   const make = () => ({dataset:{},children:[],setAttribute(){}, querySelector(){return null}, remove(){}, append(...kids){this.children.push(...kids)}, appendChild(kid){this.children.push(kid)}});
   let keyboard = false, editing = true;
   const nodes = new Map();
+  const edit = {disabled:false}, inspect = {disabled:false};
   const context={
+    messageActionLayer:{querySelectorAll:selector=>selector==='[data-requires-idle]'?[edit]:[edit,inspect]},
     window:{veilMobile:{isEditingDraft:()=>editing},addEventListener(){}},
     document:{getElementById:()=>null, documentElement:{classList:{contains:()=>keyboard}},createElement:make},
     $:id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)},
@@ -125,6 +127,8 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-bubbles.js'),'utf8'),context);
   context.setBusy(true);
   assert.equal(context.typing,null, 'do not flash dots before keyboard resize');
+  assert.equal(edit.disabled,true);
+  assert.equal(inspect.disabled,false);
   editing=false;
   keyboard=true;
   context.setBusy(true);
@@ -138,6 +142,7 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   assert.equal(context.typing.children[1].children.length,3);
   context.setBusy(false);
   assert.equal(context.typing,null);
+  assert.equal(edit.disabled,false);
 });
 
 test('phone push opens the existing app on approval and opens chat from cold start', async () => {

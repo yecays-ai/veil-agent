@@ -550,7 +550,7 @@ function showMessageEditDialog(node){
 }
 function showMessageActions(event,node){
   event.preventDefault();
-  if(busy||sending||stopping||stopped||node.classList.contains('recalled')||!node.dataset.messageId)return;
+  if(stopping||stopped||node.classList.contains('recalled')||!node.dataset.messageId)return;
   closeMessageActions();
   const voice=node.classList.contains('voice-message')||!!node.querySelector('.msg-voice');
   const transcript=node.querySelector('.msg-voice .voice-transcript');
@@ -575,7 +575,8 @@ function showMessageActions(event,node){
   const mobileActions=document.documentElement.classList.contains('mobile'),reactionBar=window.veilInteractions.buildReactionBar(node,closeMessageActions,mobileActions);if(reactionBar&&!mobileActions)menu.appendChild(reactionBar);
   for(const [action,label,iconName,disabled] of actions){
     const button=document.createElement('button');button.type='button';button.className='chat-action-item'+(action==='delete'?' danger':'');button.setAttribute('role','menuitem');
-    button.disabled=disabled===true;
+    if(!disabled&&['edit','delete','recall','regenerate','favorite'].includes(action))button.dataset.requiresIdle='';
+    button.disabled=disabled===true||('requiresIdle' in button.dataset&&(busy||sending));
     button.innerHTML=window.veilIcon(iconName,24)+`<small>${label}</small>`;
     button.onclick=()=>{
       if(action==='delete'){closeMessageActions();showMessageDeleteConfirm(node);return}
