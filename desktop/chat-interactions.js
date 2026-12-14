@@ -108,11 +108,15 @@
     }
   }
 
-  function watchMenuPosition(log, node, selected, menu, closeMenu) {
+  function watchMenuPosition(log, node, selected, menu, closeMenu, reactionBar) {
     const position = () => {
       if (!node.isConnected) return closeMenu();
       const area = log.getBoundingClientRect(), bubble = node.getBoundingClientRect();
       const width = menu.offsetWidth, height = menu.offsetHeight, margin = 8, gap = 9;
+      if (reactionBar) {
+        positionPhoneReactionMenu(area, bubble, selected, menu, reactionBar, closeMenu);
+        return;
+      }
       const visibleTop = Math.max(area.top,bubble.top);
       selected.style.left = bubble.left + 'px';
       selected.style.top = visibleTop + 'px';
@@ -142,7 +146,34 @@
     };
   }
 
-  function buildReactionBar(node, closeMenu) {
+  function positionPhoneReactionMenu(area, bubble, selected, menu, bar, closeMenu) {
+    const margin = 8, gap = 8, safeTop = area.top + margin, safeBottom = area.bottom - margin;
+    if (bar.style.top && (bubble.bottom <= area.top || bubble.top >= area.bottom)) return closeMenu();
+
+    const align = (width, rightAligned) => Math.max(area.left + margin,
+      Math.min(rightAligned ? bubble.right - width : bubble.left, area.right - margin - width));
+    const rightAligned = selected.classList.contains('user');
+    const minTop = safeTop + bar.offsetHeight + gap;
+    // Keep room for the lower actions even when the selected message fills the screen.
+    const usable = Math.max(0, safeBottom - minTop - gap);
+    const menuHeight = Math.min(menu.scrollHeight + 2, Math.max(usable * .38, usable - bubble.height));
+    const bubbleRoom = Math.max(0, safeBottom - minTop - menuHeight - gap);
+    const height = Math.min(bubble.height, bubbleRoom);
+    const top = Math.max(minTop, Math.min(bubble.top, safeBottom - menuHeight - gap - height));
+    selected.style.left = bubble.left + 'px';
+    selected.style.top = top + 'px';
+    selected.style.width = bubble.width + 'px';
+    selected.style.maxHeight = height + 'px';
+    selected.style.overflow = height < bubble.height ? 'hidden' : 'visible';
+    bar.style.left = align(bar.offsetWidth, rightAligned) + 'px';
+    bar.style.top = (top - gap - bar.offsetHeight) + 'px';
+    menu.style.left = align(menu.offsetWidth, rightAligned) + 'px';
+    menu.style.top = (top + height + gap) + 'px';
+    menu.style.maxHeight = Math.max(0, menuHeight) + 'px';
+    menu.style.overflowY = 'auto';
+  }
+
+  function buildReactionBar(node, closeMenu, mobile = false) {
     const mid = node?.dataset?.messageId;
     if (!mid) return null;
     const mine = parseReactions(node).user || '';
@@ -171,7 +202,8 @@
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'chat-reaction-choice chat-reaction-more';
-    more.textContent = '➕';
+    if (mobile) more.innerHTML = window.veilIcon('smile', 21);
+    else more.textContent = '➕';
     more.setAttribute('aria-label', '更多表情');
     more.onclick = ev => {
       ev.stopPropagation();

@@ -572,7 +572,7 @@ function showMessageActions(event,node){
   const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-action-backdrop';backdrop.setAttribute('aria-label','Close message actions');backdrop.onclick=closeMessageActions;
   const selected=node.cloneNode(true);selected.classList.remove('is-selected');selected.classList.add('chat-action-selected');selected.removeAttribute('data-message-id');selected.removeAttribute('tabindex');selected.setAttribute('aria-hidden','true');
   const menu=document.createElement('div');menu.className='chat-message-actions';menu.setAttribute('role','menu');menu.setAttribute('aria-label','Message actions');
-  const reactionBar=window.veilInteractions?.buildReactionBar(node,closeMessageActions);if(reactionBar)menu.appendChild(reactionBar);
+  const mobileActions=document.documentElement.classList.contains('mobile'),reactionBar=window.veilInteractions.buildReactionBar(node,closeMessageActions,mobileActions);if(reactionBar&&!mobileActions)menu.appendChild(reactionBar);
   for(const [action,label,iconName,disabled] of actions){
     const button=document.createElement('button');button.type='button';button.className='chat-action-item'+(action==='delete'?' danger':'');button.setAttribute('role','menuitem');
     button.disabled=disabled===true;
@@ -604,9 +604,9 @@ function showMessageActions(event,node){
     };
     menu.appendChild(button);
   }
-  layer.append(backdrop,selected,menu);document.body.appendChild(layer);messageActionLayer=layer;
-  layer.stopPositioning=window.veilInteractions.watchMenuPosition(log,node,selected,menu,closeMessageActions);
-  menu.querySelector('button')?.focus();document.addEventListener('keydown',dismissMessageActions);
+  layer.append(backdrop,selected,menu);if(mobileActions&&reactionBar){reactionBar.classList.add('is-floating');layer.append(reactionBar)}document.body.appendChild(layer);messageActionLayer=layer;
+  layer.stopPositioning=window.veilInteractions.watchMenuPosition(log,node,selected,menu,closeMessageActions,mobileActions?reactionBar:null);
+  (mobileActions&&reactionBar?reactionBar:menu).querySelector('button')?.focus({preventScroll:true});document.addEventListener('keydown',dismissMessageActions);
 }
 function showMessageDeleteConfirm(node,messageIds=null){
   const layer=document.createElement('div');layer.className='chat-confirm-layer';

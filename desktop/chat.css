@@ -60,6 +60,20 @@ button,select{font:inherit;color:inherit}button:disabled,select:disabled{opacity
 .chat-reaction-choice:hover{transform:scale(1.15);background:color-mix(in srgb,var(--accent) 14%,transparent)}
 .chat-reaction-choice.active{background:color-mix(in srgb,var(--accent) 22%,transparent)}
 .chat-reaction-more{font-size:13px;opacity:.75}
+.mobile .msg.has-reactions:not(.chat-action-selected){margin-block:12px 0}
+.mobile .msg-reactions{top:-11px;bottom:auto}
+.mobile .chat-reaction-bar.is-floating{
+  position:fixed;z-index:1;pointer-events:auto;flex-wrap:nowrap;justify-content:flex-start;
+  max-width:calc(100vw - 32px);padding:4px 6px;margin:0;gap:0;overflow-x:auto;scrollbar-width:none;
+  border:1px solid var(--line);border-radius:999px;background:var(--panel);
+  box-shadow:0 9px 24px #0002;overscroll-behavior-x:contain;
+}
+.mobile .chat-reaction-bar.is-floating button{flex:none;width:42px;height:44px;font-size:23px}
+.mobile .chat-reaction-bar.is-floating .chat-reaction-more{opacity:1;color:var(--muted)}
+@media(prefers-reduced-motion:no-preference){
+  .mobile .chat-reaction-bar.is-floating{animation:reaction-pill-in 150ms ease-out both}
+  @keyframes reaction-pill-in{from{opacity:.4;transform:translateY(4px) scale(.96)}}
+}
 .chat-emoji-picker{width:min(364px,calc(100vw - 24px));max-height:min(420px,70dvh);padding:12px;margin:auto;border:1px solid var(--veil-rule);border-radius:16px;background:var(--veil-paper);color:var(--veil-ink)}
 .chat-emoji-picker[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:8px}
 .chat-emoji-picker::backdrop{background:rgb(26 17 27 / 38%)}
