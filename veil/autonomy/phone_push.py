@@ -114,19 +114,20 @@ def record_phone_view(hub, value, after):
 
 
 def _phone_saw_message(hub, event_id, binding):
-    # An existing phone poll is the only signal. Wait for its next cursor to confirm this
-    # specific message, rather than dropping a notification because the page was just visible.
-    def current():
+    # The app may still be opening or catching up. Only a fresh receipt for this event
+    # can suppress its push; a foreground flag on its own never does.
+    def decision():
         seen, visible, after, stamp = getattr(hub, 'phone_view', (None, False, 0, 0))
-        return seen == binding and visible and time.monotonic() - stamp < 2, after
+        if seen == binding and time.monotonic() - stamp < 2:
+            if not visible:
+                return False
+            if after >= event_id:
+                return True
+        return None
 
     with hub.cond:
-        visible, _ = current()
-        if not visible:
-            return False
-        hub.cond.wait_for(lambda: not current()[0] or current()[1] >= event_id, timeout=2)
-        visible, after = current()
-        return visible and after >= event_id
+        hub.cond.wait_for(lambda: decision() is not None, timeout=2)
+        return decision() is True
 
 
 def web_push_settings(root, character, body=None):

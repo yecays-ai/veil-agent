@@ -4,13 +4,14 @@ function foldSettingsSections(){
   const view=document.getElementById('more-view');
   if(!view||view.dataset.folded==='1')return;
   const cards=[...view.querySelectorAll('article.surface')];
-  cards.forEach((card,index)=>{
+  cards.forEach(card=>{
+    if(card.id==='phone-general-notifications'||(window.veilMobile&&card.id==='chat-preferences'))return;
     const heading=card.querySelector('h3');
     const title=heading?heading.textContent.trim():(card.querySelector('h4')?.textContent.trim()||'');
     if(!title)return;
     const details=document.createElement('details');
     details.className='settings-section';
-    details.open=index===0||title==='模型'||title==='外观';
+    details.open=!view.querySelector('.settings-section')||title==='模型'||title==='外观';
     const summary=document.createElement('summary');
     summary.textContent=title;
     const body=document.createElement('div');

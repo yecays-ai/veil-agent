@@ -108,11 +108,13 @@ test('live send paths connect confirmed messages to the shared motion renderer',
   assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
 });
 
-test('phone dots show for a pending reply without a trace once keyboard and panels close', () => {
+test('a pending phone reply keeps inspection available and waits to show dots until the keyboard closes', () => {
   const make = () => ({dataset:{},children:[],setAttribute(){}, querySelector(){return null}, remove(){}, append(...kids){this.children.push(...kids)}, appendChild(kid){this.children.push(kid)}});
   let keyboard = false, editing = true;
   const nodes = new Map();
+  const edit = {disabled:false}, inspect = {disabled:false};
   const context={
+    messageActionLayer:{querySelectorAll:selector=>selector==='[data-requires-idle]'?[edit]:[edit,inspect]},
     window:{veilMobile:{isEditingDraft:()=>editing},addEventListener(){}},
     document:{getElementById:()=>null, documentElement:{classList:{contains:()=>keyboard}},createElement:make},
     $:id=>{if(!nodes.has(id))nodes.set(id,make());return nodes.get(id)},
@@ -125,6 +127,8 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-bubbles.js'),'utf8'),context);
   context.setBusy(true);
   assert.equal(context.typing,null, 'do not flash dots before keyboard resize');
+  assert.equal(edit.disabled,true);
+  assert.equal(inspect.disabled,false);
   editing=false;
   keyboard=true;
   context.setBusy(true);
@@ -138,6 +142,7 @@ test('phone dots show for a pending reply without a trace once keyboard and pane
   assert.equal(context.typing.children[1].children.length,3);
   context.setBusy(false);
   assert.equal(context.typing,null);
+  assert.equal(edit.disabled,false);
 });
 
 test('phone push opens the existing app on approval and opens chat from cold start', async () => {
@@ -254,4 +259,31 @@ test('first enable requests iPhone permission and removing a stale subscription 
   assert.equal(toggle.checked, false);
   await toggle.onchange();
   assert.deepEqual(calls.slice(-3), ['subscribe', 'cache', 'register']);
+});
+
+
+test('left swipe tracks distance, eases at the edge and releases message times', async () => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = await fs.readFile(path.join(__dirname,'../mobile-bridge.js'),'utf8');
+  const listeners = new Map(), props = new Map(), classes = new Set();
+  const log = {addEventListener: (name, fn) => listeners.set(name, fn), setPointerCapture() {},
+    style: {setProperty: (k,v) => props.set(k,v), removeProperty: k => props.delete(k)},
+    classList: {add: x => classes.add(x), remove: x => classes.delete(x)}};
+  const col = {getBoundingClientRect: () => ({right:390}), querySelectorAll: () => []};
+  const context = {document: {getElementById: id => id === 'log' ? log : col},
+    window: {addEventListener: (name, fn) => listeners.set(name,fn)}};
+  const start = source.indexOf("  const log = document.getElementById('log');");
+  const end = source.indexOf('  const viewport = window.visualViewport;',start);
+  vm.runInNewContext(source.slice(start,end),context);
+  const fire = (name,x,y) => listeners.get(name)({pointerId:1,isPrimary:true,pointerType:'touch',clientX:x,clientY:y});
+  const shift = () => Number.parseFloat(props.get('--message-clock-shift'));
+  fire('pointerdown',250,100);
+  fire('pointermove',230,100); assert.equal(shift(),13);
+  fire('pointermove',180,100); assert.ok(shift()>44&&shift()<56);
+  assert.equal(props.get('--message-clock-opacity'),1);
+  fire('pointerup',180,100); assert.equal(props.size,0); assert.equal(classes.size,0);
+  fire('pointerdown',250,100);fire('pointermove',240,145);
+  fire('pointermove',150,145);assert.equal(props.size,0);
 });

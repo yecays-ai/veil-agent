@@ -114,11 +114,13 @@
     const start = end - (51 * 7 + weekday) * oneDay;
     const row = document.createElement('div');
     row.className = 'together-grid';
+    const active = Object.values(data.activity).filter(count => count > 0).sort((a,b) => a-b);
+    const cuts = [.25, .5, .75].map(q => active[Math.floor((active.length - 1) * q)]);
     for (let time = start; time <= end; time += oneDay) {
       const date = new Date(time).toISOString().slice(0,10);
       const count = data.activity[date] || 0;
       const cell = document.createElement(count ? 'button' : 'span');
-      cell.dataset.intensity = count >= 40 ? 4 : count >= 20 ? 3 : count >= 8 ? 2 : count ? 1 : 0;
+      cell.dataset.intensity = count ? 1 + cuts.filter(cut => count > cut).length : 0;
       cell.title = date + ' · ' + count + ' 条消息';
       if (count) {
         cell.type = 'button'; cell.setAttribute('aria-label',cell.title);
@@ -167,6 +169,16 @@
       pick('together-streak').textContent = data.streak ? '火花 · ' + data.streak + ' 天' : '小火花';
       pick('together-lit').textContent = data.lit_today ? '今天的火花亮着' : '今天还没聊上';
       dateInput.value = data.since; dateInput.max = data.today;
+      const badge = pick('phone-chat-streak');
+      badge.hidden = !data.streak;
+      badge.dataset.lit = String(data.lit_today);
+      badge.title = '聊天火花 · 连续 ' + data.streak + ' 天';
+      badge.setAttribute('aria-label', badge.title);
+      pick('phone-chat-streak-count').textContent = data.streak;
+      pick('home-first-day').textContent = data.since ? '初遇 ' + data.since.replaceAll('-', '.') : '初遇日期未设置';
+      const weekStart = new Date(Date.parse(data.today) - 6 * oneDay).toISOString().slice(0,10);
+      const weekMessages = Object.entries(data.activity).reduce((sum,[day,count]) => day >= weekStart && day <= data.today ? sum+count : sum,0);
+      pick('home-week-messages').textContent = '这周聊了 ' + weekMessages.toLocaleString() + ' 条';
       buildCalendar(data);
       renderKeepsakes(data);
       status.textContent = '';

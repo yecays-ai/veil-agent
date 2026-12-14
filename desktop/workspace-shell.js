@@ -381,6 +381,7 @@
 
   if (typeof window.workspaceRequest === 'function' && typeof window.veilSetPage === 'function') {
     window.veilWorkspace.init({ request: window.workspaceRequest, setPage: window.veilSetPage });
+    if (window.veilMobile && document.body.dataset.currentPage === 'together') go('together');
     window.veilBrain?.mountMemoryLibraryAddon?.(window.workspaceRequest);
     if (CUSTOM_PAGES.has(detachedPage)) {
       document.body.classList.add('detached-window');

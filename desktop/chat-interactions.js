@@ -1,7 +1,6 @@
 // Unified bidirectional interaction awareness UI: mirrored reactions, character favorites, voice receipts, draft cancel.
 (function () {
   const QUICK_EMOJIS = ['❤️', '😂', '🥺', '😡', '👍', '🫂'];
-  const MORE_EMOJIS = ['🥰', '✨', '🔥', '😮', '😢', '🙏', '🎉', '👀', '🤍', '🫶', '😴', '🌙'];
   const reportedPartial = new Set();
   const reportedTranscript = new Set();
   let hadDraft = false;
@@ -109,7 +108,72 @@
     }
   }
 
-  function buildReactionBar(node, closeMenu) {
+  function watchMenuPosition(log, node, selected, menu, closeMenu, reactionBar) {
+    const position = () => {
+      if (!node.isConnected) return closeMenu();
+      const area = log.getBoundingClientRect(), bubble = node.getBoundingClientRect();
+      const width = menu.offsetWidth, height = menu.offsetHeight, margin = 8, gap = 9;
+      if (reactionBar) {
+        positionPhoneReactionMenu(area, bubble, selected, menu, reactionBar, closeMenu);
+        return;
+      }
+      const visibleTop = Math.max(area.top,bubble.top);
+      selected.style.left = bubble.left + 'px';
+      selected.style.top = visibleTop + 'px';
+      selected.style.width = bubble.width + 'px';
+      selected.style.maxHeight = Math.max(0,Math.min(bubble.bottom,area.bottom)-visibleTop) + 'px';
+      const left = Math.max(area.left+margin,Math.min((bubble.left+bubble.right-width)/2,area.right-margin-width));
+      const below = area.bottom-margin-(bubble.bottom+gap), above = bubble.top-gap-area.top-margin;
+      const available = Math.max(0,area.bottom-area.top-2*margin);
+      const panelHeight = Math.min(height,available);
+      const top = height<=below || (height>above && below>=above) ? bubble.bottom+gap : bubble.top-gap-panelHeight;
+      menu.style.maxHeight = available + 'px';
+      menu.style.overflowY = 'auto';
+      menu.style.left = left + 'px';
+      menu.style.top = Math.max(area.top+margin,Math.min(top,area.bottom-margin-panelHeight)) + 'px';
+    };
+    const viewport = window.visualViewport;
+    window.addEventListener('resize',position);
+    window.addEventListener('scroll',position,true);
+    viewport?.addEventListener('resize',position);
+    viewport?.addEventListener('scroll',position);
+    position();
+    return () => {
+      window.removeEventListener('resize',position);
+      window.removeEventListener('scroll',position,true);
+      viewport?.removeEventListener('resize',position);
+      viewport?.removeEventListener('scroll',position);
+    };
+  }
+
+  function positionPhoneReactionMenu(area, bubble, selected, menu, bar, closeMenu) {
+    const margin = 8, gap = 8, safeTop = area.top + margin, safeBottom = area.bottom - margin;
+    if (bar.style.top && (bubble.bottom <= area.top || bubble.top >= area.bottom)) return closeMenu();
+
+    const align = (width, rightAligned) => Math.max(area.left + margin,
+      Math.min(rightAligned ? bubble.right - width : bubble.left, area.right - margin - width));
+    const rightAligned = selected.classList.contains('user');
+    const minTop = safeTop + bar.offsetHeight + gap;
+    // Keep room for the lower actions even when the selected message fills the screen.
+    const usable = Math.max(0, safeBottom - minTop - gap);
+    const menuHeight = Math.min(menu.scrollHeight + 2, Math.max(usable * .38, usable - bubble.height));
+    const bubbleRoom = Math.max(0, safeBottom - minTop - menuHeight - gap);
+    const height = Math.min(bubble.height, bubbleRoom);
+    const top = Math.max(minTop, Math.min(bubble.top, safeBottom - menuHeight - gap - height));
+    selected.style.left = bubble.left + 'px';
+    selected.style.top = top + 'px';
+    selected.style.width = bubble.width + 'px';
+    selected.style.maxHeight = height + 'px';
+    selected.style.overflow = height < bubble.height ? 'hidden' : 'visible';
+    bar.style.left = align(bar.offsetWidth, rightAligned) + 'px';
+    bar.style.top = (top - gap - bar.offsetHeight) + 'px';
+    menu.style.left = align(menu.offsetWidth, rightAligned) + 'px';
+    menu.style.top = (top + height + gap) + 'px';
+    menu.style.maxHeight = Math.max(0, menuHeight) + 'px';
+    menu.style.overflowY = 'auto';
+  }
+
+  function buildReactionBar(node, closeMenu, mobile = false) {
     const mid = node?.dataset?.messageId;
     if (!mid) return null;
     const mine = parseReactions(node).user || '';
@@ -138,15 +202,72 @@
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'chat-reaction-choice chat-reaction-more';
-    more.textContent = '➕';
+    if (mobile) more.innerHTML = window.veilIcon('smile', 21);
+    else more.textContent = '➕';
     more.setAttribute('aria-label', '更多表情');
     more.onclick = ev => {
       ev.stopPropagation();
-      more.remove();
-      appendButtons(MORE_EMOJIS);
+      closeMenu();
+      openReactionPicker(node, emoji => sendReaction(mid, mine === emoji ? '' : emoji));
     };
     bar.appendChild(more);
     return bar;
+  }
+
+  function openReactionPicker(node, choose) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'chat-emoji-picker';
+    dialog.setAttribute('aria-label', '选择表情回应');
+    const controls = document.createElement('header');
+    const category = document.createElement('select');
+    category.setAttribute('aria-label', '表情分类');
+    const close = document.createElement('button');
+    close.type = 'button'; close.textContent = '关闭';
+    close.onclick = () => dialog.close();
+    controls.append(category, close);
+    const grid = document.createElement('div');
+    grid.className = 'chat-emoji-grid';
+    const custom = document.createElement('form');
+    const input = document.createElement('input');
+    input.placeholder = '也可以用键盘选一个 emoji';
+    input.setAttribute('aria-label', input.placeholder);
+    input.required = true;
+    const submit = document.createElement('button');
+    submit.textContent = '贴上';
+    custom.append(input, submit);
+    const apply = emoji => {
+      dialog.close();
+      void choose(emoji);
+    };
+    custom.onsubmit = event => {
+      event.preventDefault();
+      const emoji = input.value.trim();
+      const one = [...new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(emoji)].length === 1;
+      if (!one || [...emoji].length > 16 || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(emoji)) {
+        input.setCustomValidity('请选择一个 emoji');
+        input.reportValidity();
+        return;
+      }
+      apply(emoji);
+    };
+    input.oninput = () => input.setCustomValidity('');
+    const groups = window.VEIL_EMOJI;
+    groups.forEach(([label], index) => category.add(new Option(label, String(index))));
+    const render = () => {
+      grid.replaceChildren(...groups[Number(category.value)][1].map(([emoji, label]) => {
+        const button = document.createElement('button');
+        button.type = 'button'; button.textContent = emoji;
+        button.setAttribute('aria-label', label); button.onclick = () => apply(emoji);
+        return button;
+      }));
+      grid.scrollTop = 0;
+    };
+    category.onchange = render;
+    dialog.addEventListener('close', () => { dialog.remove(); node.focus({preventScroll:true}); }, {once:true});
+    dialog.append(controls, grid, custom);
+    document.body.append(dialog);
+    render();
+    dialog.showModal();
   }
 
   async function reportVoiceState(messageId, state) {
@@ -288,6 +409,7 @@
     renderReactions,
     updateCharacterFavorite,
     buildReactionBar,
+    watchMenuPosition,
     sendReaction,
     reportVoiceState,
     markDraftSent,

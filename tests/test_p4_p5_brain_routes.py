@@ -314,21 +314,31 @@ class P4P5BrainRoutesTest(TestCase):
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
         from veil.brain import brain_p4_api
         snap_path = diagnostics.snapshot_path(self.data_root, 'peter')
-        with snap_path.open('w', encoding='utf-8') as fh:
-            for i in range(120):
-                row = {
-                    'request_id': f'req_{i:03d}',
-                    'time': f'2026-11-25T10:{i // 60:02d}:{i % 60:02d}+08:00',
-                    'model': 'gemini-2.5-pro',
-                    'purpose': 'chat',
-                    'user_preview': f'问题 {i}',
+        snap_path.write_text(json.dumps({'health': {'status': 'ok'}}, indent=2), encoding='utf-8')
+        requests = snap_path.parent / 'request-snapshots'
+        requests.mkdir()
+        for i in range(120):
+            row = {
+                'request_id': f'req_{i:03d}',
+                'time': f'2026-11-25T10:{i // 60:02d}:{i % 60:02d}+08:00',
+                'model': 'gemini-2.5-pro',
+                'purpose': 'chat',
+                'user_preview': f'test question {i}',
+            }
+            if i:
+                row['recall'] = {
+                    'injected': [{'memory_id': 'm1', 'title': 'bookshop'}],
+                    'candidates': [{'memory_id': 'm1', 'title': 'bookshop'}, {'memory_id': 'm2', 'title': 'park'}],
                 }
-                if i == 0:
-                    # Missing recall & missing cache evidence
-                    pass
-                else:
-                    row['recall'] = {'injected': [{'memory_id': 'm1', 'title': '雨天旧书店'}], 'candidates': [{'memory_id': 'm1', 'title': '雨天旧书店'}, {'memory_id': 'm2', 'title': '候选2'}]}
-                fh.write(json.dumps(row, ensure_ascii=False) + '\n')
+            (requests / f'req_{i:03d}.0.json').write_text(json.dumps(row, indent=2), encoding='utf-8')
+
+        self.req.path = '/api/brain/recall-turns?page=1&limit=20'
+        self.req.do_GET()
+        status, payload = self.req._send.call_args.args
+        self.assertEqual(200, status)
+        self.assertEqual(121, payload['total'])
+        self.assertEqual('req_1', payload['items'][0]['request_id'])
+        self.assertEqual('req_119', payload['items'][1]['request_id'])
 
         with (self.data_root / 'costs.jsonl').open('w', encoding='utf-8') as fh:
             fh.write(json.dumps({'id': 'req_000', 'type': 'settle', 'amount': 0.0456}, ensure_ascii=False) + '\n')
