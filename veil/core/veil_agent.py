@@ -39,7 +39,7 @@ from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 from contextlib import nullcontext
 
-from veil.server import chat_timeline, settings_notices
+from veil.server import settings_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, now, timeline_time)
@@ -1598,7 +1598,8 @@ class Chat(MessageDelivery):
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
               reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
-              system_event=False, event_time=None, paused_task_id=None, reaction_notice=None):
+              system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
+              allow_auto_resume=True):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
         if paused_task_id and self.model_router.is_paused_task_cancelled(paused_task_id):
@@ -1666,7 +1667,10 @@ class Chat(MessageDelivery):
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
                 self.investigation.interrupt(reason, request_id, bool(context.resume_context))
-            settings_notices.record_paused_task(self, exc, request_id=request_id, text=text, autonomy=autonomy, retry_of_request_id=retry_of_request_id, spend_before=spend_before)
+            if allow_auto_resume:
+                settings_notices.record_paused_task(
+                    self, exc, request_id=request_id, text=text, autonomy=autonomy,
+                    retry_of_request_id=retry_of_request_id, spend_before=spend_before)
             if not self.last_send_persisted and context.mids:
                 self.fail_incoming(context.mids, reason=str(exc))
             if processing_batch:
@@ -2618,23 +2622,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             raw_text = input_fn('你: ')
             action = getattr(raw_text, 'action', None)
             if action == 'request_reply':
-                try:
-                    pending_later = chat.pending_reply_later_context(cancel=True)
-                    current_request = chat_timeline.latest_user_request(chat)
-                    failed_batch = chat_timeline.failed_chat_batch(chat, current_request)
-                    checkpoint = chat.investigation.read()
-                    resume = (chat.investigation.resume_context('continue investigation')
-                              if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
-                    reply = chat.send(
-                        'continue investigation' if resume else identity_text('{user_name} pressed Request Reply.', chat.cfg),
-                        persist_user=False, force_reply=True,
-                        retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
-                        extra_context='\n\n'.join(x for x in (
-                            identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
-                    chat.emit_reply_bubbles(output, reply)
-                    chat_timeline.settle_chat_reply(chat, failed_batch)
-                except (TooLong, RequestFailed, UserError) as exc:
-                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
+                settings_notices.request_reply(chat, raw_text.payload, output)
                 continue
             if action == 'system_notice':
                 settings_notices.deliver(chat, raw_text.payload, output)

@@ -32,7 +32,7 @@ from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BY
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
 from veil.chat.chat_search import safe_tool_activity_detail
-from veil.server.chat_timeline import ChatAction, project_timeline_quotes, restore_chat_timeline, timeline_attachments
+from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, timeline_attachments
 from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
@@ -1903,18 +1903,7 @@ class Hub(ScreenPopMixin):
                         or self.submission_pending or (include_queued and not self.inbox.empty()))
 
     def request_reply(self):
-        with self.cond:
-            if self.stopping or self.stopped:
-                return False
-            with self.inbox.mutex:
-                if any(isinstance(item, ChatAction) and item.action == 'request_reply'
-                       for item in self.inbox.queue):
-                    return True
-            self.inbox.put(ChatAction('request_reply', {}))
-            if self.autonomy_busy:
-                self.autonomy_interrupted.set()
-            self.busy = True
-            return True
+        return queue_request_reply(self)
 
     def steer_pending(self):
         # Ticket 150: a cheap look, without taking anything, at whether Lan's words are waiting.

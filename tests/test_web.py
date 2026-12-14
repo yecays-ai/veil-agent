@@ -1798,6 +1798,44 @@ output_cny_per_million = "8"
         original = [row for row in self.store.read('test/message-processing.jsonl') if row['batch_id'] == 'first']
         self.assertEqual([row['state'] for row in original], ['pending', 'failed', 'replied'])
 
+    def test_click_while_generating_does_not_retry_a_delivered_reply(self):
+        self._press_request_reply_during_generation(fail=False)
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_click_while_generating_can_recover_a_failed_reply(self):
+        self._press_request_reply_during_generation(fail=True)
+        self.assertEqual(self.model.call_count, 2)
+
+    def _press_request_reply_during_generation(self, *, fail):
+        started, release = threading.Event(), threading.Event()
+
+        def generate(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(8))
+                if fail:
+                    raise RuntimeError('fictional provider outage')
+            return 'One reply', 100, 20, 10
+
+        self.model.side_effect = generate
+
+        def scenario(result):
+            self.assertTrue(self.wait(lambda: self.hub.ready and not self.hub.busy))
+            self.assertEqual(self.call('/api/send', {'text': 'hello', 'request_id': 'original'})[0], 200)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(self.call('/api/request-reply', {})[0], 202)
+                self.assertEqual(self.call('/api/request-reply', {})[0], 202)
+            finally:
+                release.set()
+            self.assertTrue(self.wait(lambda: any(e['text'] == 'One reply'
+                                                  for e in self.call('/api/events')[1]['events'])))
+            self.assertTrue(self.wait(lambda: not self.hub.busy and self.hub.inbox.empty()))
+
+        self.run_loop(scenario)
+        rows = self.store.read('test/chat.jsonl')
+        self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['One reply'])
+
     def test_empty_plain_reply_is_recoverable_after_restart(self):
         from veil.core.agent_types import EmptyReplyError
 
