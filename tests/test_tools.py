@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.timeline_support import timeline_payload, without_time
-from veil.tools import tools_agent
 from veil.integrations.mcp_services import filesystem_server_command
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
