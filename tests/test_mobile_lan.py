@@ -112,7 +112,7 @@ class MobileLanTest(TestCase):
             self.assertEqual(status, 200)
             asset = '/mobile/assets/notification-icon'
             self.assertIn(('rel="apple-touch-icon" href="' + asset + '"').encode(), page)
-            self.assertIn(b'class="mobile-header-avatar" src="assets/pep.png"', page)
+            self.assertIn(b'class="peter-avatar" src="assets/pep.png"', page)
             status, _, worker = self.request(port, '/mobile/mobile-push-sw.js')
             self.assertEqual(status, 200)
             self.assertIn(("icon: '" + asset + "'").encode(), worker)

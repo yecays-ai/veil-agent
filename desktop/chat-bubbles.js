@@ -173,6 +173,7 @@ function phoneComposerOpen(){
 }
 function setBusy(b){
   busy=b;
+  messageActionLayer?.querySelectorAll('[data-requires-idle]').forEach(button=>{button.disabled=b||sending||stopping||stopped});
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
   const waiting=(b||revealQueue.length>0)&&!stopReplyPending;
   const hasDraft=!!box.value.trim()||selectedImages.length>0;
