@@ -348,6 +348,7 @@ class FileBatchExecutor:
         skipped = []
         record = {
             'tidy_id': run_id,
+            'execution_task_id': approvals.current_execution_task(),
             'status': 'doing',
             'time': _now_iso(),
             'folder': folder_label,

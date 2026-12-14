@@ -157,6 +157,90 @@ class JobTests(NoticeFixture):
             self.wake_once()
         self.assertFalse(self.chat.user_notices.due_wake())
 
+    def test_workspace_job_and_desktop_approval_share_task_after_wake(self):
+        from veil.tools.tool_access import current_execution_task
+        from veil.tools.desktop_files import DesktopFileReadTools
+        from veil.tools.desktop_tidy import DesktopTidyTools
+
+        desktop = self.root / 'desktop-fixture'
+        desktop.mkdir()
+        (desktop / 'approved.txt').write_text('original')
+        (desktop / 'keep.txt').write_text('keep')
+        self.tools.desktop_file_reads = DesktopFileReadTools(True, folder_for=lambda _: desktop,
+                                                            platform_enabled=True)
+        self.tools.desktop_tidy = DesktopTidyTools(True, folder_for=lambda _: desktop,
+                                                   runs_path=self.root / 'moves.jsonl',
+                                                   trash_root=self.root / 'trash')
+        self.tools.tools = [*self.tools.tools, *self.tools.desktop_file_reads.tools, *self.tools.desktop_tidy.tools]
+        self.chat.tool_groups = ('lab', 'desktop_files')
+        self.cfg.tools['max_steps'] = 10
+        scopes = []
+        def approve(prompt):
+            self.assertIn('approved.txt', prompt)
+            self.assertNotIn('keep.txt', prompt)
+            scopes.append(current_execution_task())
+            return 'y'
+        self.chat.approval = approve
+        release = threading.Event()
+        def offline(**kwargs):
+            release.wait(8)
+            return 'verified', '成功', 'job'
+
+        turn = 0
+        def model(messages, **kwargs):
+            nonlocal turn
+            turn += 1
+            tools = [item['function']['name'] for item in kwargs.get('tools') or []]
+            text = str(messages)
+            if turn == 1:
+                name, args = 'tinker_in_lab', {'goal': 'Check fixture', 'code': 'print(1)'}
+            elif turn == 3:
+                self.assertIn('Background execution update', text)
+                name, args = 'desktop_list', {'folder': 'desktop'}
+            elif turn == 4:
+                self.assertIn('approved.txt', text)
+                name, args = 'expand_capability', {'groups': ['desktop_files']}
+            elif turn == 5:
+                name, args = 'desktop_tidy_apply', {'folder': 'desktop', 'moves': [
+                    {'source': 'approved.txt', 'action': 'move', 'destination': 'filed/approved.txt'}]}
+            elif turn == 6:
+                name, args = 'long_task_status', {'job_id': re.search(r'Python job ([a-f0-9]{12})', text)[1]}
+            elif turn == 7:
+                name, args = 'long_task_status', {}
+            else:
+                if turn == 8:
+                    self.assertIn('execution_task_id', text)
+                    self.assertIn('desktop_tidy_apply', text)
+                return SimpleNamespace(content='Done for this step.', tool_calls=[]), 30, 8, 0
+            self.assertIn(name, tools)
+            fun = {'name': name, 'arguments': json.dumps(args)}
+            call = SimpleNamespace(id=f'call-{turn}', function=SimpleNamespace(**fun))
+            msg = SimpleNamespace(content='', tool_calls=[call], reasoning_content=None,
+                                  model_dump=lambda **_: {'role': 'assistant', 'tool_calls': [
+                                      {'id': call.id, 'type': 'function', 'function': fun}]})
+            return msg, 30, 8, 0
+
+        self.model.side_effect = model
+        with patch.object(self.sandbox, '_run_sandbox', side_effect=offline):
+            try:
+                self.chat.send('Check the sample, then file only approved.txt on my test desktop.')
+                self.assertEqual(self.job.snapshot()['status'], 'running')
+            finally:
+                release.set()
+                if self.job.worker:
+                    self.job.worker.join(3)
+            self.wake_once()
+        first = self.job.snapshot()['execution_task_id']
+        self.assertTrue(first)
+        self.assertEqual(scopes, [first])
+        self.assertEqual((desktop / 'filed' / 'approved.txt').read_text(), 'original')
+        self.assertEqual((desktop / 'keep.txt').read_text(), 'keep')
+        self.assertEqual(self.tools.desktop_tidy.list_runs()[0]['execution_task_id'], first)
+        rows = self.store.read(f'{self.cfg.id}/tools.jsonl')
+        work = [row for row in rows if row.get('canonical_name') in {'run_lab_python', 'desktop_tidy_apply'}]
+        self.assertEqual({row['execution_task_id'] for row in work}, {first})
+        self.assertGreater(len({row['request_id'] for row in work}), 1)
+
     def test_pending_status_answers_without_another_tool_poll(self):
         started, resume = threading.Event(), threading.Event()
 
@@ -171,7 +255,10 @@ class JobTests(NoticeFixture):
             calls.append(kwargs.get('tools'))
             if len(calls) == 3:
                 self.assertIsNone(calls[-1])
-                return SimpleNamespace(content='It is running.', tool_calls=[]), 20, 5, 0
+                # A relay may emit another tool call despite receiving no tool schemas.
+                # The already-running job is not a step-limit failure in that case.
+                bogus = SimpleNamespace(id='extra', function=SimpleNamespace(name='long_task_status', arguments='{}'))
+                return SimpleNamespace(content='', tool_calls=[bogus]), 20, 5, 0
             args = ({'goal': 'Prepare a file', 'code': 'print(1)'} if len(calls) == 1 else
                     {'job_id': re.search(r'job_id[^a-f0-9]+([a-f0-9]{12})', str(messages[-1]))[1]})
             function = {'name': 'tinker_in_lab', 'arguments': json.dumps(args)}
@@ -184,7 +271,7 @@ class JobTests(NoticeFixture):
         self.model.side_effect = model
         with patch.object(self.sandbox, '_run_sandbox', side_effect=run):
             try:
-                self.assertEqual(self.chat.send('Prepare a file'), 'It is running.')
+                self.assertEqual(self.chat.send('Prepare a file'), '')
                 self.assertTrue(started.wait(2))
                 self.assertEqual(len(calls), 3)
                 self.assertEqual(self.job.snapshot()['status'], 'running')
@@ -215,7 +302,10 @@ class JobTests(NoticeFixture):
             block = self.chat.user_notices.chat_context(jobs_only=True)
             self.chat.user_notices.confirm_delivery([{'content': block}])
             self.assertFalse(self.chat.user_notices.due_wake())
-            done = self.finish(self.invoke(task_id=failed['task_id'], code="open('result.csv','w').write('corrected')"))
+            done = self.finish(self.invoke(task_id=failed['task_id'], goal='calc with corrected totals',
+                                           code="open('result.csv','w').write('corrected')"))
+        self.assertEqual(done['task_id'], failed['task_id'])
+        self.assertEqual(done['goal'], 'calc with corrected totals')
         self.chat.approval.assert_not_called()
         self.assertEqual(original.read_text(), 'original')
         self.assertEqual((self.workspace / done['files'][0]).read_text(), 'corrected')
@@ -236,7 +326,7 @@ class JobTests(NoticeFixture):
         self.sandbox._docker_check_fn = lambda: (False, 'offline', '')
         first = self.finish(self.invoke(**args))
         retry = dict(task_id=first['task_id'], code='print(2)')
-        for change in (dict(project_files=['outside']), dict(goal='other'), dict(network=True),
+        for change in (dict(project_files=['outside']), dict(goal=''), dict(network=True),
                        dict(output='../elsewhere'), dict(task_id='fake')):
             self.assertEqual(self.tools.invoke('run_lab_python', retry | change, self.chat.approval)[1], '被拒绝')
         (self.workspace / 'orders.csv').write_text('b')

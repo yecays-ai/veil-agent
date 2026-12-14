@@ -1,4 +1,4 @@
-"""One cancellable metadata scan per desktop reader, polled through desktop_list."""
+"""One cancellable metadata scan per desktop reader."""
 import ctypes
 import heapq
 import json
@@ -9,19 +9,21 @@ import uuid
 from pathlib import Path
 
 
+from veil.tools.tool_access import current_execution_task
+
+
 def list_schema(folders):
     return dict(
         name='desktop_list',
         description=(
             'List visible items, or start a recursive local size scan with scan=start. '
-            'Top files and directories are [bytes, path]. Use scan=status or stop with job_id. Open desktop_files for batch tidy and undo using the returned relative paths.'
+            'Top files and directories are [bytes, path]. Check or stop jobs with long_task_status. Open desktop_files for batch tidy and undo using the returned relative paths.'
         ),
         inputSchema={'type': 'object', 'properties': {
             'folder': {'type': 'string', 'enum': sorted(folders), 'description': 'Defaults to desktop.'},
             'path': {'type': 'string', 'description': 'Relative folder path, empty for root.'},
-            'scan': {'type': 'string', 'enum': ['start', 'status', 'stop']},
+            'scan': {'type': 'string', 'enum': ['start']},
             'top': {'type': 'integer', 'minimum': 1, 'maximum': 20},
-            'job_id': {'type': 'string'},
         }, 'additionalProperties': False},
     )
 
@@ -50,6 +52,7 @@ class DesktopScan:
                     return '无法访问该目录或路径超出范围。', '被拒绝', folder
                 self.cancel = threading.Event()
                 self.state = dict(job_id=uuid.uuid4().hex[:12], status='running', folder=folder,
+                                  execution_task_id=current_execution_task(),
                                   path=target.relative_to(base).as_posix())
                 self.worker = threading.Thread(target=self._run, args=(reader, base, target, top), daemon=True)
                 self.worker.start()

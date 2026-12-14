@@ -81,6 +81,16 @@ class NoticeFixture(unittest.TestCase):
 
 
 class UserNoticeTests(NoticeFixture):
+    def test_background_notices_from_distinct_tasks_are_not_merged(self):
+        notices = self.chat.user_notices
+        first = notices.add('first completed', kind='lab_job', execution_task_id='first')
+        second = notices.add('second completed', kind='lab_job', execution_task_id='second')
+        self.assertEqual(notices.claim_wake()[1], (first['id'],))
+        self.assertEqual(notices.execution_task_for_batch((first['id'],)), 'first')
+        notices.mark_wake_delivered((first['id'],))
+        self.assertEqual(notices.claim_wake()[1], (second['id'],))
+        self.assertEqual(notices.execution_task_for_batch((first['id'], second['id'])), '')
+
     def test_configured_lan_is_named_in_the_real_settings_notice(self):
         cfg = replace(self.cfg, user_name='Lan')
         self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())

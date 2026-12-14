@@ -9,6 +9,7 @@ import uuid
 
 from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError, identity_text, not_asked
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
+from veil.tools.tool_access import current_execution_task
 
 STATUS_PENDING = 'pending'
 STATUS_APPROVED = 'approved'
@@ -132,6 +133,7 @@ class ApprovalGrant:
     reason: str = ''
     decided_at: str = ''
     raw_answer: str = ''
+    task_id: str = ''
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
 
@@ -158,6 +160,8 @@ def consume(grant, *, expected_kind=None, expected_scope=None, should_stop=None,
     current = (now_fn or _now)()
     now_iso = current.isoformat(timespec='seconds')
     with grant._lock:
+        if grant.task_id and grant.task_id != current_execution_task():
+            raise ApprovalDenied('scope_mismatch', '这条授权不属于当前任务。')
         if callable(should_stop) and should_stop():
             if not grant.used_at and grant.status in (STATUS_PENDING, STATUS_APPROVED):
                 grant.revoked = True
@@ -178,6 +182,7 @@ def consume(grant, *, expected_kind=None, expected_scope=None, should_stop=None,
             grant.uses_left = 0
             grant.reason = 'expired'
             raise ApprovalDenied('expired', '授权已过期。')
+
         if expected_kind is not None and grant.kind != expected_kind:
             raise ApprovalDenied('kind_mismatch', '授权类型不匹配。')
         if expected_scope is not None and grant.scope != canonical_scope(expected_scope):
@@ -194,6 +199,7 @@ def ask_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amou
             ttl_seconds=DEFAULT_SYNC_TTL_SECONDS, should_stop=None, run_id='', now_fn=None):
     """Collect one synchronous approval and return an ApprovalGrant (not yet consumed)."""
     clock = now_fn or _now
+    task_id = current_execution_task() if kind == 'action' else ''
     current = clock()
     expires_at = (current + timedelta(seconds=ttl_seconds)).isoformat(timespec='seconds')
     req = ApprovalRequest(
@@ -226,7 +232,8 @@ def ask_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amou
     if status == STATUS_APPROVED:
         return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_APPROVED,
                              uses_left=1, expires_at=req.expires_at, amount_cny=req.amount_cny,
-                             decided_at=finished.isoformat(timespec='seconds'), reason='approved', raw_answer=raw)
+                             decided_at=finished.isoformat(timespec='seconds'), reason='approved', raw_answer=raw,
+                             task_id=task_id)
     return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=status, uses_left=0,
                          expires_at=req.expires_at, revoked=(status == STATUS_REVOKED),
                          revoked_at=(finished.isoformat(timespec='seconds') if status == STATUS_REVOKED else ''),

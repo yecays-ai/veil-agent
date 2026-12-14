@@ -35,6 +35,7 @@ from veil.windows.windows_interaction import (
 )
 from veil.windows.screen_pop import SCREEN_POP_TOOL, SCREEN_POP_TOOL_NAMES, normalize_screen_pop_args, screen_state
 from veil.tools import tool_failures
+from veil.tools.tool_access import job_control
 
 
 VERSION = 1
@@ -641,6 +642,8 @@ class FilesystemTools:
                 return 'Lab page preview is unavailable because this character has no safe Lab folder.', '被拒绝', 'Lab preview'
             return self.lab_preview.invoke(args, should_stop=should_stop)
         if name == 'run_lab_python':
+            if 'job_id' in args:
+                return job_control(self, args)
             if getattr(self, 'lab_sandbox', None) is None:
                 return 'Lab Python execution is unavailable because this character has no safe Lab folder.', '被拒绝', 'Lab Python sandbox'
             return self.lab_sandbox.invoke(args, should_stop=should_stop)

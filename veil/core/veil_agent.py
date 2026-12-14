@@ -2009,7 +2009,7 @@ class Chat(MessageDelivery):
                     result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
-                                                                    self.approval)
+                                                                    self.approval, files=self.tools)
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)

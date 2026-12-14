@@ -88,7 +88,7 @@ class UserNotices:
         return [item for item in data['items']
                 if item.get('state') == 'pending' and item.get('kind') != 'maintenance']
 
-    def add(self, text, kind='setting'):
+    def add(self, text, kind='setting', *, execution_task_id=''):
         """Record a setting mutation after the caller confirms it actually changed."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
         if not normalized:
@@ -99,6 +99,8 @@ class UserNotices:
             item = {'id': uuid.uuid4().hex[:12], 'at': now.isoformat(),
                     'kind': str(kind or 'setting'), 'text': normalized, 'state': 'pending',
                     'wake_attempted': False, 'delivered_at': ''}
+            if execution_task_id:
+                item['execution_task_id'] = execution_task_id
             data['items'].append(item)
             self._write(data)
             if kind == 'lab_job':
@@ -188,7 +190,8 @@ class UserNotices:
                        if not item.get('wake_attempted')]
             jobs = [item for item in waiting if item.get('kind') == 'lab_job']
             if jobs:
-                return jobs
+                task_id = jobs[0].get('execution_task_id')
+                return [item for item in jobs if item.get('execution_task_id') == task_id]
             if not waiting:
                 return []
             start = datetime.fromisoformat(waiting[0]['at'])
@@ -205,6 +208,12 @@ class UserNotices:
                   else identity_text('System notice: settings saved by {user_name}.\n', self.cfg))
         return (header
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
+
+    def execution_task_for_batch(self, ids):
+        with self.lock:
+            matched = {item.get('execution_task_id') for item in self._read()['items']
+                       if item['id'] in ids and item.get('kind') == 'lab_job'}
+        return (matched.pop() or '') if len(matched) == 1 else ''
 
     def publish_batch(self, ids):
         """Record the visible timeline entry once, independently of provider success."""

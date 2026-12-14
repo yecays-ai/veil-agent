@@ -10,6 +10,7 @@ import uuid
 
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.core.agent_types import UserError
+from veil.tools.tool_access import current_execution_task
 from veil.tools.desktop_files import _sensitive_name
 from veil.life.lab_preview import _safe_lab_file
 
@@ -25,12 +26,12 @@ def python_tool():
             'Run Python yourself, offline. Send code and goal for a background job. '
             'Only listed project_files in your workspace appear read-only under /input/ with the same paths. '
             'Write results in the current directory. Reuse task_id with new code to retry on the same read-only '
-            'input snapshots. Omit task_id for new scope. Use job_id for status or stop (closes the task). '
-            'For an existing Lab script send path and Lab-relative project_files. Job controls also accept scan IDs.'),
+            'input snapshots. Omit task_id for a fresh set of inputs. '
+            'For an existing Lab script send path and Lab-relative project_files. Check or stop jobs with long_task_status.'),
         inputSchema={'type': 'object', 'properties': {
             'code': string, 'goal': string, 'path': string, 'args': strings, 'project_files': strings,
             'timeout': {'type': 'integer', 'description': 'Seconds, up to 300.'},
-            'task_id': string, 'job_id': string, 'action': {'type': 'string', 'enum': ['status', 'stop']}},
+            'task_id': string},
             'additionalProperties': False})
 
 
@@ -115,11 +116,7 @@ class LabJob:
 
     def invoke(self, args, should_stop):
         if 'job_id' in args:
-            scan = getattr(getattr(self.files, 'desktop_file_reads', None), 'scan', None)
-            if (scan and args['job_id'] == getattr(scan, 'state', {}).get('job_id')
-                    and set(args) <= {'job_id', 'action'} and args.get('action', 'status') in ('status', 'stop')):
-                return scan.invoke(self.files.desktop_file_reads,
-                                   dict(scan=args.get('action', 'status'), job_id=args['job_id']))
+
             with self.lock:
                 if (not self.state or args['job_id'] != self.state['job_id']
                         or set(args) - {'job_id', 'action'} or args.get('action', 'status') not in ('status', 'stop')):
@@ -174,7 +171,8 @@ class LabJob:
             path, data = self.files.read_workspace_input(name, remaining)
             sources[path.relative_to(self.files.workspace).as_posix()] = data
             remaining -= len(data)
-        return SimpleNamespace(id=task_id, goal=goal, sources=sources, expires=time.monotonic()+1800)
+        return SimpleNamespace(id=task_id, execution_task_id=current_execution_task(), goal=goal,
+                               sources=sources, expires=time.monotonic()+1800)
 
     def _start(self, args, should_stop):
         from veil.life.lab_sandbox import MAX_SCRIPT_BYTES
@@ -186,18 +184,22 @@ class LabJob:
                 or not all(isinstance(items, list) and all(isinstance(s, str) for s in items)
                            for items in (files, argv))):
             raise ValueError('Provide code, goal, optional project_files, args and timeout (1–300s).')
+        if goal is not None and (not isinstance(goal, str) or not goal.strip() or len(goal) > 240):
+            raise ValueError('Give a short goal for the task.')
         task = self.task
         if 'task_id' in args:
             if (not task or args['task_id'] != task.id or time.monotonic() >= task.expires
-                    or goal not in (None, task.goal) or not set(files) <= task.sources.keys()):
+                    or not set(files) <= task.sources.keys()):
                 raise ValueError('Task expired or out of scope. Request a new task with its goal and inputs.')
         else:
-            if not isinstance(goal, str) or not goal.strip() or len(goal) > 240:
+            if goal is None:
                 raise ValueError('Give a short goal for the task.')
             task = self._snapshot_task(' '.join(goal.split()), files)
         with self.lock:
             if (should_stop and should_stop()) or ('task_id' in args and self.task is not task):
                 raise ValueError('Task cancelled.')
+            if goal is not None:
+                task.goal = ' '.join(goal.split())
             self.task = task
             self._launch(task, code, argv, timeout)
             return self._reply()
@@ -205,7 +207,8 @@ class LabJob:
     def _launch(self, task, code, argv, timeout):
         self.cancel.clear()
         self.started = time.monotonic()
-        self.state = dict(job_id=uuid.uuid4().hex[:12], task_id=task.id, status='running',
+        self.state = dict(job_id=uuid.uuid4().hex[:12], task_id=task.id,
+                          execution_task_id=task.execution_task_id, status='running',
                           goal=safe_tool_activity_detail(task.goal, limit=240), tail='', files=[])
         try:
             self._save()
@@ -295,7 +298,8 @@ class LabJob:
             if status != 'stopped':
                 try:
                     self.notices.add(f"Python job {data['job_id']} {status}. Use job_id for results. "
-                                     f"Goal (data): {data['goal']}", kind='lab_job')
+                                     f"Goal (data): {data['goal']}", kind='lab_job',
+                                     execution_task_id=data.get('execution_task_id', ''))
                 except UserError:
                     data['notice_error'] = True
                     self._save()
