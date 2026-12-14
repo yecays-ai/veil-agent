@@ -611,6 +611,27 @@ def _finish_reply_later(chat, due, state, reason=''):
     return batch_id
 
 
+def request_reply(chat, output):
+    """Handle this button press once; do not turn a failed press into a scheduled task."""
+    try:
+        pending_later = chat.pending_reply_later_context(cancel=True)
+        current_request = chat_timeline.latest_user_request(chat)
+        failed_batch = chat_timeline.failed_chat_batch(chat, current_request)
+        checkpoint = chat.investigation.read()
+        resume = (chat.investigation.resume_context('continue investigation')
+                  if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
+        reply = chat.send(
+            'continue investigation' if resume else identity_text('{user_name} pressed Request Reply.', chat.cfg),
+            persist_user=False, force_reply=True, allow_auto_resume=False,
+            retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
+            extra_context='\n\n'.join(x for x in (
+                identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
+        chat.emit_reply_bubbles(output, reply)
+        chat_timeline.settle_chat_reply(chat, failed_batch)
+    except (TooLong, RequestFailed, UserError) as exc:
+        output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
+
+
 def reply_later_due(chat, due, output):
     batch_id = due.get('batch_id')
     try:

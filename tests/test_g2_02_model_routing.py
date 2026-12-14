@@ -819,6 +819,34 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNone(reopened.model_router.claim_due_paused_task(reopened))
         self.assertEqual(len(harness.calls), calls)
 
+    def test_failed_request_reply_does_not_turn_button_press_into_auto_resume(self):
+        ready = False
+
+        def provider(req):
+            if not ready:
+                return httpx.Response(503, json={'error': {'message': 'fictional outage'}})
+            return httpx.Response(200, json=_completion_json(req['model'], 'One manual reply.'))
+
+        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        _, store, _, chat, _ = self._make_chat(harness)
+
+        def press():
+            inputs = iter([ChatAction('request_reply', {}), '/quit'])
+            with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                run_chat(chat, input_fn=lambda _: next(inputs), output=lambda _: None,
+                         drop=lambda: False, start_notes=False)
+
+        press()
+        self.assertTrue(harness.calls)
+        self.assertIsNone(chat.model_router.paused_task())
+        ready = True
+        self._advance(3600)
+        press()
+        _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
+        self.assertIsNone(reopened.model_router.claim_due_paused_task(reopened))
+        self.assertEqual(sum(row.get('content') == 'One manual reply.'
+                             for row in store.read(chat.path)), 1)
+
     def test_resume_rejects_previous_session_input_even_if_task_was_already_claimed(self):
         from veil.server.chat_timeline import resume_input_is_current
 
