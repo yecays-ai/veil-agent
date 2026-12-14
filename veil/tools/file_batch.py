@@ -168,9 +168,10 @@ def format_plan_prompt(folder_label, summary, canonical_moves, cfg=None):
     lines = [identity_text(header, cfg), '完整清单如下（逐项固定，审批后新增或被修改的文件不会动）：']
     for idx, item in enumerate(canonical_moves, 1):
         if item['action'] == 'trash':
-            lines.append(f'  {idx}. [移入回收目录] {item["source"]}')
+            lines.append(f'  {idx}. [移入回收目录] {item["source"]} -> {item["trash_path"]}')
         else:
             lines.append(f'  {idx}. [移动] {item["source"]} -> {item["destination"]}')
+    lines.append('只批准这一次。整理后可凭整理编号要求撤回，原处有新文件时不会覆盖。')
     lines.append('同意按这份固定清单执行吗？y/N ')
     return '\n'.join(lines)
 
@@ -310,11 +311,18 @@ class FileBatchExecutor:
         if err:
             return None, '被拒绝', err
 
+        run_id = f'{self.id_prefix}-{datetime.now().strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:6]}'
+        trash_base = self.resolve_trash_base(folder_root, run_id)
+        planned_entries = [
+            {**item, 'fingerprint': fingerprints[item['source']],
+             'trash_path': str(trash_base / item['source']) if item['action'] == 'trash' else ''}
+            for item in canonical_moves
+        ]
         scope = {'op': self.op_name, 'folder': folder_label, 'moves': canonical_moves}
         short_summary = summary or f'整理 {folder_label}（共 {len(canonical_moves)} 项）'
         prompt = (prompt_builder(folder_label, summary, canonical_moves, self.cfg)
                   if callable(prompt_builder)
-                  else format_plan_prompt(folder_label, summary, canonical_moves, self.cfg))
+                  else format_plan_prompt(f"{folder_label}（{folder_root}）", summary, planned_entries, self.cfg))
         denied_msg = '{user_name} 没有批准这份固定文件清单，未改动任何文件。'
 
         grant = approvals.ask_now(
@@ -332,24 +340,9 @@ class FileBatchExecutor:
         except approvals.ApprovalDenied as exc:
             return None, '被拒绝', approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg)
 
-        run_id = f'{self.id_prefix}-{datetime.now().strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:6]}'
         extra_meta = {}
         if callable(before_move_hook):
             extra_meta = before_move_hook(run_id) or {}
-
-        trash_base = self.resolve_trash_base(folder_root, run_id)
-        planned_entries = []
-        for item in canonical_moves:
-            dst_abs = (trash_base.joinpath(*item['source'].split('/'))
-                       if item['action'] == 'trash'
-                       else folder_root.joinpath(*item['destination'].split('/')))
-            planned_entries.append({
-                'source': item['source'],
-                'destination': item['destination'],
-                'action': item['action'],
-                'trash_path': str(dst_abs) if item['action'] == 'trash' else '',
-                'fingerprint': fingerprints[item['source']],
-            })
 
         moved = []
         skipped = []
