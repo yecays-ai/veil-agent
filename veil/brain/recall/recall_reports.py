@@ -159,12 +159,8 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
 
 
 def _load_recall_indexes(data_root, role_id):
-    from veil.system import diagnostics as diag
     role_dir = Path(data_root) / role_id
-    snap_path = diag.snapshot_path(data_root, role_id)
-    raw_snaps = _read_all_jsonl(snap_path, max_rows=5000)
-
-    # Also read per-request JSON files under request-snapshots/ (actual runtime storage format).
+    raw_snaps = []
     snap_dir = role_dir / 'request-snapshots'
     if snap_dir.is_dir():
         try:
@@ -189,9 +185,6 @@ def _load_recall_indexes(data_root, role_id):
                     raw_snaps.append(rec)
         except OSError:
             pass
-
-    if not raw_snaps:
-        raw_snaps = diag.snapshots(data_root, role_id, '', limit=5000) or []
 
     # Deduplicate multi-step snapshots by request_id (keep latest step per request_id)
     dedup_map = {}
