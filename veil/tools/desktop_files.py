@@ -20,6 +20,8 @@ from zipfile import ZipFile
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
+from veil.tools.desktop_scan import DesktopScan, list_schema
+
 
 DESKTOP_FILE_TOOL_NAMES = frozenset({'desktop_create_file', 'desktop_move_to_trash'})
 DESKTOP_FILE_READ_TOOL_NAMES = frozenset({
@@ -57,17 +59,7 @@ _SENSITIVE_NAME = re.compile(
 _SENSITIVE_EXTENSIONS = frozenset({'.env', '.key', '.pem', '.p12', '.pfx', '.kdbx', '.sqlite', '.db',
                                    '.ini', '.conf', '.toml', '.yaml', '.yml'})
 
-DESKTOP_FILE_READ_TOOL_SCHEMAS = [SimpleNamespace(
-    name='desktop_list',
-    description=(
-        'List visible files and folders in the selected Windows user folder, or a subfolder. '
-        'Read-only; hidden items and links are skipped. Use a relative path or an empty path for the selected folder.'
-    ),
-    inputSchema={'type': 'object', 'properties': {
-        'folder': {'type': 'string', 'enum': sorted(READ_FOLDER_IDS), 'description': 'Defaults to desktop.'},
-        'path': {'type': 'string', 'description': 'Optional relative folder path; empty means the selected folder.'},
-    }, 'additionalProperties': False},
-), SimpleNamespace(
+DESKTOP_FILE_READ_TOOL_SCHEMAS = [SimpleNamespace(**list_schema(READ_FOLDER_IDS)), SimpleNamespace(
     name='desktop_find_file',
     description=(
         'Find visible files by exact filename below one selected Windows user folder. '
@@ -546,7 +538,11 @@ class DesktopFileReadTools:
     def __init__(self, enabled, *, folder_for=_known_folder, platform_enabled=None):
         self.enabled = enabled is True and (os.name == 'nt' if platform_enabled is None else bool(platform_enabled))
         self.folder_for = folder_for
+        self.scan = DesktopScan()
         self.tools = list(DESKTOP_FILE_READ_TOOL_SCHEMAS) if self.enabled else []
+
+    folders = READ_FOLDER_IDS
+    visible = staticmethod(_plain_visible)
 
     def _base(self, folder='desktop'):
         if folder not in READ_FOLDER_IDS:
@@ -558,13 +554,13 @@ class DesktopFileReadTools:
             raise OSError('The selected folder is unavailable.')
         return base.resolve(strict=True)
 
-    def _resolve_folder(self, raw, *, folder='desktop', allow_empty=False):
+    def _resolve_folder(self, raw, *, folder='desktop', allow_empty=False, base=None):
         parts = _relative_desktop_path(raw, allow_empty=allow_empty)
         if parts is None:
             return None, None
         if any(_sensitive_name(part) for part in parts):
             return None, None
-        base = self._base(folder)
+        base = base or self._base(folder)
         target = base.joinpath(*parts)
         current = base
         for part in parts:
@@ -787,6 +783,8 @@ class DesktopFileReadTools:
             return 'A JSON object of arguments is required.', '被拒绝', name
         if name == 'desktop_list':
             try:
+                if 'scan' in args:
+                    return self.scan.invoke(self, args)
                 return self._list(args)
             except (OSError, ValueError):
                 return 'The selected folder could not be listed.', '出错', _attempt_summary(args.get('folder', 'desktop'), args.get('path', ''))
