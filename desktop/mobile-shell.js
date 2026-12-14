@@ -52,17 +52,18 @@ if (window.veilMobile) {
   setInterval(refreshStyles, 5000);
   refreshStyles();
 
-  const avatar = document.querySelector('#avatar-change img.peter-avatar');
-  const headerAvatar = document.querySelector('.mobile-header-avatar');
-  const syncAvatar = () => { headerAvatar.src = avatar.getAttribute('src') || 'assets/pep.png'; };
-  new MutationObserver(syncAvatar).observe(avatar, { attributes: true, attributeFilter: ['src'] });
-  syncAvatar();
   const closeApps = () => {
     document.documentElement.classList.remove('mobile-apps-open');
     apps.setAttribute('aria-expanded', 'false');
-    apps.setAttribute('aria-label', '打开应用');
+    const isChat = document.body.dataset.currentPage === 'chat';
+    apps.setAttribute('aria-label', isChat ? '返回一起的日子' : '打开应用');
+    if (isChat) apps.removeAttribute('aria-expanded');
   };
   apps.addEventListener('click', () => {
+    if (document.body.dataset.currentPage === 'chat') {
+      document.querySelector('#phone-tabs [data-page="together"]').click();
+      return;
+    }
     const open = document.documentElement.classList.toggle('mobile-apps-open');
     apps.setAttribute('aria-expanded', String(open));
     apps.setAttribute('aria-label', open ? '关闭应用' : '打开应用');
@@ -74,5 +75,7 @@ if (window.veilMobile) {
     navigation.querySelector('[data-page="more"]').click();
     closeApps();
   });
+  new MutationObserver(closeApps).observe(document.body, { attributes: true, attributeFilter: ['data-current-page'] });
+  closeApps();
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeApps(); });
 }

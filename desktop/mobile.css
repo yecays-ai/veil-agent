@@ -1,5 +1,5 @@
-#mobile-apps, #mobile-settings, .mobile-header-avatar, #phone-tabs, #phone-settings-tabs,
-#phone-general-notifications, #phone-avatar-streak, #phone-home-mementos { display: none; }
+#mobile-apps, #mobile-settings, .phone-chat-back, #phone-tabs, #phone-settings-tabs,
+#phone-general-notifications, #phone-chat-streak, #phone-home-mementos { display: none; }
 /* Keep the close target below iOS system controls, even for full-height screenshots. */
 html.mobile .image-lightbox {
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
@@ -70,9 +70,13 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
     html.mobile body:not(.detached-window) { height: var(--phone-viewport-height, 100lvh); }
   }
   html.mobile body:not(.detached-window) .topbar .identity { grid-area: 1 / 2; display: flex; flex-direction: row; min-width: 0; justify-self: center; align-items: center; gap: 8px; }
-  html.mobile .topbar .identity .mobile-header-avatar { display: block; width: 34px; height: 34px; border-radius: 12px; object-fit: cover; }
-  html.mobile .topbar .identity h1 { margin: 0; font-size: 17px; }
-  html.mobile .topbar .identity h1 span { font-size: inherit; font-weight: 600; color: var(--veil-ink); }
+  html.mobile .topbar .identity > div { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  html.mobile .topbar .identity h1 { min-width: 0; margin: 0; font-size: 17px; }
+  html.mobile body[data-current-page="chat"] .topbar .identity { justify-self: start; }
+  html.mobile body[data-current-page="chat"] .topbar .identity h1 { font-size: 19px; }
+  html.mobile body[data-current-page="chat"] #mobile-apps .phone-chat-back { display: inline-flex; }
+  html.mobile body[data-current-page="chat"] #mobile-apps .phone-apps-icon { display: none; }
+  html.mobile .topbar .identity h1 > [data-identity-text] { font-size: inherit; font-weight: 600; color: var(--veil-ink); }
   html.mobile .topbar .identity :is(small, .topbar-crumb) { display: none; }
   html.mobile #mobile-apps, html.mobile #mobile-settings {
     display: grid; place-items: center; width: 44px; height: 44px;
@@ -125,13 +129,13 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #phone-general-notifications:has(#phone-web-push:not([hidden])) { display: block; }
   html.mobile #more-view[data-phone-settings="general"] > #chat-preferences,
   html.mobile #more-view[data-phone-settings="chat"] > :is(article:not(#chat-preferences), .settings-section) { display: none; }
-  html.mobile #phone-avatar-streak:not([hidden]) {
+  html.mobile body[data-current-page="chat"] #phone-chat-streak:not([hidden]) {
     display: inline-flex; align-items: center; gap: 2px; flex: none;
     font-size: 12px; font-variant-numeric: tabular-nums; color: var(--veil-ink);
   }
-  html.mobile .topbar #phone-avatar-streak > span { display: inline-flex; color: inherit; font-size: inherit; }
-  html.mobile #phone-avatar-streak svg { width: 16px; height: 16px; color: #be5430; fill: #efa34f; }
-  html.mobile #phone-avatar-streak[data-lit="false"] svg { color: var(--veil-soft); fill: none; }
+  html.mobile .topbar #phone-chat-streak > span { display: inline-flex; color: inherit; font-size: inherit; }
+  html.mobile #phone-chat-streak svg { width: 16px; height: 16px; color: #be5430; fill: #efa34f; }
+  html.mobile #phone-chat-streak[data-lit="false"] svg { color: var(--veil-soft); fill: none; }
   html.mobile #together-view .together-spark { display: none; }
   html.mobile #phone-home-mementos {
     display: grid; grid-template-columns: 1fr 1fr; gap: 9px;

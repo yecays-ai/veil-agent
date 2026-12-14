@@ -169,12 +169,12 @@
       pick('together-streak').textContent = data.streak ? '火花 · ' + data.streak + ' 天' : '小火花';
       pick('together-lit').textContent = data.lit_today ? '今天的火花亮着' : '今天还没聊上';
       dateInput.value = data.since; dateInput.max = data.today;
-      const badge = pick('phone-avatar-streak');
+      const badge = pick('phone-chat-streak');
       badge.hidden = !data.streak;
       badge.dataset.lit = String(data.lit_today);
       badge.title = '聊天火花 · 连续 ' + data.streak + ' 天';
       badge.setAttribute('aria-label', badge.title);
-      pick('phone-avatar-streak-count').textContent = data.streak;
+      pick('phone-chat-streak-count').textContent = data.streak;
       pick('home-first-day').textContent = data.since ? '初遇 ' + data.since.replaceAll('-', '.') : '初遇日期未设置';
       const weekStart = new Date(Date.parse(data.today) - 6 * oneDay).toISOString().slice(0,10);
       const weekMessages = Object.entries(data.activity).reduce((sum,[day,count]) => day >= weekStart && day <= data.today ? sum+count : sum,0);
