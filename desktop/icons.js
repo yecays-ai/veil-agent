@@ -49,6 +49,7 @@
     'message-square': '<path d="M21 15a4 4 0 0 1-4 4H7l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/>',
     'minimize-2': '<path d="m4 14 6 6v-4h4v-4h-4v-4zM20 10l-6-6v4h-4v4h4v4z"/>',
     'maximize-2': '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+    'flame-streak': '<path d="M12 2c.8 3 3.8 4.5 5.5 7 .6-.6.8-1.4.9-2.1C20.4 9.4 21 11.5 21 14a9 8 0 0 1-18 0c0-2.6 1.2-4.9 3.4-7.1 0 1.6.5 2.5 1.2 3C8 7.2 11 5.3 12 2Z"/><path d="M12.1 12c1.1 2.3 4 3.5 4 5.8a4.1 4.1 0 0 1-8.2 0c0-2.1 2.7-3.6 4.2-5.8Z"/>',
     'chevron-left': '<path d="m15 18-6-6 6-6"/>',
     menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     'more-horizontal': '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',

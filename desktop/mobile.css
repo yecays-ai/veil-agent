@@ -130,12 +130,17 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #more-view[data-phone-settings="general"] > #chat-preferences,
   html.mobile #more-view[data-phone-settings="chat"] > :is(article:not(#chat-preferences), .settings-section) { display: none; }
   html.mobile body[data-current-page="chat"] #phone-chat-streak:not([hidden]) {
-    display: inline-flex; align-items: center; gap: 2px; flex: none;
-    font-size: 12px; font-variant-numeric: tabular-nums; color: var(--veil-ink);
+    display: inline-flex; align-items: center; min-height: 22px; gap: 2px; flex: none;
+    padding: 1px 6px 1px 4px; border-radius: 999px;
+    background: #ffe7d7; color: #a84220;
+    font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1;
   }
   html.mobile .topbar #phone-chat-streak > span { display: inline-flex; color: inherit; font-size: inherit; }
-  html.mobile #phone-chat-streak svg { width: 16px; height: 16px; color: #be5430; fill: #efa34f; }
-  html.mobile #phone-chat-streak[data-lit="false"] svg { color: var(--veil-soft); fill: none; }
+  html.mobile .topbar #phone-chat-streak svg { width: 16px; height: 16px; stroke: none; fill: #e95624; }
+  html.mobile .topbar #phone-chat-streak svg path + path { fill: #ffc25d; }
+  html.mobile #phone-chat-streak[data-lit="false"]:not([hidden]) { background: var(--veil-accent-soft); color: var(--veil-soft); }
+  html.mobile .topbar #phone-chat-streak[data-lit="false"] svg { stroke: currentColor; fill: none; }
+  html.mobile .topbar #phone-chat-streak[data-lit="false"] svg path + path { fill: none; }
   html.mobile #together-view .together-spark { display: none; }
   html.mobile #phone-home-mementos {
     display: grid; grid-template-columns: 1fr 1fr; gap: 9px;
