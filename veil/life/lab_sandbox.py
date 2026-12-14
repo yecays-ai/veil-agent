@@ -319,7 +319,7 @@ class LabPythonSandbox:
             )
 
         # 1. Copy staged files into temp_path and record content hashes
-        initial_hashes: Dict[str, bytes] = {}
+        staged_signatures: Dict[str, Tuple[int, bytes]] = {}
         script_rel_in_lab = "/input/.main.py" if job else script_file.relative_to(self.lab).as_posix()
 
         # Workspace directory permissions for container access
@@ -344,9 +344,8 @@ class LabPythonSandbox:
                     os.chmod(dest, stat.S_IMODE(src.stat().st_mode) | stat.S_IRUSR | stat.S_IWUSR)
                 except Exception:
                     pass
-                h = self._file_hash(src)
-                if h is not None:
-                    initial_hashes[rel] = h
+                if not job and (digest := self._file_hash(dest)) is not None:
+                    staged_signatures[rel] = (dest.stat().st_size, digest)
         except Exception as exc:
             return f"Failed to stage experiment files: {exc}", "出错", summary
 
@@ -471,7 +470,7 @@ class LabPythonSandbox:
         generated_files, write_back_errors = [], []
         if state in ("成功", "出错") and not (timed_out or disk_exceeded or (job and should_stop())):
             generated_files, write_back_errors = (job.publish(temp_path, export=state == "成功") if job else
-                                                  self._sync_output_files(temp_path, initial_hashes))
+                                                  self._sync_output_files(temp_path, staged_signatures))
             if state == "成功" and write_back_errors:
                 status_desc, state = ("Partial (Exit Code: 0; file save warnings)", "部分完成") if generated_files else (
                     "Failed to save files (script exited with code 0)", "出错")
@@ -504,7 +503,7 @@ class LabPythonSandbox:
             pass
 
     def _sync_output_files(
-        self, temp_path: Path, initial_hashes: Dict[str, bytes], *, should_stop=None
+        self, temp_path: Path, staged_signatures: Dict[str, Tuple[int, bytes]], *, should_stop=None
     ) -> Tuple[List[Tuple[str, int]], List[str]]:
         """Inspect the workspace after execution and safely copy new/modified files back to Lab."""
         new_or_modified: List[Tuple[str, Path]] = []
@@ -530,27 +529,29 @@ class LabPythonSandbox:
                 except OSError:
                     continue
 
+                staged = staged_signatures.get(rel_posix)
+                if staged and stat_info.st_size == staged[0] and self._file_hash(full_path) == staged[1]:
+                    continue
                 if stat_info.st_size > MAX_FILE_BYTES:
                     errors.append(f"File '{rel_posix}' ({stat_info.st_size} bytes) exceeded per-file limit ({MAX_FILE_BYTES} bytes); skipped.")
                     continue
-                if rel_posix not in initial_hashes or self._file_hash(full_path) not in (None, initial_hashes[rel_posix]):
-                    if file_count >= MAX_GENERATED_FILES:
-                        errors.append(f"Exceeded max generated files count ({MAX_GENERATED_FILES}); '{rel_posix}' skipped.")
-                        continue
-                    if total_bytes + stat_info.st_size > MAX_TOTAL_OUTPUT_BYTES:
-                        errors.append(f"Total output size exceeded limit ({MAX_TOTAL_OUTPUT_BYTES} bytes); '{rel_posix}' skipped.")
-                        continue
+                if file_count >= MAX_GENERATED_FILES:
+                    errors.append(f"Exceeded max generated files count ({MAX_GENERATED_FILES}); '{rel_posix}' skipped.")
+                    continue
+                if total_bytes + stat_info.st_size > MAX_TOTAL_OUTPUT_BYTES:
+                    errors.append(f"Total output size exceeded limit ({MAX_TOTAL_OUTPUT_BYTES} bytes); '{rel_posix}' skipped.")
+                    continue
 
-                    # Validate filename safety
-                    try:
-                        _safe_lab_file(self.lab, rel_posix, must_exist=False)
-                    except ValueError as exc:
-                        errors.append(f"File '{rel_posix}' has an invalid path ({exc}); skipped.")
-                        continue
+                # Validate filename safety
+                try:
+                    _safe_lab_file(self.lab, rel_posix, must_exist=False)
+                except ValueError as exc:
+                    errors.append(f"File '{rel_posix}' has an invalid path ({exc}); skipped.")
+                    continue
 
-                    new_or_modified.append((rel_posix, full_path))
-                    total_bytes += stat_info.st_size
-                    file_count += 1
+                new_or_modified.append((rel_posix, full_path))
+                total_bytes += stat_info.st_size
+                file_count += 1
 
         saved: List[Tuple[str, int]] = []
         for rel_posix, src_path in new_or_modified:

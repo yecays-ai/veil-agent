@@ -245,7 +245,23 @@ class JobTests(NoticeFixture):
         self.assertGreater(len({row['request_id'] for row in work}), 1)
 
     def test_pending_status_answers_without_another_tool_poll(self):
+        self._check_job_waiting_reply(completes_before_reply=False)
+
+    def test_completion_during_text_only_step_stays_pending_for_next_wake(self):
+        self._check_job_waiting_reply(completes_before_reply=True)
+
+    def _check_job_waiting_reply(self, *, completes_before_reply):
+        from veil.chat.tool_turn import ToolTurn
         started, resume = threading.Event(), threading.Event()
+        request_step = ToolTurn._request_step
+
+        def step(turn, index):
+            if completes_before_reply and turn.waiting_for_job:
+                self.assertTrue(started.wait(2))
+                resume.set()
+                self.job.worker.join(3)
+                self.assertEqual(self.job.snapshot()['status'], 'done')
+            return request_step(turn, index)
 
         def run(**kwargs):
             started.set()
@@ -258,6 +274,9 @@ class JobTests(NoticeFixture):
             calls.append(kwargs.get('tools'))
             if len(calls) == 3:
                 self.assertIsNone(calls[-1])
+                if completes_before_reply:
+                    completed = 'Python job ' + self.job.snapshot()['job_id'] + ' done.'
+                    self.assertNotIn(completed, str(messages))
                 # A relay may emit another tool call despite receiving no tool schemas.
                 # The already-running job is not a step-limit failure in that case.
                 bogus = SimpleNamespace(id='extra', function=SimpleNamespace(name='long_task_status', arguments='{}'))
@@ -273,17 +292,21 @@ class JobTests(NoticeFixture):
             return msg, 20, 5, 0
 
         self.model.side_effect = model
-        with patch.object(self.sandbox, '_run_sandbox', side_effect=run):
+        with (patch.object(self.sandbox, '_run_sandbox', side_effect=run),
+              patch.object(ToolTurn, '_request_step', step)):
             try:
                 self.assertEqual(self.chat.send('Prepare a file'), '')
                 self.assertTrue(started.wait(2))
                 self.assertEqual(len(calls), 3)
-                self.assertEqual(self.job.snapshot()['status'], 'running')
+                expected = 'done' if completes_before_reply else 'running'
+                self.assertEqual(self.job.snapshot()['status'], expected)
             finally:
                 resume.set()
                 if self.job.worker:
                     self.job.worker.join(3)
         self.assertEqual(self.job.snapshot()['status'], 'done')
+        self.assertTrue(self.chat.user_notices.due_wake())
+        self.assertIn(self.job.snapshot()['job_id'], self.chat.user_notices.chat_context())
 
 
     def test_failed_run_can_be_corrected_without_overwriting_original(self):
@@ -320,10 +343,13 @@ class JobTests(NoticeFixture):
         work = self.root / 'outputs'
         work.mkdir()
         (work / 'too-large.txt').write_bytes(b'x' * (MAX_FILE_BYTES + 1))
+        (work / 'grown.txt').write_bytes(b'x' * (MAX_FILE_BYTES + 1))
         (work / 'ordinary.txt').write_text('keep')
         with patch.object(self.sandbox, '_file_hash', side_effect=AssertionError('unneeded hash')):
-            saved, errors = self.sandbox._sync_output_files(work, {'too-large.txt': b'old'})
-        self.assertIn('too-large.txt', errors[0])
+            saved, errors = self.sandbox._sync_output_files(work, {'grown.txt': (3, b'old')})
+        self.assertEqual(len(errors), 2)
+        self.assertIn('too-large.txt', str(errors))
+        self.assertIn('grown.txt', str(errors))
         self.assertEqual(len(saved), 1)
         self.assertEqual(self.sandbox._sync_output_files(work, {}, should_stop=lambda: True), ([], []))
 

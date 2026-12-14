@@ -142,6 +142,29 @@ class LabSandboxExecutionTests(unittest.TestCase):
         self.assertIn("Status: Success (Exit Code: 0)", res)
         self.assertIn("Answer: 42", res)
 
+    def test_large_staged_input_is_only_rejected_if_changed(self):
+        sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
+        source = self.lab / "large.csv"
+        original = b"x" * (MAX_FILE_BYTES + 1)
+        source.write_bytes(original)
+
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                def launch(cmd, **kwargs):
+                    workspace = Path(cmd[cmd.index("-v") + 1].split(":/workspace", 1)[0])
+                    with (workspace / source.name).open("r+b" if changed else "rb") as staged:
+                        self.assertEqual(staged.read(1), b"x")
+                        if changed:
+                            staged.seek(0)
+                            staged.write(b"y")
+                    return Mock(returncode=0, poll=Mock(return_value=0), stdout=io.StringIO(), stderr=io.StringIO())
+
+                with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"):
+                    result, _, _ = sandbox.invoke({"path": "good.py", "project_files": [source.name]})
+                self.assertIn("Failed to save files" if changed else "Status: Success (Exit Code: 0)", result)
+                self.assertEqual(result.saved_files, ())
+                self.assertEqual(source.read_bytes(), original)
+
     def test_zero_exit_with_no_saved_outputs_is_not_partial(self):
         sandbox = LabPythonSandbox(self.lab, enabled=True, docker_check_fn=lambda: (True, "29.0", "linux"))
         proc = Mock(returncode=0, poll=Mock(return_value=0), stdout=io.StringIO(), stderr=io.StringIO())
