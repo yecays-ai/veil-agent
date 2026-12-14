@@ -58,7 +58,7 @@ class DesktopTidyTests(unittest.TestCase):
     def test_native_composition_and_publish_use_real_folder_guards(self):
         import json
         from veil.tools.desktop_files import DesktopFileReadTools, DesktopFileTools
-        from veil.tools.desktop_tidy import FOLDED_WINDOWS_FILES, windows_files_schema
+        from veil.tools.desktop_tidy import windows_file_tools
         from veil.tools.tools_agent import FilesystemTools, permitted_tools
 
         docs = self.root / 'Documents'
@@ -70,14 +70,14 @@ class DesktopTidyTests(unittest.TestCase):
         tidy = self._make_tools()
         fs = FilesystemTools.__new__(FilesystemTools)
         fs.desktop_file_reads, fs.desktop_files, fs.desktop_tidy = read, own, tidy
-        fs.tools = [*read.tools, *own.tools, *tidy.tools, windows_files_schema()]
+        fs.tools = windows_file_tools(own, read, tidy)
         schemas = permitted_tools(fs.tools)
         offered = {schema['function']['name'] for schema in schemas}
         self.assertIn('windows_files', offered)
         from veil.tools.tool_groups import BUDGET
         self.assertLessEqual(len(json.dumps(next(s for s in schemas if s['function']['name'] == 'windows_files')).encode()),
                              BUDGET['tool'])
-        self.assertFalse(offered & FOLDED_WINDOWS_FILES)
+        self.assertEqual(offered, {'windows_files', 'desktop_read_image'})
         (self.desktop / 'old.txt').write_text('old original')
         (self.desktop / 'other.txt').write_text('preserve')
         prompts = []
@@ -99,6 +99,16 @@ class DesktopTidyTests(unittest.TestCase):
         self.assertEqual(len(prompts), 1)
         self.assertIn('old.txt', prompts[0])
         self.assertNotIn('other.txt', prompts[0])
+        result, state, _ = fs.invoke('windows_files', {'create': [
+            {'path': 'first.txt', 'content': 'first'},
+            {'path': 'invalid.txt', 'content': chr(0xD800)},
+            {'path': 'last.txt', 'content': 'last'},
+        ]})
+        self.assertEqual(state, '部分完成', result)
+        self.assertEqual([step['state'] for step in json.loads(result)], ['成功', '被拒绝', '成功'])
+        self.assertTrue((self.desktop / 'first.txt').exists())
+        self.assertFalse((self.desktop / 'invalid.txt').exists())
+        self.assertTrue((self.desktop / 'last.txt').exists())
         artifact = self.root / 'rows.csv'
         artifact.write_bytes(b'sku,total\nS01,1521\n')
         fs.read_workspace_input = lambda filename, limit: (artifact, artifact.read_bytes())

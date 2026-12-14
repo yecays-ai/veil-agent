@@ -312,7 +312,7 @@ class ToolTurn:
 
     def _request_step(self, step):
         chat = self.chat
-        if step and not self.autonomy and getattr(chat, 'lab_job', None):
+        if step and not self.autonomy and not self.waiting_for_job and getattr(chat, 'lab_job', None):
             update = chat.user_notices.chat_context(jobs_only=True)
             if update:
                 self.loop_messages.append({'role': 'system', 'content': update})
@@ -874,7 +874,7 @@ class ToolTurn:
             if checkpoint_name == 'windows_files' and isinstance(args, dict):
                 classified_side_effect = bool({'create', 'publish', 'moves', 'undo', 'scan'} & args.keys())
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
-            lab_job = (checkpoint_name == 'run_lab_python' and isinstance(args, dict) and bool({'code', 'job_id'} & args.keys())
+            lab_job = (checkpoint_name == 'run_lab_python' and isinstance(args, dict) and bool({'code', 'task_id', 'outputs'} & args.keys())
                        or checkpoint_name == 'long_task_status' and isinstance(args, dict) and 'job_id' in args)
             if lab_job and 'job_id' in args:
                 classified_side_effect = args.get('action') == 'stop'

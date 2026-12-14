@@ -177,5 +177,5 @@ def job_control(files, args):
     if job_id == getattr(scan, 'state', {}).get('job_id'):
         return reader.invoke('desktop_list', {'scan': action, 'job_id': job_id})
     if lab:
-        return lab.invoke(args, None)
+        return lab.control(job_id, action)
     return 'Unknown job.', '被拒绝', 'job'

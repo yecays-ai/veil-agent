@@ -359,7 +359,11 @@ class DesktopFileTools:
         replace = args.get('replace', False)
         if not isinstance(content, str) or type(replace) is not bool:
             return 'Use folder desktop, documents or pictures, a relative path, and text content.', '被拒绝', name
-        return self._write(folder, raw, content.encode('utf-8'), replace=replace)
+        try:
+            data = content.encode('utf-8')
+        except UnicodeEncodeError:
+            return 'File content must be valid Unicode text.', '被拒绝', name
+        return self._write(folder, raw, data, replace=replace)
 
     def publish(self, read_workspace, folder, source, target):
         """Place a validated workspace artifact in an authorized native output folder."""

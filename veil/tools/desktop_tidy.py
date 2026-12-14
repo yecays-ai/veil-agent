@@ -2,9 +2,8 @@
 from types import SimpleNamespace
 from threading import Lock
 
-from veil.core.agent_types import identity_text
 from veil.tools.desktop_files import (
-    DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES, READ_FOLDER_IDS,
+    READ_FOLDER_IDS,
     DesktopFileReadTools, DesktopFileTools, _known_folder,
 )
 from veil.tools.file_batch import FileBatchExecutor, MAX_MOVES_PER_PLAN
@@ -270,8 +269,6 @@ class DesktopTidyTools:
 # The public host-file tool combines operations. Existing executors retain their own
 # path/ownership checks and the fixed move list is still the only original-file grant.
 WINDOWS_FILES_TOOL = 'windows_files'
-FOLDED_WINDOWS_FILES = (DESKTOP_FILE_TOOL_NAMES | DESKTOP_TIDY_TOOL_NAMES |
-                        DESKTOP_FILE_READ_TOOL_NAMES) - {'desktop_read_image'}
 
 
 def windows_files_schema():
@@ -310,7 +307,7 @@ def run_windows_files(manager, args, approval, should_stop):
     steps = []
     for key, tool, target in (('list', 'desktop_list', 'path'), ('find', 'desktop_find_file', 'name'),
                               ('read', 'desktop_read_text_file', 'path'), ('scan', 'desktop_list', 'top')):
-        if key not in args:
+        if key not in args or key == 'list' and 'scan' in args:
             continue
         params = {target: args[key], 'folder': folder}
         if key == 'list' and params['path'] == '.':
@@ -367,30 +364,11 @@ def bind_desktop_tools(tools, cfg, store, windows_interaction, lab_for, *, windo
                             trash_root=role_data / 'desktop_tidy_trash',
                             icon_manager_for=lambda: getattr(windows_interaction, 'desktop_icons_manager', None),
                             cfg=cfg)
-    tools.extend([*files.tools, *reads.tools, *tidy.tools])
-    if files.enabled and reads.enabled and tidy.enabled:
-        tools.append(windows_files_schema())
+    tools.extend(windows_file_tools(files, reads, tidy))
     return files, reads, tidy
 
 
-def describe_desktop_tools(names, cfg):
-    description = ''
-    if WINDOWS_FILES_TOOL in names:
-        names = set(names) - FOLDED_WINDOWS_FILES
-    if any(name in DESKTOP_FILE_TOOL_NAMES for name in names):
-        description += (identity_text("desktop_create_file creates new files in {user_name}'s Desktop, Documents or Pictures "
-                        'folder without asking, and can rewrite files you created there; '
-                        'desktop_move_to_trash moves those into lab/trash/. These create tools never change {user_name}\'s own files. ', cfg))
-    if any(name in DESKTOP_TIDY_TOOL_NAMES for name in names):
-        description += (identity_text(
-            'desktop_tidy_apply organizes files in {user_name}\'s Desktop/Documents/Pictures/Downloads using one '
-            'fixed move/trash list approved once by {user_name}; desktop_tidy_revert safely restores files first '
-            '(never overwriting new files at original paths) and then restores the desktop icon snapshot. ',
-            cfg,
-        ))
-    if any(name in DESKTOP_FILE_READ_TOOL_NAMES for name in names):
-        description += (identity_text('Read-only access to visible items in {user_name}\'s Windows Desktop, Documents, Downloads '
-                        'and Pictures: list folders, find exact filenames, read .txt/.md up to 256 KB, '
-                        'read .docx/text PDF up to 5 MB in 12,000-character segments, and view JPG/PNG. '
-                        'Hidden, sensitive-looking, unsupported, linked, too-large and out-of-folder paths are refused. ', cfg))
-    return description
+def windows_file_tools(files, reads, tidy):
+    if files.enabled and reads.enabled and tidy.enabled:
+        return [windows_files_schema(), *(tool for tool in reads.tools if tool.name == 'desktop_read_image')]
+    return [*files.tools, *reads.tools, *tidy.tools]

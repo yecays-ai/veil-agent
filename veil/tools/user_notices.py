@@ -287,8 +287,9 @@ class UserNotices:
                 return ''
             pending = [item for item in self._pending_items(self._read())
                        if (item.get('kind') == 'lab_job' and not item.get('timeline'))
-                       or (not jobs_only and item.get('wake_attempted') and item.get('id') not in self._publishing)]
+                       or (not jobs_only and item.get('wake_attempted'))]
             self._job_pending = any(item.get('kind') == 'lab_job' for item in pending)
+            pending = [item for item in pending if item.get('id') not in self._publishing]
             if not pending:
                 return active
             lines = [BLOCK_TITLE]

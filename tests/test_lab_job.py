@@ -41,7 +41,10 @@ class JobTests(NoticeFixture):
         self.addCleanup(self.job.close)
 
     def invoke(self, **args):
-        result, state, _ = self.tools.invoke('run_lab_python', args, self.chat.approval)
+        if 'job_id' in args:
+            result, state, _ = self.chat.long_tasks.invoke('long_task_status', args, files=self.tools)
+        else:
+            result, state, _ = self.tools.invoke('run_lab_python', args, self.chat.approval)
         self.assertEqual(state, '成功', result)
         return json.loads(result)
 
@@ -117,7 +120,7 @@ class JobTests(NoticeFixture):
                 self.assertIn('include totals', text)
                 self.assertIn('Python job', text)
                 import re
-                name, args = 'tinker_in_lab', {'job_id': re.search(r'Python job ([0-9a-f]{12})', text)[1]}
+                name, args = 'long_task_status', {'job_id': re.search(r'Python job ([0-9a-f]{12})', text)[1]}
             elif len(transcript) == 5:
                 self.assertIn('Exit Code: 0', text)
                 receipt = messages[-1]['content']
@@ -261,7 +264,8 @@ class JobTests(NoticeFixture):
                 return SimpleNamespace(content='', tool_calls=[bogus]), 20, 5, 0
             args = ({'goal': 'Prepare a file', 'code': 'print(1)'} if len(calls) == 1 else
                     {'job_id': re.search(r'job_id[^a-f0-9]+([a-f0-9]{12})', str(messages[-1]))[1]})
-            function = {'name': 'tinker_in_lab', 'arguments': json.dumps(args)}
+            function = {'name': 'tinker_in_lab' if len(calls) == 1 else 'long_task_status',
+                        'arguments': json.dumps(args)}
             call = SimpleNamespace(id=f'call-{len(calls)}', function=SimpleNamespace(**function))
             msg = SimpleNamespace(content='', tool_calls=[call], reasoning_content=None,
                                   model_dump=lambda **_: {'role': 'assistant', 'tool_calls': [
@@ -309,6 +313,19 @@ class JobTests(NoticeFixture):
         self.chat.approval.assert_not_called()
         self.assertEqual(original.read_text(), 'original')
         self.assertEqual((self.workspace / done['files'][0]).read_text(), 'corrected')
+
+    def test_output_checks_skip_oversize_before_hash_and_honor_stop(self):
+        from veil.life.lab_sandbox import MAX_FILE_BYTES
+
+        work = self.root / 'outputs'
+        work.mkdir()
+        (work / 'too-large.txt').write_bytes(b'x' * (MAX_FILE_BYTES + 1))
+        (work / 'ordinary.txt').write_text('keep')
+        with patch.object(self.sandbox, '_file_hash', side_effect=AssertionError('unneeded hash')):
+            saved, errors = self.sandbox._sync_output_files(work, {'too-large.txt': b'old'})
+        self.assertIn('too-large.txt', errors[0])
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(self.sandbox._sync_output_files(work, {}, should_stop=lambda: True), ([], []))
 
     def test_python_can_deliver_to_two_native_folders_without_approval(self):
         from veil.tools.desktop_files import DesktopFileTools

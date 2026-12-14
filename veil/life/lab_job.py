@@ -32,7 +32,7 @@ def python_tool(*, native_outputs=False):
             'For an existing Lab script send path and Lab-relative project_files. Check or stop jobs with long_task_status.'),
         inputSchema={'type': 'object', 'properties': {
             'code': string, 'goal': string, 'path': string, 'args': strings, 'project_files': strings,
-            'timeout': {'type': 'integer', 'description': 'Seconds, up to 300.'},
+            'timeout': {'type': 'integer', 'description': 'Seconds: path-only scripts up to 30, background jobs up to 300.'},
             'task_id': string, **({'outputs': {'type': 'array', 'maxItems': 8, 'items': {
                 'type': 'object', 'properties': {'file': string, 'folder': {'type': 'string', 'enum': sorted(FOLDER_IDS)},
                                                  'path': string},
@@ -119,16 +119,15 @@ class LabJob:
             self.stop(self.state['job_id'])
             self.worker.join(timeout=15)
 
-    def invoke(self, args, should_stop):
-        if 'job_id' in args:
+    def control(self, job_id, action):
+        with self.lock:
+            if job_id != self.state.get('job_id'):
+                return 'Unknown job.', '被拒绝', 'Python'
+            if action == 'stop':
+                self.stop(job_id)
+            return self._reply()
 
-            with self.lock:
-                if (not self.state or args['job_id'] != self.state['job_id']
-                        or set(args) - {'job_id', 'action'} or args.get('action', 'status') not in ('status', 'stop')):
-                    return 'Unknown job or action.', '被拒绝', 'Python'
-                if args.get('action') == 'stop':
-                    self.stop(args['job_id'])
-                return self._reply()
+    def invoke(self, args, should_stop):
         if not self.submitting.acquire(blocking=False):
             return 'Another task is staging inputs.', '被拒绝', 'Python'
         try:
@@ -275,7 +274,7 @@ class LabJob:
         with tempfile.TemporaryDirectory(dir=lab, prefix='.pending-') as tmp:
             folder = Path(tmp) / name
             folder.mkdir()
-            saved, errors = LabPythonSandbox(folder)._sync_output_files(work, {})
+            saved, errors = LabPythonSandbox(folder)._sync_output_files(work, {}, should_stop=self.cancel.is_set)
             with self.lock:
                 if self.cancel.is_set():
                     return [], []
@@ -332,7 +331,7 @@ class LabJob:
             self._save()
             if status != 'stopped':
                 try:
-                    self.notices.add(f"Python job {data['job_id']} {status}. Use job_id for results. "
+                    self.notices.add(f"Python job {data['job_id']} {status}. Use long_task_status with job_id for results. "
                                      f"Goal (data): {data['goal']}", kind='lab_job',
                                      execution_task_id=data.get('execution_task_id', ''))
                 except UserError:

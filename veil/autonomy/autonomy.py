@@ -237,35 +237,30 @@ def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name
             if tool.get('state') != '成功' or tool.get('result_state') in ('已截断', '结果过长'):
                 continue
             tool_name = canonical(tool.get('tool'))
-            raw = tool.get('path')
-            if (tool_name == 'read_multiple_files' or tool.get('batch_read') is True) and isinstance(raw, str):
-                raws = [part.strip() for part in raw.split(',') if part.strip()]
-            elif tool_name == 'read_text_file':
-                raws = [raw]
-            else:
+            if tool_name != 'read_text_file' or tool.get('batch_read') is True:
                 continue
-            for raw in raws:
-                if not isinstance(raw, str) or not raw.strip():
+            raw = tool.get('path')
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                path = (root / raw.replace('\\', '/')).resolve()
+                if not path.is_relative_to(root) or not path.is_file():
                     continue
-                try:
-                    path = (root / raw.replace('\\', '/')).resolve()
-                    if not path.is_relative_to(root) or not path.is_file():
-                        continue
-                    info = path.stat()
-                except (OSError, ValueError):
-                    continue
-                if started is not None and info.st_mtime > started.timestamp():
-                    continue
-                key = str(path).casefold()
-                if key in seen:
-                    continue
-                seen.add(key)
-                stamp = started.strftime('%m-%d %H:%M') if started else 'an earlier wake'
-                size = info.st_size
-                size_text = f'{size / 1024:.1f} KB' if size >= 1024 else f'{size} B'
-                lines.append(f'- {_display_path(raw)} - read {stamp}, {size_text}, unchanged since.')
-                if len(lines) >= limit:
-                    return lines
+                info = path.stat()
+            except (OSError, ValueError):
+                continue
+            if started is not None and info.st_mtime > started.timestamp():
+                continue
+            key = str(path).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            stamp = started.strftime('%m-%d %H:%M') if started else 'an earlier wake'
+            size = info.st_size
+            size_text = f'{size / 1024:.1f} KB' if size >= 1024 else f'{size} B'
+            lines.append(f'- {_display_path(raw)} - read {stamp}, {size_text}, unchanged since.')
+            if len(lines) >= limit:
+                return lines
     return lines
 
 

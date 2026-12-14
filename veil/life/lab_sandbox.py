@@ -119,7 +119,7 @@ class LabPythonSandbox:
         if not self.enabled:
             return "Lab Python execution is disabled by configuration.", "被拒绝", summary
 
-        if isinstance(args, dict) and {'code', 'job_id', 'task_id', 'action', 'outputs'} & args.keys():
+        if isinstance(args, dict) and {'code', 'task_id', 'outputs'} & args.keys():
             if not self.jobs or (should_stop and should_stop()):
                 return "Background execution unavailable.", "被拒绝", summary
             return self.jobs.invoke(args, should_stop)
@@ -504,7 +504,7 @@ class LabPythonSandbox:
             pass
 
     def _sync_output_files(
-        self, temp_path: Path, initial_hashes: Dict[str, bytes]
+        self, temp_path: Path, initial_hashes: Dict[str, bytes], *, should_stop=None
     ) -> Tuple[List[Tuple[str, int]], List[str]]:
         """Inspect the workspace after execution and safely copy new/modified files back to Lab."""
         new_or_modified: List[Tuple[str, Path]] = []
@@ -514,8 +514,12 @@ class LabPythonSandbox:
         file_count = 0
 
         for root, dirs, files in os.walk(temp_path):
+            if should_stop and should_stop():
+                return [], errors
             dirs[:] = [d for d in dirs if not _is_reparse_point(Path(root) / d)]
             for file_name in files:
+                if should_stop and should_stop():
+                    return [], errors
                 full_path = Path(root) / file_name
                 if _is_reparse_point(full_path) or not full_path.is_file():
                     continue
@@ -526,13 +530,10 @@ class LabPythonSandbox:
                 except OSError:
                     continue
 
-                # Check if new or modified by content hash
-                current_hash = self._file_hash(full_path)
-                if rel_posix not in initial_hashes or (current_hash is not None and initial_hashes[rel_posix] != current_hash):
-                    # Validate relative path and file size
-                    if stat_info.st_size > MAX_FILE_BYTES:
-                        errors.append(f"File '{rel_posix}' ({stat_info.st_size} bytes) exceeded per-file limit ({MAX_FILE_BYTES} bytes); skipped.")
-                        continue
+                if stat_info.st_size > MAX_FILE_BYTES:
+                    errors.append(f"File '{rel_posix}' ({stat_info.st_size} bytes) exceeded per-file limit ({MAX_FILE_BYTES} bytes); skipped.")
+                    continue
+                if rel_posix not in initial_hashes or self._file_hash(full_path) not in (None, initial_hashes[rel_posix]):
                     if file_count >= MAX_GENERATED_FILES:
                         errors.append(f"Exceeded max generated files count ({MAX_GENERATED_FILES}); '{rel_posix}' skipped.")
                         continue
@@ -553,6 +554,8 @@ class LabPythonSandbox:
 
         saved: List[Tuple[str, int]] = []
         for rel_posix, src_path in new_or_modified:
+            if should_stop and should_stop():
+                break
             tmp_dest = None
             try:
                 dest_path = _safe_lab_file(self.lab, rel_posix, must_exist=False)
