@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-12T01:15:29+00:00",
-  "week": "2026-W50",
-  "revision": "90ec9604d78b3a85acffe494341889e645e43fcd",
+  "generated_at": "2026-12-14T15:37:59+00:00",
+  "week": "2026-W51",
+  "revision": "be0f798dcd6dacea60293d8a512c20fef0f5391b",
   "tools": [
     {
       "id": "vulture",
       "name": "Vulture 死代码",
       "status": "ok",
       "version": "2.16",
-      "duration_seconds": 2.82,
+      "duration_seconds": 2.33,
       "findings": [
         {
           "id": "dac9a63b49487af4",
@@ -21,7 +21,7 @@
           "line": 109,
           "message": "unused variable 'activation'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/recall/recall_delivery.py#L109"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/recall/recall_delivery.py#L109"
         },
         {
           "id": "001dfaf541355d71",
@@ -33,7 +33,7 @@
           "line": 70,
           "message": "unused variable 'newurl'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/web_tools.py#L70"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/web_tools.py#L70"
         },
         {
           "id": "503d6419428c1762",
@@ -42,10 +42,10 @@
           "kind": "advice",
           "rule": "unused-code",
           "path": "veil/server/web_agent.py",
-          "line": 163,
+          "line": 157,
           "message": "unused variable 'memory_port'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/web_agent.py#L163"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/web_agent.py#L157"
         }
       ],
       "raw_count": 3,
@@ -56,7 +56,7 @@
       "name": "Radon 复杂度",
       "status": "ok",
       "version": "6.0.1",
-      "duration_seconds": 1.78,
+      "duration_seconds": 1.5,
       "findings": [
         {
           "id": "4a0105e20384ca99",
@@ -71,7 +71,7 @@
           "complexity": 164,
           "rank": "F",
           "length": 278,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/diagnostics.py#L596"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/diagnostics.py#L596"
         },
         {
           "id": "03bad7b78f56d149",
@@ -86,7 +86,7 @@
           "complexity": 144,
           "rank": "F",
           "length": 354,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L1085"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L1085"
         },
         {
           "id": "c18bad8ff750f7f2",
@@ -101,22 +101,67 @@
           "complexity": 139,
           "rank": "F",
           "length": 521,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_interaction.py#L1351"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_interaction.py#L1351"
         },
         {
-          "id": "fdf6f4b69a74222c",
+          "id": "40f3ea98d69f1305",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
           "path": "veil/brain/event_memory.py",
-          "line": 426,
-          "message": "record 复杂度 127（等级 F）",
+          "line": 393,
+          "message": "record 复杂度 125（等级 F）",
           "symbol": "record",
-          "complexity": 127,
+          "complexity": 125,
           "rank": "F",
-          "length": 285,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/event_memory.py#L426"
+          "length": 258,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/event_memory.py#L393"
+        },
+        {
+          "id": "77ba95c2492792e1",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/brain/cognitive_consolidation.py",
+          "line": 514,
+          "message": "_read_db_memories 复杂度 121（等级 F）",
+          "symbol": "_read_db_memories",
+          "complexity": 121,
+          "rank": "F",
+          "length": 180,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/cognitive_consolidation.py#L514"
+        },
+        {
+          "id": "18aaba9b4f2180d8",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/chat/tool_turn.py",
+          "line": 803,
+          "message": "_execute_tool_calls 复杂度 116（等级 F）",
+          "symbol": "_execute_tool_calls",
+          "complexity": 116,
+          "rank": "F",
+          "length": 210,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/tool_turn.py#L803"
+        },
+        {
+          "id": "7f602a827ecc7418",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/life/life_records.py",
+          "line": 190,
+          "message": "write 复杂度 110（等级 F）",
+          "symbol": "write",
+          "complexity": 110,
+          "rank": "F",
+          "length": 108,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/life_records.py#L190"
         },
         {
           "id": "7318425340c21af0",
@@ -131,97 +176,52 @@
           "complexity": 108,
           "rank": "F",
           "length": 327,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_health.py#L734"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_health.py#L734"
         },
         {
-          "id": "68b1e4ec9512e6df",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/chat/tool_turn.py",
-          "line": 794,
-          "message": "_execute_tool_calls 复杂度 108（等级 F）",
-          "symbol": "_execute_tool_calls",
-          "complexity": 108,
-          "rank": "F",
-          "length": 199,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/tool_turn.py#L794"
-        },
-        {
-          "id": "cd146f7bf33f9771",
+          "id": "3288fbc6f01d31cf",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
           "path": "veil/brain/memory_native.py",
-          "line": 894,
-          "message": "_hold 复杂度 106（等级 F）",
+          "line": 633,
+          "message": "_hold 复杂度 108（等级 F）",
           "symbol": "_hold",
-          "complexity": 106,
+          "complexity": 108,
           "rank": "F",
-          "length": 190,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/memory_native.py#L894"
+          "length": 189,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/memory_native.py#L633"
         },
         {
-          "id": "61732d6b02f345e6",
+          "id": "5e620b8322220a07",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
-          "path": "veil/brain/memory_agent.py",
-          "line": 1052,
-          "message": "context 复杂度 101（等级 F）",
-          "symbol": "context",
-          "complexity": 101,
-          "rank": "F",
-          "length": 295,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/memory_agent.py#L1052"
-        },
-        {
-          "id": "19da6601af1b1e16",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/brain/cognitive_consolidation.py",
-          "line": 576,
-          "message": "_read_db_memories 复杂度 100（等级 F）",
-          "symbol": "_read_db_memories",
+          "path": "veil/chat/request_context.py",
+          "line": 706,
+          "message": "assemble 复杂度 100（等级 F）",
+          "symbol": "assemble",
           "complexity": 100,
           "rank": "F",
-          "length": 158,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/cognitive_consolidation.py#L576"
+          "length": 213,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/request_context.py#L706"
         },
         {
-          "id": "bb5151bb69f7ba14",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/life/life_records.py",
-          "line": 146,
-          "message": "write 复杂度 96（等级 F）",
-          "symbol": "write",
-          "complexity": 96,
-          "rank": "F",
-          "length": 98,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/life_records.py#L146"
-        },
-        {
-          "id": "2c412d7698fb16e3",
+          "id": "9bb83c3facf5c009",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
           "path": "veil/core/veil_agent.py",
-          "line": 1993,
+          "line": 1855,
           "message": "_execute_tool_call 复杂度 95（等级 F）",
           "symbol": "_execute_tool_call",
           "complexity": 95,
           "rank": "F",
-          "length": 234,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L1993"
+          "length": 221,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L1855"
         },
         {
           "id": "c23c784b18af846d",
@@ -236,52 +236,37 @@
           "complexity": 92,
           "rank": "F",
           "length": 187,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_p4_api.py#L143"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_p4_api.py#L143"
         },
         {
-          "id": "05da5ca724cb005b",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/chat/request_context.py",
-          "line": 726,
-          "message": "assemble 复杂度 92（等级 F）",
-          "symbol": "assemble",
-          "complexity": 92,
-          "rank": "F",
-          "length": 199,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/request_context.py#L726"
-        },
-        {
-          "id": "fa00f047b20f81fe",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/brain/experience_memory.py",
-          "line": 1316,
-          "message": "_digest 复杂度 90（等级 F）",
-          "symbol": "_digest",
-          "complexity": 90,
-          "rank": "F",
-          "length": 229,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/experience_memory.py#L1316"
-        },
-        {
-          "id": "14b67c9f9eeef5d6",
+          "id": "5505710aac0f6218",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
           "path": "veil/core/veil_agent.py",
-          "line": 473,
+          "line": 475,
           "message": "tool_schemas 复杂度 90（等级 F）",
           "symbol": "tool_schemas",
           "complexity": 90,
           "rank": "F",
           "length": 129,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L473"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L475"
+        },
+        {
+          "id": "7830d64ff0a3d9e8",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/brain/memory_native.py",
+          "line": 283,
+          "message": "_trace 复杂度 89（等级 F）",
+          "symbol": "_trace",
+          "complexity": 89,
+          "rank": "F",
+          "length": 135,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/memory_native.py#L283"
         },
         {
           "id": "8f2a7e37464c5923",
@@ -296,7 +281,7 @@
           "complexity": 85,
           "rank": "F",
           "length": 178,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/diagnostics.py#L907"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/diagnostics.py#L907"
         },
         {
           "id": "bd15897fa944d1a4",
@@ -311,22 +296,67 @@
           "complexity": 83,
           "rank": "F",
           "length": 211,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/backup_restore.py#L716"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/backup_restore.py#L716"
         },
         {
-          "id": "4ecacb45b86a1005",
+          "id": "414ee598482c8e1b",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
-          "path": "veil/brain/memory_native.py",
-          "line": 591,
-          "message": "_trace 复杂度 78（等级 F）",
-          "symbol": "_trace",
-          "complexity": 78,
+          "path": "veil/brain/memory_agent.py",
+          "line": 1048,
+          "message": "context 复杂度 82（等级 F）",
+          "symbol": "context",
+          "complexity": 82,
           "rank": "F",
-          "length": 126,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/memory_native.py#L591"
+          "length": 248,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/memory_agent.py#L1048"
+        },
+        {
+          "id": "bacab5ac7080a375",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/chat/delivery.py",
+          "line": 643,
+          "message": "send_message 复杂度 81（等级 F）",
+          "symbol": "send_message",
+          "complexity": 81,
+          "rank": "F",
+          "length": 106,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/delivery.py#L643"
+        },
+        {
+          "id": "8b98fb570c6d8a48",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/brain/experience_memory.py",
+          "line": 1347,
+          "message": "_digest 复杂度 80（等级 F）",
+          "symbol": "_digest",
+          "complexity": 80,
+          "rank": "F",
+          "length": 196,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/experience_memory.py#L1347"
+        },
+        {
+          "id": "89b96c3517ecc951",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/brain/memory_agent.py",
+          "line": 1297,
+          "message": "finish_recall 复杂度 79（等级 F）",
+          "symbol": "finish_recall",
+          "complexity": 79,
+          "rank": "F",
+          "length": 181,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/memory_agent.py#L1297"
         },
         {
           "id": "464e3cf98757013a",
@@ -341,37 +371,22 @@
           "complexity": 77,
           "rank": "F",
           "length": 164,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/diagnostics.py#L1116"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/diagnostics.py#L1116"
         },
         {
-          "id": "99235845bac0c01a",
+          "id": "c29605f040ae941d",
           "tool": "radon",
           "tool_name": "Radon 复杂度",
           "kind": "advice",
           "rule": "complexity-F",
-          "path": "veil/chat/delivery.py",
-          "line": 390,
-          "message": "send_message 复杂度 75（等级 F）",
-          "symbol": "send_message",
-          "complexity": 75,
+          "path": "veil/chat/chat_search.py",
+          "line": 169,
+          "message": "search_chat 复杂度 73（等级 F）",
+          "symbol": "search_chat",
+          "complexity": 73,
           "rank": "F",
-          "length": 99,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/delivery.py#L390"
-        },
-        {
-          "id": "1a9ed64a34d62c10",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/brain/memory_agent.py",
-          "line": 1348,
-          "message": "finish_recall 复杂度 74（等级 F）",
-          "symbol": "finish_recall",
-          "complexity": 74,
-          "rank": "F",
-          "length": 171,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/memory_agent.py#L1348"
+          "length": 115,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/chat_search.py#L169"
         },
         {
           "id": "6d8d3dd156abc16d",
@@ -386,7 +401,22 @@
           "complexity": 73,
           "rank": "F",
           "length": 165,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_observer.py#L548"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_observer.py#L548"
+        },
+        {
+          "id": "dd5cb56d2cdce805",
+          "tool": "radon",
+          "tool_name": "Radon 复杂度",
+          "kind": "advice",
+          "rule": "complexity-F",
+          "path": "veil/life/life_state.py",
+          "line": 192,
+          "message": "_state_data_with_meta 复杂度 72（等级 F）",
+          "symbol": "_state_data_with_meta",
+          "complexity": 72,
+          "rank": "F",
+          "length": 94,
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/life_state.py#L192"
         },
         {
           "id": "047170fc1b9fba90",
@@ -401,7 +431,7 @@
           "complexity": 71,
           "rank": "F",
           "length": 125,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_p4_api.py#L1062"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_p4_api.py#L1062"
         },
         {
           "id": "8e1800f07b9c1984",
@@ -416,7 +446,7 @@
           "complexity": 71,
           "rank": "F",
           "length": 185,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/character_config.py#L347"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/character_config.py#L347"
         },
         {
           "id": "a5d13e9ba92daee7",
@@ -431,7 +461,7 @@
           "complexity": 71,
           "rank": "F",
           "length": 107,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/diagnostics.py#L1712"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/diagnostics.py#L1712"
         },
         {
           "id": "d0ba60f6c9040274",
@@ -446,22 +476,7 @@
           "complexity": 69,
           "rank": "F",
           "length": 156,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_p4_api.py#L332"
-        },
-        {
-          "id": "dd5cb56d2cdce805",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/life/life_state.py",
-          "line": 192,
-          "message": "_state_data_with_meta 复杂度 69（等级 F）",
-          "symbol": "_state_data_with_meta",
-          "complexity": 69,
-          "rank": "F",
-          "length": 92,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/life_state.py#L192"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_p4_api.py#L332"
         },
         {
           "id": "c1abb15dbba8c002",
@@ -476,7 +491,7 @@
           "complexity": 67,
           "rank": "F",
           "length": 212,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/learned_evidence.py#L279"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/learned_evidence.py#L279"
         },
         {
           "id": "06ceee0cbebb4fab",
@@ -491,26 +506,11 @@
           "complexity": 66,
           "rank": "F",
           "length": 209,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_health.py#L385"
-        },
-        {
-          "id": "973868f4533d1fa6",
-          "tool": "radon",
-          "tool_name": "Radon 复杂度",
-          "kind": "advice",
-          "rule": "complexity-F",
-          "path": "veil/brain/brain_p4_api.py",
-          "line": 1189,
-          "message": "generate_growth_report 复杂度 65（等级 F）",
-          "symbol": "generate_growth_report",
-          "complexity": 65,
-          "rank": "F",
-          "length": 114,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_p4_api.py#L1189"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_health.py#L385"
         }
       ],
-      "raw_count": 302,
-      "note": "等级 D–F 共 302 个，页面列出最高 30 个。复杂度只用于找值得读的函数，不是合并门槛。"
+      "raw_count": 320,
+      "note": "等级 D–F 共 320 个，页面列出最高 30 个。复杂度只用于找值得读的函数，不是合并门槛。"
     },
     {
       "id": "codeql",
@@ -530,7 +530,7 @@
           "flow_key": "b2d560a22a6124abb0920d519537dea918f8c3f196a2f8a18e5ba52f53d1dce9",
           "review_key": "ff90497259de932e",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L777"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L777"
         },
         {
           "id": "fb37dee54f6cbe8a",
@@ -541,24 +541,24 @@
           "path": "veil/system/diagnostics.py",
           "line": 1826,
           "message": "Clear-text storage of sensitive information",
-          "flow_key": "bdff555f93a98e71f470a7ea0a5b33b63de658e99bc80ddd8dece67e79bbd913",
-          "review_key": "ec34f997aa5a13ec",
+          "flow_key": "72eb998b144df81b16cd14cf9494c4c4e7f9e87feeb0448ee3c2a91f491354ae",
+          "review_key": "0eebf4b568206295",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/diagnostics.py#L1826"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/diagnostics.py#L1826"
         },
         {
-          "id": "f18fd0de229714b4",
+          "id": "46fc3d609e03d059",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/polynomial-redos",
           "path": "veil/autonomy/phone_push.py",
-          "line": 86,
+          "line": 90,
           "message": "Polynomial regular expression used on uncontrolled data",
-          "flow_key": "14056afd7a48c2441a457abfd43aa2e7e8a95b70956a6b2cf1b606c2239009a6",
-          "review_key": "ac2f53b7a4fb96be",
+          "flow_key": "11ba0dedc7356a9dd6ab2ac0153ab50ca42e482c724d6250c64ebb13fbe78ebb",
+          "review_key": "998b8e258af5a45a",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/autonomy/phone_push.py#L86"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/autonomy/phone_push.py#L90"
         },
         {
           "id": "9f39312c6da10e03",
@@ -572,7 +572,7 @@
           "flow_key": "43369afc252dbde34351242ec6edab203820efd7b8d20271608edd35e9c1700a",
           "review_key": "e15a6d3c9faa73c3",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L791"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L791"
         },
         {
           "id": "9f39312c6da10e03",
@@ -586,7 +586,7 @@
           "flow_key": "dfa00955fd64cb605ab5e02ec2d72012f4115cf05dbf1e5763d50cf6b27aa5b1",
           "review_key": "0f7913313a966a28",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L791"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L791"
         },
         {
           "id": "8d5e4a6869a2f130",
@@ -600,7 +600,7 @@
           "flow_key": "96353b2cede050c1eefd1c52ef7903dcd82f34b1dff7b352436a7a6bd1d8b741",
           "review_key": "c2334a5dc0964dca",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L190"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L190"
         },
         {
           "id": "132c187bd32215ab",
@@ -611,10 +611,10 @@
           "path": "veil/server/local_http.py",
           "line": 85,
           "message": "HTTP Response Splitting",
-          "flow_key": "10f0fbcbc49ce063349e525b1978afb1fb378bfbb4748af85bd5209e7505097f",
-          "review_key": "808a49035c2d30ca",
+          "flow_key": "b12903679236e995ce1ce9cf0e84026e948a04f78f9cc125e367c2087139463d",
+          "review_key": "6753f3a22722c19e",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/local_http.py#L85"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/local_http.py#L85"
         },
         {
           "id": "e0d8d2ef3e608a78",
@@ -628,35 +628,7 @@
           "flow_key": "cab6f7639acf9be4b691f102f9509bea5a118fec872acc00606cf81ae2def914",
           "review_key": "a14b1324f2d8c39a",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L58"
-        },
-        {
-          "id": "fc75e5781026781a",
-          "tool": "codeql",
-          "tool_name": "CodeQL",
-          "kind": "potential",
-          "rule": "py/path-injection",
-          "path": "veil/life/lab_preview.py",
-          "line": 105,
-          "message": "Uncontrolled data used in path expression",
-          "flow_key": "12bba97d8ee050d58b011c5c0fdf489a0cfe8a1bdf403d36429c6b94d84df2a0",
-          "review_key": "fd553a874b845c9c",
-          "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L105"
-        },
-        {
-          "id": "e3bf7e64f2a83726",
-          "tool": "codeql",
-          "tool_name": "CodeQL",
-          "kind": "potential",
-          "rule": "py/path-injection",
-          "path": "veil/life/lab_preview.py",
-          "line": 100,
-          "message": "Uncontrolled data used in path expression",
-          "flow_key": "1d119f631297e40d6175f91157a37a920e4739a05141266b825a5e0216d49a7a",
-          "review_key": "d054f7669f75f220",
-          "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L100"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L58"
         },
         {
           "id": "3e747a23118ffee5",
@@ -670,7 +642,7 @@
           "flow_key": "9a44e94ba922ae17ca1aa26101f132438ca712248b21eb165d5a5563b686165b",
           "review_key": "e092f88da50564c4",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L94"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L94"
         },
         {
           "id": "3e747a23118ffee5",
@@ -684,7 +656,35 @@
           "flow_key": "e634eb2ef17cae99640b3c167a3cf2633f92ec509cdb9dd5e67c3bc7c06d5667",
           "review_key": "b407bd507b2fbd34",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L94"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L94"
+        },
+        {
+          "id": "e3bf7e64f2a83726",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "py/path-injection",
+          "path": "veil/life/lab_preview.py",
+          "line": 100,
+          "message": "Uncontrolled data used in path expression",
+          "flow_key": "1d119f631297e40d6175f91157a37a920e4739a05141266b825a5e0216d49a7a",
+          "review_key": "d054f7669f75f220",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L100"
+        },
+        {
+          "id": "fc75e5781026781a",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "py/path-injection",
+          "path": "veil/life/lab_preview.py",
+          "line": 105,
+          "message": "Uncontrolled data used in path expression",
+          "flow_key": "12bba97d8ee050d58b011c5c0fdf489a0cfe8a1bdf403d36429c6b94d84df2a0",
+          "review_key": "fd553a874b845c9c",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L105"
         },
         {
           "id": "916bd942a71ed99c",
@@ -698,7 +698,7 @@
           "flow_key": "4de0147bd21cebb7e521f24bfbb74ba5613b4f2f3d640526e844e2f335a8b092",
           "review_key": "ccff57873dccc4d6",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L109"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L109"
         },
         {
           "id": "f34451a83f42debf",
@@ -712,7 +712,7 @@
           "flow_key": "736c9bc3b6b9ae17f3ed91e73ebfe116fb1df76f68900e577c5f61d20c6bcd54",
           "review_key": "9d1a1657b4e9c82a",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L172"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L172"
         },
         {
           "id": "1a45edd72192b081",
@@ -725,7 +725,7 @@
           "message": "Overly permissive file permissions",
           "review_key": "b360536669913ee6",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/storage/brain_migrate.py#L241"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/storage/brain_migrate.py#L241"
         },
         {
           "id": "1dcbfd578068d3a7",
@@ -739,21 +739,21 @@
           "flow_key": "be3d14947ac91fdbe3918ac136a74a21f5308b36a2272baa93cd672a091dead9",
           "review_key": "03f8d6605214089d",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L730"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L730"
         },
         {
-          "id": "c5e9558d0344ad32",
+          "id": "a54c6108029dd75e",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/partial-ssrf",
           "path": "veil/server/mobile_gateway.py",
-          "line": 326,
+          "line": 340,
           "message": "Partial server-side request forgery",
-          "flow_key": "f9760707a89f135e0499d9aad4fbb41abe9f852caeef03e04661a4a05efc7707",
-          "review_key": "2bc38bb667d79ea3",
+          "flow_key": "68880331e505e32fd3b310fd5bddfb2f00ac2961031d93dca65dd7ae68fed4fc",
+          "review_key": "2356d630bba2868c",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/mobile_gateway.py#L326"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/mobile_gateway.py#L340"
         },
         {
           "id": "c054c77e731574c4",
@@ -766,7 +766,7 @@
           "message": "Unused global variable",
           "review_key": "04507d5da24e03b7",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_health.py#L743"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_health.py#L743"
         },
         {
           "id": "5646b8c1599d0982",
@@ -779,7 +779,7 @@
           "message": "Unused global variable",
           "review_key": "addebae5b8ccf2ea",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/brain_health.py#L1060"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/brain_health.py#L1060"
         },
         {
           "id": "47092f58164835ea",
@@ -792,7 +792,7 @@
           "message": "Unused global variable",
           "review_key": "94605207e3169605",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_sandbox.py#L88"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_sandbox.py#L88"
         },
         {
           "id": "4a4fe388bc125074",
@@ -805,7 +805,7 @@
           "message": "Variable defined multiple times",
           "review_key": "b9f2e77e80f18e49",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/storage/brain_authority.py#L144"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/storage/brain_authority.py#L144"
         },
         {
           "id": "f77e790135956ebf",
@@ -818,7 +818,7 @@
           "message": "Variable defined multiple times",
           "review_key": "7668e213ffe67165",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/character_config.py#L211"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/character_config.py#L211"
         },
         {
           "id": "822fbb4068273df1",
@@ -831,7 +831,7 @@
           "message": "Variable defined multiple times",
           "review_key": "d9b130a938dc93b4",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/stickers.py#L396"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/stickers.py#L396"
         },
         {
           "id": "ce2e6298a7a5dc5f",
@@ -844,7 +844,7 @@
           "message": "Variable defined multiple times",
           "review_key": "3f66854a041767f8",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_observer.py#L663"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_observer.py#L663"
         },
         {
           "id": "7ad15516a529534a",
@@ -857,7 +857,7 @@
           "message": "Potentially uninitialized local variable",
           "review_key": "0a7b23ee293e7f0a",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/ledger_recovery.py#L302"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/ledger_recovery.py#L302"
         },
         {
           "id": "0eb6f50d827c74c4",
@@ -870,46 +870,46 @@
           "message": "Potentially uninitialized local variable",
           "review_key": "50f49ed5fefa67b4",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/ledger_recovery.py#L304"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/ledger_recovery.py#L304"
         },
         {
-          "id": "3009c21c9cad3477",
+          "id": "d477b0704f676943",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/uninitialized-local-variable",
           "path": "veil/server/mobile_gateway.py",
-          "line": 460,
+          "line": 474,
           "message": "Potentially uninitialized local variable",
           "review_key": "0b1e28cd9acb9c7f",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/mobile_gateway.py#L460"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/mobile_gateway.py#L474"
         },
         {
-          "id": "210c1f867871f066",
+          "id": "1b51beac354b1abd",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/uninitialized-local-variable",
           "path": "veil/tools/tools_agent.py",
-          "line": 721,
+          "line": 715,
           "message": "Potentially uninitialized local variable",
           "review_key": "abe9cdb7fd280f9d",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/tools_agent.py#L721"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/tools_agent.py#L715"
         },
         {
-          "id": "a2e2b59b50804f03",
+          "id": "9fae4e0f5b4b232f",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/uninitialized-local-variable",
           "path": "veil/tools/tools_agent.py",
-          "line": 723,
+          "line": 717,
           "message": "Potentially uninitialized local variable",
           "review_key": "3ad1c5a256644287",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/tools_agent.py#L723"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/tools_agent.py#L717"
         },
         {
           "id": "cbdc03632dea8458",
@@ -922,7 +922,7 @@
           "message": "Potentially uninitialized local variable",
           "review_key": "bd16c97d85cfca45",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/xiaohongshu_tools.py#L142"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/xiaohongshu_tools.py#L142"
         },
         {
           "id": "ac1eb8aab0510d26",
@@ -935,20 +935,20 @@
           "message": "Potentially uninitialized local variable",
           "review_key": "5d90118e368d30cf",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/xiaohongshu_tools.py#L144"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/xiaohongshu_tools.py#L144"
         },
         {
-          "id": "86d0c610e07831df",
+          "id": "830ac1ca3c495860",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/unused-local-variable",
           "path": "veil/autonomy/autonomy.py",
-          "line": 1502,
+          "line": 1473,
           "message": "Unused local variable",
           "review_key": "764528ad150014f3",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/autonomy/autonomy.py#L1502"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/autonomy/autonomy.py#L1473"
         },
         {
           "id": "615c96c059d570bf",
@@ -961,7 +961,7 @@
           "message": "Unused local variable",
           "review_key": "f1f247c322b1758f",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L347"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L347"
         },
         {
           "id": "f935a742b9b70d9d",
@@ -974,7 +974,7 @@
           "message": "Unused local variable",
           "review_key": "5f5dffe3634e5db3",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L348"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L348"
         },
         {
           "id": "a5daa9e5df7c747f",
@@ -987,7 +987,7 @@
           "message": "Unused local variable",
           "review_key": "ca813206d2a36392",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L349"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L349"
         },
         {
           "id": "341719ca8dd0aafe",
@@ -1000,7 +1000,7 @@
           "message": "Unused local variable",
           "review_key": "c8ceb0523cbbfef8",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L350"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L350"
         },
         {
           "id": "add9eecad1a6dd9c",
@@ -1013,7 +1013,7 @@
           "message": "Unused local variable",
           "review_key": "03f78210948feb97",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L351"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L351"
         },
         {
           "id": "f817a1763af2c8ba",
@@ -1026,7 +1026,7 @@
           "message": "Unused local variable",
           "review_key": "24af5714b00116c6",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L441"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L441"
         },
         {
           "id": "e1e721d652156d19",
@@ -1039,7 +1039,7 @@
           "message": "Unused local variable",
           "review_key": "5764e10b198d1586",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L442"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L442"
         },
         {
           "id": "67ddb1c5b4d57a7e",
@@ -1052,7 +1052,7 @@
           "message": "Unused local variable",
           "review_key": "87f9b41ecf63ec7f",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L443"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L443"
         },
         {
           "id": "bd337708f1caecb4",
@@ -1065,7 +1065,7 @@
           "message": "Unused local variable",
           "review_key": "b4494cffd1ef0e02",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L444"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L444"
         },
         {
           "id": "3a793d128ab1dd79",
@@ -1078,7 +1078,7 @@
           "message": "Unused local variable",
           "review_key": "38ab42db0432bd7d",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L445"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L445"
         },
         {
           "id": "ec26384ecd9b84c2",
@@ -1091,7 +1091,7 @@
           "message": "Unused local variable",
           "review_key": "305b8b1ef8e4e831",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L446"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L446"
         },
         {
           "id": "8044911281eddf5a",
@@ -1104,7 +1104,7 @@
           "message": "Unused local variable",
           "review_key": "c5f673d5e5524280",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L447"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L447"
         },
         {
           "id": "f3d9e33d968d3d6d",
@@ -1117,7 +1117,7 @@
           "message": "Unused local variable",
           "review_key": "82ed553354251c6b",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L529"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L529"
         },
         {
           "id": "0d1a780536769032",
@@ -1130,7 +1130,7 @@
           "message": "Unused local variable",
           "review_key": "5764e10b198d1586",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L530"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L530"
         },
         {
           "id": "2996fba6feb6310f",
@@ -1143,7 +1143,7 @@
           "message": "Unused local variable",
           "review_key": "87f9b41ecf63ec7f",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L531"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L531"
         },
         {
           "id": "0eea4b75611d38fa",
@@ -1156,7 +1156,7 @@
           "message": "Unused local variable",
           "review_key": "b4494cffd1ef0e02",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L532"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L532"
         },
         {
           "id": "6b23fe835dae58cf",
@@ -1169,7 +1169,7 @@
           "message": "Unused local variable",
           "review_key": "38ab42db0432bd7d",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L533"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L533"
         },
         {
           "id": "dbd8232955178a6c",
@@ -1182,7 +1182,7 @@
           "message": "Unused local variable",
           "review_key": "305b8b1ef8e4e831",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L534"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L534"
         },
         {
           "id": "401dee0024136b49",
@@ -1195,7 +1195,7 @@
           "message": "Unused local variable",
           "review_key": "c5f673d5e5524280",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/desktop_icons.py#L535"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/desktop_icons.py#L535"
         },
         {
           "id": "53012fe660e37f1f",
@@ -1208,20 +1208,20 @@
           "message": "'break' or 'return' statement in finally",
           "review_key": "5fb41071a112199a",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/browser_tools.py#L411"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/browser_tools.py#L411"
         },
         {
-          "id": "1357f96729833d44",
+          "id": "d8faf312361cfd15",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/should-use-with",
           "path": "veil/core/veil_agent.py",
-          "line": 2510,
+          "line": 2359,
           "message": "Should use a 'with' statement",
           "review_key": "a5cb81a1d1c1ca4d",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L2510"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L2359"
         },
         {
           "id": "3aba5218c8f035d1",
@@ -1234,7 +1234,7 @@
           "message": "Comparison of identical values",
           "review_key": "bf6386ad5e7f204e",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/virtual_cards.py#L79"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/virtual_cards.py#L79"
         },
         {
           "id": "1fe38a594fd37425",
@@ -1247,7 +1247,7 @@
           "message": "Returning tuples with varying lengths",
           "review_key": "021c72d8a336f582",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/storage/brain_backup.py#L69"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/storage/brain_backup.py#L69"
         },
         {
           "id": "bcaf852561d1b101",
@@ -1260,7 +1260,7 @@
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "36fb79dae5d9c179",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/storage/brain_writer.py#L37"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/storage/brain_writer.py#L37"
         },
         {
           "id": "570ccfc53ea3079c",
@@ -1273,7 +1273,7 @@
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "fe071fa900645416",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L680"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L680"
         },
         {
           "id": "d17ebbe88c53635f",
@@ -1286,7 +1286,7 @@
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "eaf467c1edbf125f",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L721"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L721"
         },
         {
           "id": "4b28812281bbae33",
@@ -1299,59 +1299,59 @@
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "6c3d60de88e72d8e",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/executor_opencode.py#L749"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/executor_opencode.py#L749"
         },
         {
-          "id": "92f9fb15c978f6ec",
+          "id": "a83c435bf3f87b54",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/mixed-returns",
           "path": "veil/server/mobile_gateway.py",
-          "line": 408,
+          "line": 422,
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "9a3cb4439de66469",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/mobile_gateway.py#L408"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/mobile_gateway.py#L422"
         },
         {
-          "id": "916db7e1cd164c17",
+          "id": "3659497bd54d16eb",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/mixed-returns",
           "path": "veil/tools/tool_groups.py",
-          "line": 104,
+          "line": 105,
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "dd5dcb9c28545f89",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/tool_groups.py#L104"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/tool_groups.py#L105"
         },
         {
-          "id": "d47eaebfb46e3a07",
+          "id": "708da827c1223cdb",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/mixed-returns",
           "path": "veil/chat/tool_turn.py",
-          "line": 380,
+          "line": 384,
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "943584a92211b0d7",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/tool_turn.py#L380"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/tool_turn.py#L384"
         },
         {
-          "id": "5171fd012da7b33e",
+          "id": "f462d0fd439ef962",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/mixed-returns",
           "path": "veil/core/veil_agent.py",
-          "line": 779,
+          "line": 763,
           "message": "Explicit returns mixed with implicit (fall through) returns",
           "review_key": "64d3b78ec7aaa3e1",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L779"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L763"
         },
         {
           "id": "e788cadc5eff064a",
@@ -1364,7 +1364,7 @@
           "message": "Module is imported with 'import' and 'import from'",
           "review_key": "22596fc80d6f3be3",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/web_launcher.py#L3"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/web_launcher.py#L3"
         },
         {
           "id": "769685b88c1410e0",
@@ -1377,20 +1377,20 @@
           "message": "Unused import",
           "review_key": "1b5dfe4c59fbfe20",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/character_config.py#L9"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/character_config.py#L9"
         },
         {
-          "id": "f262d6b4e79b20c0",
+          "id": "3e0b7487e2306ebf",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/unused-import",
           "path": "veil/chat/request_context.py",
-          "line": 13,
+          "line": 15,
           "message": "Unused import",
           "review_key": "d928f508cdcd6b10",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/chat/request_context.py#L13"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/chat/request_context.py#L15"
         },
         {
           "id": "b0a6766846a01a6e",
@@ -1403,20 +1403,20 @@
           "message": "Unused import",
           "review_key": "70e8df866480135e",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L21"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L21"
         },
         {
-          "id": "85094eaedf2b3786",
+          "id": "933ad03e7225b537",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/unused-import",
           "path": "veil/core/veil_agent.py",
-          "line": 45,
+          "line": 46,
           "message": "Unused import",
           "review_key": "22296124466865c4",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L45"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L46"
         },
         {
           "id": "3a88e05baae1caf4",
@@ -1429,7 +1429,7 @@
           "message": "Unused import",
           "review_key": "b2d07bf1da8527e2",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L57"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L57"
         },
         {
           "id": "c38c6b5f1ab1eca3",
@@ -1442,20 +1442,59 @@
           "message": "Unused import",
           "review_key": "7f2ac139d8d43142",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/web_agent.py#L46"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/web_agent.py#L46"
         },
         {
-          "id": "73f92752f2100f28",
+          "id": "581bdf077dadfdb9",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/cyclic-import",
           "path": "veil/autonomy/autonomy.py",
-          "line": 15,
+          "line": 16,
           "message": "Cyclic import",
           "review_key": "c8a108ce24ffcde6",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/autonomy/autonomy.py#L15"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/autonomy/autonomy.py#L16"
+        },
+        {
+          "id": "39b502f09c9a8f7a",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "py/cyclic-import",
+          "path": "veil/brain/content_safety.py",
+          "line": 64,
+          "message": "Cyclic import",
+          "review_key": "4a0a12d91c3af78d",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/content_safety.py#L64"
+        },
+        {
+          "id": "72dab9d46008400b",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "py/cyclic-import",
+          "path": "veil/brain/event_story.py",
+          "line": 9,
+          "message": "Cyclic import",
+          "review_key": "dad282511dc7c131",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/event_story.py#L9"
+        },
+        {
+          "id": "3c886e055f343b6d",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "py/cyclic-import",
+          "path": "veil/brain/experience_memory.py",
+          "line": 12,
+          "message": "Cyclic import",
+          "review_key": "6c055146aa751afc",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/experience_memory.py#L12"
         },
         {
           "id": "f2c7ffc04fcaa78e",
@@ -1468,7 +1507,7 @@
           "message": "Cyclic import",
           "review_key": "c94e6ffbb1df0217",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/learned_context.py#L34"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/learned_context.py#L34"
         },
         {
           "id": "fc8cb5f6e3a5da53",
@@ -1481,20 +1520,20 @@
           "message": "Cyclic import",
           "review_key": "80ecb71732e3c9e0",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/learned_context.py#L35"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/learned_context.py#L35"
         },
         {
-          "id": "19aebc21b192f96f",
+          "id": "95688baebc7d6d6f",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/cyclic-import",
           "path": "veil/brain/profile_maintenance.py",
-          "line": 687,
+          "line": 749,
           "message": "Cyclic import",
           "review_key": "af7adb4c5e1fb9f5",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/profile_maintenance.py#L687"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/profile_maintenance.py#L749"
         },
         {
           "id": "a3d22836371fc070",
@@ -1507,7 +1546,7 @@
           "message": "Cyclic import",
           "review_key": "74ddadafa6c7be3a",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/autonomy/wake_context.py#L80"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/autonomy/wake_context.py#L80"
         },
         {
           "id": "b2c086a46fd49e67",
@@ -1520,7 +1559,7 @@
           "message": "Cyclic import",
           "review_key": "9b32acd814fbe3ca",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/autonomy/wake_context.py#L94"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/autonomy/wake_context.py#L94"
         },
         {
           "id": "732bb07ceeca8370",
@@ -1533,7 +1572,7 @@
           "message": "Module imports itself",
           "review_key": "00a6578ab83e4fec",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/system/backup_restore.py#L1048"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/system/backup_restore.py#L1048"
         },
         {
           "id": "b36de3fab704310e",
@@ -1546,7 +1585,7 @@
           "message": "Except block handles 'BaseException'",
           "review_key": "754deb9551950fee",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/life/lab_preview.py#L381"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/life/lab_preview.py#L381"
         },
         {
           "id": "aba33f0ef82b9e94",
@@ -1559,20 +1598,20 @@
           "message": "Except block handles 'BaseException'",
           "review_key": "0d7291f598579acc",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/mcp_services.py#L283"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/mcp_services.py#L283"
         },
         {
-          "id": "ab4640033f64d5de",
+          "id": "868e0a6d5f2449d1",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "py/catch-base-exception",
           "path": "veil/core/veil_agent.py",
-          "line": 1470,
+          "line": 1361,
           "message": "Except block handles 'BaseException'",
           "review_key": "c5fa12a551eb4c6b",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/core/veil_agent.py#L1470"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/core/veil_agent.py#L1361"
         },
         {
           "id": "1a6c98e41b532434",
@@ -1585,7 +1624,7 @@
           "message": "Except block handles 'BaseException'",
           "review_key": "6cf8aadd92de842e",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_observer.py#L406"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_observer.py#L406"
         },
         {
           "id": "f8b6a68d8c489638",
@@ -1598,7 +1637,7 @@
           "message": "Except block handles 'BaseException'",
           "review_key": "a320e194b8a720f6",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_interaction.py#L1195"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_interaction.py#L1195"
         },
         {
           "id": "513ad6779c627874",
@@ -1611,7 +1650,7 @@
           "message": "`__eq__` not overridden when adding attributes",
           "review_key": "0a49a07250802847",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/tools/tool_aliases.py#L9"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/tools/tool_aliases.py#L9"
         },
         {
           "id": "f73be92a2fd117c1",
@@ -1624,46 +1663,46 @@
           "message": "`__eq__` not overridden when adding attributes",
           "review_key": "526b90244bf969c4",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/windows/windows_observer.py#L139"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/windows/windows_observer.py#L139"
         },
         {
-          "id": "21628c1d706eed45",
+          "id": "9beddb25197015a7",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/identity-replacement",
           "path": "desktop/chat.js",
-          "line": 242,
+          "line": 233,
           "message": "Replacement of a substring with itself",
-          "review_key": "9beda32fdb44904e",
+          "review_key": "4a6fbfea8ecbb44e",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/chat.js#L242"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/chat.js#L233"
         },
         {
-          "id": "21628c1d706eed45",
+          "id": "9beddb25197015a7",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/identity-replacement",
           "path": "desktop/chat.js",
-          "line": 242,
+          "line": 233,
           "message": "Replacement of a substring with itself",
-          "review_key": "9beda32fdb44904e",
+          "review_key": "4a6fbfea8ecbb44e",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/chat.js#L242"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/chat.js#L233"
         },
         {
-          "id": "a7df7cafe62b87de",
+          "id": "4b15b431d045466d",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/file-system-race",
           "path": "desktop/main.cjs",
-          "line": 733,
+          "line": 737,
           "message": "Potential file system race condition",
           "review_key": "d903241ace37cd58",
           "review": "deferred",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L733"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L737"
         },
         {
           "id": "815443261870e524",
@@ -1677,7 +1716,7 @@
           "flow_key": "3bbfe0162e131cdceefc118d07db3390f9e27afd51a17a6bbb6e08d52ff738a3",
           "review_key": "165e14d13616bec2",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/backend.cjs#L42"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/backend.cjs#L42"
         },
         {
           "id": "c39f0b27393e05b9",
@@ -1691,7 +1730,7 @@
           "flow_key": "63425c7cc6a071c842bca602838333b529c8674b3f032c35b765efde8355bfa7",
           "review_key": "3789aeede3b91d01",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/backend.cjs#L45"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/backend.cjs#L45"
         },
         {
           "id": "d2a3ceb2e3c121f6",
@@ -1702,10 +1741,10 @@
           "path": "desktop/main.cjs",
           "line": 271,
           "message": "File data in outbound network request",
-          "flow_key": "72cbfc37b507103194e95ef1b9737809c5d4e88f3a9631d12db8d9d9d2961d3e",
-          "review_key": "d9a63f1a960d61a6",
+          "flow_key": "7d1c2868f2c8912ec990df51dcc33c55b9a7a957de635f1a53a81cfee63beda3",
+          "review_key": "36b4747b287e129f",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L271"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L271"
         },
         {
           "id": "d2a3ceb2e3c121f6",
@@ -1716,91 +1755,104 @@
           "path": "desktop/main.cjs",
           "line": 271,
           "message": "File data in outbound network request",
-          "flow_key": "5e1c8bed9acdef0e1bad0f425c3e674cf9694cafed1669efdd5d2a8978714e79",
-          "review_key": "55a1330e6fbbde20",
+          "flow_key": "d394d61e1b8ea80d2cae453ac7df0452941f47e4c81ac65e998b6ee4de415ee9",
+          "review_key": "3bf7541f62dfb685",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L271"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L271"
         },
         {
-          "id": "0736e6496fe4fac1",
+          "id": "230d2f9e0bd15f31",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/file-access-to-http",
           "path": "desktop/main.cjs",
-          "line": 621,
+          "line": 625,
           "message": "File data in outbound network request",
-          "flow_key": "da4fc3a20f7850c3c30728571f066da028f7b4c3b9ad0394805f051307c8ce74",
-          "review_key": "d28ca4c260ad393f",
+          "flow_key": "1ea169d1033e85b245a2a07e787cc4dee5accbc3c494a51d6499687f751d688c",
+          "review_key": "12bb79c4c2c0c635",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L621"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L625"
         },
         {
-          "id": "8e41d129f7a91658",
+          "id": "864d94cc5b990fa9",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/file-access-to-http",
           "path": "desktop/main.cjs",
-          "line": 623,
+          "line": 627,
           "message": "File data in outbound network request",
-          "flow_key": "c595f65cebbbe46088349b31a5ca2c3d96f5612bfd9e762cc624339db5a45ffb",
-          "review_key": "f34e7eae8d45a170",
+          "flow_key": "835b858c3c57ee585d998fe9b6aa2881095f81c1e4e748060626fc347b82a2df",
+          "review_key": "443a90a9a8e66cc0",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L623"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L627"
         },
         {
-          "id": "01a8c949a20cdc6d",
+          "id": "c6f3ff66a2db1c69",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/file-access-to-http",
           "path": "desktop/main.cjs",
-          "line": 676,
+          "line": 680,
           "message": "File data in outbound network request",
-          "flow_key": "d47c8560ee8d55e6fafbba5c493102d5c2228e3e54e499f81001542c04cdcebb",
-          "review_key": "2cfa9b7d2245d86a",
+          "flow_key": "a4564786b265e7ed86581928d784d56d6392c9a75ad8a0eba5ce30f620ef5959",
+          "review_key": "1bd67c5659af2c01",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L676"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L680"
         },
         {
-          "id": "60155aa0e6731360",
+          "id": "987bc33294098b38",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/http-to-file-access",
           "path": "desktop/main.cjs",
-          "line": 702,
+          "line": 706,
           "message": "Network data written to file",
-          "flow_key": "39ec93027075530968820a3af117e8f60c4da57d3ceeb9647e465ee9d888b147",
-          "review_key": "fa1ba53bd9f1a0b6",
+          "flow_key": "830b77dc0867e7b3f857774945734a1ca7020303d30a38dde91fccd49edd46be",
+          "review_key": "9ad9a39b6fc63c83",
           "review": "pending",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/main.cjs#L702"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/main.cjs#L706"
         },
         {
-          "id": "0097594cbcc38c51",
+          "id": "724adecc33d0da38",
           "tool": "codeql",
           "tool_name": "CodeQL",
           "kind": "potential",
           "rule": "js/missing-variable-declaration",
           "path": "desktop/chat-bubbles.js",
-          "line": 157,
+          "line": 196,
           "message": "Missing variable declaration",
           "review_key": "2bc899c4fad8c2c0",
           "review": "dismissed",
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/desktop/chat-bubbles.js#L157"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/chat-bubbles.js#L196"
+        },
+        {
+          "id": "e419093297248500",
+          "tool": "codeql",
+          "tool_name": "CodeQL",
+          "kind": "potential",
+          "rule": "js/missing-variable-declaration",
+          "path": "desktop/chat-bubbles.js",
+          "line": 322,
+          "message": "Missing variable declaration",
+          "review_key": "06fc101fb1b54aef",
+          "review": "pending",
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/desktop/chat-bubbles.js#L322"
         }
       ],
-      "raw_count": 391,
-      "duration_seconds": 172.18,
-      "note": "Python 和桌面 JavaScript：96 条扫描命中，另有 295 条未展示（空异常块、自动分号）。"
+      "raw_count": 409,
+      "duration_seconds": 150.4,
+      "note": "Python 和桌面 JavaScript：100 条扫描命中，另有 309 条未展示（空异常块、自动分号）。"
     }
   ],
   "summary": {
     "by_kind": {
       "error": null,
-      "potential": 96,
-      "advice": 305
+      "potential": 100,
+      "advice": 323
     },
     "failed_tools": [],
     "all_tools_ok": true
@@ -1813,45 +1865,8 @@
       "001dfaf541355d71",
       "503d6419428c1762"
     ],
-    "resolved": [
-      {
-        "id": "e814a632464d50bc",
-        "tool": "vulture",
-        "tool_name": "Vulture 死代码",
-        "kind": "advice",
-        "rule": "unused-code",
-        "path": "veil/life/lab_preview.py",
-        "line": 136,
-        "message": "unused variable 'origin_port'",
-        "confidence": 100,
-        "source_url": "https://github.com/yecays-ai/veil-agent/blob/bf8827674a100640888eb25c32b04a0f6a8d5456/veil/life/lab_preview.py#L136"
-      },
-      {
-        "id": "905c9c30f1602591",
-        "tool": "vulture",
-        "tool_name": "Vulture 死代码",
-        "kind": "advice",
-        "rule": "unused-code",
-        "path": "veil/windows/desktop_icons.py",
-        "line": 275,
-        "message": "unused variable 'hdc'",
-        "confidence": 100,
-        "source_url": "https://github.com/yecays-ai/veil-agent/blob/bf8827674a100640888eb25c32b04a0f6a8d5456/veil/windows/desktop_icons.py#L275"
-      },
-      {
-        "id": "b3ffdc775fb29ef4",
-        "tool": "vulture",
-        "tool_name": "Vulture 死代码",
-        "kind": "advice",
-        "rule": "unused-code",
-        "path": "veil/windows/desktop_icons.py",
-        "line": 275,
-        "message": "unused variable 'hmon'",
-        "confidence": 100,
-        "source_url": "https://github.com/yecays-ai/veil-agent/blob/bf8827674a100640888eb25c32b04a0f6a8d5456/veil/windows/desktop_icons.py#L275"
-      }
-    ],
-    "previous_revision": "bf8827674a100640888eb25c32b04a0f6a8d5456",
+    "resolved": [],
+    "previous_revision": "90ec9604d78b3a85acffe494341889e645e43fcd",
     "not_compared": [
       "codeql",
       "radon"
@@ -1860,8 +1875,8 @@
   },
   "last_success": {
     "vulture": {
-      "generated_at": "2026-12-12T01:15:29+00:00",
-      "revision": "90ec9604d78b3a85acffe494341889e645e43fcd",
+      "generated_at": "2026-12-14T15:37:59+00:00",
+      "revision": "be0f798dcd6dacea60293d8a512c20fef0f5391b",
       "findings": [
         {
           "id": "dac9a63b49487af4",
@@ -1873,7 +1888,7 @@
           "line": 109,
           "message": "unused variable 'activation'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/brain/recall/recall_delivery.py#L109"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/brain/recall/recall_delivery.py#L109"
         },
         {
           "id": "001dfaf541355d71",
@@ -1885,7 +1900,7 @@
           "line": 70,
           "message": "unused variable 'newurl'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/integrations/web_tools.py#L70"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/integrations/web_tools.py#L70"
         },
         {
           "id": "503d6419428c1762",
@@ -1894,10 +1909,10 @@
           "kind": "advice",
           "rule": "unused-code",
           "path": "veil/server/web_agent.py",
-          "line": 163,
+          "line": 157,
           "message": "unused variable 'memory_port'",
           "confidence": 100,
-          "source_url": "https://github.com/yecays-ai/veil-agent/blob/90ec9604d78b3a85acffe494341889e645e43fcd/veil/server/web_agent.py#L163"
+          "source_url": "https://github.com/yecays-ai/veil-agent/blob/be0f798dcd6dacea60293d8a512c20fef0f5391b/veil/server/web_agent.py#L157"
         }
       ]
     }
@@ -1924,6 +1939,24 @@
       "failed_tools": [],
       "finding_total": 129,
       "pending_codeql": 45
+    },
+    {
+      "week": "2026-W51",
+      "generated_at": "2026-12-14T15:37:59+00:00",
+      "revision": "be0f798dcd6dacea60293d8a512c20fef0f5391b",
+      "counts": {
+        "error": null,
+        "potential": 100,
+        "advice": 323
+      },
+      "tool_counts": {
+        "vulture": 3,
+        "radon": 320,
+        "codeql": 409
+      },
+      "failed_tools": [],
+      "finding_total": 133,
+      "pending_codeql": 49
     }
   ]
 }

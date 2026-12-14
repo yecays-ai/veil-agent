@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-12T01:11:53+00:00",
+  "generated_at": "2026-12-14T15:34:43+00:00",
   "repository": "yecays-ai/veil-agent",
   "window_weeks": 12,
   "history_status": "partial",
@@ -21,8 +21,8 @@
       "modes": {
         "并行": {
           "samples": 3,
-          "wait_median_seconds": 588.0,
-          "usage_median_seconds": 1470.0
+          "wait_median_seconds": 642.0,
+          "usage_median_seconds": 1650.0
         },
         "串行": {
           "samples": 1,
@@ -30,79 +30,89 @@
           "usage_median_seconds": 885.0
         }
       }
+    },
+    {
+      "week": "2026-W51",
+      "modes": {
+        "并行": {
+          "samples": 2,
+          "wait_median_seconds": 704.0,
+          "usage_median_seconds": 1693.5
+        }
+      }
     }
   ],
-  "samples": 6,
+  "samples": 8,
   "missed_job_reads": 0,
-  "sampled_runs": 28,
+  "sampled_runs": 30,
   "activity": {
     "latest_tests": {
       "name": "Tests",
       "event": "schedule",
       "status": "completed",
-      "conclusion": "failure",
-      "created_at": "2026-12-11T01:31:56Z",
-      "url": "https://github.com/yecays-ai/veil-agent/actions/runs/48690904316",
-      "duration_seconds": 1523.0
+      "conclusion": "success",
+      "created_at": "2026-12-13T23:44:47Z",
+      "url": "https://github.com/yecays-ai/veil-agent/actions/runs/49180578264",
+      "duration_seconds": 1644.0
     },
     "open_prs": [
       {
-        "number": 602,
-        "title": "生活页：每周待办、经期日历与静默便签",
+        "number": 621,
+        "title": "恢复手机左滑看消息时间的跟手动效",
         "draft": false,
-        "created_at": "2026-12-12T00:11:09Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/602",
-        "branch": "feat/life-weekly"
+        "created_at": "2026-12-13T22:57:30Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/621",
+        "branch": "fix/mobile-time-swipe"
       }
     ],
     "recent_merged": [
       {
-        "number": 601,
-        "title": "维护页默认只显示待复核线索",
-        "merged_at": "2026-12-12T01:06:53Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/601"
+        "number": 624,
+        "title": "防止立刻回复在换站后补发两遍",
+        "merged_at": "2026-12-14T12:21:29Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/624"
       },
       {
-        "number": 600,
-        "title": "接通 Peter 与 Lan 的同一条时间线",
-        "merged_at": "2026-12-11T22:30:31Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/600"
+        "number": 622,
+        "title": "Windows 桌面整理：按批准清单搬运，支持断点撤回",
+        "merged_at": "2026-12-14T00:04:37Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/622"
       },
       {
-        "number": 599,
-        "title": "收拢梦境写入、移除旧认知入口并修复关系历史显示",
-        "merged_at": "2026-12-11T20:24:14Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/599"
+        "number": 620,
+        "title": "主动回查旧事时顺手看到关联记忆",
+        "merged_at": "2026-12-13T22:58:10Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/620"
       },
       {
-        "number": 598,
-        "title": "修复选模、窗口截图、自主续跑和 iPhone 图标",
-        "merged_at": "2026-12-11T18:56:25Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/598"
+        "number": 619,
+        "title": "让 Peter 接上滚出窗口的聊天",
+        "merged_at": "2026-12-13T21:27:47Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/619"
       },
       {
-        "number": 596,
-        "title": "统一记忆维护的读取与原子写入，接通 Peter 视角闭环",
-        "merged_at": "2026-12-11T18:13:52Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/596"
+        "number": 618,
+        "title": "Dream 用阶段原话找回旧事",
+        "merged_at": "2026-12-13T19:40:11Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/618"
       },
       {
-        "number": 597,
-        "title": "建立仓库维护中心与每周自动体检",
-        "merged_at": "2026-12-11T17:41:40Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/597"
+        "number": 617,
+        "title": "精简记忆召回与 Dream，接通原话回查",
+        "merged_at": "2026-12-13T17:27:10Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/617"
       },
       {
-        "number": 595,
-        "title": "统一双端照片发送、模型设置和开关交互",
-        "merged_at": "2026-12-11T12:42:44Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/595"
+        "number": 616,
+        "title": "双向互动感知：语音转写、收藏和表情接话",
+        "merged_at": "2026-12-13T16:39:20Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/616"
       },
       {
-        "number": 594,
-        "title": "修复 13 个聊天恢复、定时与手机交付故障",
-        "merged_at": "2026-12-11T10:51:25Z",
-        "url": "https://github.com/yecays-ai/veil-agent/pull/594"
+        "number": 615,
+        "title": "心笺：让 Peter 带着自己的心情接住下一句",
+        "merged_at": "2026-12-13T14:40:18Z",
+        "url": "https://github.com/yecays-ai/veil-agent/pull/615"
       }
     ],
     "errors": []
