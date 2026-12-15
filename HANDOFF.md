@@ -1,5 +1,7 @@
 # HANDOFF
 
+- **P6 v7 B 候选**：后台复用宿主执行和现有通知，不依赖 Lab 或 Docker。C1/C2 清退旧入口时保留 `host_jobs.py`、`long_task_status` 的通用分支及通知链路。
+
 ## 当前接手
 
 - **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。

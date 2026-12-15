@@ -279,7 +279,7 @@ class FilesystemTools:
         self.cap_path = role_path / 'capabilities.json'
         self.lab = None
         self.lab_preview = None
-        self.lab_sandbox = None
+        self.lab_sandbox, self.host_jobs = None, None
         self.browser_tools = BrowserTools(cfg)
         integration_cfg = SimpleNamespace(**vars(cfg))
         integration_cfg.web = {**(getattr(cfg, 'web', None) or {}), 'enabled': True,
@@ -673,7 +673,7 @@ class FilesystemTools:
         if name == HOST_COMMAND_TOOL_NAME:
             if not host:
                 return 'Host commands are available only for an owner chat task.', '被拒绝', name
-            return invoke_run_command(self.workspace, args, max_result_bytes=max_bytes, should_stop=should_stop)
+            return invoke_run_command(self.workspace, args, max_result_bytes=max_bytes, should_stop=should_stop, jobs=self.host_jobs)
         if name == 'move_lab_file':
             return self._move_lab_file(args)
         if name == 'lab_file_digest':

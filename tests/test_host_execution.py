@@ -166,6 +166,46 @@ class HostCommandExecutionTests(unittest.TestCase):
                 time.sleep(0.02)
             self.fail(f'child {pid} was still running')
 
+    def test_output_reader_start_failure_stops_the_real_process_tree(self):
+        import threading
+        from unittest.mock import patch
+
+        start = threading.Thread.start
+        for fail_stream in ('stdout', 'stderr'):
+            with self.subTest(stream=fail_stream):
+                ready, cmd = self._child_command()
+                ready.unlink(missing_ok=True)
+                launched = []
+
+                def launch(*args, **kwargs):
+                    proc, job = start_host_process(*args, **kwargs)
+                    launched.append((proc, job))
+                    return proc, job
+
+                def start_reader(reader):
+                    if reader._args[-1] != fail_stream:
+                        return start(reader)
+                    deadline = time.monotonic() + 10
+                    while not (ready.exists() and ready.stat().st_size):
+                        self.assertLess(time.monotonic(), deadline, 'child never started')
+                        time.sleep(.02)
+                    raise RuntimeError('simulated output reader startup failure')
+
+                try:
+                    with patch('veil.tools.host_execution.start_host_process', side_effect=launch), \
+                         patch.object(threading.Thread, 'start', start_reader):
+                        result = run_host_command(cmd, cwd=self.root, timeout=15)
+                    self.assertIn('output reader', result.error or '')
+                    self.assertIsNone(result.exit_code)
+                    self._assert_child_exited(ready)
+                    self.assertTrue(all(pipe.closed for pipe in (launched[0][0].stdout, launched[0][0].stderr)))
+                finally:
+                    for proc, job in launched:
+                        if proc.poll() is None:
+                            terminate_process_tree(proc, job_handle=job)
+                            proc.stdout.close()
+                            proc.stderr.close()
+
     def test_timeout_kills_entire_process_tree(self):
         ready, cmd = self._child_command()
         result = run_host_command(cmd, cwd=self.root, timeout=4)
@@ -517,6 +557,222 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('exit_code: 0', seen_tool_results[3])
         self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
         no_approval.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows host output')
+    def test_running_job_pages_utf8_without_hiding_log_cap(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.tool_access import execution_task
+        from veil.tools.user_notices import UserNotices
+        from unittest.mock import patch
+
+        project = self.root / 'log-project'
+        project.mkdir()
+        project.joinpath('write.py').write_text(
+            "import sys, time\nfrom pathlib import Path\n"
+            "sys.stdout.buffer.write(('\u4e2d' * 600 + 'extra').encode('utf-8'))\n"
+            "sys.stdout.buffer.flush()\nwhile not Path('release').exists():\n    time.sleep(.05)\n",
+            encoding='utf-8')
+        notices = UserNotices(self.store.root, self.cfg.id)
+        notices.bind_background_jobs(self.tools)
+        tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
+
+        def read(job, offset):
+            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset},
+                                         files=self.tools, owner=True)
+            return json.loads(result)
+
+        with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
+            raw, _, _ = self.tools.invoke('run_command', {'command': f'& "{sys.executable}" write.py',
+                                          'cwd': str(project), 'background': True, 'timeout': 15},
+                                          owner_host_turn=True)
+            job = json.loads(raw)['job_id']
+            try:
+                deadline = time.monotonic() + 9
+                first = read(job, 0)
+                while len(first['output'].encode()) < 999 and time.monotonic() < deadline:
+                    time.sleep(.04)
+                    first = read(job, 0)
+                self.assertEqual(first['status'], 'running', first)
+                self.assertTrue(first['capped'], first)
+                self.assertEqual(first['next_offset'], 999)
+                second = read(job, first['next_offset'])
+                self.assertEqual(first['output'] + second['output'], '\u4e2d' * 600)
+                self.assertEqual(second['next_offset'], 1800)
+            finally:
+                project.joinpath('release').touch()
+                deadline = time.monotonic() + 8
+                while not notices.pending() and time.monotonic() < deadline:
+                    time.sleep(.04)
+                self.assertTrue(notices.pending())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
+    def test_background_jobs_run_through_chat_and_resume_from_notice(self):
+        from veil.server.settings_notices import deliver
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.user_notices import UserNotices
+        import re
+
+        project = self.root / 'project'
+        project.mkdir()
+        project.joinpath('a.py').write_text(
+            "import time\nfrom pathlib import Path\nprint('first is live', flush=True)\n"
+            "while True:\n    Path('beat').write_text(str(time.time_ns()))\n    time.sleep(.12)\n",
+            encoding='utf-8')
+        project.joinpath('b.py').write_text(
+            "import time\nfrom pathlib import Path\nprint('second is live', flush=True)\n"
+            "while not Path('release').exists():\n    time.sleep(.05)\n"
+            "Path('result.txt').write_text('42')\nprint('result = 42', flush=True)\n"
+            "if not Path('final.txt').exists():\n    raise SystemExit('final.txt is missing')\n",
+            encoding='utf-8')
+        jobs, planned, results, schemas, status_actions = [], [], [], [], []
+        seq = 0
+
+        def model(messages, **kwargs):
+            nonlocal seq
+            offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
+            schemas.append(offered)
+            status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
+                                  for tool in kwargs.get('tools') or []
+                                  if tool['function']['name'] == 'long_task_status')
+            if messages[-1]['role'] == 'tool':
+                result = messages[-1]['content']
+                results.append(result)
+                if '"status": "submitted"' in result:
+                    jobs.append(re.search(r'host-[0-9a-f]{16}', result)[0])
+            if planned:
+                name, args = planned.pop(0)
+                self.assertIn(name, offered)
+                seq += 1
+                call = SimpleNamespace(id=f'b{seq}', type='function',
+                                       function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+                payload = {'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'id': call.id, 'type': 'function', 'function': vars(call.function)}]}
+                return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='',
+                                       model_dump=lambda **kw: payload), 100, 20, 0
+            return SimpleNamespace(content='I can still chat.', tool_calls=[], reasoning_content=''), 100, 20, 0
+
+        budget = Budget(self.store)
+        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
+        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+                    approval=no_approval, output=lambda *_: None)
+        host = self.tools.host_jobs
+
+        def wait(check):
+            until = time.monotonic() + 12
+            while not check():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.06)
+
+        def status_turn(action, **args):
+            planned.append(('long_task_status', dict(action=action, **args)))
+            chat.send(f'{action} my background job.')
+            return results[-1]
+
+        try:
+            for name in ('a.py', 'b.py'):
+                planned.append(('run_command', {'command': f'& "{sys.executable}" {name}',
+                                                'cwd': str(project), 'background': True, 'timeout': 45}))
+            launched = time.monotonic()
+            chat.send('Run both project scripts in the background, then write final.txt from the result.')
+            self.assertEqual(len(set(jobs)), 2, results)
+            wait(lambda: project.joinpath('beat').exists())
+            self.assertEqual(chat.send('Can we talk about dinner?'), 'I can still chat.')
+            by_id = lambda: {row['job_id']: row['status'] for row in host.snapshot()}
+            self.assertEqual(set(by_id().values()), {'running'})
+            reboot_notices = UserNotices(self.root / 'restart-fixture', self.cfg.id)
+            reboot_root = reboot_notices.path.with_name('host-jobs')
+            reboot_root.mkdir(parents=True)
+            for job in jobs:
+                record = f'{job}.json'
+                (reboot_root / record).write_bytes((host.root / record).read_bytes())
+            recovered = HostJobs(reboot_notices)
+            self.assertEqual({row['status'] for row in recovered.snapshot()}, {'interrupted'})
+            self.assertFalse(recovered.active)
+            self.assertEqual(set(reboot_notices.claim_wake()[1]), set(jobs))
+            HostJobs(reboot_notices)
+            self.assertEqual(len(reboot_notices.pending()), 2)
+            self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
+            self.assertIn(jobs[1], status_turn('list'))
+            if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
+                time.sleep(max(0, 31 - (time.monotonic() - launched)))
+                self.assertEqual(set(by_id().values()), {'running'})
+            self.assertIn('stopping', status_turn('stop', job_id=jobs[0]))
+            wait(lambda: by_id()[jobs[0]] == 'stopped')
+            before = project.joinpath('beat').read_bytes()
+            time.sleep(.4)
+            self.assertEqual(project.joinpath('beat').read_bytes(), before)
+            self.assertEqual(by_id()[jobs[1]], 'running')
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            stopped_notice, stopped_ids = chat.user_notices.claim_wake()
+            cursor = len(schemas)
+            deliver(chat, (stopped_notice, stopped_ids), lambda *_: None)
+            self.assertTrue(schemas[cursor:])
+            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            project.joinpath('release').touch()
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            self.assertNotIn(jobs[1], chat.user_notices.chat_context(jobs_only=True))
+            self.assertEqual(by_id()[jobs[1]], 'failed')
+            self.assertEqual(project.joinpath('result.txt').read_text(), '42')
+            notice, ids = chat.user_notices.claim_wake()
+            self.assertEqual(len(ids), 1)
+            self.assertIn(jobs[1], notice)
+            planned.extend([
+                ('long_task_status', {'action': 'output', 'job_id': jobs[1]}),
+                ('run_command', {'command': 'Get-Content result.txt | Set-Content final.txt', 'cwd': str(project)}),
+                ('run_command', {'command': f'& "{sys.executable}" b.py', 'cwd': str(project)}),
+            ])
+            cursor = len(schemas)
+            status_actions.clear()
+            deliver(chat, (notice, ids), lambda *_: None)
+            self.assertIn('result = 42', results[-3])
+            self.assertIn('exit_code: 0', results[-1])
+            self.assertTrue(any('run_command' in offered for offered in schemas[cursor:]))
+            self.assertEqual(project.joinpath('final.txt').read_text().strip(), '42')
+            cursor = len(schemas)
+            deliver(chat, (notice, ids), lambda *_: None)
+            self.assertEqual(len(schemas), cursor)
+            self.assertTrue(status_actions)
+            self.assertTrue(all('output' in actions and 'list' not in actions for actions in status_actions))
+            self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+            # Stop after the completion has claimed its work, just before chat startup
+            # clears the prior turn's stop flag.
+            from unittest.mock import patch
+
+            from veil.core.veil_agent import ActivityState
+            from veil.server.web_agent import Hub
+            from veil.tools.tool_access import current_host_work
+
+            planned.append(('run_command', {'command': 'Write-Output ready',
+                                            'cwd': str(project), 'background': True}))
+            chat.send('Start one more background check.')
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            notice, ids = chat.user_notices.claim_wake()
+            hub = Hub(chat.cfg.name, ActivityState(self.root / 'activity.json'),
+                      media_root=self.root / 'media')
+            hub.chat, hub.busy = chat, True
+            begin = chat._begin_send
+
+            def stop_after_claim(*args, **kwargs):
+                work = current_host_work()
+                self.assertIsNotNone(work)
+                self.assertTrue(hub.stop_turn())
+                begin(*args, **kwargs)
+
+            cursor = len(schemas)
+            with patch.object(chat, '_begin_send', side_effect=stop_after_claim) as stopped:
+                deliver(chat, (notice, ids), lambda *_: None)
+            stopped.assert_called_once()
+            self.assertTrue(schemas[cursor:])
+            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertFalse(host.claimed_resumes)
+            self.assertEqual(chat.send('New owner turn.'), 'I can still chat.')
+            self.assertIn('run_command', schemas[-1])
+            no_approval.assert_not_called()
+        finally:
+            for cancel in list(host.active.values()):
+                cancel.set()
+            wait(lambda: not host.active)
 
 
 if __name__ == '__main__':

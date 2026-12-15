@@ -293,7 +293,7 @@ class Chat(MessageDelivery):
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
         self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
-        self.lab_job = self.user_notices.bind_lab(tools)
+        self.lab_job = self.user_notices.bind_background_jobs(tools)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()
@@ -332,7 +332,7 @@ class Chat(MessageDelivery):
             if getattr(filesystem_tools, 'xiaohongshu_tools', None):
                 self.mcp_services.register_adapter('xiaohongshu', filesystem_tools.xiaohongshu_tools)
         from veil.autonomy.long_tasks import LongTaskStore
-        self.long_tasks = LongTaskStore(store, cfg.id)
+        self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         from veil.life.life_records import LifeRecords
@@ -474,11 +474,11 @@ class Chat(MessageDelivery):
 
     def tool_schemas(self, inventory=False, full=False):
         from veil.tools.tools_agent import permitted_tools
+        owner = bool(inventory or self.model_router.host_access())
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
-            for tool in self.long_tasks.tools] if self.task_tools_enabled else []
-        existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=bool(
-            inventory or getattr(self.model_router.turn, 'owner_host_turn', False)))
+            for tool in self.long_tasks.offered_tools(owner=inventory or self.model_router.owner_job_controls())] if self.task_tools_enabled else []
+        existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=owner)
         if self.autonomy_mode and self.tools and getattr(self.tools, 'lab_sandbox', None):
             try:
                 from veil.life.lab_sandbox import check_docker_available
@@ -1997,7 +1997,7 @@ class Chat(MessageDelivery):
                     result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
-                                                                    self.approval, files=self.tools)
+                                                                    self.approval, files=self.tools, owner=not (autonomy or delegated) and self.model_router.owner_job_controls())
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)
@@ -2023,7 +2023,7 @@ class Chat(MessageDelivery):
                             kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
                             if getattr(self.tools, 'host_execution_enabled', False) is True:
                                 kwargs['owner_host_turn'] = (not autonomy and not delegated and
-                                                             getattr(self.model_router.turn, 'owner_host_turn', False))
+                                                             self.model_router.host_access())
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
                             self.long_tasks.finish_tool(call.function.name, checkpoint, state, result)

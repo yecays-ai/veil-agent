@@ -1,5 +1,7 @@
 # 当前状态
 
+P6 v7 B（通用后台任务，候选未部署）：`run_command(background=true)` 复用 A 的宿主执行；`long_task_status` 统一列任务、查状态、分页读输出和停止。多个后台任务独立运行，沿用现有完成通知；原用户任务可在进程内接着做，停止或重启不重放，普通系统事件仍没有宿主权限。旧 Lab 和扫描仍由 C1/C2 接续退役。
+
 P6 平台 v7 · 交付单 A（宿主执行核心）本地候选，未部署。已新增通用宿主命令工具 `run_command`（Windows PowerShell 直通当前用户环境、支持 `cwd`/超时/stdout/stderr/退出码与预算内头尾截断，超时与手动停止通过 Windows Job Object + 进程树终止清理全部子进程；底层同步原语集中在 `veil/tools/host_execution.py` 供交付单 B 复用）；通用文件工具（`list_directory`、`search_files`、`read_text_file`、`write_file`、`edit_file`、`delete_file`、`create_directory` 等）改为原生直通真实 Windows 路径，不再受 `data/<角色>/workspace` 或 `server-filesystem` MCP / Node.js 限制，任务内普通读写改删直接执行、不再逐文件弹审批卡；`run_command` 与 `delete_file` 首轮直接可见。旧工作台/Lab 与旧 `windows_files`/固定清单审批入口本单保持原语义，待 C1/C2 验证替代能力后统一删除。
 
 已合入基线（`origin/main` = `1cc7f408`，#627）包含此前 P6-3 统一任务 ID、离线后台与完成通知基础设施，以及 #626 桌面目录扫描；本单未部署、未改动正式 Peter 数据。

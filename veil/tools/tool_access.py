@@ -10,9 +10,39 @@ and in each tool.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+import threading
+import time
 
 
 _execution_task = ContextVar('execution_task', default='')
+_host_work = ContextVar('host_work', default=None)
+
+
+@dataclass(frozen=True)
+class HostWork:
+    """Provenance for an active owner request, held only in this process."""
+
+    role: str
+    request: str
+    deadline: float = field(default_factory=lambda: time.monotonic() + 1800)
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+    def valid(self, role):
+        return self.role == role and time.monotonic() < self.deadline and not self.cancelled.is_set()
+
+
+def current_host_work():
+    return _host_work.get()
+
+
+@contextmanager
+def host_work_scope(work):
+    token = _host_work.set(work)
+    try:
+        yield
+    finally:
+        _host_work.reset(token)
 
 
 def current_execution_task():
@@ -164,12 +194,16 @@ def _job_handlers(files):
 def task_jobs(files, task_id):
     reader, lab = _job_handlers(files)
     scan = getattr(reader, 'scan', None)
-    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}))
+    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
+    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}), *(host.snapshot() if host else []))
     return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
 
-def job_control(files, args):
+def job_control(files, args, *, owner=False):
+    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
+    if host and (args.get('action') == 'list' or str(args.get('job_id', '')).startswith('host-')):
+        return host.control(args, owner=owner)
     job_id, action = args.get('job_id'), args.get('action', 'status')
     if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
         return 'Give a job_id and status or stop.', '被拒绝', 'job'

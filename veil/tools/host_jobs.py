@@ -1,0 +1,247 @@
+"""Role-local records and output for the existing host runner."""
+import codecs
+import json
+import logging
+import os
+import re
+import threading
+from contextlib import contextmanager
+from uuid import uuid4
+
+from veil.core.agent_types import UserError, now
+from veil.tools.host_execution import run_host_command
+from veil.tools.tool_access import current_execution_task, current_host_work
+
+ACTIVE = ('running', 'stopping')
+RESUME_STATES = ('done', 'failed', 'launch_failed', 'timed_out')
+LOG_LIMIT = 8 * 1024 * 1024
+PAGE_BYTES = 1000
+LOG = logging.getLogger(__name__)
+
+
+class HostJobs:
+    def __init__(self, notices):
+        self.notices = notices
+        self.root = notices.path.with_name('host-jobs')
+        self.lock = threading.RLock()
+        self.active = {}
+        self.resumable = {}
+        self.claimed_resumes = {}
+        self.last_results = {}
+        for path in self.root.glob('*.json'):
+            data = self._record(path.stem)
+            if data is None:
+                continue
+            if data['status'] in ACTIVE:
+                data.update(status='interrupted', ended_at=now())
+                self._save(data)
+            if not data.get('notified'):
+                self._notify(data)
+
+    def _path(self, job_id):
+        return self.root / (job_id + '.json')
+
+    def _log(self, job_id, stream):
+        return self.root / f'{job_id}.{stream}.log'
+
+    def _save(self, data):
+        path = self._path(data['job_id'])
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, path)
+
+    def snapshot(self):
+        with self.lock:
+            paths = sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+            paths = list(dict.fromkeys([*(self._path(job) for job in self.active), *paths[:24]]))
+            return [row for path in paths if (row := self._record(path.stem)) is not None]
+
+    def _record(self, job):
+        if job in self.last_results:
+            return dict(self.last_results[job])
+        try:
+            row = json.loads(self._path(job).read_text(encoding='utf-8'))
+            if not isinstance(row, dict) or row.get('job_id') != job or not {'status', 'execution_task_id'} <= row.keys():
+                raise ValueError('Invalid job record')
+            return row
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            LOG.warning('Could not read persisted host job %s; not replayed', job, exc_info=True)
+            return None
+
+    def active_context(self):
+        with self.lock:
+            ids = ', '.join(self.active)
+        return f'Active host jobs: {ids}. Use long_task_status; completion will arrive automatically.' if ids else ''
+
+    def start(self, command, cwd, timeout, should_stop):
+        task = current_execution_task()
+        if not task:
+            raise ValueError('Background execution needs an active owner chat task.')
+        if not cwd.is_dir():
+            raise ValueError(f'Working directory is not a folder: {cwd}')
+        job = 'host-' + uuid4().hex[:16]
+        data = dict(job_id=job, execution_task_id=task, cwd=str(cwd), started_at=now(),
+                    status='running', exit_code=None)
+        cancel = threading.Event()
+        with self.lock:
+            if should_stop and should_stop():
+                raise ValueError('Background execution needs an active owner chat task.')
+            self.root.mkdir(parents=True, exist_ok=True)
+            self._save(data)
+            self.active[job] = cancel
+            self.resumable = {key: pair for key, pair in self.resumable.items() if pair[1].valid(self.root.parent.name)}
+            if (work := current_host_work()) and work.valid(self.root.parent.name):
+                self.resumable[job] = (task, work)
+            thread = threading.Thread(target=self._run, args=(dict(data), command, cwd, timeout, cancel),
+                                      daemon=True, name=job)
+            try:
+                thread.start()
+            except RuntimeError as exc:
+                self.active.pop(job)
+                self.resumable.pop(job, None)
+                self._save(dict(data, status='launch_failed', ended_at=now(), notified=True))
+                raise ValueError('The background worker did not start.') from exc
+        return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
+
+    def _run(self, data, command, cwd, timeout, cancel):
+        job = data['job_id']
+        try:
+            with self._log(job, 'stdout').open('xb') as out, self._log(job, 'stderr').open('xb') as err:
+                log_errors = set()
+
+                def capture(stream, chunk):
+                    if stream in log_errors:
+                        return
+                    handle = out if stream == 'stdout' else err
+                    try:
+                        remaining = LOG_LIMIT - handle.tell()
+                        if remaining > 0:
+                            handle.write(chunk[:remaining])
+                            handle.flush()
+                    except OSError:
+                        log_errors.add(stream)
+                result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=cancel.is_set,
+                                          output_chunk=capture)
+            if result.error:
+                status = 'unknown' if result.started else 'launch_failed'
+            elif not result.cleanup_confirmed:
+                status = 'unknown'
+            elif result.timed_out:
+                status = 'timed_out'
+            elif result.stopped:
+                status = 'stopped'
+            else:
+                status = 'done' if result.exit_code == 0 else 'failed'
+            data.update(status=status, exit_code=result.exit_code, error=result.error,
+                        stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
+                        log_errors=sorted(log_errors), stdout_tail=result.stdout[-400:], stderr_tail=result.stderr[-400:])
+        except Exception:
+            LOG.exception('Could not report host job %s', job)
+            data.update(status='unknown')
+        with self.lock:
+            self.active.pop(job)
+            if data['status'] not in RESUME_STATES:
+                self.resumable.pop(job, None)
+            data['ended_at'] = now()
+            try:
+                self._save(data)
+            except OSError:
+                data['record_error'] = True
+                self.last_results[job] = dict(data)
+                LOG.exception('Could not save host job %s; keeping result in memory', job)
+        self._notify(data)
+
+    def _notify(self, data):
+        job = data['job_id']
+        try:
+            self.notices.add(f"Host job {job} {data['status']}. Use long_task_status with job_id for results.",
+                             kind='host_job', execution_task_id=data['execution_task_id'], notice_id=job)
+            with self.lock:
+                self._save(dict(data, notified=True))
+                self.last_results.pop(job, None)
+        except (OSError, UserError):
+            LOG.exception('Could not publish host job receipt: %s', job)
+
+    def has_resume(self, job):
+        with self.lock:
+            pair = self.resumable.get(job)
+            return bool(pair and pair[1].valid(self.root.parent.name))
+
+    @contextmanager
+    def resume(self, job_ids, task_id):
+        claim = object()
+        with self.lock:
+            eligible = [job for job in job_ids if job in self.resumable and (row := self._record(job))
+                        and row['execution_task_id'] == task_id and row['status'] in RESUME_STATES]
+            pairs = [self.resumable.pop(job) for job in eligible]
+            work = next((work for bound, work in pairs
+                         if bound == task_id and work.valid(self.root.parent.name)), None)
+            if work:
+                self.claimed_resumes[claim] = work
+        try:
+            yield work
+        finally:
+            if work:
+                with self.lock:
+                    self.claimed_resumes.pop(claim)
+
+    def stop_all(self):
+        with self.lock:
+            for _, work in self.resumable.values():
+                work.cancelled.set()
+            for work in self.claimed_resumes.values():
+                work.cancelled.set()
+            stopped = bool(self.active or self.resumable or self.claimed_resumes)
+            self.resumable.clear()
+            for cancel in self.active.values():
+                cancel.set()
+            return stopped
+
+    def _read_output(self, job, stream, offset, status):
+        try:
+            with self._log(job, stream).open('rb') as handle:
+                handle.seek(offset)
+                raw = handle.read(PAGE_BYTES)
+                size = os.fstat(handle.fileno()).st_size
+        except FileNotFoundError:
+            return '', offset, False
+        end = offset + len(raw)
+        capped = size >= LOG_LIMIT
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        text = decoder.decode(raw, final=end >= size and status not in ACTIVE and not capped)
+        # Next page starts before a split character. A capped log cannot supply trailing bytes.
+        next_offset = end if capped and end >= size else end - len(decoder.getstate()[0])
+        return text, next_offset, capped
+
+    def control(self, args, *, owner):
+        action, job = args.get('action', 'status'), args.get('job_id')
+        if action == 'list' and set(args) == {'action'} and owner:
+            return json.dumps([{k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')}
+                               for row in self.snapshot()], ensure_ascii=False), '成功', 'host jobs'
+        if (not isinstance(job, str) or not re.fullmatch(r'host-[0-9a-f]{16}', job)
+                or action not in ('status', 'stop', 'output')
+                or set(args) - ({'action', 'job_id', 'stream', 'offset'} if action == 'output' else {'action', 'job_id'})):
+            return 'Use a host job ID with status, output, or stop.', '被拒绝', 'host jobs'
+        with self.lock:
+            data = self._record(job)
+            same_task = bool(current_execution_task() and data and
+                             data['execution_task_id'] == current_execution_task())
+            if not data or not (owner or (same_task and action != 'stop')):
+                return 'Unknown or unavailable job.', '被拒绝', job
+            if action == 'stop':
+                self.resumable.pop(job, None)
+            if action == 'stop' and job in self.active:
+                self.active[job].set()
+                data.update(status='stopping')
+                self._save(data)
+        if action == 'output':
+            stream, offset = args.get('stream', 'stdout'), args.get('offset', 0)
+            if stream not in ('stdout', 'stderr') or type(offset) is not int or not 0 <= offset <= LOG_LIMIT:
+                return 'Use stdout or stderr and a valid byte offset.', '被拒绝', job
+            output, next_offset, capped = self._read_output(job, stream, offset, data['status'])
+            data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
+                        next_offset=next_offset, output=output, capped=capped,
+                        log_error=stream in data.get('log_errors', ()))
+        return json.dumps(data, ensure_ascii=False), '成功', job

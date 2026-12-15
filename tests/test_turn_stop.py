@@ -198,6 +198,42 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(hub.request_stop(), 'accepted')
         self.assertTrue(hub.chat.user_stop.is_set())
 
+    def test_hub_stop_blocks_host_job_in_the_middle_of_submission(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+        from veil.tools.host_execution import invoke_run_command
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+        from veil.tools.user_notices import UserNotices
+
+        hub = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),
+                  media_root=self.store.root / 'test' / 'media')
+        hub.chat = Chat(self.cfg, self.store, self.budget, Mock(), output=[].append)
+        hub.busy = True
+        hub.chat.user_notices = notices = UserNotices(self.store.root, self.cfg.id)
+        notices.host_jobs = jobs = HostJobs(notices)
+        stop_all = jobs.stop_all
+
+        def assert_stop_signaled():
+            self.assertTrue(hub.chat.user_stop.is_set())
+            return stop_all()
+
+        def stop_before_registration():
+            self.assertTrue(hub.stop_turn())
+            return uuid4()
+
+        with execution_task('owner-background'), \
+             patch.object(jobs, 'stop_all', side_effect=assert_stop_signaled), \
+             patch('veil.tools.host_jobs.uuid4', side_effect=stop_before_registration):
+            output, _, _ = invoke_run_command(
+                self.root, {'command': 'echo should-not-run', 'background': True}, jobs=jobs,
+                should_stop=hub.chat.user_stop.is_set)
+        self.assertIn('needs an active owner chat task', output)
+        self.assertEqual(jobs.snapshot(), [])
+
     def test_hub_stop_distinguishes_chat_from_active_wake(self):
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
