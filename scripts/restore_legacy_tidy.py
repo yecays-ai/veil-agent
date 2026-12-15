@@ -76,8 +76,16 @@ def _record_paths(item: dict, folder: Path, trash_base: Path | None) -> tuple[Pa
     return source, current
 
 
-def _move_without_overwrite(source: Path, target: Path):
-    if os.name == 'nt':
+def _same_original_link(current: Path, original: Path, fingerprint) -> bool:
+    return (os.name != 'nt' and current != original and _matches_file(original, fingerprint)
+            and current.samefile(original))
+
+
+def _move_without_overwrite(source: Path, target: Path, fingerprint):
+    if _same_original_link(source, target, fingerprint) and _matches_file(source, fingerprint):
+        # A prior POSIX link succeeded, but removing the old name did not.
+        source.unlink()
+    elif os.name == 'nt':
         os.rename(source, target)
     else:
         os.link(source, target)
@@ -130,7 +138,9 @@ def _reconcile_planned(record: dict, folder_root: Path, trash_base: Path | None)
         expected_fp = entry.get('fingerprint')
         try:
             src_abs, dst_abs = _record_paths(entry, folder_root, trash_base)
-            if _matches_file(src_abs, expected_fp):
+            if _matches_file(src_abs, expected_fp) and not (
+                _matches_file(dst_abs, expected_fp) and _same_original_link(dst_abs, src_abs, expected_fp)
+            ):
                 continue
             if not _matches_file(dst_abs, expected_fp):
                 raise ValueError('Unrecorded move cannot be verified; file left untouched.')
@@ -189,6 +199,8 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
     record['moved'] = moved
 
     restored, already_restored, conflicts, missing = [], [], list(wal_conflicts), []
+    # A preview maps each virtually moved file back to its unchanged on-disk path.
+    preview_paths: dict[Path, Path | None] = {}
     for item in reversed(moved):
         if item.get('restored'):
             already_restored.append({'source': item['source'], 'destination': item['destination']})
@@ -198,39 +210,49 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
         except (KeyError, OSError, ValueError) as exc:
             conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': str(exc)})
             continue
-        if not cur_abs.exists():
-            if _matches_file(src_abs, item.get('fingerprint')):
+        current = preview_paths.get(cur_abs, cur_abs)
+        original = preview_paths.get(src_abs, src_abs)
+        if current is None or not current.exists():
+            if original is not None and _matches_file(original, item.get('fingerprint')):
                 if apply:
                     item['restored'] = True
                 already_restored.append({'source': item['source'], 'destination': item['destination']})
                 continue
             missing.append({'source': item['source'], 'destination': item['destination'], 'reason': 'File missing at current location.'})
             continue
-        if _is_link(cur_abs) or not cur_abs.is_file():
+        if _is_link(current) or not current.is_file():
             conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': 'Current target is not a regular file.'})
             continue
         expected_fp = item.get('fingerprint')
         if expected_fp is not None:
             try:
-                actual_fp = _fingerprint(cur_abs)
+                actual_fp = _fingerprint(current)
             except OSError as exc:
                 conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': str(exc)})
                 continue
             if actual_fp != expected_fp:
                 conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': 'File changed after move; left untouched.'})
                 continue
-        if src_abs.exists() or src_abs.is_symlink():
-            conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': 'Original path already exists; not overwritten.'})
+        try:
+            if original is not None and (original.exists() or original.is_symlink()) and (
+                src_abs == cur_abs or not _same_original_link(current, original, expected_fp)
+            ):
+                raise ValueError('Original path already exists; not overwritten.')
+        except (OSError, ValueError) as exc:
+            conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': str(exc)})
             continue
         if apply:
             try:
                 src_abs.parent.mkdir(parents=True, exist_ok=True)
                 src_abs, cur_abs = _record_paths(item, folder_root, trash_base)
-                _move_without_overwrite(cur_abs, src_abs)
+                _move_without_overwrite(cur_abs, src_abs, expected_fp)
             except (OSError, ValueError) as exc:
                 conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': f'Move failed: {exc}'})
                 continue
             item['restored'] = True
+        else:
+            preview_paths[cur_abs] = None
+            preview_paths[src_abs] = current
         restored.append({'source': item['source'], 'destination': item['destination'], 'from': str(cur_abs), 'to': str(src_abs)})
 
     incomplete = bool(conflicts or missing)

@@ -19,8 +19,8 @@ ALWAYS_ON = frozenset({
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # Host execution, real-path file and image tools, and window observation. Web search/fetch follow the role's web setting.
-    'run_command', 'list_directory', 'search_files', 'read_text_file', 'read_image', 'write_file', 'edit_file', 'delete_file',
+    # Host execution, real-path file tools, and window observation. Web search/fetch follow the role's web setting.
+    'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
     'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
@@ -31,7 +31,7 @@ ALWAYS_ON = frozenset({
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
     'github': frozenset({'github_read'}),
-    'desktop_control': frozenset({'windows_foreground', 'windows_list', 'desktop_icons_read',
+    'desktop_control': frozenset({'read_image', 'windows_foreground', 'windows_list', 'desktop_icons_read',
                                   'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
@@ -62,7 +62,7 @@ GROUP_TOOL_PREFIXES = {
 GROUP_SUMMARIES = {
     'web': 'getting online: search, reading pages, browsing',
     'github': 'reading the GitHub project',
-    'desktop_control': 'operating the computer: finding and launching apps, clicking, drawing on the canvas, '
+    'desktop_control': 'viewing image files and operating the computer: finding and launching apps, clicking, drawing on the canvas, '
                        'managing windows, arranging desktop icons',
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',

@@ -108,13 +108,14 @@ HOST_FILE_TOOLS = (
     ),
     SimpleNamespace(
         name='read_text_file',
-        description='Read UTF-8 text, DOCX, or a text-based PDF at any host path; head/tail return first/last N lines.',
+        description='Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use head/tail for lines or offset to continue a long result.',
         inputSchema={
             'type': 'object',
             'properties': {
                 'path': {'type': 'string'},
                 'head': {'type': 'integer', 'minimum': 1},
                 'tail': {'type': 'integer', 'minimum': 1},
+                'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'},
             },
             'additionalProperties': False,
         },
@@ -223,7 +224,7 @@ _ALLOWED_FILE_TOOL_KEYS = {
     'directory_tree': frozenset({'path', 'excludePatterns'}),
     'search_files': frozenset({'path', 'pattern', 'excludePatterns'}),
     'get_file_info': frozenset({'path'}),
-    'read_text_file': frozenset({'path', 'head', 'tail'}),
+    'read_text_file': frozenset({'path', 'head', 'tail', 'offset'}),
     'read_multiple_files': frozenset({'paths'}),
     'read_image': frozenset({'path'}),
     'create_directory': frozenset({'path'}),
@@ -283,12 +284,25 @@ def _path_summary(workspace, target):
         return str(target)
 
 
-def _truncate_result(text, max_result_bytes):
+def _truncate_result(text, max_result_bytes, *, offset=None):
+    if offset is not None:
+        if type(offset) is not int or not 0 <= offset <= len(text):
+            raise ValueError(f'offset must be an integer from 0 to {len(text)}.')
+        text = text[offset:]
     raw = text.encode('utf-8')
     if len(raw) <= max_result_bytes:
         return text
-    trimmed = raw[:max_result_bytes].decode('utf-8', errors='ignore')
-    return trimmed + f'\n[已截断，共 {len(raw)} 字节]'
+    marker = f'已截断，共 {len(raw)} 字节'
+    if offset is None:
+        trimmed = raw[:max_result_bytes].decode('utf-8', errors='ignore')
+        return f'{trimmed}\n[{marker}]'
+    continuation = f'\n[{marker}; continue with offset='
+    # Reserve room for the cursor itself so a normal page fits the tool budget.
+    space = max_result_bytes - len(f'{continuation}{offset + len(text)}]'.encode('utf-8'))
+    trimmed = raw[:max(0, space)].decode('utf-8', errors='ignore')
+    if not trimmed:
+        raise ValueError('The tool result budget is too small to return a page.')
+    return f'{trimmed}{continuation}{offset + len(trimmed)}]'
 
 
 def _file_identity(info):
@@ -736,8 +750,12 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
 
         if name == 'read_text_file':
             target = resolve_path(workspace, args.get('path'))
+            offset = args.get('offset', 0)
+            if type(offset) is not int or offset < 0:
+                raise ValueError('offset must be a non-negative integer.')
             text = _read_single_text(target, head=args.get('head'), tail=args.get('tail'))
-            return _truncate_result(text, max_result_bytes), '成功', _path_summary(workspace, target)
+            page = _truncate_result(text, max_result_bytes, offset=offset)
+            return page, '成功', _path_summary(workspace, target)
 
         if name == 'read_multiple_files':
             paths = args.get('paths')

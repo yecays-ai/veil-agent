@@ -85,11 +85,12 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_earlier_grouping_is_one_config_line_away(self):
         before = ('web', 'github', 'social', 'desktop_control')
-        for name in ('trace', 'read_image', 'brand_new_tool', 'mcp__weather__today'):
+        for name in ('trace', 'brand_new_tool', 'mcp__weather__today'):
             self.assertIsNone(effective_group(name, before), name)
         for name in ('xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
             self.assertEqual(effective_group(name, before), 'social')
         self.assertIsNone(effective_group('trace', ()))
+        self.assertEqual(effective_group('read_image', before), 'desktop_control')
 
     def test_asking_for_social_still_opens_its_parts(self):
         self.assertEqual(groups_named(['social'], PETER_GROUPS), list(SOCIAL_PARTS))
@@ -162,15 +163,28 @@ tool_groups = [{groups}]
             schema('mcp__nowhere__walk'), schema('mcp__weather__today')]
         self.chat.mcp_services.has_stateful_services.return_value = False
 
+    def test_retired_desktop_group_does_not_break_upgraded_role(self):
+        from veil.core.agent_types import UserError
+
+        root = Path(self.tmp.name)
+        file = root / 'characters' / 'test' / 'character.toml'
+        old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", ')
+        file.write_text(old, encoding='utf-8')
+        self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
+
+        file.write_text(old.replace('desktop_files', 'unknown_group'), encoding='utf-8')
+        with self.assertRaises(UserError):
+            load_character(root, 'test')
+
     def names(self):
         return {item['function']['name'] for item in self.chat.tool_schemas()}
 
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
-        direct = {'run_command', 'list_directory', 'search_files', 'read_text_file', 'read_image', 'write_file', 'edit_file', 'delete_file',
+        direct = {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
                   'windows_observe', 'web_search', 'web_fetch'}
-        extra = {'browser', 'web_research', 'desktop_icons_read',
+        extra = {'browser', 'web_research', 'desktop_icons_read', 'read_image',
                  'append_file', 'create_directory', 'preview_lab_page'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         seen = []
@@ -190,8 +204,8 @@ tool_groups = [{groups}]
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
-        self.assertLessEqual({'read_text_file', 'read_image', 'hold', 'send_message', 'expand_capability'}, names)
-        for hidden in ('trace', 'mcp__galatea_garden__get_thread',
+        self.assertLessEqual({'read_text_file', 'hold', 'send_message', 'expand_capability'}, names)
+        for hidden in ('read_image', 'trace', 'mcp__galatea_garden__get_thread',
                        'mcp__nowhere__walk', 'mcp__weather__today'):
             self.assertNotIn(hidden, names)
         expand = next(item for item in self.chat.tool_schemas() if item['function']['name'] == 'expand_capability')

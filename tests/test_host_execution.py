@@ -819,7 +819,10 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         no_approval = Mock(side_effect=AssertionError('read_image must not ask for approval'))
         seen_messages = []
         seen_tools = []
-        calls_left = [('read_image', {'path': str(external_img)})]
+        calls_left = [
+            ('expand_capability', {'groups': ['desktop_control']}),
+            ('read_image', {'path': str(external_img)}),
+        ]
 
         def model(messages, **kwargs):
             seen_messages.append(messages)
@@ -842,23 +845,42 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         reply = chat.send(f'Look at {external_img}')
         self.assertIn('blue PNG', reply)
         no_approval.assert_not_called()
-        # First turn exposes read_image directly and exposes zero legacy file/approval tools.
-        self.assertIn('read_image', seen_tools[0])
+        self.assertNotIn('read_image', seen_tools[0])
+        self.assertIn('read_image', seen_tools[1])
         for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
                         'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
                         'desktop_tidy_apply', 'desktop_tidy_revert'):
             self.assertNotIn(retired, seen_tools[0])
-        # Second model request carries the real multimodal image_url payload, not just a filename or byte count.
-        self.assertGreaterEqual(len(seen_messages), 2)
+        self.assertEqual(len(seen_messages), 3)
         image_parts = [
-            part for msg in seen_messages[1] if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
+            part for msg in seen_messages[2] if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
             for part in msg['content'] if isinstance(part, dict) and part.get('type') == 'image_url'
         ]
-        self.assertEqual(len(image_parts), 1, seen_messages[1])
+        self.assertEqual(len(image_parts), 1, seen_messages[2])
         import base64
         mime, encoded = image_parts[0]['image_url']['url'].split(',', 1)
         self.assertEqual(mime, 'data:image/png;base64')
         self.assertEqual(base64.b64decode(encoded), external_img.read_bytes())
+
+    def test_oversize_image_leaves_a_receipt_that_fits_the_request(self):
+        from veil.chat.request_context import ToolRequestContext
+
+        img = self._make_image(self.root / 'picture.png')
+        result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
+        ctx = ToolRequestContext([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
+                                 self.cfg.provider, None, cfg=self.cfg,
+                                 render_result=lambda name, value, status: str(value),
+                                 degrade_photo=Mock(), log_tool=Mock())
+        receipt = 'Image not sent; the model has not seen it.'
+        ctx.loop_messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
+        ctx.limit = ctx.request_size([])
+        ctx.loop_messages.pop()
+        ctx.append_tool_result(SimpleNamespace(id='image-1'), SimpleNamespace(result=result, state=state),
+                               'read_image', [])
+
+        self.assertEqual(ctx.loop_messages[-1]['content'], receipt)
+        self.assertEqual(ctx.pending_image_messages, [])
+        self.assertLessEqual(ctx.request_size([]), ctx.limit)
 
     def test_read_image_supports_jpeg_webp_gif_and_rejects_non_image(self):
         for ext, fmt, mime in (
@@ -912,6 +934,46 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         for text in ('Order details', 'Item | Lantern', 'Paid receipt'):
             self.assertIn(text, result)
         no_approval.assert_not_called()
+
+    def test_long_docx_and_pdf_page_without_losing_text(self):
+        import re
+        from docx import Document
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        word = Document()
+        word.add_paragraph('\u4e2d' * 6000 + 'END WORD')
+        docx = self.root / 'long.docx'
+        word.save(docx)
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(200, 200)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
+                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                NameObject('/BaseFont'): NameObject('/Helvetica'),
+            })}),
+        })
+        pdf_text = 'a' * 17000 + 'END PDF'
+        contents = DecodedStreamObject()
+        contents.set_data(f'BT /F1 12 Tf 10 100 Td ({pdf_text}) Tj ET'.encode())
+        page.replace_contents(contents)
+        pdf = self.root / 'long.pdf'
+        writer.write(pdf)
+
+        for path, full_text in ((docx, '\u4e2d' * 6000 + 'END WORD'), (pdf, pdf_text)):
+            received = ''
+            for _ in range(5):
+                piece, state, _ = self.tools.invoke(
+                    'read_text_file', {'path': str(path), 'offset': len(received), 'tail': 1},
+                    owner_host_turn=True)
+                self.assertEqual(state, '成功', piece)
+                match = re.search(r'\n\[[^\n]+offset=(\d+)\]$', piece)
+                received += piece[:match.start()] if match else piece
+                if not match:
+                    break
+                self.assertEqual(int(match[1]), len(received))
+            self.assertEqual(received, full_text)
 
     def test_non_file_approvals_and_notification_hook_remain_intact(self):
         notices = []

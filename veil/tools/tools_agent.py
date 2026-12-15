@@ -64,7 +64,7 @@ FILESYSTEM_DESCRIPTIONS = {
         'Git, gh, tests, etc.) under the current user environment. Supports cwd and timeout; '
         'returns cwd, exit code, stdout and stderr.'
     ),
-    'read_text_file': 'Read UTF-8 text, DOCX, or a text-based PDF at any host path; head/tail return first/last N lines.',
+    'read_text_file': 'Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use head/tail for lines; repeat the same arguments with offset to continue.',
     'read_multiple_files': 'Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
     'read_image': 'View an image file (JPG, PNG, WebP, or GIF, up to 5 MB) at any host path as visual input.',
     'write_file': 'Create or overwrite a UTF-8 text file at any host path (absolute or relative to workspace). Missing parent folders are created automatically. Runs directly.',
@@ -638,7 +638,7 @@ class FilesystemTools:
             args = {key: value for key, value in args.items() if key != 'append'}
         if name == 'read_text_file' and isinstance(args, dict) and 'paths' in args:
             if set(args) != {'paths'} or not any(tool.name == 'read_multiple_files' for tool in self.tools):
-                return 'Use paths by itself for batch reading; use path for head or tail.', '被拒绝', name
+                return 'Use paths by itself for batch reading; use path for head, tail, or offset.', '被拒绝', name
             name = 'read_multiple_files'
         if name == 'grant_append':
             try:

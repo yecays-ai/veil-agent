@@ -49,6 +49,10 @@ class GitHubBoundaryTests(unittest.TestCase):
         self.tools = GitHubReadTools(config(), get=self.get, mcp_search=self.mcp)
         self.args = {'repository': 'example/companion', 'resource': 'file', 'path': 'wake.py'}
 
+    def test_research_proposal_uses_the_workspace(self):
+        self.assertIn('workspace under proposals/', self.tools.description)
+        self.assertNotIn('Desktop', self.tools.description)
+
     def test_source_has_commit_permalink_and_actual_line_numbers(self):
         result, state, _ = self.tools.invoke('github_read', self.args)
         self.assertEqual(state, '成功', result)
