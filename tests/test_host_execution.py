@@ -75,6 +75,13 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertIn('exit_code: 7', fail_text)
         self.assertIn('err-boom', fail_text)
 
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell exit status')
+    def test_successful_powershell_fallback_does_not_return_stale_native_failure(self):
+        cmd = f'& "{sys.executable}" -c "raise SystemExit(7)"; Write-Output "recovered"'
+        result = run_host_command(cmd, cwd=self.root, timeout=15)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertIn('recovered', result.stdout)
+
     def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
         py = sys.executable
         cmd = (
@@ -226,6 +233,28 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功', del_out)
         self.assertFalse(target.exists())
         no_approval.assert_not_called()
+
+    def test_delete_file_removes_link_not_its_original(self):
+        original = self.external / 'original.txt'
+        original.write_text('keep me', encoding='utf-8')
+        link = self.workspace / 'link.txt'
+        try:
+            link.symlink_to(original)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows account cannot create symbolic links')
+            raise
+        result = invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(link)})
+        self.assertEqual(result[1], '成功', result)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(original.read_text(encoding='utf-8'), 'keep me')
+
+    def test_batch_read_with_no_files_read_returns_error(self):
+        result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
+            'paths': [str(self.external / 'missing.txt')],
+        })
+        self.assertEqual(result[1], '出错', result)
+        self.assertIn('missing.txt', result[0])
 
     def test_file_errors_are_not_masked_as_success(self):
         missing = self.external / 'missing.py'

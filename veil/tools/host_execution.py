@@ -396,7 +396,7 @@ def build_shell_command(command, *, platform=None):
             f'{command}\n'
             '$__veil_ok = $?\n'
             'if (-not $__veil_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }\n'
-            'elseif ($LASTEXITCODE) { exit $LASTEXITCODE }\n'
+            'exit 0\n'
         )
         encoded = base64.b64encode(wrapped.encode('utf-16le')).decode('ascii')
         return [executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded]
@@ -697,7 +697,7 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     return '\n'.join(sections), state
 
 
-def resolve_host_path(workspace, raw):
+def resolve_host_path(workspace, raw, *, follow_leaf=True):
     """Resolve a host path: absolute paths stay anywhere on the host; relative paths resolve from workspace."""
     if not isinstance(raw, str) or not raw.strip() or '\x00' in raw:
         raise ValueError('path must be a non-empty string without null bytes.')
@@ -706,6 +706,8 @@ def resolve_host_path(workspace, raw):
     if not candidate.is_absolute():
         candidate = Path(workspace) / candidate
     try:
+        if not follow_leaf and candidate.name not in ("", ".."):
+            return candidate.parent.resolve(strict=False) / candidate.name
         return candidate.resolve(strict=False)
     except (OSError, RuntimeError):
         return Path(os.path.abspath(str(candidate)))
@@ -713,7 +715,7 @@ def resolve_host_path(workspace, raw):
 
 def _path_summary(workspace, target):
     try:
-        rel = Path(target).resolve(strict=False).relative_to(Path(workspace).resolve(strict=False))
+        rel = Path(target).relative_to(Path(workspace).resolve(strict=False))
         return str(rel) or '.'
     except (OSError, ValueError):
         return str(target)
@@ -986,12 +988,13 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             for item in paths:
                 try:
                     target = resolve_host_path(workspace, item)
-                    summaries.append(_path_summary(workspace, target))
                     content = _read_single_text(target)
+                    summaries.append(_path_summary(workspace, target))
                     blocks.append(f'{target}:\n{content}')
                 except (OSError, ValueError) as exc:
                     blocks.append(f'{item}: Error - {exc}')
-            return _truncate_result('\n---\n'.join(blocks), max_result_bytes), '成功', ', '.join(summaries) or name
+            state = '成功' if summaries else '出错'
+            return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, ', '.join(summaries) or name
 
         if name == 'create_directory':
             target = resolve_host_path(workspace, args.get('path'))
@@ -1079,7 +1082,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
         if name == 'delete_file':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_host_path(workspace, args.get('path'), follow_leaf=False)
             summary = _path_summary(workspace, target)
             if not target.exists() and not target.is_symlink():
                 return f'File not found: {target}', '出错', summary
